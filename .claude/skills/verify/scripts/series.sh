@@ -78,8 +78,8 @@ expect "its row is Show (2013), one season of two episodes, both monitored, no f
   test "$(db "SELECT title, year, folder, tvdb, resolution, monitored, (SELECT COUNT(*) FROM episode WHERE series = 1), (SELECT SUM(monitored) FROM episode WHERE series = 1) FROM series")" = 'Show|2013|Show (2013)|81189|1080p|1|2|2'
 indexer_synced "$TVMAZE_URL" "$TVMAZE_REQUESTS"
 cp "$TVMAZE_REQUESTS" "$d/tvmaze-requests.txt"
-expect "TVmaze was asked for the search by the show's name, then for the show with its episodes" \
-  test "$(grep -vE '^/(fence-|search/shows\?q=show$)' "$d/tvmaze-requests.txt" | tr '\n' ' ')" = '/search/shows?q=Show /shows/1001 /shows/1001/episodes?specials=1 '
+expect "TVmaze was asked for the search by the show's name, then for the show with its episodes and its other titles" \
+  test "$(grep -vE '^/(fence-|search/shows\?q=show$)' "$d/tvmaze-requests.txt" | tr '\n' ' ')" = '/search/shows?q=Show /shows/1001 /shows/1001/episodes?specials=1 /shows/1001/akas '
 expect "the add made the series category, folder series below complete_dir, with no Newznab category" \
   sh -c "grep -A3 -xF '[[category]]' '$config' | tr '\n' ' ' | grep -qF 'name = \"series\" dir = \"series\" newznab = []'"
 expect "adding it again goes to the same show and changes nothing" \

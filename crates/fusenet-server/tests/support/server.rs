@@ -85,6 +85,7 @@ fn family(route: Route) -> &'static str {
         Route::Indexer(_) => "newznab-indexer",
         Route::ProwlarrV1 => "prowlarr-v1",
         Route::Metrics => "metrics",
+        Route::Calendar => "calendar",
         Route::Native => "native",
         Route::Static => "static",
         Route::Setup => "setup",

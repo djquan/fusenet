@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Real NNTP server, fake Newznab indexer and fake TVmaze with fault injection for fusenet tests."
+description = "Real NNTP server and fake Newznab indexer, TVmaze, TMDB and Pushover with fault injection for fusenet tests."
 publish = false
 
 [dependencies]
@@ -13,6 +13,7 @@ axum.workspace = true
 fs4.workspace = true
 fusenet-newznab.workspace = true
 fusenet-yenc.workspace = true
+futures-util.workspace = true
 rustls.workspace = true
 serde_json.workspace = true
 serde_urlencoded.workspace = true
@@ -30,6 +31,14 @@ test = true
 
 [[example]]
 name = "serve-tvmaze"
+test = true
+
+[[example]]
+name = "serve-tmdb"
+test = true
+
+[[example]]
+name = "serve-pushover"
 test = true
 
 [lints]

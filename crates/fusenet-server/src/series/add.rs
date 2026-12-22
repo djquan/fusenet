@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use fusenet_tv::tvmaze::{Show, ShowHit};
 
 use super::{Series, SeriesError, TvmazeError, import};
+use crate::collect::step::has_passed;
 use crate::domain::{AddHow, Monitor, SeriesId, Timestamp};
 use crate::settings::ensure_category;
 use crate::store::{NewSeries, OnDisk, Refreshed, SeriesAdded};
@@ -13,9 +14,9 @@ use crate::store::{NewSeries, OnDisk, Refreshed, SeriesAdded};
 pub const REFRESH_EVERY_SECS: i64 = 12 * 3600;
 /// A show whose refresh failed is not tried again for this long.
 const RETRY_AFTER_SECS: i64 = 15 * 60;
-/// How many shows one [`Series::refresh_due`] reads, two calls each, so TVmaze's limit of 20 calls
-/// in 10 seconds is never near.
-pub const REFRESH_PER_CALL: usize = 5;
+/// How many shows one [`Series::refresh_due`] reads, three calls each, so TVmaze's limit of 20 calls
+/// in 10 seconds holds two of them in a row.
+pub const REFRESH_PER_CALL: usize = 3;
 /// The longest a search is, in bytes, before TVmaze is asked.
 const MAX_QUERY_BYTES: usize = 200;
 
@@ -78,12 +79,13 @@ impl Series {
                 folder: folder.clone(),
                 show: show.clone(),
                 on_disk: Some(on_disk),
-                resolution: how.resolution,
+                wish: how.wish,
                 monitor: how.monitor,
                 now: self.inner.clock.now(),
             };
             match self.inner.store.add_series(new).await? {
                 SeriesAdded::Created(id) => {
+                    self.note_titles(id, &show, self.inner.clock.now());
                     if how.monitor == Monitor::All {
                         self.inner.wake.notify_one();
                     }
@@ -125,14 +127,15 @@ impl Series {
     }
 
     /// [`refresh`](Self::refresh) for each show last read 12 hours before `now` or more, or
-    /// never: the least recently read first, at most [`REFRESH_PER_CALL`] in one call. It stops at the first
+    /// never, and for each whose other titles could not be read 15 minutes ago: the least recently
+    /// read first, at most [`REFRESH_PER_CALL`] in one call. It stops at the first
     /// failure that says TVmaze cannot be asked now (unreachable, too many requests, an error
     /// status), and a show whose refresh failed is left alone for 15 minutes, so a watcher that
     /// calls this every minute asks TVmaze for nothing in between.
     pub async fn refresh_due(&self, now: Timestamp) -> RefreshReport {
         let mut report = RefreshReport::default();
         let by = Timestamp::from_secs(now.secs() - REFRESH_EVERY_SECS);
-        let due = match self.inner.store.series_read_by(by).await {
+        let due = match self.inner.store.series_read_by(by, now).await {
             Ok(due) => due,
             Err(error) => {
                 tracing::warn!(%error, "could not list the shows that are due for a refresh");
@@ -141,8 +144,14 @@ impl Series {
         };
         let due: Vec<SeriesId> = {
             let mut tried = lock(&self.inner.tried);
-            tried.retain(|_, at| at.secs() + RETRY_AFTER_SECS > now.secs());
+            tried.retain(|_, at| !has_passed(*at, RETRY_AFTER_SECS, now));
+            let mut untitled: Vec<SeriesId> = (lock(&self.inner.untitled).iter())
+                .filter(|(id, at)| has_passed(**at, RETRY_AFTER_SECS, now) && !due.contains(id))
+                .map(|(id, _)| *id)
+                .collect();
+            untitled.sort_unstable();
             due.into_iter()
+                .chain(untitled)
                 .filter(|id| !tried.contains_key(id))
                 .take(REFRESH_PER_CALL)
                 .collect()
@@ -171,13 +180,13 @@ impl Series {
     }
 
     async fn refresh_at(&self, id: SeriesId, now: Timestamp) -> Result<Refreshed, SeriesError> {
-        let row = self
-            .inner
-            .store
-            .series(id)
-            .await?
-            .ok_or(SeriesError::NotFound)?;
+        let row = self.inner.store.series(id).await?;
+        let Some(row) = row else {
+            lock(&self.inner.untitled).remove(&id);
+            return Err(SeriesError::NotFound);
+        };
         let show = self.inner.tvmaze.show(row.tvmaze).await?;
+        self.note_titles(id, &show, now);
         let refreshed = self
             .inner
             .store
@@ -186,6 +195,19 @@ impl Series {
             .ok_or(SeriesError::NotFound)?;
         lock(&self.inner.tried).remove(&id);
         Ok(refreshed)
+    }
+}
+
+impl Series {
+    /// Remembers whether the other titles of the show were read, so that the next
+    /// [`refresh_due`](Self::refresh_due) after a wait reads those that were not.
+    fn note_titles(&self, id: SeriesId, show: &Show, now: Timestamp) {
+        let mut untitled = lock(&self.inner.untitled);
+        if show.titles.is_none() {
+            untitled.insert(id, now);
+        } else {
+            untitled.remove(&id);
+        }
     }
 }
 
@@ -237,7 +259,9 @@ mod tests {
             country: None,
             tvdb: None,
             imdb: None,
+            numbering: fusenet_tv::Scheme::Seasons,
             episodes: Vec::new(),
+            titles: None,
         }
     }
 

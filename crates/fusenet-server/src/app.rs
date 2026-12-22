@@ -21,6 +21,7 @@ use crate::http::sab::server_test::AT_ONCE;
 use crate::http::ui::Hub;
 use crate::indexers::Indexers;
 use crate::logging::Logs;
+use crate::movies::Movies;
 use crate::outbound::BuildError;
 use crate::series::Series;
 use crate::server_status::ServerStatus;
@@ -79,12 +80,14 @@ struct Inner {
     indexers: Indexers,
     apps: AppSync,
     series: Series,
+    movies: Movies,
     server_status: ServerStatus,
     hasher: Hasher,
     hub: Hub,
     logins: Mutex<LoginThrottle>,
     forwarded: Mutex<Option<(IpAddr, Instant)>>,
     failures: Mutex<FailureLog>,
+    calendar_failures: Mutex<FailureLog>,
     /// The places of the tests of a news server that may run at once.
     server_tests: Semaphore,
     /// The news server's password the first-run page was sent and has not saved yet: the page
@@ -149,6 +152,12 @@ impl AppState {
             writer.clone(),
             indexers.clock().clone(),
         )?;
+        let movies = Movies::new(
+            store.clone(),
+            Arc::clone(&live),
+            writer.clone(),
+            indexers.clock().clone(),
+        )?;
         let wake = Wake::new();
         let woken = dispatcher.clone();
         wake.set(Arc::new(move || woken.wake()));
@@ -159,6 +168,7 @@ impl AppState {
             server_status.clone(),
             Arc::clone(&live),
             series.clone(),
+            movies.clone(),
         );
         Ok(Self {
             inner: Arc::new(Inner {
@@ -170,12 +180,14 @@ impl AppState {
                 indexers,
                 apps,
                 series,
+                movies,
                 server_status,
                 hasher: Hasher::default(),
                 hub,
                 logins: Mutex::default(),
                 forwarded: Mutex::default(),
                 failures: Mutex::default(),
+                calendar_failures: Mutex::new(FailureLog::of_calendar()),
                 server_tests: Semaphore::new(AT_ONCE),
                 setup_news_password: Mutex::new(None),
                 scan_now: ScanNow::new(),
@@ -220,6 +232,11 @@ impl AppState {
     /// The watched series: the shows, their episodes and what each is, and TVmaze.
     pub fn series(&self) -> &Series {
         &self.inner.series
+    }
+
+    /// The watched movies.
+    pub fn movies(&self) -> &Movies {
+        &self.inner.movies
     }
 
     /// What fusenet last found of each news server.
@@ -283,7 +300,18 @@ impl AppState {
     /// Writes a refused request down: at most one `warning` row per source address per minute,
     /// and a log line with it, so a flood of bad keys cannot load the single database writer.
     pub fn refused(&self, ip: IpAddr, what: &str) {
-        let Some(left_out) = locked(&self.inner.failures).note(ip, Instant::now()) else {
+        self.refused_by(&self.inner.failures, ip, what);
+    }
+
+    /// Writes a calendar request without its key down as [`refused`](Self::refused) does, once a day
+    /// for each address.
+    pub fn refused_calendar(&self, ip: IpAddr) {
+        let what = "a calendar request without its key was refused";
+        self.refused_by(&self.inner.calendar_failures, ip, what);
+    }
+
+    fn refused_by(&self, failures: &Mutex<FailureLog>, ip: IpAddr, what: &str) {
+        let Some(left_out) = locked(failures).note(ip, Instant::now()) else {
             return;
         };
         let text = match left_out {

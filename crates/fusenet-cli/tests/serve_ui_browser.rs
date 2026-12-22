@@ -112,11 +112,12 @@ async fn every_page_loads_with_no_csp_violation_and_no_script_error_in_light_and
         browser.sign_in(&url, &visit.session).await;
         let mut backgrounds = Vec::new();
         for (path, heading) in [
-            ("/", "Queue"),
+            ("/", "Home"),
             ("/queue", "Queue"),
             ("/history", "History"),
             ("/search", "Search"),
             ("/series", "Series"),
+            ("/movies", "Movies"),
             ("/settings/indexers", "Settings"),
             ("/settings/servers", "Settings"),
             ("/system/status", "System"),
@@ -128,7 +129,7 @@ async fn every_page_loads_with_no_csp_violation_and_no_script_error_in_light_and
                     "JSON.stringify({ h1: document.querySelector('h1').textContent, \
                      shell: getComputedStyle(document.querySelector('.shell')).display, \
                      bg: getComputedStyle(document.body).backgroundColor, \
-                     nav: document.querySelectorAll('.nav a').length, \
+                     nav: [...document.querySelectorAll('.nav a')].filter((a) => a.checkVisibility()).length, \
                      current: document.querySelectorAll('.nav a[aria-current=page]').length })",
                 )
                 .await;
@@ -138,7 +139,7 @@ async fn every_page_loads_with_no_csp_violation_and_no_script_error_in_light_and
                 seen["shell"], "grid",
                 "{path}: the stylesheet applies: {seen}"
             );
-            assert_eq!(seen["nav"], 6, "{path}");
+            assert_eq!(seen["nav"], 8, "{path}");
             assert_eq!(
                 seen["current"],
                 u32::from(path != "/settings/nothing"),
@@ -313,7 +314,7 @@ async fn testing_the_news_server_on_the_first_run_page_keeps_everything_that_was
         browser
             .eval("document.querySelector('h1').textContent")
             .await,
-        "Queue"
+        "Home"
     );
     let engine = first.serve.status().await.get("engine").clone();
     assert!(engine.get("running").bool(), "{engine:?}");
@@ -434,7 +435,7 @@ async fn the_login_form_signs_in_and_log_out_everywhere_ends_this_browsers_sessi
         browser
             .eval("document.querySelector('h1').textContent")
             .await,
-        "Queue"
+        "Home"
     );
     browser.assert_clean("after the login").await;
 
@@ -3203,9 +3204,9 @@ async fn a_show_is_added_with_nothing_set_first_and_its_episodes_are_listed_and_
     );
     assert_eq!(
         browser
-            .eval("Array.from(document.querySelectorAll('.nav a')).map((a) => a.firstChild.textContent).join(',')")
+            .eval("Array.from(document.querySelectorAll('.nav a')).filter((a) => a.checkVisibility()).map((a) => a.firstChild.textContent).join(',')")
             .await,
-        "Queue,Search,Series,History,Settings,System"
+        "Home,Queue,Search,Series,Movies,History,Settings,System"
     );
     browser
         .assert_clean("the Series page of a fresh server")
@@ -3248,9 +3249,9 @@ async fn a_show_is_added_with_nothing_set_first_and_its_episodes_are_listed_and_
     browser.assert_clean("after Add").await;
     assert_eq!(
         browser
-            .eval("Array.from(document.querySelectorAll('#show-facts dd')).map((e) => e.textContent).join('|')")
+            .eval("Array.from(document.querySelectorAll('#show-facts dd')).map((e) => e.querySelector('select')?.selectedOptions[0].label ?? e.textContent).join('|')")
             .await,
-        "NBC|Ended|0/3|526"
+        "NBC|Ended|0/3|526|By season"
     );
     assert_eq!(
         browser
@@ -3651,7 +3652,7 @@ async fn a_row_says_how_its_last_grab_ended_and_links_to_its_job_in_the_browser(
                 "getComputedStyle(document.querySelector('#episode-{diversity} .state-note'), '::before').content"
             ))
             .await,
-        "\" · \"",
+        "\"·\"",
         "the reason follows the word after a dot"
     );
     browser
@@ -3933,7 +3934,7 @@ async fn the_rows_of_a_season_have_one_height_and_its_controls_stand_in_columns(
                 "(() => { const all = (q, f) => [...new Set([...document.querySelectorAll(q)].map((e) => Math.round(f(e))))]; \
                  return { heights: all('tr.episode', (e) => e.getBoundingClientRect().height), \
                    boxes: all('.seasons .toggle', (e) => e.getBoundingClientRect().right), \
-                   acts: all('.seasons :is(.season-actions, .col-act) .btn', (e) => e.getBoundingClientRect().left), \
+                   acts: all('.seasons :is(.season-actions, .col-act) .btn:not(.episode-replace)', (e) => e.getBoundingClientRect().left), \
                    edges: all('.toggle', (e) => parseFloat(getComputedStyle(e).borderTopWidth)) }; })()",
             )
             .await;

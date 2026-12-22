@@ -1,0 +1,26 @@
+{% extends "app.html" %}
+{% import "settings_macros.html" as m %}
+{% block title %}Movies - Settings - fusenet{% endblock %}
+{% block content %}
+<h1>Settings</h1>
+{% call m::tabs(frame.tabs, "Settings") %}{% endcall %}
+{% call m::notices(frame.notices, frame.reload, chrome.csrf) %}{% endcall %}
+<h2 class="sr-only">Movies</h2>
+{% for message in errors %}<p class="alert" role="alert">{{ message }}</p>
+{% endfor %}<form id="movies-form" method="post" action="{{ here }}/save">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}"><input type="hidden" name="then" value="{{ then }}">
+<div class="fields">
+<div class="tmdb-key">{% call m::field(key) %}{% endcall %}
+<a href="{{ keys }}" rel="noreferrer noopener" target="_blank">Get a key</a></div>
+{% call m::field(region) %}{% endcall %}
+{% call m::field(category) %}{% endcall %}
+<div id="movies-folder" class="series-folder fields-row" hx-get="{{ here }}" hx-trigger="change from:#movies-category" hx-include="#movies-category" hx-select="#movies-folder" hx-swap="outerHTML">{% call m::field(folder) %}{% endcall %}
+{% if let Some(path) = self.lands_view() %}<code>{{ path }}</code>
+{% endif %}</div>
+</div>
+<p class="actions"><button class="btn btn--primary" type="submit" data-busy="Saving…">Save</button>
+<button class="btn" type="submit" formaction="{{ here }}/test" hx-post="{{ here }}/test" hx-target="#movies-test" hx-swap="innerHTML" data-busy="Testing…">Test</button></p>
+<div id="movies-test" class="test-result" role="status" aria-live="polite">{% include "settings_movies_test.html" %}</div>
+</form>
+{% include "movies_credit.html" %}
+{% endblock %}

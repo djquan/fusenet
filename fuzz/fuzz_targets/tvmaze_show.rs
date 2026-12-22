@@ -2,7 +2,11 @@
 
 use std::collections::HashSet;
 
-use fusenet_tv::tvmaze::{Episode, MAX_EPISODES, MAX_HITS, read_episodes, read_search, read_show};
+use fusenet_tv::title::worth;
+use fusenet_tv::tvmaze::{
+    Episode, MAX_EPISODES, MAX_HITS, MAX_TITLE_BYTES, MAX_TITLES, read_episodes, read_search,
+    read_show, read_titles,
+};
 use libfuzzer_sys::fuzz_target;
 
 fn check(episodes: &[Episode]) {
@@ -30,6 +34,16 @@ fuzz_target!(|data: &[u8]| {
         if let Ok(hits) = read_search(body) {
             assert!(hits.len() <= MAX_HITS);
             hits.iter().for_each(|hit| check(&hit.show.episodes));
+        }
+        return;
+    }
+    if which % 8 == 6 {
+        if let Ok(titles) = read_titles(body) {
+            assert!(titles.len() <= MAX_TITLES);
+            for title in &titles {
+                assert!(!title.name.is_empty() && title.name.len() <= MAX_TITLE_BYTES);
+                let _ = worth(&title.name, &["Show"], Some(2023));
+            }
         }
         return;
     }

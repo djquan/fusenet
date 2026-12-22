@@ -164,10 +164,11 @@ async fn signed_in(name: &str, no_server: bool, extra: &str) -> (Stack, Visit) {
     (stack, visit)
 }
 
-const PAGES: [&str; 7] = [
+const PAGES: [&str; 8] = [
     "/settings/servers",
     "/settings/categories",
     "/settings/downloads",
+    "/settings/notifications",
     "/settings/apps",
     "/settings/security",
     "/settings/import",
@@ -215,6 +216,7 @@ async fn every_page_has_its_tabs_the_headers_and_a_token_in_each_form() {
         "servers",
         "categories",
         "downloads",
+        "notifications",
         "apps",
         "security",
         "import",
@@ -2784,7 +2786,7 @@ async fn the_security_page_has_no_example_that_looks_like_a_setting_and_asks_bef
     }
     assert_eq!(
         html.matches("data-copy").count(),
-        3,
+        4,
         "each key has a Copy button"
     );
     assert!(

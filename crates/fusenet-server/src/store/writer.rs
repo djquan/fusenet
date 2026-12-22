@@ -11,8 +11,8 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::files::{self, Layout};
 use super::job::{self, Added, JobRelease, NewJob};
+use super::library::{self, LibraryGrab};
 use super::meta::{self, MetaKey};
-use super::series::{self, NewSeriesGrab};
 use super::session;
 use super::{DataDirLock, StagedNzb, StoreError, nzb};
 use crate::domain::Timestamp;
@@ -51,8 +51,8 @@ pub(super) enum Command {
         job: Box<NewJob>,
         /// The release the job is grabbed as, written with it.
         release: Option<Box<JobRelease>>,
-        /// The grab of a show the job is for, written with it.
-        grab: Option<Box<NewSeriesGrab>>,
+        /// The grab of a show or a movie the job is for, written with it.
+        grab: Option<Box<LibraryGrab>>,
         reply: Reply<Added>,
     },
     CreateSession {
@@ -210,7 +210,7 @@ impl Command {
                         if let Some(grab) = &grab
                             && added.target().is_some()
                         {
-                            series::record_grab(conn, &job.nzo_id, grab)?;
+                            library::record(conn, &job.nzo_id, grab)?;
                         }
                         Ok(added)
                     })

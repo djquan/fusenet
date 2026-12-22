@@ -1,0 +1,20 @@
+{% extends "app.html" %}
+{% import "movies_macros.html" as v %}
+{% import "settings_macros.html" as m %}
+{% import "calendar_macros.html" as c %}
+{% block title %}Upcoming - Movies - fusenet{% endblock %}
+{% block content %}
+{% call v::head(chrome.base) %}{% endcall %}
+{% call m::tabs(tabs, "Movies") %}{% endcall %}
+<div class="list-head"><p class="count" data-f="total">{{ count }}</p>{% call c::copy_link(calendar) %}{% endcall %}</div>
+{% if !rows.is_empty() %}<table id="upcoming" class="series-table movies-coming">
+<thead><tr><th scope="col" class="col-aired">Date</th><th scope="col" class="col-title">Title</th><th scope="col" class="col-status">Release</th></tr></thead>
+<tbody>
+{% for row in rows %}<tr>
+<td class="col-aired"><time datetime="{{ row.day.iso }}" data-day>{{ row.day.text }}</time></td>
+<td class="col-title"><a href="{{ chrome.base }}/movies/{{ row.movie }}">{{ row.heading }}</a></td>
+<td class="col-status">{{ row.place }}</td>
+</tr>
+{% endfor %}</tbody>
+</table>
+{% endif %}{% endblock %}

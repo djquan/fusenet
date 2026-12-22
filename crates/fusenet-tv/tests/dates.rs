@@ -195,3 +195,25 @@ fn text_that_is_not_ascii_or_is_very_long_does_not_panic() {
         assert_eq!(AirDate::parse_iso(text), None);
     }
 }
+
+#[test]
+fn a_day_is_written_as_it_is_read_and_found_again_from_any_moment_of_it() {
+    let mut day = AirDate::new(1, 1, 1).unwrap();
+    let last = AirDate::new(9999, 12, 31).unwrap();
+    let mut walked = 0;
+    while day != last {
+        assert_eq!(AirDate::parse_iso(&day.to_string()), Some(day));
+        assert_eq!(AirDate::of_unix(day.unix()), Some(day));
+        assert_eq!(AirDate::of_unix(day.unix() + 86_399), Some(day));
+        let next = day.plus_days(1).unwrap();
+        assert_eq!(next.unix(), day.unix() + 86_400);
+        assert_eq!(next.plus_days(-1), Some(day));
+        day = next;
+        walked += 1;
+    }
+    assert_eq!(walked, 3_652_058);
+    assert_eq!(last.plus_days(1), None);
+    assert_eq!(AirDate::of_unix(i64::MAX), None);
+    assert_eq!(AirDate::of_unix(i64::MIN), None);
+    assert_eq!(last.plus_days(i64::MAX), None);
+}

@@ -86,6 +86,9 @@ async fn the_unspecified_address_is_never_reachable_though_it_connects_to_this_m
             Purpose::Metadata {
                 allow_private: true,
             },
+            Purpose::Notify {
+                allow_private: true,
+            },
             Purpose::App,
         ] {
             let refused = refusal(client(purpose).get(&url, BodyCap::Nzb).await);
@@ -154,6 +157,12 @@ async fn metadata_and_other_never_addresses_are_refused_for_every_purpose_withou
             Purpose::Metadata {
                 allow_private: false,
             },
+            Purpose::Notify {
+                allow_private: true,
+            },
+            Purpose::Notify {
+                allow_private: false,
+            },
             Purpose::App,
         ] {
             // A connection to an address that does not answer waits out the 120 s connect clock.
@@ -200,6 +209,14 @@ async fn a_refusal_names_the_setting_that_would_open_the_address() {
     assert!(refused.to_string().contains("metadata_url"), "{refused}");
     assert!(refused.to_string().contains("127.0.0.1"), "{refused}");
 
+    let service = client(Purpose::Notify {
+        allow_private: false,
+    });
+    let refused = refusal(service.get(&url, BodyCap::Notify).await);
+    assert_eq!(refused.setting(), Some(Setting::NotifyUrl));
+    assert!(refused.to_string().contains("127.0.0.1"), "{refused}");
+
+    assert_eq!(Setting::NotifyUrl.name(), "url");
     assert_eq!(Setting::IndexerAllowPrivate.name(), "allow_private");
     assert_eq!(Setting::AddUrlAllowedHosts.name(), "addurl_allowed_hosts");
     assert_eq!(Setting::MetadataUrl.name(), "metadata_url");
@@ -584,31 +601,31 @@ async fn a_redirect_to_a_scheme_other_than_http_is_not_followed() {
 }
 
 #[tokio::test]
-async fn an_app_call_follows_no_redirect() {
+async fn a_call_to_an_app_or_with_a_notification_follows_no_redirect() {
     let second = origin_saying("SECOND");
     let to = second.url("/next");
     let first = Origin::start(move |_| Answer::redirect(302, &to).with("X-Seen", "first"));
-    let app = client(Purpose::App);
-
-    let reply = ok(app.get(first.url("/api"), BodyCap::Caps).await);
-    assert_eq!(reply.status, StatusCode::FOUND);
-    assert_eq!(
-        reply.headers.get("location").unwrap(),
-        second.url("/next").as_str()
-    );
-    let payload = Payload {
-        content_type: "application/json",
-        bytes: b"{\"a\":1}".to_vec(),
-    };
-    let reply = ok(app
-        .send(
-            Method::POST,
-            first.url("/api"),
-            Some(payload),
-            BodyCap::Caps,
-        )
-        .await);
-    assert_eq!(reply.status, StatusCode::FOUND);
+    for purpose in [
+        Purpose::App,
+        Purpose::Notify {
+            allow_private: true,
+        },
+    ] {
+        let client = client(purpose);
+        let reply = ok(client.get(first.url("/api"), BodyCap::Caps).await);
+        assert_eq!(reply.status, StatusCode::FOUND);
+        assert_eq!(
+            reply.headers.get("location").unwrap(),
+            second.url("/next").as_str()
+        );
+        let payload = Some(Payload {
+            content_type: "application/json",
+            bytes: b"{\"a\":1}".to_vec(),
+        });
+        let to = first.url("/api");
+        let reply = ok(client.send(Method::POST, to, payload, BodyCap::Caps).await);
+        assert_eq!(reply.status, StatusCode::FOUND);
+    }
     assert!(
         second.untouched(),
         "the redirect target was never contacted"
@@ -916,5 +933,75 @@ fn a_process_with_proxy_variables_set_still_refuses_and_never_contacts_the_proxy
         target.seen().len(),
         2,
         "the two allowed calls reached the target itself"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// The certificates of the system
+
+/// Bytes this process has read with `read` calls, of every file and socket.
+#[cfg(target_os = "linux")]
+fn bytes_read() -> u64 {
+    let io = std::fs::read_to_string("/proc/self/io").unwrap();
+    let line = io.lines().find_map(|line| line.strip_prefix("rchar: "));
+    line.unwrap().parse().unwrap()
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn child_with_a_large_file_of_certificates() {
+    let Some(size) = std::env::var_os("FUSENET_CERTIFICATES_SIZE") else {
+        return;
+    };
+    let size: u64 = size.to_str().unwrap().parse().unwrap();
+    let before = bytes_read();
+    let first = client(Purpose::App);
+    assert!(bytes_read() - before >= size, "the file was not read");
+    let before = bytes_read();
+    let more = [
+        indexer(false),
+        indexer(true),
+        metadata(false),
+        metadata(true),
+        client(Purpose::Notify {
+            allow_private: true,
+        }),
+    ];
+    let again = bytes_read() - before;
+    assert!(again < size, "five more clients read {again} bytes");
+    // Each still knows whom to trust.
+    let mut config = IndexerConfig::new("key", Vec::new());
+    config.tls = true;
+    let server = IndexerServer::start(config).await.unwrap();
+    for client in [&first, &more[1], &more[3], &more[4]] {
+        let url = format!("{}/api?t=caps", server.url());
+        ok(client.get(&url, BodyCap::Caps).await);
+    }
+    println!("CHILD_DONE");
+}
+
+/// A client's copy of the system's certificates is most of what it holds, and `fusenet serve` has
+/// nine of them from its start.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_certificates_of_the_system_are_read_once_for_every_client() {
+    let ca =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/nntp/tls/ca.pem");
+    let mut pem = std::fs::read_to_string(ca).unwrap();
+    pem.push_str(&"# Text between certificates is no certificate.\n".repeat(20_000));
+    let dir = common::TempDir::new("outbound-certificates");
+    let file = dir.path().join("certificates.pem");
+    std::fs::write(&file, &pem).unwrap();
+    let run = rerun_as_child("outbound::child_with_a_large_file_of_certificates")
+        .env("SSL_CERT_FILE", &file)
+        .env_remove("SSL_CERT_DIR")
+        .env("FUSENET_CERTIFICATES_SIZE", pem.len().to_string())
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success() && out.contains("CHILD_DONE"),
+        "{out}\n{}",
+        String::from_utf8_lossy(&run.stderr)
     );
 }

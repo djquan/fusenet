@@ -1,0 +1,372 @@
+//! The sample rule, the listing of a job's folder and the placing of a file, on real folders.
+
+use super::*;
+use crate::store::testing::TempDir;
+
+#[test]
+fn a_sample_is_a_small_file_with_the_word_in_a_name_on_its_way() {
+    let small = SAMPLE_BELOW_BYTES - 1;
+    for sample in [
+        "Show.S01E01.sample.mkv",
+        "sample.mkv",
+        "Sample/Show.S01E01.mkv",
+        "show-SAMPLE-720p.mkv",
+        "a/Sample/b.mkv",
+    ] {
+        assert!(is_sample(Path::new(sample), small), "{sample}");
+    }
+    for not in [
+        "Show.S01E01.mkv",
+        "Show.Samples.S01E01.mkv",
+        "Show.Resampled.S01E01.mkv",
+        "Show.S01E01.1080p.mkv",
+    ] {
+        assert!(!is_sample(Path::new(not), small), "{not}");
+    }
+    assert!(
+        !is_sample(Path::new("Show.sample.mkv"), SAMPLE_BELOW_BYTES),
+        "a big file is the episode, whatever it is called"
+    );
+}
+
+#[test]
+fn only_a_video_extension_in_any_case_is_a_video() {
+    for (name, extension) in [
+        ("a.mkv", Some("mkv")),
+        ("a.MKV", Some("mkv")),
+        ("a.Mp4", Some("mp4")),
+        ("a.m4v", Some("m4v")),
+        ("a.avi", Some("avi")),
+        ("a.ts", Some("ts")),
+        ("a.wmv", Some("wmv")),
+        ("a.nfo", None),
+        ("a.srt", None),
+        ("a.mkv.part", None),
+        ("mkv", None),
+        ("a.", None),
+    ] {
+        assert_eq!(video_extension(Path::new(name)), extension, "{name}");
+    }
+}
+
+fn write(path: &Path, bytes: &[u8]) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, bytes).unwrap();
+}
+
+fn names(videos: &[Video], root: &Path) -> Vec<String> {
+    videos
+        .iter()
+        .map(|video| video.path.strip_prefix(root).unwrap().display().to_string())
+        .collect()
+}
+
+#[test]
+fn the_videos_of_a_folder_are_its_regular_files_with_a_video_extension() {
+    let tmp = TempDir::new("import-list");
+    let root = tmp.path().join("job");
+    write(&root.join("Show.S01E02.mkv"), b"two");
+    write(&root.join("Show.S01E01.MP4"), b"one");
+    write(&root.join("Show.S01E01.nfo"), b"text");
+    write(&root.join("Show.S01E01.mkv.part"), b"half");
+    write(&root.join("Season 1/Show.S01E03.avi"), b"three");
+    write(&root.join("Sample/Show.S01E01.mkv"), b"a sample");
+    write(&root.join("Show.S01E01.sample.mkv"), b"a sample");
+    let elsewhere = tmp.path().join("elsewhere");
+    write(&elsewhere.join("Linked.S01E09.mkv"), b"not here");
+    std::os::unix::fs::symlink(elsewhere.join("Linked.S01E09.mkv"), root.join("link.mkv")).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, root.join("folder-link")).unwrap();
+    let listing = list_videos(&root).unwrap();
+    assert!(listing.complete);
+    let videos = listing.videos;
+    assert_eq!(
+        names(&videos, &root),
+        [
+            "Season 1/Show.S01E03.avi",
+            "Show.S01E01.MP4",
+            "Show.S01E02.mkv"
+        ]
+    );
+    assert_eq!(
+        videos
+            .iter()
+            .map(|v| (v.size, v.extension))
+            .collect::<Vec<_>>(),
+        [(5, "avi"), (3, "mp4"), (3, "mkv")],
+        "the size of each and the extension in the library's spelling"
+    );
+}
+
+#[test]
+fn a_folder_that_is_gone_or_empty_has_no_videos() {
+    let tmp = TempDir::new("import-list-none");
+    let none = Listing {
+        videos: Vec::new(),
+        complete: true,
+    };
+    assert_eq!(list_videos(&tmp.path().join("gone")).unwrap(), none);
+    fs::create_dir(tmp.path().join("empty")).unwrap();
+    assert_eq!(list_videos(&tmp.path().join("empty")).unwrap(), none);
+}
+
+#[test]
+fn a_video_is_looked_for_only_so_deep() {
+    let tmp = TempDir::new("import-depth");
+    let root = tmp.path().join("job");
+    let mut deep = root.clone();
+    for level in 0..=MAX_DEPTH {
+        write(&deep.join(format!("level-{level}.mkv")), b"x");
+        deep = deep.join(format!("d{level}"));
+    }
+    let listing = list_videos(&root).unwrap();
+    assert!(
+        listing.complete,
+        "a folder as deep as it looks is all looked at"
+    );
+    write(&deep.join("too-deep.mkv"), b"x");
+    let listing = list_videos(&root).unwrap();
+    let found = names(&listing.videos, &root);
+    assert_eq!(found.len(), MAX_DEPTH + 1, "{found:?}");
+    assert!(found.iter().all(|name| !name.contains("too-deep")));
+    assert!(!listing.complete, "and one deeper is not");
+}
+
+#[test]
+fn a_folder_of_more_entries_than_are_looked_at_is_not_all_looked_at() {
+    let tmp = TempDir::new("import-entries");
+    let root = tmp.path().join("job");
+    for n in 0..MAX_ENTRIES {
+        write(&root.join(format!("{n}.nfo")), b"");
+    }
+    assert!(
+        list_videos(&root).unwrap().complete,
+        "as many as it looks at"
+    );
+    write(&root.join("one-more.nfo"), b"");
+    assert!(!list_videos(&root).unwrap().complete);
+}
+
+#[test]
+fn a_video_is_renamed_into_the_library() {
+    let tmp = TempDir::new("import-place");
+    let from = tmp.path().join("job/a.mkv");
+    let to = tmp.path().join("lib/Show/b.mkv");
+    write(&from, b"video");
+    fs::create_dir_all(to.parent().unwrap()).unwrap();
+    place(&from, &to, 5).unwrap();
+    assert_eq!(fs::read(&to).unwrap(), b"video");
+    assert!(!from.exists());
+}
+
+#[test]
+fn a_file_of_the_same_size_at_the_target_is_the_same_import_and_the_original_is_taken_away() {
+    let tmp = TempDir::new("import-again");
+    let (from, to) = (tmp.path().join("job/a.mkv"), tmp.path().join("lib/b.mkv"));
+    write(&to, b"video");
+    write(&from, b"video");
+    place(&from, &to, 5).unwrap();
+    assert!(!from.exists());
+    assert_eq!(fs::read(&to).unwrap(), b"video");
+    place(&from, &to, 5).unwrap();
+}
+
+#[test]
+fn a_file_of_the_same_size_that_is_another_is_left_alone_and_so_is_the_original() {
+    let tmp = TempDir::new("import-same-size");
+    let (from, to) = (tmp.path().join("job/a.mkv"), tmp.path().join("lib/b.mkv"));
+    let (mut mine, video) = (vec![7; COMPARED_BYTES + 10], vec![7; COMPARED_BYTES + 10]);
+    mine[COMPARED_BYTES + 5] = 8;
+    write(&to, &mine);
+    write(&from, &video);
+    let error = place(&from, &to, u64::try_from(video.len()).unwrap()).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read(&to).unwrap(), mine);
+    assert_eq!(fs::read(&from).unwrap(), video);
+}
+
+#[test]
+fn one_file_by_two_names_is_told_from_two_files() {
+    let tmp = TempDir::new("import-one-file");
+    let at = |name: &str| tmp.path().join(name);
+    write(&at("a/Film.mkv"), b"video");
+    write(&at("a/film.mkv"), b"video");
+    write(&at("a/other.mkv"), b"video");
+    std::os::unix::fs::symlink(at("a"), at("link")).unwrap();
+    fs::hard_link(at("a/other.mkv"), at("a/hard.mkv")).unwrap();
+    let one = |a: &str, b: &str| one_file(&at(a), &at(b)).unwrap();
+    assert!(one("a/Film.mkv", "a/Film.mkv"));
+    assert!(one("a/Film.mkv", "link/Film.mkv"), "through a link");
+    assert!(!one("a/Film.mkv", "a/film.mkv"), "two files, both listed");
+    assert!(!one("a/Film.mkv", "link/film.mkv"));
+    assert!(!one("a/Film.mkv", "a/other.mkv"));
+    assert!(!one("a/other.mkv", "a/hard.mkv"), "a name of its own");
+    assert!(!one("a/Film.mkv", "a/gone.mkv") && !one("gone/Film.mkv", "a/Film.mkv"));
+}
+
+#[test]
+fn a_file_is_never_taken_away_as_the_original_of_itself() {
+    let tmp = TempDir::new("import-itself");
+    let file = tmp.path().join("a/b.mkv");
+    write(&file, b"video");
+    std::os::unix::fs::symlink(tmp.path().join("a"), tmp.path().join("link")).unwrap();
+    let error = place(&file, &tmp.path().join("link/b.mkv"), 5).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read(&file).unwrap(), b"video");
+
+    // A move by a hard link that a crash cut short is finished: the file has two names.
+    let new = tmp.path().join("a/c.mkv");
+    fs::hard_link(&file, &new).unwrap();
+    place(&file, &new, 5).unwrap();
+    assert!(!file.exists());
+    assert_eq!(fs::read(&new).unwrap(), b"video");
+}
+
+#[test]
+fn a_file_is_sure_when_it_is_a_regular_file_of_its_size() {
+    let tmp = TempDir::new("import-sure");
+    let file = tmp.path().join("a.mkv");
+    write(&file, b"video");
+    make_sure_of(&file, 5).unwrap();
+    assert!(make_sure_of(&file, 6).is_err());
+    assert!(make_sure_of(&tmp.path().join("gone.mkv"), 5).is_err());
+    let link = tmp.path().join("link.mkv");
+    std::os::unix::fs::symlink(&file, &link).unwrap();
+    assert!(make_sure_of(&link, 5).is_err());
+}
+
+#[test]
+fn a_file_of_another_size_at_the_target_is_left_alone() {
+    let tmp = TempDir::new("import-conflict");
+    let (from, to) = (tmp.path().join("job/a.mkv"), tmp.path().join("lib/b.mkv"));
+    write(&to, b"somebody else's");
+    write(&from, b"video");
+    let error = place(&from, &to, 5).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read(&to).unwrap(), b"somebody else's");
+    assert_eq!(fs::read(&from).unwrap(), b"video");
+    fs::remove_file(&to).unwrap();
+    fs::create_dir(&to).unwrap();
+    assert_eq!(
+        place(&from, &to, 5).unwrap_err().kind(),
+        io::ErrorKind::AlreadyExists,
+        "a folder is in the way"
+    );
+}
+
+#[test]
+fn a_rename_never_replaces_what_is_at_the_target() {
+    let tmp = TempDir::new("import-rename-taken");
+    let (from, to) = (tmp.path().join("a.mkv"), tmp.path().join("b.mkv"));
+    write(&from, b"video");
+    write(&to, b"somebody else's");
+    let error = rename_new(&from, &to).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read(&to).unwrap(), b"somebody else's");
+    assert_eq!(fs::read(&from).unwrap(), b"video");
+    fs::remove_file(&to).unwrap();
+    rename_new(&from, &to).unwrap();
+    assert_eq!(fs::read(&to).unwrap(), b"video");
+    assert!(!from.exists());
+}
+
+#[test]
+fn a_copy_across_filesystems_never_leaves_half_a_file_at_the_target() {
+    let tmp = TempDir::new("import-copy");
+    let (from, to) = (tmp.path().join("job/a.mkv"), tmp.path().join("lib/b.mkv"));
+    write(&from, &[7; 4096]);
+    write(&tmp.path().join("lib").join(PART_NAME), b"left by a crash");
+    copy_over(&from, &to).unwrap();
+    assert_eq!(fs::read(&to).unwrap(), vec![7; 4096]);
+    assert!(!from.exists(), "the original is removed after the copy");
+    let left: Vec<String> = fs::read_dir(to.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(left, ["b.mkv"], "no part file is left");
+}
+
+#[test]
+fn a_copy_larger_than_the_room_on_the_target_is_not_begun() {
+    let tmp = TempDir::new("import-copy-room");
+    let (from, to) = (tmp.path().join("job/a.mkv"), tmp.path().join("lib/b.mkv"));
+    fs::create_dir_all(from.parent().unwrap()).unwrap();
+    fs::create_dir_all(to.parent().unwrap()).unwrap();
+    // A file with no data in it, twice the room the target has: nothing is read to make it.
+    // Under 16 TiB, the largest file ext4 holds, so any filesystem the tests run on can make it.
+    let room = fs4::available_space(to.parent().unwrap()).unwrap();
+    let huge = File::create(&from).unwrap();
+    huge.set_len(room.saturating_mul(2).min((1 << 44) - 1).max(room + 1))
+        .unwrap();
+    let error = copy_over(&from, &to).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::StorageFull);
+    let left: Vec<String> = fs::read_dir(to.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(left.is_empty(), "nothing is written: {left:?}");
+    assert!(from.is_file(), "the original stays");
+}
+
+#[test]
+fn a_copy_to_a_name_as_long_as_a_name_may_be_is_made() {
+    let tmp = TempDir::new("import-copy-long");
+    let name = format!("{}.mkv", "x".repeat(MAX_NAME_BYTES - ".mkv".len()));
+    let (from, to) = (
+        tmp.path().join("job/a.mkv"),
+        tmp.path().join("lib").join(name),
+    );
+    write(&from, b"video");
+    fs::create_dir_all(to.parent().unwrap()).unwrap();
+    copy_over(&from, &to).unwrap();
+    assert_eq!(fs::read(&to).unwrap(), b"video");
+    assert!(!from.exists());
+}
+
+#[test]
+fn a_copy_never_replaces_a_file_that_took_the_name_meanwhile() {
+    let tmp = TempDir::new("import-copy-taken");
+    let (from, to) = (tmp.path().join("job/a.mkv"), tmp.path().join("lib/b.mkv"));
+    write(&from, b"video");
+    write(&to, b"somebody else's");
+    let error = copy_over(&from, &to).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read(&to).unwrap(), b"somebody else's");
+    assert_eq!(fs::read(&from).unwrap(), b"video", "the original stays");
+    let left: Vec<String> = fs::read_dir(to.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(left, ["b.mkv"], "no part file is left");
+}
+
+#[test]
+fn only_a_folder_directly_in_the_incoming_folder_is_removed() {
+    let tmp = TempDir::new("import-remove");
+    let library = tmp.path().join("library");
+    let incoming = library.join(".fusenet");
+    let job = incoming.join("Show.S01E01");
+    write(&job.join("a.nfo"), b"x");
+    write(&library.join("Show/a.mkv"), b"x");
+
+    remove_finished(&job).unwrap();
+    assert!(!job.exists());
+    remove_finished(&job).unwrap();
+
+    let deeper = incoming.join("a/b");
+    write(&deeper.join("c.mkv"), b"x");
+    remove_finished(&deeper).unwrap();
+    assert!(deeper.exists(), "not a child of the incoming folder");
+    let replaced = incoming.join(REPLACED);
+    write(&replaced.join("1/old.mkv"), b"x");
+    remove_finished(&replaced).unwrap();
+    assert!(replaced.join("1/old.mkv").exists(), "never the replaced");
+    remove_finished(&incoming).unwrap();
+    assert!(incoming.exists(), "never the incoming folder itself");
+
+    let show = library.join("Show");
+    remove_finished(&show).unwrap();
+    assert!(show.join("a.mkv").exists(), "never a show's folder");
+    remove_finished(&library).unwrap();
+    assert!(library.exists(), "never the library");
+    remove_finished(Path::new("/")).unwrap();
+}

@@ -34,6 +34,7 @@ pub struct Keys {
     prowlarr: Option<Secret>,
     nzb: Option<Secret>,
     feed: Option<Secret>,
+    calendar: Option<Secret>,
 }
 
 impl Keys {
@@ -45,6 +46,7 @@ impl Keys {
             prowlarr: got(WebSecret::ProwlarrApiKey)?,
             nzb: got(WebSecret::NzbKey)?,
             feed: got(WebSecret::FeedKey)?,
+            calendar: got(WebSecret::CalendarKey)?,
         })
     }
 
@@ -62,6 +64,19 @@ impl Keys {
     /// The NZB key, as `get_config` shows it. Empty when the settings have none.
     pub fn nzb_key(&self) -> &str {
         self.nzb.as_ref().map_or("", Secret::expose)
+    }
+
+    /// The key of the calendar feed, which its link carries. Empty when the settings have none.
+    pub fn calendar_key(&self) -> &str {
+        self.calendar.as_ref().map_or("", Secret::expose)
+    }
+
+    /// Whether `key` opens the calendar feed. It opens nothing else ([`level`](Self::level) does
+    /// not know it), and no other key opens the feed.
+    pub fn opens_calendar(&self, key: &str) -> bool {
+        self.calendar
+            .as_ref()
+            .is_some_and(|secret| ct_eq(secret.expose().as_bytes(), key.as_bytes()))
     }
 
     /// What `key` opens when it is shown by `source`. The full keys work anywhere. The NZB key
@@ -87,7 +102,8 @@ impl Keys {
         }
     }
 
-    /// The secrets themselves, for the redactor.
+    /// The secrets a session or an API call is judged by: a change of one ends every session. The
+    /// calendar key is not one.
     pub fn secrets(&self) -> impl Iterator<Item = &Secret> {
         [&self.api, &self.prowlarr, &self.nzb, &self.feed]
             .into_iter()
@@ -105,6 +121,7 @@ mod tests {
             prowlarr: Some(Secret::new("P".repeat(32))),
             nzb: Some(Secret::new("N".repeat(32))),
             feed: Some(Secret::new("E".repeat(32))),
+            calendar: Some(Secret::new("C".repeat(32))),
         }
     }
 
@@ -171,6 +188,20 @@ mod tests {
     }
 
     #[test]
+    fn the_calendar_key_opens_the_calendar_and_nothing_else_does() {
+        let keys = keys();
+        let calendar = "C".repeat(32);
+        assert!(keys.opens_calendar(&calendar));
+        for source in [KeySource::Param, KeySource::Header, KeySource::Bearer] {
+            assert_eq!(keys.level(&calendar, source), None);
+        }
+        for other in ["F", "P", "N", "E"] {
+            assert!(!keys.opens_calendar(&other.repeat(32)), "{other}");
+        }
+        assert!(!keys.opens_calendar("") && !Keys::default().opens_calendar(""));
+    }
+
+    #[test]
     fn a_missing_key_opens_nothing_even_for_an_empty_guess() {
         let none = Keys::default();
         assert_eq!(none.level("", KeySource::Param), None);
@@ -178,7 +209,7 @@ mod tests {
     }
 
     #[test]
-    fn every_key_is_listed_for_the_redactor() {
+    fn every_key_a_session_is_judged_by_is_listed() {
         assert_eq!(keys().secrets().count(), 4);
     }
 }

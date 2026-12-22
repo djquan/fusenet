@@ -12,7 +12,7 @@ use crate::support;
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use fusenet_testserver::{FakeShow, TvmazeConfig, TvmazeServer};
+use fusenet_testserver::{FakeMovie, FakeShow, TmdbConfig, TmdbServer, TvmazeConfig, TvmazeServer};
 use support::indexers::{Opts as WorldOpts, World};
 use support::markup::unescape;
 use support::sab::multipart;
@@ -24,10 +24,11 @@ const GOLDEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/ui_prose.txt");
 
 /// The most sentences the UI may say. Blessing does not raise it: lower it when a sentence goes,
 /// and raise it only when the operator asks for that sentence by name. The one exception is a line
-/// made of data, such as a count (the operator allowed it on 2026-12-08): 62 sentences, and the
-/// counts of the Series pages, `N series`, `N wanted`, `N in N days`, and `N shows` on the two
-/// searches of the Add page.
-const CEILING: usize = 67;
+/// made of data, such as a count (the operator allowed it on 2026-12-08): 61 sentences, the counts of
+/// the Series pages (`N series`, `N wanted`, `N in N days`, and `N shows` on the two searches of the
+/// Add page), the same five of the Movies pages, and the notice TMDB's terms ask for, on Settings,
+/// Movies.
+const CEILING: usize = 72;
 
 const HEADER: &str = "\
 # Every sentence the UI shows a reader, page by page: `<page> <kind>: <text>`, where the kind is
@@ -59,18 +60,25 @@ const STOPS: [&str; 26] = [
 ];
 
 /// The pages a signed-in visitor opens, in every state.
-const PAGES: [&str; 18] = [
+const PAGES: [&str; 25] = [
+    "/",
+    "/more",
     "/queue",
     "/history",
     "/search",
     "/series",
     "/series/wanted",
     "/series/upcoming",
+    "/movies",
+    "/movies/wanted",
+    "/movies/upcoming",
     "/settings/servers",
     "/settings/indexers",
     "/settings/categories",
     "/settings/downloads",
     "/settings/series",
+    "/settings/movies",
+    "/settings/notifications",
     "/settings/apps",
     "/settings/security",
     "/settings/import",
@@ -252,13 +260,24 @@ async fn read_the_ui() -> BTreeSet<String> {
     ]))
     .await
     .unwrap();
+    let tmdb = TmdbServer::start(TmdbConfig::new(
+        "key",
+        vec![
+            FakeMovie::new(603, "Quiet Harbor", Some("2019-02-10")),
+            FakeMovie::new(604, "Low Tide", Some("2097-02-10")),
+        ],
+    ))
+    .await
+    .unwrap();
     let world = World::start(
         "prose-full",
         WorldOpts {
             make: Make {
                 downloads: format!(
-                    "[[category]]\nname = \"tv\"\ndir = \"tv\"\n\n[series]\nmetadata_url = \"{}\"\n",
+                    "[[category]]\nname = \"tv\"\ndir = \"tv\"\n\n[series]\nmetadata_url = \"{}\"\n\n\
+                     [movies]\nmetadata_url = \"{}\"\napi_key = \"key\"\n",
                     tvmaze.url(),
+                    tmdb.url(),
                 ),
                 ..Make::default()
             },
@@ -283,8 +302,17 @@ async fn read_the_ui() -> BTreeSet<String> {
         .send(&visit.htmx(full, "/series/add/526").form(&[]))
         .await;
     assert_eq!(added.status, 200, "{}", added.text());
+    for id in [603, 604] {
+        let added = visit.htmx(full, &format!("/movies/add/{id}")).form(&[]);
+        let added = full.serve.send(&added).await;
+        assert_eq!(added.status, 200, "{}", added.text());
+    }
     every_page(&mut prose, full).await;
     for path in [
+        "/movies/add",
+        "/movies/add?q=quiet",
+        "/movies/add?q=nothing+has+this",
+        "/movies/1",
         "/series/add",
         "/series/add?q=office",
         "/series/add?q=nothing+has+this",

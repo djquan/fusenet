@@ -3,11 +3,18 @@
 use std::collections::HashSet;
 
 use fusenet_tv::Quality;
+use fusenet_tv::upgrade::WINDOW_SECS;
+use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, params};
 
+use super::super::library::{Placing, SEARCH_AFTER_FILE, due_sql, rename_grab, resolution_sql};
+use super::super::notices;
+use super::super::replaced::{GaveWay, gave_way};
 use super::{
-    EpisodeFile, Store, StoreError, file_columns, nzo_id, parsed, series_by_id, time, time_opt,
+    EpisodeFile, Store, StoreError, column_error, file_columns, nzo_id, parsed, series_by_id, time,
+    time_opt,
 };
+use crate::domain::notice::Event;
 use crate::domain::{
     Asker, BlockReason, EpisodeId, NzoId, SearchId, SearchNote, SeriesId, SeriesTarget, Timestamp,
 };
@@ -19,6 +26,8 @@ pub struct SeriesPick {
     pub series: SeriesId,
     /// What the release's name says of the picture.
     pub quality: Quality,
+    /// Its revision: 2 for a `PROPER`.
+    pub revision: u8,
     /// The episodes it holds.
     pub episodes: Vec<EpisodeId>,
     /// When it was grabbed.
@@ -54,6 +63,8 @@ pub struct SeriesGrab {
     pub title: String,
     /// What the name says of the picture.
     pub quality: Quality,
+    /// Its revision: 2 for a `PROPER`.
+    pub revision: u8,
     /// When it was grabbed.
     pub grabbed: Timestamp,
     /// When it was settled, which is when its job's end was dealt with.
@@ -64,6 +75,8 @@ pub struct SeriesGrab {
     pub tries: u32,
     /// No import of its job is made before this time, after one failed.
     pub next_try: Option<Timestamp>,
+    /// What an import of its job was about to put in the library, the last time one ran.
+    pub placing: Vec<Placing>,
     /// The episodes it holds that are still stored, by id.
     pub episodes: Vec<EpisodeId>,
 }
@@ -73,8 +86,17 @@ pub struct SeriesGrab {
 pub struct Settlement {
     /// The file each episode got from the job.
     pub files: Vec<(EpisodeId, EpisodeFile)>,
+    /// The file that was in the library for an episode where the job's would go. It came of no
+    /// release, so it is one that no upgrade replaces.
+    pub found: Vec<(EpisodeId, EpisodeFile)>,
+    /// The files that gave way to those: each goes to `.fusenet/replaced/` once no episode has it.
+    pub replaced: Vec<GaveWay>,
+    /// The episodes whose file is no longer the one that was recorded, a person having put
+    /// another there: each with the size of what is there, or `None` when it is no file.
+    pub changed: Vec<(EpisodeId, Option<u64>)>,
     /// When set: the grab's release title is blocked for the show with this reason, and every
-    /// episode of the grab that has no file is searched for again.
+    /// episode of the grab that has no file, or that a person asked another file for, is searched
+    /// for again.
     pub block: Option<BlockReason>,
 }
 
@@ -138,7 +160,7 @@ impl Store {
     /// Records a download made for a show as the grab of the job `nzo_id`, with the episodes it
     /// holds, in one commit. It is live until [`Store::settle_series_grab`]. An episode or a show
     /// that is not stored fails the commit. The watcher records a grab in the commit that adds its
-    /// job, with [`Store::add_series_job`].
+    /// job, with [`Store::add_library_job`].
     pub async fn record_series_grab(
         &self,
         nzo_id: &NzoId,
@@ -149,8 +171,9 @@ impl Store {
     }
 
     /// Settles a live grab, in one commit: the files of [`Settlement`] go on their episodes, a
-    /// block is written and the episodes still without a file that are not held (see
-    /// [`Store::held_series_episodes`]) are queued for a search, and the grab is no longer live.
+    /// block is written and the episodes that still wait for a file and are not held (see
+    /// [`Store::held_series_episodes`]) are queued for a search, the files that gave way are
+    /// noted, and the grab is no longer live.
     /// `false`, and nothing written, when no live grab has this job, or when the job is in the
     /// queue: a grab is settled once, so a step that runs again after a crash changes nothing,
     /// and a watcher that read the job before a Retry put it back in the queue settles nothing.
@@ -188,6 +211,27 @@ impl Store {
                 Ok(held)
             })
             .await
+    }
+
+    /// Notes what an import of the live grab of `nzo_id` is about to put in the library. `false` when
+    /// no live grab has this job, and then nothing may be put there for it.
+    pub async fn note_series_placing(
+        &self,
+        nzo_id: &NzoId,
+        placing: &[Placing],
+    ) -> Result<bool, StoreError> {
+        let nzo_id = nzo_id.clone();
+        let placing = serde_json::to_string(placing)
+            .map_err(|_| StoreError::Unrepresentable("a file path that is not UTF-8"))?;
+        self.sql(move |conn| {
+            Ok(conn
+                .prepare(
+                    "UPDATE series_grab SET placing = ?2 WHERE nzo_id = ?1 AND settled IS NULL",
+                )?
+                .execute(params![nzo_id.as_str(), placing])?
+                > 0)
+        })
+        .await
     }
 
     /// Counts a failed import of the live grab of `nzo_id`, and makes the next wait until
@@ -298,7 +342,7 @@ impl Store {
         target: SeriesTarget,
         now: Timestamp,
         asker: Asker,
-    ) -> Result<bool, StoreError> {
+    ) -> Result<Option<SearchId>, StoreError> {
         self.sql(move |conn| queue_search(conn, target, now, asker))
             .await
     }
@@ -367,7 +411,10 @@ impl Store {
     /// episode is due when it is wanted (its show and it are monitored, it has a number, an air
     /// time, no file and no live grab, and is not held), no waiting search names it, its season or
     /// its show, and the first of these times that is after its last search has come: an hour, a day, a week
-    /// and thirty days after it aired, then thirty days after its last search. A season with one
+    /// and thirty days after it aired, then thirty days after its last search. An episode that has
+    /// a file is due a day and a week after its first, while its show has upgrades, the
+    /// file is below the resolution wanted and its window is open, and as long after a person asked for
+    /// another file in its place. A season with one
     /// episode due gets a search of the episode, one with more a search of the season. At most
     /// `limit` are queued, those due longest first.
     pub async fn queue_due_series_searches(
@@ -376,20 +423,25 @@ impl Store {
         limit: u32,
     ) -> Result<usize, StoreError> {
         self.sql(move |conn| {
+            let due = |since: &str, after: &[i64], every| {
+                due_sql("e.searched", "?1", since, after, every)
+            };
             Ok(conn
                 .prepare(&format!(
                     "WITH due AS ( \
-                       SELECT e.id, e.series, e.season, {due} AS at \
-                       FROM episode e JOIN series s ON s.id = e.series \
-                       WHERE s.monitored = 1 AND e.monitored = 1 AND e.number IS NOT NULL \
-                         AND e.aired IS NOT NULL AND e.file IS NULL AND NOT {held} \
-                         AND NOT EXISTS (SELECT 1 FROM series_grab_episode ge \
-                           JOIN series_grab g ON g.nzo_id = ge.nzo_id \
-                           WHERE ge.episode = e.id AND g.settled IS NULL) \
-                         AND NOT EXISTS (SELECT 1 FROM series_search q \
-                           WHERE q.finished IS NULL AND q.series = e.series \
-                             AND (q.episode = e.id OR (q.episode IS NULL \
-                               AND (q.season IS NULL OR q.season = e.season))))), \
+                       SELECT e.id, e.series, e.season, {wanted} AS at \
+                         FROM episode e INDEXED BY episode_missing CROSS JOIN series s ON s.id = e.series \
+                         WHERE s.monitored = 1 AND e.monitored = 1 AND e.number IS NOT NULL \
+                           AND e.aired IS NOT NULL AND e.file IS NULL AND {free} \
+                       UNION ALL SELECT e.id, e.series, e.season, {better} \
+                         FROM episode e JOIN series s ON s.id = e.series \
+                         WHERE s.monitored = 1 AND e.monitored = 1 AND e.number IS NOT NULL \
+                           AND s.upgrade = 1 AND e.file_at > ?1 - {WINDOW_SECS} \
+                           AND e.file_first > ?1 - {WINDOW_SECS} AND e.replace_asked IS NULL \
+                           AND {had} < {wish} AND {free} \
+                       UNION ALL SELECT e.id, e.series, e.season, {another} \
+                         FROM episode e \
+                         WHERE e.replace_asked IS NOT NULL AND e.number IS NOT NULL AND {free}), \
                      seasons AS ( \
                        SELECT series, season, MIN(at) AS first, COUNT(*) AS count, MIN(id) AS one \
                        FROM due WHERE at <= ?1 GROUP BY series, season \
@@ -398,8 +450,12 @@ impl Store {
                      SELECT series, CASE WHEN count = 1 THEN NULL ELSE season END, \
                        CASE WHEN count = 1 THEN one END, ?1 \
                      FROM seasons ORDER BY first, series, season",
-                    due = due_sql(),
-                    held = held_sql("e.id", "?1"),
+                    wanted = due("e.aired", &SEARCH_AFTER_AIRING, Some(SEARCH_EVERY)),
+                    better = due("e.file_first", &SEARCH_AFTER_FILE, None),
+                    another = due("e.replace_asked", &SEARCH_AFTER_FILE, None),
+                    had = resolution_sql("e.file_quality"),
+                    wish = resolution_sql("s.resolution"),
+                    free = free_sql("?1"),
                 ))?
                 .execute(params![now.secs(), limit])?)
         })
@@ -437,22 +493,27 @@ impl Store {
     }
 }
 
-/// When the episode `e` is next due for a search, in SQL: the first time of
-/// [`SEARCH_AFTER_AIRING`] after its last search, or [`SEARCH_EVERY`] after that search.
-fn due_sql() -> String {
-    let mut sql = String::from("CASE");
-    for (index, after) in SEARCH_AFTER_AIRING.iter().enumerate() {
-        let never = if index == 0 {
-            "e.searched IS NULL OR "
-        } else {
-            ""
-        };
-        sql.push_str(&format!(
-            " WHEN {never}e.searched < e.aired + {after} THEN e.aired + {after}"
-        ));
-    }
-    sql.push_str(&format!(" ELSE e.searched + {SEARCH_EVERY} END"));
-    sql
+/// Whether nothing is under way for the episode `e` at the time `now`, in SQL: it is not held, no
+/// live grab holds it, and no waiting search names it, its season or its show.
+fn free_sql(now: &str) -> String {
+    format!(
+        "NOT {held} \
+         AND NOT {live} \
+         AND NOT EXISTS (SELECT 1 FROM series_search q \
+           WHERE q.finished IS NULL AND q.series = e.series \
+             AND (q.episode = e.id OR (q.episode IS NULL \
+               AND (q.season IS NULL OR q.season = e.season))))",
+        held = held_sql("e.id", now),
+        live = fetched_sql("e.id"),
+    )
+}
+
+/// Whether a live grab holds the episode whose id is the SQL `episode`, in SQL.
+pub(super) fn fetched_sql(episode: &str) -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM series_grab_episode ge JOIN series_grab g ON g.nzo_id = ge.nzo_id \
+         WHERE ge.episode = {episode} AND g.settled IS NULL)"
+    )
 }
 
 /// Whether the episode whose id is the SQL `episode` is held at the time `now`, in SQL.
@@ -461,8 +522,25 @@ fn held_sql(episode: &str, now: &str) -> String {
         "((SELECT COUNT(*) FROM series_grab_episode he \
            JOIN series_grab hg ON hg.nzo_id = he.nzo_id \
            WHERE he.episode = {episode} AND hg.outcome IS NOT NULL \
-             AND hg.outcome <> '{IMPORTED}' AND hg.settled > {now} - {HOLD_WITHIN_SECS}) \
+             AND hg.outcome <> '{IMPORTED}' AND hg.settled BETWEEN {now} - {HOLD_WITHIN_SECS} + 1 AND {now}) \
          >= {HOLD_AFTER_BLOCKS})"
+    )
+}
+
+/// Whether the episode whose id is the SQL `episode` was held already before the job `but` was settled
+/// at `now`, in SQL: a grab of it that was blocked in the week before was the last one of its own week
+/// that made it so. A release that fails when the oldest of those blocks is a week old holds the
+/// episode again, which is no news.
+fn held_before_sql(episode: &str, now: &str, but: &str) -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM series_grab_episode be JOIN series_grab bg ON bg.nzo_id = be.nzo_id \
+           WHERE be.episode = {episode} AND bg.nzo_id <> {but} AND bg.outcome IS NOT NULL \
+             AND bg.outcome <> '{IMPORTED}' AND bg.settled > {now} - {HOLD_WITHIN_SECS} \
+             AND (SELECT COUNT(*) FROM series_grab_episode he \
+                JOIN series_grab hg ON hg.nzo_id = he.nzo_id \
+                WHERE he.episode = {episode} AND hg.nzo_id <> {but} AND hg.outcome IS NOT NULL \
+                  AND hg.outcome <> '{IMPORTED}' AND hg.settled <= bg.settled \
+                  AND hg.settled > bg.settled - {HOLD_WITHIN_SECS}) >= {HOLD_AFTER_BLOCKS})"
     )
 }
 
@@ -477,8 +555,8 @@ pub(in crate::store) fn record(
 ) -> Result<(), StoreError> {
     let pick = &grab.pick;
     conn.prepare(
-        "INSERT INTO series_grab (nzo_id, series, indexer, guid, title, quality, grabbed) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO series_grab (nzo_id, series, indexer, guid, title, quality, revision, grabbed) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
     )?
     .execute(params![
         nzo.as_str(),
@@ -487,6 +565,7 @@ pub(in crate::store) fn record(
         grab.guid,
         grab.title,
         pick.quality.to_string(),
+        pick.revision,
         pick.grabbed.secs(),
     ])?;
     let mut link = conn
@@ -494,6 +573,39 @@ pub(in crate::store) fn record(
     for episode in &pick.episodes {
         link.execute(params![nzo.as_str(), episode.get()])?;
     }
+    Ok(())
+}
+
+/// `library::follow_retry` for the grab of a show.
+pub(in crate::store) fn follow_retry(
+    conn: &Connection,
+    old: &NzoId,
+    new: &NzoId,
+) -> Result<(), StoreError> {
+    if old != new {
+        const COLUMNS: &str = "series, indexer, guid, title, quality, revision, grabbed";
+        rename_grab(conn, "series_grab", COLUMNS, old, new)?;
+        conn.prepare("UPDATE series_grab_episode SET nzo_id = ?2 WHERE nzo_id = ?1")?
+            .execute(params![old.as_str(), new.as_str()])?;
+        conn.prepare("DELETE FROM series_grab WHERE nzo_id = ?1")?
+            .execute([old.as_str()])?;
+    }
+    let new = [new.as_str()];
+    conn.prepare(
+        "UPDATE series_grab SET settled = NULL, outcome = NULL, tries = 0, next_try = NULL, \
+           placing = NULL WHERE nzo_id = ?1",
+    )?
+    .execute(new)?;
+    conn.prepare(
+        "DELETE FROM series_block WHERE (series, title) IN \
+         (SELECT series, title FROM series_grab WHERE nzo_id = ?1)",
+    )?
+    .execute(new)?;
+    conn.prepare(
+        "DELETE FROM series_search WHERE finished IS NULL AND episode IN \
+         (SELECT episode FROM series_grab_episode WHERE nzo_id = ?1)",
+    )?
+    .execute(new)?;
     Ok(())
 }
 
@@ -511,16 +623,16 @@ pub(super) fn queue_whole_show_search(
     Ok(())
 }
 
-fn queue_search(
+pub(super) fn queue_search(
     conn: &Connection,
     target: SeriesTarget,
     now: Timestamp,
     asker: Asker,
-) -> Result<bool, StoreError> {
+) -> Result<Option<SearchId>, StoreError> {
     let (series, season, episode) = match target {
         SeriesTarget::Show(series) => {
             if series_by_id(conn, series)?.is_none() {
-                return Ok(false);
+                return Ok(None);
             }
             (series, None, None)
         }
@@ -529,7 +641,7 @@ fn queue_search(
                 .prepare("SELECT EXISTS (SELECT 1 FROM episode WHERE series = ?1 AND season = ?2)")?
                 .query_row(params![series.get(), season], |row| row.get(0))?;
             if !any {
-                return Ok(false);
+                return Ok(None);
             }
             (series, Some(season), None)
         }
@@ -538,28 +650,32 @@ fn queue_search(
                 .prepare("SELECT EXISTS (SELECT 1 FROM episode WHERE id = ?1 AND series = ?2)")?
                 .query_row(params![episode.get(), series.get()], |row| row.get(0))?;
             if !any {
-                return Ok(false);
+                return Ok(None);
             }
             (series, None, Some(episode))
         }
     };
-    conn.prepare(
-        "INSERT INTO series_search (series, season, episode, asked, note) \
+    let id = conn
+        .prepare(
+            "INSERT INTO series_search (series, season, episode, asked, note) \
          VALUES (?1, ?2, ?3, ?4, ?5) \
          ON CONFLICT (series, COALESCE(season, -1), COALESCE(episode, -1)) \
-         WHERE finished IS NULL DO UPDATE SET note = COALESCE(excluded.note, note)",
-    )?
-    .execute(params![
-        series.get(),
-        season,
-        episode.map(EpisodeId::get),
-        now.secs(),
-        waiting_note(asker),
-    ])?;
-    Ok(true)
+         WHERE finished IS NULL DO UPDATE SET note = COALESCE(excluded.note, note) RETURNING id",
+        )?
+        .query_row(
+            params![
+                series.get(),
+                season,
+                episode.map(EpisodeId::get),
+                now.secs(),
+                waiting_note(asker),
+            ],
+            |row| row.get(0),
+        )?;
+    Ok(Some(SearchId::new(id)))
 }
 
-fn block(
+pub(super) fn block(
     conn: &Connection,
     series: SeriesId,
     title: &str,
@@ -581,43 +697,163 @@ fn settle(
     now: Timestamp,
     settlement: Settlement,
 ) -> Result<bool, StoreError> {
-    let Some((series, title)) = conn
+    let Some((series, title, show)) = conn
         .prepare(
-            "SELECT series, title FROM series_grab WHERE nzo_id = ?1 AND settled IS NULL \
+            "SELECT g.series, g.title, s.title FROM series_grab g JOIN series s ON s.id = g.series \
+             WHERE g.nzo_id = ?1 AND g.settled IS NULL \
              AND NOT EXISTS (SELECT 1 FROM job WHERE nzo_id = ?1 AND phase != 'finished')",
         )?
         .query_row([nzo.as_str()], |row| {
-            Ok((SeriesId::new(row.get(0)?), row.get::<_, String>(1)?))
+            Ok((
+                SeriesId::new(row.get(0)?),
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
         })
         .optional()?
     else {
         return Ok(false);
     };
-    let mut place = conn
-        .prepare("UPDATE episode SET file = ?2, file_size = ?3, file_quality = ?4 WHERE id = ?1")?;
-    for (episode, file) in &settlement.files {
-        let (path, size, quality) = file_columns(file)?;
-        place.execute(params![episode.get(), path, size, quality])?;
+    let mut ready = place(conn, nzo, &title, now, &settlement.files)?;
+    ready.extend(take_found(conn, now, &settlement.found)?);
+    if !ready.is_empty() {
+        notices::record(conn, &Event::episodes_ready(series, &show, ready), now)?;
     }
-    let reason = settlement.block.map(|reason| reason.to_string());
-    conn.prepare("UPDATE series_grab SET settled = ?2, outcome = ?3 WHERE nzo_id = ?1")?
-        .execute(params![
-            nzo.as_str(),
-            now.secs(),
-            reason.as_deref().unwrap_or(IMPORTED)
-        ])?;
+    changed_by_hand(conn, &settlement.changed)?;
+    for old in &settlement.replaced {
+        gave_way(conn, old, now)?;
+    }
+    let why = settlement.block;
+    let reason = why.as_ref().map(ToString::to_string);
+    conn.prepare(
+        "UPDATE series_grab SET settled = ?2, outcome = ?3, placing = NULL WHERE nzo_id = ?1",
+    )?
+    .execute(params![
+        nzo.as_str(),
+        now.secs(),
+        reason.as_deref().unwrap_or(IMPORTED)
+    ])?;
     if let Some(reason) = reason {
         block(conn, series, &title, &reason, now)?;
         conn.prepare(&format!(
             "INSERT OR IGNORE INTO series_search (series, season, episode, asked) \
              SELECT ?2, NULL, e.id, ?3 FROM series_grab_episode g \
              JOIN episode e ON e.id = g.episode \
-             WHERE g.nzo_id = ?1 AND e.file IS NULL AND NOT {held} ORDER BY e.id",
+             WHERE g.nzo_id = ?1 AND {WAITS} AND NOT {held} ORDER BY e.id",
             held = held_sql("e.id", "?3"),
         ))?
         .execute(params![nzo.as_str(), series.get(), now.secs()])?;
+        let given_up: bool = conn
+            .prepare(&format!(
+                "SELECT EXISTS (SELECT 1 FROM series_grab_episode g \
+                 JOIN episode e ON e.id = g.episode \
+                 WHERE g.nzo_id = ?1 AND {WAITS} AND {held} AND NOT {told})",
+                held = held_sql("e.id", "?2"),
+                told = held_before_sql("e.id", "?2", "?1"),
+            ))?
+            .query_row(params![nzo.as_str(), now.secs()], |row| row.get(0))?;
+        if given_up && let Some(BlockReason::Failed(Some(kind))) = why {
+            notices::record(conn, &Event::download_failed(nzo, &title, kind), now)?;
+        }
     }
     Ok(true)
+}
+
+/// Whether the episode `e` waits for a file, in SQL: it has none, or a person asked for another.
+const WAITS: &str = "(e.file IS NULL OR e.replace_asked IS NOT NULL)";
+
+/// Takes the file of each of `episodes` as it is on the disk, a person having put it there: it came
+/// of no release and has no window, and one that was asked for is here.
+fn changed_by_hand(
+    conn: &Connection,
+    episodes: &[(EpisodeId, Option<u64>)],
+) -> Result<(), StoreError> {
+    let mut take = conn.prepare(
+        "UPDATE episode SET file_size = COALESCE(?2, file_size), file_release = NULL, \
+           file_revision = 1, file_first = NULL, file_placed = 0, replace_asked = NULL \
+         WHERE id = ?1",
+    )?;
+    for (episode, size) in episodes {
+        let size = size
+            .map(i64::try_from)
+            .transpose()
+            .map_err(|_| StoreError::Unrepresentable("a file size past i64::MAX"))?;
+        take.execute(params![episode.get(), size])?;
+    }
+    Ok(())
+}
+
+/// An episode that is ready, as [`Event::episodes_ready`] takes it.
+type Ready = (EpisodeId, u16, u16, String);
+
+/// Which of `episodes` it is news that they have a file: those that had none, or whose file a person
+/// asked to replace.
+fn news(
+    conn: &Connection,
+    episodes: impl Iterator<Item = EpisodeId>,
+) -> Result<Vec<Ready>, StoreError> {
+    let mut news = conn.prepare(
+        "SELECT season, number, title FROM episode \
+         WHERE id = ?1 AND number IS NOT NULL AND (file IS NULL OR replace_asked IS NOT NULL)",
+    )?;
+    let mut ready = Vec::new();
+    for episode in episodes {
+        let told = news.query_row([episode.get()], |row| {
+            Ok((episode, row.get(0)?, row.get(1)?, row.get(2)?))
+        });
+        ready.extend(told.optional()?);
+    }
+    Ok(ready)
+}
+
+/// Gives each episode the file of a person's that was there for it, with no release and no window.
+fn take_found(
+    conn: &Connection,
+    now: Timestamp,
+    found: &[(EpisodeId, EpisodeFile)],
+) -> Result<Vec<Ready>, StoreError> {
+    let ready = news(conn, found.iter().map(|(episode, _)| *episode))?;
+    let mut take = conn.prepare(
+        "UPDATE episode SET file = ?2, file_size = ?3, file_quality = ?4, file_at = ?5, \
+           file_first = NULL, file_release = NULL, file_revision = 1, file_placed = 0 \
+         WHERE id = ?1",
+    )?;
+    for (episode, file) in found {
+        let (path, size, quality) = file_columns(file)?;
+        take.execute(params![episode.get(), path, size, quality, now.secs()])?;
+    }
+    Ok(ready)
+}
+
+/// Puts the files that the job `nzo` of the release `title` brought on their episodes, and says
+/// which of them are news: those that had no file, or whose file a person asked to replace.
+fn place(
+    conn: &Connection,
+    nzo: &NzoId,
+    title: &str,
+    now: Timestamp,
+    files: &[(EpisodeId, EpisodeFile)],
+) -> Result<Vec<Ready>, StoreError> {
+    let ready = news(conn, files.iter().map(|(episode, _)| *episode))?;
+    let mut place = conn.prepare(
+        "UPDATE episode SET file_first = CASE WHEN file IS NULL THEN ?5 ELSE file_first END, \
+           file = ?2, file_size = ?3, file_quality = ?4, file_at = ?5, file_release = ?6, \
+           file_revision = (SELECT revision FROM series_grab WHERE nzo_id = ?7), \
+           file_placed = 1, replace_asked = NULL WHERE id = ?1",
+    )?;
+    for (episode, file) in files {
+        let (path, size, quality) = file_columns(file)?;
+        place.execute(params![
+            episode.get(),
+            path,
+            size,
+            quality,
+            now.secs(),
+            title,
+            nzo.as_str(),
+        ])?;
+    }
+    Ok(ready)
 }
 
 /// The grabs `condition` picks, oldest first, each with its episodes.
@@ -629,7 +865,7 @@ fn grabs_where(
     let tx = conn.unchecked_transaction()?;
     let mut statement = tx.prepare(&format!(
         "SELECT nzo_id, series, indexer, guid, title, quality, grabbed, settled, outcome, \
-         tries, next_try FROM series_grab {condition} ORDER BY grabbed, nzo_id"
+         tries, next_try, revision, placing FROM series_grab {condition} ORDER BY grabbed, nzo_id"
     ))?;
     let mut grabs: Vec<SeriesGrab> = statement
         .query_map(values, |row| {
@@ -645,6 +881,12 @@ fn grabs_where(
                 outcome: row.get(8)?,
                 tries: row.get(9)?,
                 next_try: time_opt(row, 10)?,
+                revision: row.get(11)?,
+                placing: match row.get::<_, Option<String>>(12)? {
+                    Some(text) => serde_json::from_str(&text)
+                        .map_err(|error| column_error(12, Type::Text, error))?,
+                    None => Vec::new(),
+                },
                 episodes: Vec::new(),
             })
         })?

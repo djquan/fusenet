@@ -15,17 +15,19 @@ const CSP: &str = "default-src 'self'; script-src 'self'; frame-ancestors 'self'
                    base-uri 'none'; form-action 'self'; object-src 'none'";
 
 /// The pages that need a session, with the entry of the navigation each marks as the current one.
-const PAGES: [(&str, &str); 10] = [
-    ("/", "Queue"),
+const PAGES: [(&str, &str); 12] = [
+    ("/", "Home"),
     ("/queue", "Queue"),
     ("/history", "History"),
     ("/search", "Search"),
     ("/series", "Series"),
+    ("/movies", "Movies"),
     ("/series/wanted", "Series"),
     ("/series/upcoming", "Series"),
     ("/settings/indexers", "Settings"),
     ("/settings/servers", "Settings"),
     ("/system/status", "System"),
+    ("/more", "More"),
 ];
 
 fn with_password(extra: &str) -> Opts {
@@ -389,12 +391,15 @@ async fn each_page_has_the_navigation_and_marks_its_own_entry() {
     let serve = Serve::start("ui-nav", with_password("")).await;
     let session = sign_in(&serve).await;
     let expected = [
+        ("/", "Home"),
         ("/queue", "Queue"),
         ("/search", "Search"),
         ("/series", "Series"),
+        ("/movies", "Movies"),
         ("/history", "History"),
         ("/settings/servers", "Settings"),
         ("/system/status", "System"),
+        ("/more", "More"),
     ];
     for (path, current) in PAGES {
         let page = serve.send(&Req::get(path).cookie(&session)).await.text();
@@ -404,12 +409,15 @@ async fn each_page_has_the_navigation_and_marks_its_own_entry() {
             .map(|(href, label, _)| (href.as_str(), label.split("<span").next().unwrap()))
             .collect();
         assert_eq!(seen, expected, "{path}");
-        assert!(
-            entries
-                .iter()
-                .any(|(_, label, _)| label == "System<span class=\"nav-badge\">1</span>"),
-            "{path}: the rail counts what needs attention"
-        );
+        for counts in ["System", "More"] {
+            assert!(
+                entries
+                    .iter()
+                    .any(|(_, label, _)| *label
+                        == format!("{counts}<span class=\"nav-badge\">1</span>")),
+                "{path}: {counts} counts what needs attention"
+            );
+        }
         let marked: Vec<&str> = entries
             .iter()
             .filter(|(_, _, marked)| *marked)

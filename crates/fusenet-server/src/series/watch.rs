@@ -20,14 +20,19 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::time::Duration;
 
+use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
 
-use super::SeriesError;
-use super::hunt::{Gone, Hunter, Searching};
-use super::import::{self, Part, Plan};
+use super::hunt::{Hunter, Searching};
+use super::import::{self, Plan};
 use crate::app::AppState;
-use crate::domain::{Asker, BlockReason, Outcome, Phase, SeriesTarget, Timestamp};
-use crate::store::{SeriesGrab, Settlement, StoreError};
+use crate::collect::files::remove_finished;
+use crate::collect::offers::Gone;
+use crate::collect::replaced;
+use crate::collect::stand::leaving;
+use crate::collect::step::{Failing, Reach, Stopped, has_passed, import_is_due, import_wait, secs};
+use crate::domain::{Asker, BlockReason, Outcome, Phase, SearchNote, SeriesTarget, Timestamp};
+use crate::store::{Placing, SeriesGrab, Settlement};
 
 /// How long the watcher waits for something to wake it before it looks again.
 const TICK: Duration = Duration::from_secs(60);
@@ -39,33 +44,6 @@ const JOB_POLL: Duration = Duration::from_secs(2);
 /// What the warning of an episode that its blocks hold says after the show and the episode.
 const HELD: &str = "five of its releases were blocked in a week, so it is grabbed again only \
                     when it is searched for";
-
-/// How long the watcher waits before it tries an import again after the first failure, the
-/// second and so on, in seconds. The last wait is kept for every failure after.
-const IMPORT_WAITS: [i64; 5] = [60, 300, 900, 3_600, 21_600];
-
-/// The store has closed: the server is stopping, and so does the watcher.
-#[derive(Debug)]
-pub(super) struct Stopped;
-
-/// What a call of the store or of the service gives, as the watcher needs it: the value, or
-/// nothing after saying why there is none, or [`Stopped`] when the store has closed.
-pub(super) trait Reach<T> {
-    fn reached(self, what: &str) -> Result<Option<T>, Stopped>;
-}
-
-impl<T, E: Into<SeriesError>> Reach<T> for Result<T, E> {
-    fn reached(self, what: &str) -> Result<Option<T>, Stopped> {
-        match self.map_err(Into::into) {
-            Ok(value) => Ok(Some(value)),
-            Err(SeriesError::Store(StoreError::Closed)) => Err(Stopped),
-            Err(error) => {
-                tracing::warn!(%error, "could not {what}");
-                Ok(None)
-            }
-        }
-    }
-}
 
 /// The watcher of the shows.
 pub struct Watch {
@@ -164,21 +142,30 @@ impl Watch {
         self.settle(state).await?;
         self.refresh().await?;
         let library = self.app.series().library();
-        if !library.is_there() {
+        if !library.is_there().await {
             let text = format!(
                 "The library {} is not a folder that is there, so no episode is grabbed.",
                 library.root().display()
             );
-            return self.say(state, &text).await;
+            // A server that never watched a show has no category for them yet.
+            if self
+                .app
+                .series()
+                .list()
+                .await
+                .is_ok_and(|shows| !shows.is_empty())
+            {
+                self.say(state, &text).await?;
+            }
+            let hunter = Hunter::new(&self.app, &mut state.gone, &mut state.searching).await?;
+            return hunter.end_asked(SearchNote::NoLibrary).await;
         }
         let mut hunter = Hunter::new(&self.app, &mut state.gone, &mut state.searching).await?;
         hunter.backlog().await?;
         hunter.searches().await?;
         let now = self.app.series().clock().now();
         let every = self.app.snapshot().settings.series.rss_every;
-        let due = state
-            .fed
-            .is_none_or(|at| now.secs().saturating_sub(at.secs()) >= secs(every));
+        let due = state.fed.is_none_or(|at| has_passed(at, secs(every), now));
         if due && hunter.feed().await? {
             state.fed = Some(now);
         }
@@ -187,7 +174,7 @@ impl Watch {
 
     /// Deals with each live grab whose job has ended: imports a job that completed, unless an
     /// import of it failed and its wait is not over, and blocks the release of one that failed or
-    /// that the user took away.
+    /// that the user took away. Then the files that gave way to those of an import leave the library.
     async fn settle(&self, state: &mut State) -> Result<(), Stopped> {
         let store = self.app.store();
         let Some(grabs) = store
@@ -202,12 +189,13 @@ impl Watch {
             let Some(row) = store.job(&grab.nzo_id).await.reached("read a job")? else {
                 continue;
             };
+            let is_picked = row.as_ref().is_some_and(|row| row.source.is_picked());
             match row.map(|row| row.phase) {
                 None => self.block(state, &grab, BlockReason::Removed).await?,
                 Some(Phase::Finished(Outcome::Completed { .. }))
-                    if grab.next_try.is_some_and(|at| at > now) => {}
+                    if !import_is_due(grab.next_try, now) => {}
                 Some(Phase::Finished(Outcome::Completed { storage, .. })) => {
-                    self.import(state, &grab, &storage).await?;
+                    self.import(state, &grab, &storage, is_picked).await?;
                 }
                 Some(Phase::Finished(Outcome::Failed { kind, .. })) => {
                     self.block(state, &grab, BlockReason::Failed(Some(kind)))
@@ -215,6 +203,9 @@ impl Watch {
                 }
                 Some(_) => {}
             }
+        }
+        for text in replaced::retire(store, now).await? {
+            self.say(state, &text).await?;
         }
         Ok(())
     }
@@ -228,8 +219,8 @@ impl Watch {
     ) -> Result<(), Stopped> {
         let now = self.app.series().clock().now();
         let settlement = Settlement {
-            files: Vec::new(),
             block: Some(reason.clone()),
+            ..Settlement::default()
         };
         let settled = self
             .app
@@ -281,13 +272,15 @@ impl Watch {
     }
 
     /// Moves the videos of the finished job into the library and settles the grab with the files
-    /// they became. An episode of the grab that had no video stays wanted, and the release is
-    /// blocked for it. The job's folder goes when every video in it was imported.
+    /// they became. An episode that has a file by now keeps it unless the release still beats it. A
+    /// release that a person picked on the Search page is filed whatever the episode has. An episode of
+    /// the grab that had no video stays wanted, and the release is blocked for it. The job's folder goes when every video in it was imported.
     async fn import(
         &self,
         state: &mut State,
         grab: &SeriesGrab,
         storage: &Path,
+        is_picked: bool,
     ) -> Result<(), Stopped> {
         let series = self.app.series();
         let Some(Some(rows)) = self
@@ -299,25 +292,37 @@ impl Watch {
         else {
             return Ok(());
         };
-        let parts: Vec<Part> = rows
-            .episodes
-            .iter()
-            .filter(|episode| grab.episodes.contains(&episode.id))
-            .map(|episode| Part {
-                id: episode.id,
-                season: episode.season,
-                number: episode.number,
-                title: episode.title.clone(),
-            })
-            .collect();
+        let library = series.library();
+        let root = library.root().to_owned();
+        if !library.is_there().await {
+            let away = import::ImportError::Library(root);
+            return self.failed_import(state, grab, &away).await;
+        }
+        let Some(leaving) = leaving(self.app.store(), &root).await? else {
+            return Ok(());
+        };
         let plan = Plan {
-            library: series.library().root().to_owned(),
+            taken: (rows.episodes.iter())
+                .filter_map(|episode| Some(episode.file.as_ref()?.path.clone()))
+                .chain(leaving)
+                .collect(),
+            library: root,
             folder: rows.series.folder.clone(),
             storage: storage.to_owned(),
             quality: grab.quality,
-            parts,
+            placing: grab.placing.clone(),
+            parts: import::parts(&rows, grab),
+            is_picked,
+            naming: import::naming(&rows, grab),
         };
-        let imported = match tokio::task::spawn_blocking(move || import::import(&plan)).await {
+        let (runtime, noting) = (Handle::current(), self.app.store().clone());
+        let job = grab.nzo_id.clone();
+        let note = move |placing: &[Placing]| {
+            let live = runtime.block_on(noting.note_series_placing(&job, placing))?;
+            live.then_some(()).ok_or(import::ImportError::Settled)
+        };
+        let importing = tokio::task::spawn_blocking(move || import::import(&plan, note));
+        let imported = match importing.await {
             Ok(Ok(imported)) => imported,
             Ok(Err(error)) => return self.failed_import(state, grab, &error).await,
             Err(error) => return self.failed_import(state, grab, &error).await,
@@ -331,6 +336,7 @@ impl Watch {
             BlockReason::NoVideo(codes.join(", "))
         });
         let folder_goes = imported.folder_goes();
+        crash_point!("after_library_place");
         let now = series.clock().now();
         let settled = self
             .app
@@ -340,6 +346,9 @@ impl Watch {
                 now,
                 Settlement {
                     files: imported.files,
+                    found: imported.found,
+                    replaced: imported.replaced,
+                    changed: imported.changed,
                     block: block.clone(),
                 },
             )
@@ -348,6 +357,7 @@ impl Watch {
         if settled != Some(true) {
             return Ok(());
         }
+        crash_point!("after_library_settle");
         match &block {
             Some(reason) => {
                 tracing::info!(release = %grab.title, %reason, "a release of a show is blocked");
@@ -357,8 +367,7 @@ impl Watch {
         }
         if folder_goes {
             let storage = storage.to_owned();
-            let removed =
-                tokio::task::spawn_blocking(move || import::remove_finished(&storage)).await;
+            let removed = tokio::task::spawn_blocking(move || remove_finished(&storage)).await;
             if let Ok(Err(error)) = removed {
                 tracing::warn!(%error, release = %grab.title, "the finished folder of an imported release could not be removed");
             }
@@ -367,7 +376,7 @@ impl Watch {
     }
 
     /// An import that could not be made: the grab stays live, and is imported again once the
-    /// wait that [`IMPORT_WAITS`] gives its count of failures is over.
+    /// wait that [`import_wait`] gives its count of failures is over.
     async fn failed_import(
         &self,
         state: &mut State,
@@ -394,7 +403,7 @@ impl Watch {
         let series = self.app.series();
         let report = series.refresh_due(series.clock().now()).await;
         for (id, error) in report.failed {
-            if matches!(error, SeriesError::Store(StoreError::Closed)) {
+            if error.is_closed() {
                 return Err(Stopped);
             }
             tracing::warn!(show = %id, %error, "a show could not be read again from TVmaze");
@@ -424,35 +433,5 @@ impl Watch {
             .await
             .reached("write a warning")?;
         Ok(())
-    }
-}
-
-/// How long to wait after an import of a grab that had failed `tries` times before failed again.
-fn import_wait(tries: u32) -> i64 {
-    let last = IMPORT_WAITS.len() - 1;
-    IMPORT_WAITS[usize::try_from(tries).map_or(last, |tries| tries.min(last))]
-}
-
-/// `every` in whole seconds, as the clock counts.
-fn secs(every: Duration) -> i64 {
-    i64::try_from(every.as_secs()).unwrap_or(i64::MAX)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_import_waits_a_minute_then_five_fifteen_sixty_minutes_and_six_hours_for_good() {
-        let waits: Vec<i64> = (0..8).map(import_wait).collect();
-        assert_eq!(waits, [60, 300, 900, 3_600, 21_600, 21_600, 21_600, 21_600]);
-        assert_eq!(import_wait(u32::MAX), 21_600);
-    }
-
-    #[test]
-    fn every_is_counted_in_whole_seconds() {
-        assert_eq!(secs(Duration::from_secs(900)), 900);
-        assert_eq!(secs(Duration::from_millis(1_999)), 1);
-        assert_eq!(secs(Duration::MAX), i64::MAX);
     }
 }

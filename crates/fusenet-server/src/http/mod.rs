@@ -6,6 +6,7 @@ mod api;
 pub mod auth;
 mod backup;
 pub mod body;
+mod calendar;
 pub mod key;
 pub mod logged;
 pub mod metrics;

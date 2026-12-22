@@ -5,6 +5,7 @@
 
 use fusenet_config::HistoryRetention;
 
+use super::library;
 use super::moves::{self, Place, Removal, Removed};
 use super::writer::{Command, Sql};
 use super::{
@@ -149,7 +150,7 @@ impl Store {
         let id = id.clone();
         self.sql(move |conn| {
             job::apply(conn, &id, JobRow::run_script_again)?;
-            moves::follow_retry(conn, &id, &id)
+            library::follow_retry(conn, &id, &id)
         })
         .await
     }

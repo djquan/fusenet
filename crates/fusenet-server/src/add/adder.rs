@@ -17,10 +17,10 @@ use super::name::{
 };
 use super::{Parses, Wake};
 use crate::domain::{
-    Credential, FetchUrl, GrabOrigin, NzoId, ReleaseLink, Source, Target, Timestamp,
+    Credential, FetchUrl, GrabOrigin, NzoId, Pp, ReleaseLink, Source, Target, Timestamp,
 };
 use crate::settings::{Live, Snapshot};
-use crate::store::{Added, JobRelease, NewGrab, NewJob, NewSeriesGrab, Store, StoreError};
+use crate::store::{Added, JobRelease, LibraryGrab, NewGrab, NewJob, Store, StoreError};
 use crate::unfollowed::open_regular;
 
 /// Why a job was not added.
@@ -61,8 +61,8 @@ enum Along {
     Nothing,
     /// The release the job was grabbed as.
     Release(JobRelease),
-    /// The same, and the grab of the show it was grabbed for.
-    Show(JobRelease, NewSeriesGrab),
+    /// The same, and the grab of the show or the movie it was grabbed for.
+    Library(JobRelease, LibraryGrab),
 }
 
 /// What the SABnzbd API's `addfile`, `addurl` and `addlocalfile` call.
@@ -245,8 +245,8 @@ impl Adder {
     }
 
     /// Adds the NZB of a release that was grabbed from an indexer, as a waiting job named by
-    /// `wanted`, linked to the release in the commit that adds it, as is the grab of a show,
-    /// whose job is published in the category's [`INCOMING`](crate::series::INCOMING) folder for
+    /// `wanted`, linked to the release in the commit that adds it, as is the grab of a show or a movie,
+    /// whose job is published in the category's [`INCOMING`](crate::collect::INCOMING) folder for
     /// the import to file. When a job that is not finished has one of the copies `release` names
     /// as once only, that job is the answer and nothing is added.
     pub async fn grabbed(
@@ -256,11 +256,11 @@ impl Adder {
         wanted: &Wanted,
         release: JobRelease,
         origin: GrabOrigin,
-        series: Option<NewSeriesGrab>,
+        library: Option<LibraryGrab>,
     ) -> Result<NzoId, AddError> {
         let source = Source::Grab { origin };
-        let along = match series {
-            Some(grab) => Along::Show(release, grab),
+        let along = match library {
+            Some(grab) => Along::Library(release, grab),
             None => Along::Release(release),
         };
         let (id, _) = self
@@ -298,10 +298,13 @@ impl Adder {
             wanted,
             facts.category.as_deref(),
         );
-        let output_dir = if matches!(along, Along::Show(..)) {
-            chosen.output_dir.join(crate::series::INCOMING)
+        // The import files what is in the post, so a release of a library is unpacked whatever the
+        // settings leave to another program.
+        let (output_dir, pp) = if matches!(along, Along::Library(..)) {
+            let incoming = chosen.output_dir.join(crate::collect::INCOMING);
+            (incoming, chosen.pp.max(Pp::Unpack))
         } else {
-            chosen.output_dir
+            (chosen.output_dir, chosen.pp)
         };
         let target = Target {
             output_dir,
@@ -314,7 +317,7 @@ impl Adder {
             name: named.name,
             category: chosen.category,
             priority: chosen.priority,
-            pp: chosen.pp,
+            pp,
             script: chosen.script,
             paused: chosen.paused,
             passwords,
@@ -330,7 +333,7 @@ impl Adder {
         let added = match along {
             Along::Nothing => self.store.add_job(job).await?,
             Along::Release(release) => self.store.add_grabbed(job, release).await?,
-            Along::Show(release, grab) => self.store.add_series_job(job, release, grab).await?,
+            Along::Library(release, grab) => self.store.add_library_job(job, release, grab).await?,
         };
         match added {
             Added::Discarded => return Err(AddError::Duplicate),

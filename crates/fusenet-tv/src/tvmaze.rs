@@ -1,13 +1,12 @@
 //! Reading TVmaze's JSON.
 
 use std::collections::HashSet;
-use std::fmt;
-use std::marker::PhantomData;
 
 use serde::Deserialize;
-use serde::de::{Deserializer, IgnoredAny, SeqAccess, Visitor};
+use serde::de::IgnoredAny;
 
-use crate::{AirDate, parse_rfc3339};
+use crate::json::Capped;
+use crate::{AirDate, Scheme, parse_rfc3339};
 
 /// The largest answer read, in bytes.
 pub const MAX_BYTES: usize = 8 << 20;
@@ -18,6 +17,12 @@ pub const MAX_EPISODES: usize = 20_000;
 
 /// The most hits read from one search.
 pub const MAX_HITS: usize = 1_000;
+
+/// The most other titles kept of one show, the first ones. Game of Thrones has 18.
+pub const MAX_TITLES: usize = 100;
+
+/// The longest other title kept, in bytes.
+pub const MAX_TITLE_BYTES: usize = 300;
 
 /// An answer that could not be read.
 #[derive(Debug, thiserror::Error)]
@@ -74,10 +79,25 @@ pub struct Show {
     pub tvdb: Option<u32>,
     /// IMDb id, with its `tt`.
     pub imdb: Option<String>,
+    /// How its releases number its episodes, as far as TVmaze tells: an anime, which has `Anime`
+    /// among its genres, by the count; a `Talk Show`, `News` or what airs on four days a week or
+    /// more by the day; everything else by seasons.
+    pub numbering: Scheme,
     /// The episodes, in TVmaze's order, with the specials TVmaze gives no number that count
     /// (`significant_special`). TVmaze embeds no special in a show: only [`read_episodes`] reads
     /// them.
     pub episodes: Vec<Episode>,
+    /// The other titles, which only [`read_titles`] reads. `None` when they were not read.
+    pub titles: Option<Vec<OtherTitle>>,
+}
+
+/// Another title of a show, as people of some country know it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OtherTitle {
+    /// The title.
+    pub name: String,
+    /// The country, as ISO 3166 writes it. `None` for the country the show is from.
+    pub country: Option<String>,
 }
 
 /// An episode.
@@ -93,6 +113,12 @@ pub struct Episode {
     pub name: String,
     /// When it airs or aired, in unix seconds. Without a time, the start of its day in UTC.
     pub aired: Option<i64>,
+    /// The day it airs where it airs, which is another than that of `aired` in UTC for an evening
+    /// in America.
+    pub airdate: Option<AirDate>,
+    /// Whether TVmaze gives the time of day. When not, as for a show that is streamed, `aired` is
+    /// a moment of the day that TVmaze or [`read_episodes`] chose.
+    pub timed: bool,
 }
 
 /// Reads the answer of `GET /search/shows?q=`.
@@ -159,6 +185,22 @@ pub fn read_episodes(bytes: &[u8]) -> Result<Vec<Episode>, ReadError> {
     Ok(episodes(raw.items))
 }
 
+/// Reads the answer of `GET /shows/{id}/akas`: the other titles of a show, in TVmaze's order.
+///
+/// Fails when the answer is over [`MAX_BYTES`] or is not a list of `{"name", "country"}`. A title
+/// that is empty or over [`MAX_TITLE_BYTES`] is left out, and those after the first [`MAX_TITLES`]
+/// are.
+pub fn read_titles(bytes: &[u8]) -> Result<Vec<OtherTitle>, ReadError> {
+    check_size(bytes)?;
+    let raw: Capped<RawNamed, MAX_TITLES> = serde_json::from_slice(bytes)?;
+    let titles = raw.items.into_iter().filter_map(|raw| {
+        let country = raw.country();
+        let name = raw.name?.trim().to_owned();
+        (!name.is_empty() && name.len() <= MAX_TITLE_BYTES).then_some(OtherTitle { name, country })
+    });
+    Ok(titles.collect())
+}
+
 fn check_size(bytes: &[u8]) -> Result<(), ReadError> {
     if bytes.len() > MAX_BYTES {
         return Err(ReadError::TooLarge {
@@ -184,12 +226,21 @@ struct RawShow<Embedded = RawEmbedded> {
     url: Option<String>,
     premiered: Option<String>,
     status: Option<String>,
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    genres: Option<Vec<String>>,
+    schedule: Option<RawSchedule>,
     network: Option<RawNamed>,
     #[serde(rename = "webChannel")]
     web_channel: Option<RawNamed>,
     externals: Option<RawExternals>,
     #[serde(rename = "_embedded")]
     embedded: Option<Embedded>,
+}
+
+#[derive(Deserialize)]
+struct RawSchedule {
+    days: Option<Vec<IgnoredAny>>,
 }
 
 #[derive(Deserialize)]
@@ -232,11 +283,27 @@ struct RawEpisode {
     kind: Option<String>,
     name: Option<String>,
     airdate: Option<String>,
+    airtime: Option<String>,
     airstamp: Option<String>,
 }
 
 impl<Embedded> RawShow<Embedded> {
+    fn numbering(&self) -> Scheme {
+        let genres = self.genres.as_deref().unwrap_or_default();
+        let days = self.schedule.as_ref().and_then(|on| on.days.as_ref());
+        if genres.iter().any(|genre| genre == "Anime") {
+            Scheme::Absolute
+        } else if matches!(self.kind.as_deref(), Some("Talk Show" | "News"))
+            || days.is_some_and(|days| days.len() >= 4)
+        {
+            Scheme::Daily
+        } else {
+            Scheme::Seasons
+        }
+    }
+
     fn into_show(self, raw_episodes: Vec<RawEpisode>) -> Show {
+        let numbering = self.numbering();
         let country = self
             .network
             .as_ref()
@@ -262,7 +329,9 @@ impl<Embedded> RawShow<Embedded> {
             country,
             tvdb,
             imdb,
+            numbering,
             episodes: episodes(raw_episodes),
+            titles: None,
         }
     }
 }
@@ -283,61 +352,18 @@ fn episodes(raw: Vec<RawEpisode>) -> Vec<Episode> {
         if !ids.insert(e.id) || number.is_some_and(|number| !numbers.insert((season, number))) {
             continue;
         }
-        let aired = e.airstamp.as_deref().and_then(parse_rfc3339).or_else(|| {
-            e.airdate
-                .as_deref()
-                .and_then(AirDate::parse_iso)
-                .map(AirDate::unix)
-        });
+        let airdate = e.airdate.as_deref().and_then(AirDate::parse_iso);
+        let stamp = e.airstamp.as_deref().and_then(parse_rfc3339);
+        let aired = stamp.or_else(|| airdate.map(AirDate::unix));
         kept.push(Episode {
             id: e.id,
             season,
             number,
             name: e.name.unwrap_or_default(),
             aired,
+            airdate,
+            timed: stamp.is_some() && e.airtime.is_some_and(|time| !time.is_empty()),
         });
     }
     kept
-}
-
-/// A list that keeps its first `LIMIT` items, and says whether it had more. The items after
-/// the limit are skipped without being built, so a flood of tiny elements costs time and not
-/// memory.
-struct Capped<T, const LIMIT: usize> {
-    items: Vec<T>,
-    overflow: bool,
-}
-
-impl<'de, T: Deserialize<'de>, const LIMIT: usize> Deserialize<'de> for Capped<T, LIMIT> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Items<T, const LIMIT: usize>(PhantomData<T>);
-
-        impl<'de, T: Deserialize<'de>, const LIMIT: usize> Visitor<'de> for Items<T, LIMIT> {
-            type Value = Capped<T, LIMIT>;
-
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a list")
-            }
-
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                let mut items = Vec::new();
-                while items.len() < LIMIT {
-                    match seq.next_element()? {
-                        Some(item) => items.push(item),
-                        None => {
-                            return Ok(Capped {
-                                items,
-                                overflow: false,
-                            });
-                        }
-                    }
-                }
-                let overflow = seq.next_element::<IgnoredAny>()?.is_some();
-                while seq.next_element::<IgnoredAny>()?.is_some() {}
-                Ok(Capped { items, overflow })
-            }
-        }
-
-        deserializer.deserialize_seq(Items(PhantomData))
-    }
 }

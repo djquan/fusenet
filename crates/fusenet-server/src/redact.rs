@@ -59,6 +59,7 @@ const SERVICE_PREFIXES: [&str; 6] = [
 /// SABnzbd's `mode=auth` calls the key it is asked about.
 pub const NAMES: &[&str] = &[
     "apikey",
+    "api_key",
     "api",
     "r",
     "token",
@@ -424,6 +425,12 @@ mod tests {
         ] {
             assert_eq!(blank_named(line), line, "{line}");
         }
+    }
+
+    #[test]
+    fn a_key_of_tmdb_that_is_only_tried_is_blanked_by_its_name() {
+        let url = "http://127.0.0.1:1/3/authentication?api_key=KEYTRIED&x=1";
+        assert!(!Redactor::new().redact(url).contains("KEYTRIED"));
     }
 
     #[test]

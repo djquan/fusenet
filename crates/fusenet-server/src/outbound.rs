@@ -1,5 +1,5 @@
 //! The one outbound HTTP client, with every rule of HP12 in `docs/web-server/plan.md`: the
-//! indexer client, `addurl` and the calls to apps all go through it.
+//! indexer client, `addurl`, the calls to apps and the notifications all go through it.
 //!
 //! ```text
 //!   Purpose ──► Access ──┬─► before the request: scheme, and a host that is an address
@@ -12,20 +12,23 @@
 //!
 //! A client is built for one [`Purpose`], which says what private addresses it may reach, so the
 //! caller states why it is fetching and gets a typed [`Refusal`] that names the setting to
-//! change. Keys travel only in the query string: the client has no way to set a header, so no
-//! key can follow a redirect in one, and a redirect's `Location` replaces the query.
+//! change. Keys travel only in the query string, or in the body of a call that follows no
+//! redirect: the client has no way to set a header, so no key can follow a redirect in one, and a
+//! redirect's `Location` replaces the query.
 
 mod access;
 mod address;
 mod body;
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use fusenet_config::HostPattern;
 use reqwest::header::CONTENT_TYPE;
 use reqwest::redirect::Policy;
 pub use reqwest::{Method, StatusCode, Url, header::HeaderMap};
+use rustls::ClientConfig;
+use rustls_platform_verifier::BuilderVerifierExt;
 
 use crate::plain::Phrase;
 use crate::redact::Redactor;
@@ -52,6 +55,13 @@ pub enum Purpose {
     /// Redirects are followed, as TVmaze's lookups answer with one.
     Metadata {
         /// Whether `metadata_url` is something other than the default.
+        allow_private: bool,
+    },
+    /// A message to the service a destination of notifications is reached through. Private
+    /// addresses only when the settings file gives the service an address of the operator's own.
+    /// No redirect is followed: the body holds the keys.
+    Notify {
+        /// Whether the service is at another address than its default.
         allow_private: bool,
     },
     /// A call to an `[[app]]`: the operator typed its URL, so private addresses are allowed, and
@@ -88,7 +98,7 @@ impl Default for Timeouts {
     }
 }
 
-/// A body to send with a call to an app.
+/// A body to send with a call to an app or to a service of notifications. It is never logged.
 #[derive(Debug, Clone)]
 pub struct Payload {
     /// Its `Content-Type`.
@@ -195,6 +205,22 @@ impl Error {
 #[error("the outbound HTTP client could not be built: {0}")]
 pub struct BuildError(String);
 
+/// The TLS of every client, which trusts what the system trusts, as reqwest's own does. The
+/// certificates are most of what a client holds, so they are read once, by the first.
+fn tls() -> Result<ClientConfig, rustls::Error> {
+    static SHARED: OnceLock<ClientConfig> = OnceLock::new();
+    if let Some(shared) = SHARED.get() {
+        return Ok(shared.clone());
+    }
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let mut config = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
+        .with_platform_verifier()?
+        .with_no_client_auth();
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(SHARED.get_or_init(|| config).clone())
+}
+
 #[derive(Debug, thiserror::Error)]
 #[error("more than {MAX_REDIRECTS} redirects")]
 struct TooManyRedirects;
@@ -221,7 +247,7 @@ impl Outbound {
     ) -> Result<Self, BuildError> {
         let access = Access::new(&purpose);
         let redirects = match purpose {
-            Purpose::App => Policy::none(),
+            Purpose::App | Purpose::Notify { .. } => Policy::none(),
             Purpose::Indexer { .. }
             | Purpose::Metadata { .. }
             | Purpose::AddUrlFullKey
@@ -238,7 +264,9 @@ impl Outbound {
                 })
             }
         };
+        let tls = tls().map_err(|error| BuildError(error.to_string()))?;
         let client = reqwest::Client::builder()
+            .tls_backend_preconfigured(tls)
             .no_proxy()
             .referer(false)
             .redirect(redirects)

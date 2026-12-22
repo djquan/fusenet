@@ -1,7 +1,7 @@
-//! The Settings pages: News servers, Categories, Downloads, Series, Apps and Security.
+//! The Settings pages: News servers, Categories, Downloads, Series, Notifications, Apps and Security.
 //!
 //! ```text
-//!   GET  /settings/{servers,categories,downloads,series,apps,security} ──► Frame (tabs, notices) + the page
+//!   GET  /settings/{servers,categories,downloads,series,notifications,apps,security} ──► Frame (tabs, notices) + the page
 //!   POST /settings/<page>/...  ──► guarded_post ──► Values ──► checked ──► ConfigWriter ──► file
 //!                                                       │                      │
 //!                                  the page again, 422, with each message ◄────┘ refused
@@ -21,6 +21,9 @@ mod categories;
 mod downloads;
 mod form;
 pub mod import;
+mod library;
+mod movies;
+mod notifications;
 mod security;
 mod series;
 mod servers;
@@ -31,7 +34,6 @@ use axum::body::Body;
 use axum::http::{HeaderValue, Response, StatusCode, header};
 
 use super::fmt::{self, PathBreaks};
-use super::pages::SETTINGS;
 use super::{Chrome, Visit};
 use crate::config_writer::ConfigWriterError;
 use crate::http::body::Params;
@@ -46,18 +48,23 @@ pub enum Which {
     Categories,
     Downloads,
     Series,
+    Movies,
+    Notifications,
     Apps,
     Security,
     Import,
 }
 
 impl Which {
-    pub const ALL: [Self; 8] = [
+    /// Every page, in the order of the tabs.
+    pub const ALL: [Self; 10] = [
         Self::Servers,
         Self::Indexers,
         Self::Categories,
         Self::Downloads,
         Self::Series,
+        Self::Movies,
+        Self::Notifications,
         Self::Apps,
         Self::Security,
         Self::Import,
@@ -70,6 +77,8 @@ impl Which {
             Self::Categories => "categories",
             Self::Downloads => "downloads",
             Self::Series => "series",
+            Self::Movies => "movies",
+            Self::Notifications => "notifications",
             Self::Apps => "apps",
             Self::Security => "security",
             Self::Import => "import",
@@ -88,6 +97,8 @@ pub enum Action {
     Categories(categories::Action),
     Downloads,
     Series,
+    Movies(movies::Action),
+    Notifications(notifications::Action),
     Apps(apps::Action),
     Security(security::Action),
     /// Read the settings file again, and go back to the page named.
@@ -103,6 +114,8 @@ pub fn parse(path: &str) -> Option<Action> {
         ["categories", rest @ ..] => categories::parse(rest).map(Action::Categories),
         ["downloads", "save"] => Some(Action::Downloads),
         ["series", "save"] => Some(Action::Series),
+        ["movies", rest @ ..] => movies::parse(rest).map(Action::Movies),
+        ["notifications", rest @ ..] => notifications::parse(rest).map(Action::Notifications),
         ["apps", rest @ ..] => apps::parse(rest).map(Action::Apps),
         ["security", rest @ ..] => security::parse(rest).map(Action::Security),
         ["reload"] => Some(Action::Reload("servers")),
@@ -209,7 +222,7 @@ impl Notices {
 impl Frame {
     pub async fn of(visit: &Visit, page: &str) -> Self {
         Self {
-            tabs: tabs(&visit.base, "settings", &SETTINGS, page),
+            tabs: tabs(&visit.base, "settings", &Which::ALL.map(Which::name), page),
             notices: Notices::of(visit).await,
             reload: format!("{}/settings/reload/{page}", visit.base),
         }
@@ -223,6 +236,8 @@ pub async fn page(which: Which, visit: &Visit, chrome: &Chrome) -> Response<Body
         Which::Categories => categories::page(visit, chrome).await,
         Which::Downloads => downloads::page(visit, chrome).await,
         Which::Series => series::page(visit, chrome).await,
+        Which::Movies => movies::page(visit, chrome).await,
+        Which::Notifications => notifications::page(visit, chrome).await,
         Which::Apps => apps::page(visit, chrome).await,
         Which::Security => security::page(visit, chrome).await,
         Which::Import => import::page(visit, chrome).await,
@@ -247,6 +262,8 @@ pub async fn run(
         Action::Categories(action) => categories::run(visit, chrome, who, action, fields).await,
         Action::Downloads => downloads::run(visit, chrome, fields).await,
         Action::Series => series::run(visit, chrome, fields).await,
+        Action::Movies(action) => movies::run(visit, chrome, action, fields).await,
+        Action::Notifications(action) => notifications::run(visit, chrome, action, fields).await,
         Action::Apps(action) => apps::run(visit, chrome, who, action, fields).await,
         Action::Security(action) => security::run(visit, chrome, who, action, fields).await,
         Action::Reload(back) => reload(visit, back).await,
@@ -447,8 +464,9 @@ mod tests {
 
     #[test]
     fn the_tabs_name_every_sub_page_and_mark_the_current_one() {
-        let row = tabs("/base", "settings", &SETTINGS, "security");
-        assert_eq!(row.len(), SETTINGS.len());
+        let names = Which::ALL.map(Which::name);
+        let row = tabs("/base", "settings", &names, "security");
+        assert_eq!(row.len(), names.len());
         let labels: Vec<&str> = row.iter().map(|tab| tab.label.as_str()).collect();
         assert_eq!(
             labels,
@@ -458,6 +476,8 @@ mod tests {
                 "Categories",
                 "Downloads",
                 "Series",
+                "Movies",
+                "Notifications",
                 "Apps",
                 "Security",
                 "Import"

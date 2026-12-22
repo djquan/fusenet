@@ -144,3 +144,208 @@ fn fold(letter: char) -> Option<&'static str> {
         _ => return None,
     })
 }
+
+/// What another title of a show is good for, beside the show's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Worth {
+    /// A release that has it is the show.
+    Title,
+    /// It is too short or too common to mean one show: a release that has it is the show only when
+    /// an id says so too.
+    Vague,
+    /// It is no title of the whole show: it names a season or a part, whose releases count from 1
+    /// again, or another year than the show's, or it has no letter or digit.
+    None,
+}
+
+/// The fewest letters and digits a title in Latin letters has that means one show.
+const TELLING: usize = 6;
+
+/// The same of a title in another script, where a character says more.
+const TELLING_ELSEWHERE: usize = 3;
+
+/// The words that many titles are made of. A title of nothing else means no show.
+const COMMON: &[&str] = &[
+    "a",
+    "an",
+    "and",
+    "animation",
+    "anime",
+    "at",
+    "big",
+    "crime",
+    "day",
+    "days",
+    "detective",
+    "doctor",
+    "documentary",
+    "drama",
+    "episode",
+    "episodes",
+    "family",
+    "friends",
+    "game",
+    "girl",
+    "girls",
+    "heroes",
+    "home",
+    "hospital",
+    "house",
+    "in",
+    "it",
+    "last",
+    "life",
+    "little",
+    "live",
+    "love",
+    "man",
+    "men",
+    "monster",
+    "morning",
+    "movie",
+    "murder",
+    "my",
+    "mystery",
+    "new",
+    "news",
+    "night",
+    "of",
+    "on",
+    "original",
+    "origins",
+    "our",
+    "people",
+    "police",
+    "school",
+    "secret",
+    "secrets",
+    "season",
+    "series",
+    "show",
+    "special",
+    "specials",
+    "stories",
+    "story",
+    "summer",
+    "television",
+    "the",
+    "time",
+    "to",
+    "today",
+    "tonight",
+    "tv",
+    "war",
+    "woman",
+    "women",
+    "world",
+    "young",
+    "your",
+];
+
+/// The words that a number beside them makes the name of a season or a part.
+const PARTS: &[&str] = &[
+    "arc",
+    "chapter",
+    "cour",
+    "part",
+    "saison",
+    "season",
+    "staffel",
+    "stagione",
+    "temporada",
+];
+
+/// The last words of a title that is of a part of a show, or of what is no episode of it.
+const PART_ENDS: &[&str] = &[
+    "arc", "film", "hen", "movie", "oad", "ona", "ova", "recap", "saga", "special", "specials",
+];
+
+/// The words that say which season, written out.
+const ORDINALS: &[&str] = &[
+    "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth",
+    "final", "last", "next", "new",
+];
+
+/// What the title `other` of a show is good for. `titles` are the show's own title and its others,
+/// and `year` the year it began.
+///
+/// A sequel is told by its number: `Overlord II`, and `Star Kitchen 2` when `Star Kitchen` is a
+/// title of the show too, or what one has before its colon, where `Mob Psycho 100` stays a title.
+pub fn worth(other: &str, titles: &[&str], year: Option<u16>) -> Worth {
+    let name = Name::new(other);
+    if name.key.is_empty() || name.year.is_some_and(|named| year != Some(named)) {
+        return Worth::None;
+    }
+    let words = words(other);
+    if names_a_part(&words, titles) {
+        return Worth::None;
+    }
+    let long = if name.key.is_ascii() {
+        TELLING
+    } else {
+        TELLING_ELSEWHERE
+    };
+    let is_common = |word: &String| COMMON.contains(&word.as_str()) || is_number(word);
+    if name.key.chars().count() < long || words.iter().all(is_common) {
+        Worth::Vague
+    } else {
+        Worth::Title
+    }
+}
+
+fn names_a_part(words: &[String], titles: &[&str]) -> bool {
+    let Some((last, before)) = words.split_last() else {
+        return false;
+    };
+    let counts = |word: &String| {
+        is_number(word) || is_ordinal(word) || is_roman(word) || ORDINALS.contains(&word.as_str())
+    };
+    let beside = words.windows(2).any(|pair| {
+        (PARTS.contains(&pair[0].as_str()) && counts(&pair[1]))
+            || (PARTS.contains(&pair[1].as_str()) && counts(&pair[0]))
+    });
+    let season_code = last
+        .strip_prefix('s')
+        .is_some_and(|number| !number.is_empty() && is_number(number));
+    let sequel = (is_number(last) || is_ordinal(last)) && {
+        let base = before.concat();
+        let short = |title: &str| {
+            title
+                .split(':')
+                .next()
+                .is_some_and(|short| key(short) == base)
+        };
+        titles
+            .iter()
+            .any(|title| key(title) == base || short(title))
+    };
+    let ends = !before.is_empty()
+        && (season_code || sequel || is_roman(last) || PART_ENDS.contains(&last.as_str()));
+    beside || ends
+}
+
+/// The words of a title, each as [`key`] writes it. A mark inside a word splits it.
+fn words(title: &str) -> Vec<String> {
+    title
+        .split(|c: char| !c.is_alphanumeric())
+        .map(key)
+        .filter(|word| !word.is_empty())
+        .collect()
+}
+
+fn is_number(word: &str) -> bool {
+    word.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+/// `2nd`, `3rd`, `4th`.
+fn is_ordinal(word: &str) -> bool {
+    ["st", "nd", "rd", "th"]
+        .iter()
+        .filter_map(|end| word.strip_suffix(end))
+        .any(|number| !number.is_empty() && is_number(number))
+}
+
+/// A number from 2 to 9 in Roman figures. `v` and `x` are words of titles more often.
+fn is_roman(word: &str) -> bool {
+    ["ii", "iii", "iv", "vi", "vii", "viii", "ix"].contains(&word)
+}

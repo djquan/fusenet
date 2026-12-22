@@ -3,11 +3,11 @@
 //! A search of a show or a season is its row, which is kept for a week. An episode is looked for
 //! by the searches of its season and its show too, so what became of its last search is worked
 //! out: from when the indexers were last asked for it (`episode.searched`, which every search
-//! writes), the grabs that hold it, and the searches that no indexer answered.
+//! writes), the grabs that hold it, and the searches that could not be made.
 
 use std::collections::BTreeMap;
 
-use rusqlite::{Connection, Row, params};
+use rusqlite::{Connection, Row};
 
 use super::{StoreError, search_target, time, time_opt};
 use crate::domain::{EpisodeId, SearchNote, SeriesId, SeriesTarget, Timestamp};
@@ -59,10 +59,11 @@ pub(super) fn of_show(conn: &Connection, series: SeriesId) -> Result<OfShow, Sto
     Ok(found)
 }
 
-/// A search that ended with no indexer having answered.
+/// A search that ended with the indexers not reached ([`SearchNote::is_failure`]).
 #[derive(Debug)]
 pub(super) struct Unanswered {
     target: SeriesTarget,
+    note: SearchNote,
     asked: Timestamp,
     finished: Timestamp,
 }
@@ -78,24 +79,30 @@ impl Unanswered {
     }
 }
 
-/// The searches of the show `series`, or of every show, that no indexer answered.
+/// The searches of the show `series`, or of every show, that could not be made.
 pub(super) fn unanswered(
     conn: &Connection,
     series: Option<SeriesId>,
 ) -> Result<Vec<Unanswered>, StoreError> {
     let mut statement = conn.prepare(
-        "SELECT series, season, episode, asked, finished FROM series_search \
-         WHERE finished IS NOT NULL AND note = ?2 AND (?1 IS NULL OR series = ?1)",
+        "SELECT series, season, episode, asked, finished, note FROM series_search \
+         WHERE finished IS NOT NULL AND note IS NOT NULL AND (?1 IS NULL OR series = ?1)",
     )?;
-    let note = SearchNote::NoIndexerAnswered.as_str();
-    let rows = statement.query_map(params![series.map(SeriesId::get), note], |row| {
-        Ok(Unanswered {
+    let mut rows = statement.query([series.map(SeriesId::get)])?;
+    let mut found = Vec::new();
+    while let Some(row) = rows.next()? {
+        let note = SearchNote::parse(&row.get::<_, String>(5)?);
+        let Some(note) = note.filter(|note| note.is_failure()) else {
+            continue;
+        };
+        found.push(Unanswered {
             target: search_target(SeriesId::new(row.get(0)?), row.get(1)?, row.get(2)?),
+            note,
             asked: time(row, 3)?,
             finished: time(row, 4)?,
-        })
-    })?;
-    Ok(rows.collect::<Result<_, _>>()?)
+        });
+    }
+    Ok(found)
 }
 
 /// The columns [`Asked::at`] reads, of `episode e`: when the indexers were last asked for it, and
@@ -124,7 +131,7 @@ impl Asked {
         })
     }
 
-    /// The last search of the episode `id`: one that no indexer answered, when the episode was not
+    /// The last search of the episode `id`: one that could not be made, when the episode was not
     /// asked for since that search was asked, else the last time the indexers were asked for it. It
     /// grabbed the episode if a release that holds it was grabbed since.
     pub(super) fn last(
@@ -138,13 +145,12 @@ impl Asked {
             .iter()
             .filter(|search| search.covers(series, season, id))
             .filter(|search| self.searched.is_none_or(|at| at < search.asked))
-            .map(|search| search.finished)
-            .max();
+            .max_by_key(|search| search.finished);
         let result = |grabbed, note| SearchResult { grabbed, note };
-        if let Some(at) = silent {
+        if let Some(search) = silent {
             return Some(LastSearch {
-                at,
-                result: result(0, Some(SearchNote::NoIndexerAnswered)),
+                at: search.finished,
+                result: result(0, Some(search.note)),
             });
         }
         let at = self.searched?;

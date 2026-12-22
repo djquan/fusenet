@@ -8,7 +8,7 @@ use super::ctx::Ctx;
 use super::key::{KeyLevel, Presented};
 use super::router::{Handlers, Route, Routed};
 use super::sab::{self, Plan, SabParams, StatusInput};
-use super::{api, login, metrics, native, newznab, prowlarr, reply, search, setup, ui};
+use super::{api, calendar, login, metrics, native, newznab, prowlarr, reply, search, setup, ui};
 use crate::app::AppState;
 
 impl Handlers for AppState {
@@ -27,6 +27,7 @@ async fn answer(route: Route, ctx: Ctx) -> Response<Body> {
         Route::Native => native::handle(ctx).await,
         Route::ProwlarrMeta => meta(&ctx),
         Route::Metrics => metrics(ctx).await,
+        Route::Calendar => calendar::handle(ctx).await,
         Route::ProwlarrV1 => prowlarr_v1(ctx).await,
         Route::Indexer(id) => newznab::indexer(ctx, id).await,
         Route::Download(id) => newznab::download(ctx, id).await,

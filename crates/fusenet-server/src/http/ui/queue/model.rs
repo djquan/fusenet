@@ -29,17 +29,17 @@ use crate::domain::{
 use crate::http::sab::live::{JobProgress, LiveProgress};
 use crate::http::sab::slot::{self, Listed, NO_SERVER_LABEL, Status};
 use crate::live::View;
-use crate::series::ShowOfJob;
 
 use super::super::fmt;
+use super::super::watched::Watched;
 
 /// What a row shows that changes rarely: a change sends the row's markup again.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Fixed {
     pub name: String,
     pub category: String,
-    /// The show that grabbed the job, which its category links to.
-    pub show: Option<ShowOfJob>,
+    /// The show or the movie that grabbed the job, which its category links to.
+    pub watched: Option<Watched>,
     pub priority: Priority,
     pub status: Status,
     /// Why the job waits, in words: a hold, a duplicate label, no server.
@@ -441,8 +441,8 @@ impl QueueState {
 pub struct Inputs<'a> {
     /// Every job that is not finished, in the order the dispatcher runs them.
     pub rows: &'a [JobRow],
-    /// The show that grabbed each of them, for those that a watched show did.
-    pub shows: &'a HashMap<NzoId, ShowOfJob>,
+    /// The show or the movie that grabbed each of them, for those that a watched one did.
+    pub watched: &'a HashMap<NzoId, Watched>,
     pub pause: &'a PauseState,
     pub now: Timestamp,
     /// What the engine is doing.
@@ -649,7 +649,7 @@ pub fn build(inputs: &Inputs<'_>) -> QueueState {
                     job.name.clone()
                 },
                 category: job.category.as_str().to_owned(),
-                show: inputs.shows.get(&job.nzo_id).cloned(),
+                watched: inputs.watched.get(&job.nzo_id).cloned(),
                 priority: job.priority,
                 status,
                 notes: {
@@ -693,18 +693,14 @@ pub fn build(inputs: &Inputs<'_>) -> QueueState {
             .filter(|row| downloading(row))
             .map(|row| row.fixed.priority)
             .max();
-        for (_, row) in &mut keyed[running..] {
-            if !row.fixed.paused && !paused_all && top.is_some_and(|top| row.fixed.priority > top) {
-                row.fixed
-                    .notes
-                    .push("higher priority than the job that runs".to_owned());
-            }
-        }
         if let Some((_, next)) = keyed[running..]
             .iter_mut()
             .find(|((_, startable), _)| *startable)
         {
             next.fixed.next = true;
+            if !paused_all && top.is_some_and(|top| next.fixed.priority > top) {
+                next.fixed.notes.push("takes over soon".to_owned());
+            }
         }
         rows = keyed.into_iter().map(|(_, row)| row).collect();
     }
@@ -968,7 +964,7 @@ mod tests {
             free: 50 * 1024 * 1024 * 1024,
             limit: None,
             line: None,
-            shows: &HashMap::new(),
+            watched: &HashMap::new(),
             grabs: &HashMap::new(),
             history: 0,
             servers_down: None,
@@ -1109,7 +1105,7 @@ mod tests {
             free: 1,
             limit: None,
             line: None,
-            shows: &HashMap::new(),
+            watched: &HashMap::new(),
             grabs: &HashMap::new(),
             history: 0,
             servers_down: None,
@@ -1145,7 +1141,7 @@ mod tests {
             free: 1,
             limit: None,
             line: None,
-            shows: &HashMap::new(),
+            watched: &HashMap::new(),
             grabs: &HashMap::new(),
             history: 0,
             servers_down: None,
@@ -1215,7 +1211,9 @@ mod tests {
     fn the_job_that_runs_is_first_and_the_next_in_line_is_marked_and_says_when_it_outranks_it() {
         let mut high = waiting(2, 1000);
         high.priority = Priority::High;
-        let rows = [high, waiting(3, 1000), active(1, 10_000)];
+        let mut after = waiting(3, 1000);
+        after.priority = Priority::High;
+        let rows = [high, after, active(1, 10_000)];
         let queue = state(&rows, &running(1, 100, 10), true);
         let order: Vec<NzoId> = queue.rows.iter().map(|row| row.id.clone()).collect();
         assert_eq!(
@@ -1229,11 +1227,8 @@ mod tests {
             "the first job after it is the next in line"
         );
         assert!(!queue.rows[2].fixed.next);
-        assert_eq!(
-            queue.rows[1].note(),
-            "higher priority than the job that runs"
-        );
-        assert_eq!(queue.rows[2].note(), "");
+        assert_eq!(queue.rows[1].note(), "takes over soon");
+        assert_eq!(queue.rows[2].note(), "", "only one of them can be the next");
         let idle = state(&rows, &View::default(), true);
         assert!(
             idle.rows.iter().all(|row| !row.fixed.next),
@@ -1266,7 +1261,7 @@ mod tests {
             free: 1,
             limit: None,
             line: None,
-            shows: &HashMap::new(),
+            watched: &HashMap::new(),
             grabs: &HashMap::new(),
             history: 0,
             servers_down: None,
@@ -1330,7 +1325,7 @@ mod tests {
             free: 1,
             limit: Some(1_048_576),
             line: None,
-            shows: &HashMap::new(),
+            watched: &HashMap::new(),
             grabs: &HashMap::new(),
             history: 0,
             servers_down: None,
@@ -1349,7 +1344,7 @@ mod tests {
             free: 1,
             limit: None,
             line: None,
-            shows: &HashMap::new(),
+            watched: &HashMap::new(),
             grabs: &HashMap::new(),
             history: 0,
             servers_down: None,
@@ -1368,7 +1363,7 @@ mod tests {
             free: 1,
             limit: None,
             line: None,
-            shows: &HashMap::new(),
+            watched: &HashMap::new(),
             grabs: &HashMap::new(),
             history: 0,
             servers_down: None,
@@ -1406,7 +1401,7 @@ mod tests {
                 free: 1,
                 limit: None,
                 line: None,
-                shows: &HashMap::new(),
+                watched: &HashMap::new(),
                 grabs: &HashMap::new(),
                 history: 0,
                 servers_down: None,
@@ -1446,7 +1441,7 @@ mod tests {
             free: 1,
             limit: None,
             line: None,
-            shows: &HashMap::new(),
+            watched: &HashMap::new(),
             grabs: &HashMap::new(),
             history: 0,
             servers_down: Some(&down),
@@ -1474,7 +1469,7 @@ mod tests {
             free: 1,
             limit: None,
             line: None,
-            shows: &HashMap::new(),
+            watched: &HashMap::new(),
             grabs: &HashMap::new(),
             history: 0,
             servers_down: Some(&down),
@@ -1500,7 +1495,7 @@ mod tests {
                 free,
                 limit: None,
                 line: None,
-                shows: &HashMap::new(),
+                watched: &HashMap::new(),
                 grabs: &HashMap::new(),
                 history: 0,
                 servers_down: None,

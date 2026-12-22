@@ -59,11 +59,17 @@ pub fn source(files: &[(&str, usize)], part_size: usize) -> ArticleSource {
 
 /// The NZB of one file of the source: jobs of different content on one server.
 pub fn nzb_of(source: &ArticleSource, file: usize) -> Vec<u8> {
+    nzb_of_files(source, &[file])
+}
+
+/// The NZB of some files of the source.
+pub fn nzb_of_files(source: &ArticleSource, files: &[usize]) -> Vec<u8> {
     let text = source.nzb("news.test");
     let start = text.find(" <file ").unwrap();
     let end = text.rfind("</nzb>").unwrap();
     let blocks: Vec<&str> = text[start..end].split_inclusive(" </file>\n").collect();
-    format!("{}{}{}", &text[..start], blocks[file], &text[end..]).into_bytes()
+    let blocks: String = files.iter().map(|&file| blocks[file]).collect();
+    format!("{}{blocks}{}", &text[..start], &text[end..]).into_bytes()
 }
 
 /// The message ids of every part of every file.
@@ -199,8 +205,9 @@ pub struct Rig {
     setup: Setup,
 }
 
-/// The directory a rig keeps its work and complete folders in, on the scratch disk, removed when
-/// it drops unless the test failed.
+/// The directory a rig keeps its work and complete folders in, on the scratch disk. It is removed when
+/// the rig drops, also when the test failed: the scratch disk is the machine's memory, which nobody
+/// empties. The data directory, with the log and the database, stays after a failure.
 pub struct Places(PathBuf);
 
 impl Places {
@@ -228,9 +235,14 @@ impl Places {
 
 impl Drop for Places {
     fn drop(&mut self) {
-        if !std::thread::panicking() {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
+        // The engine of a test that failed may still write there.
+        let gone = || !self.0.exists() || std::fs::remove_dir_all(&self.0).is_ok();
+        let _ = (0..50).any(|_| {
+            gone() || {
+                std::thread::sleep(Duration::from_millis(10));
+                false
+            }
+        });
     }
 }
 

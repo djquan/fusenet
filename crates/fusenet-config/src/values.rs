@@ -329,9 +329,27 @@ impl fmt::Display for HttpUrl {
 /// list: the router's table must route nothing else first, and a test of the router holds it to
 /// that. A segment of digits is reserved too, because `/{id}/api` and `/{id}/download` are
 /// routes.
-pub const RESERVED_URL_BASES: [&str; 17] = [
-    "api", "sabnzbd", "newznab", "native", "static", "ping", "metrics", "setup", "login", "logout",
-    "queue", "history", "search", "series", "indexers", "settings", "system",
+pub const RESERVED_URL_BASES: [&str; 20] = [
+    "api",
+    "sabnzbd",
+    "newznab",
+    "native",
+    "static",
+    "ping",
+    "metrics",
+    "calendar.ics",
+    "setup",
+    "login",
+    "logout",
+    "queue",
+    "history",
+    "search",
+    "series",
+    "movies",
+    "more",
+    "indexers",
+    "settings",
+    "system",
 ];
 
 /// Where every route is nested: empty for the root, or a path like `/fusenet`.

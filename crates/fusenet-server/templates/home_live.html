@@ -1,0 +1,1 @@
+{% import "home_macros.html" as h %}{% import "nav_macros.html" as n %}{% for part in parts %}{% call h::part(part, chrome.base, true) %}{% endcall %}{% endfor %}{% if nav %}{% call n::nav(chrome.nav, true) %}{% endcall %}{% endif %}{% call h::poller(poll, chrome.base, true) %}{% endcall %}

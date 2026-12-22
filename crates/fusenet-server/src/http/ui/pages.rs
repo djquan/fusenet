@@ -4,14 +4,18 @@
 use askama::Template;
 
 use super::chrome::{Chrome, Nav};
-use super::search;
 use super::series::{self, Place};
 use super::settings::Which;
+use super::{movies, search};
 
 /// What a path of row 15 shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
-    /// The queue, which is also the home page.
+    /// The first page.
+    Home,
+    /// The rest of the navigation, for a phone.
+    More,
+    /// The queue.
     Queue,
     /// The finished jobs.
     History,
@@ -22,6 +26,8 @@ pub enum Page {
     SearchState(i64),
     /// The watched shows, the search that adds one, a show, and a row of its seasons.
     Series(Place),
+    /// The watched movies, the search that adds one, and a movie.
+    Movies(movies::Place),
     /// A page of Settings.
     Settings(Which),
     /// The System page.
@@ -37,18 +43,6 @@ pub enum Page {
     /// A path of row 15 that is no page.
     NotFound,
 }
-
-/// The sub-pages of Settings, in the order of their tabs.
-pub(super) const SETTINGS: [&str; 8] = [
-    "servers",
-    "indexers",
-    "categories",
-    "downloads",
-    "series",
-    "apps",
-    "security",
-    "import",
-];
 
 /// The sub-pages of System, in the order of their tabs.
 pub(super) const SYSTEM: [&str; 3] = ["status", "log", "orphans"];
@@ -67,10 +61,13 @@ fn sub_page(nav: Nav, name: &str) -> Page {
 /// The page at `path`, which has no `url_base` in front of it.
 pub fn of(path: &str) -> Page {
     match path {
-        "/" | "/queue" => Page::Queue,
+        "/" => Page::Home,
+        "/more" => Page::More,
+        "/queue" => Page::Queue,
         "/history" => Page::History,
         "/search" => Page::Search,
         "/series" => Page::Series(Place::List),
+        "/movies" => Page::Movies(movies::Place::List),
         "/settings" => Page::Redirect("/settings/servers"),
         "/system" => Page::Redirect("/system/status"),
         other => match other
@@ -81,6 +78,7 @@ pub fn of(path: &str) -> Page {
                 search::fragment(rest).map_or(Page::NotFound, Page::SearchState)
             }
             Some(("series", rest)) => series::place(rest).map_or(Page::NotFound, Page::Series),
+            Some(("movies", rest)) => movies::place(rest).map_or(Page::NotFound, Page::Movies),
             Some(("settings", name)) => sub_page(Nav::Settings, name),
             Some(("system", name)) => sub_page(Nav::System, name),
             _ => Page::NotFound,
@@ -103,6 +101,7 @@ pub fn is_a_place(path: &str) -> bool {
     match of(path) {
         Page::NotFound | Page::SearchState(_) => false,
         Page::Series(place) => place.is_page(),
+        Page::Movies(place) => place.is_page(),
         _ => true,
     }
 }
@@ -132,10 +131,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_rail_lists_six_sections_and_the_indexers_are_a_page_of_settings() {
+    fn the_rail_lists_its_sections_and_the_indexers_are_a_page_of_settings() {
         assert_eq!(
-            Nav::ALL.map(Nav::label).as_slice(),
-            ["Queue", "Search", "Series", "History", "Settings", "System"]
+            Nav::ALL.map(Nav::label),
+            [
+                "Home", "Queue", "Search", "Series", "Movies", "History", "Settings", "System",
+                "More"
+            ]
         );
         assert!(
             matches!(of("/settings/indexers"), Page::Settings(which) if which.name() == "indexers"),
@@ -150,18 +152,21 @@ mod tests {
     }
 
     #[test]
-    fn the_queue_is_the_home_page_and_every_entry_of_the_navigation_has_a_page() {
-        assert_eq!(of("/"), Page::Queue);
+    fn home_is_the_first_page_and_every_entry_of_the_navigation_has_a_page() {
+        assert_eq!(of("/"), Page::Home);
         assert_eq!(of("/queue"), Page::Queue);
         for nav in Nav::ALL {
             let page = of(nav.path());
             match (nav, page) {
-                (Nav::Queue, Page::Queue)
+                (Nav::Home, Page::Home)
+                | (Nav::Queue, Page::Queue)
                 | (Nav::History, Page::History)
                 | (Nav::Search, Page::Search)
                 | (Nav::Series, Page::Series(Place::List))
+                | (Nav::Movies, Page::Movies(movies::Place::List))
                 | (Nav::Settings, Page::Settings(_))
-                | (Nav::System, Page::System) => {}
+                | (Nav::System, Page::System)
+                | (Nav::More, Page::More) => {}
                 (_, other) => panic!("{} is {other:?}", nav.path()),
             }
         }
@@ -203,6 +208,13 @@ mod tests {
             "/series",
             "/series/add",
             "/series/3",
+            "/more",
+            "/movies",
+            "/movies/add",
+            "/movies/wanted",
+            "/movies/7",
+            "/settings/movies",
+            "/settings/notifications",
             "/settings",
             "/system",
             "/settings/apps",
@@ -217,6 +229,8 @@ mod tests {
             "/series/3/grabbed",
             "/series/nope",
             "/series/library",
+            "/movies/live",
+            "/movies/7/live",
             "/native/v1/status",
             "/logout",
         ] {

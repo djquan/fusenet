@@ -128,6 +128,30 @@ choices! {
 }
 
 choices! {
+    /// What a notification is about, as a destination names the ones it wants.
+    #[derive(PartialOrd, Ord)]
+    pub enum NoticeKind {
+        /// An episode is in the library.
+        Episode = "episode",
+        /// A movie is in the library.
+        Movie = "movie",
+        /// A download failed and nothing will try it again.
+        Failed = "failed",
+        /// A news server or an indexer stopped working, or works again.
+        Stopped = "stopped",
+        /// Something waits for a person: a full disk, refused settings, an app out of step.
+        Attention = "attention",
+        /// A download that was not for a watched show or movie finished.
+        Finished = "finished",
+    }
+}
+
+impl NoticeKind {
+    /// What a destination wants when the file does not say.
+    pub const DEFAULT: [Self; 4] = [Self::Episode, Self::Movie, Self::Failed, Self::Stopped];
+}
+
+choices! {
     /// The priority a category gives its jobs.
     #[derive(Default)]
     pub enum Priority {
@@ -242,6 +266,8 @@ pub struct Web {
     pub nzb_key: Option<SecretSource>,
     /// The key of the Newznab feeds and download links.
     pub feed_key: Option<SecretSource>,
+    /// The key of the calendar feed.
+    pub calendar_key: Option<SecretSource>,
     /// A second full key, so an imported Prowlarr setup keeps working.
     pub prowlarr_api_key: Option<SecretSource>,
     /// The UI password's hash.
@@ -275,6 +301,7 @@ impl Web {
             WebSecret::ApiKey => &self.api_key,
             WebSecret::NzbKey => &self.nzb_key,
             WebSecret::FeedKey => &self.feed_key,
+            WebSecret::CalendarKey => &self.calendar_key,
             WebSecret::ProwlarrApiKey => &self.prowlarr_api_key,
             WebSecret::PasswordHash => &self.password_hash,
         }
@@ -371,6 +398,114 @@ impl Default for Series {
             metadata_url: DEFAULT_METADATA_URL.to_owned(),
         }
     }
+}
+
+/// The default `[movies] category`. It is not `movies`, which a connected Radarr lists every job
+/// of and tries to import.
+pub const DEFAULT_MOVIES_CATEGORY: &str = "films";
+
+/// The default `[movies] region`.
+pub const DEFAULT_REGION: &str = "US";
+
+/// The default `[movies] metadata_url`.
+pub const DEFAULT_MOVIE_METADATA_URL: &str = "https://api.themoviedb.org";
+
+/// `[movies]`: where watched movies are kept and how they are found.
+#[derive(Debug, Clone)]
+pub struct Movies {
+    /// The category a movie's download goes in, `films` by default. Its folder is the library the
+    /// movies are filed in.
+    pub category: String,
+    /// How often the indexers' feeds are read for wanted movies, 5m to 24h.
+    pub rss_every: Duration,
+    /// The operator's own key of TMDB's API (v3).
+    pub api_key: Option<SecretSource>,
+    /// The country whose release dates count, as ISO 3166 writes it in capitals: `US`.
+    pub region: String,
+    /// Where TMDB's API is, without a `/` at the end. Only the file sets it.
+    pub metadata_url: String,
+}
+
+impl Default for Movies {
+    fn default() -> Self {
+        Self {
+            category: DEFAULT_MOVIES_CATEGORY.to_owned(),
+            rss_every: DEFAULT_RSS_EVERY,
+            api_key: None,
+            region: DEFAULT_REGION.to_owned(),
+            metadata_url: DEFAULT_MOVIE_METADATA_URL.to_owned(),
+        }
+    }
+}
+
+/// One `[[notify]]`: where notifications go, and which.
+#[derive(Debug, Clone)]
+pub struct Destination {
+    /// Unique in the file, ignoring case.
+    pub name: String,
+    /// Whether anything is sent to it. One that is off stays in the file.
+    pub enabled: bool,
+    /// What it is told of, each once and in the order of [`NoticeKind::ALL`].
+    pub events: Vec<NoticeKind>,
+    /// How it is reached.
+    pub transport: Transport,
+}
+
+choices! {
+    /// Which service a `[[notify]]` sends through.
+    pub(crate) enum TransportKind {
+        /// Pushover.
+        Pushover = "pushover",
+    }
+}
+
+/// The service a destination is reached through, with what the service needs.
+#[derive(Debug, Clone)]
+pub enum Transport {
+    /// Pushover.
+    Pushover(Pushover),
+}
+
+impl Transport {
+    /// The secrets the service is given, each with its key.
+    pub fn secrets(&self) -> impl Iterator<Item = (&'static str, &SecretSource)> {
+        match self {
+            Self::Pushover(to) => {
+                [("user_key", &to.user_key), ("app_token", &to.app_token)].into_iter()
+            }
+        }
+    }
+}
+
+/// The default `[pushover] url`.
+pub const DEFAULT_PUSHOVER_URL: &str = "https://api.pushover.net";
+
+/// `[pushover]`: the service every Pushover destination is reached through.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PushoverApi {
+    /// Where its API is, without a `/` at the end. Only the file sets it.
+    pub url: String,
+}
+
+impl Default for PushoverApi {
+    fn default() -> Self {
+        Self {
+            url: DEFAULT_PUSHOVER_URL.to_owned(),
+        }
+    }
+}
+
+/// A Pushover user or group, and the application that writes to them.
+#[derive(Debug, Clone)]
+pub struct Pushover {
+    /// The key of the user or the group.
+    pub user_key: SecretSource,
+    /// The token of the application the operator registered.
+    pub app_token: SecretSource,
+    /// The devices that show it, with a comma between them. Every one when the file names none.
+    pub device: Option<String>,
+    /// The sound it makes. The user's own default when the file names none.
+    pub sound: Option<String>,
 }
 
 /// One `[[category]]`.
@@ -481,6 +616,12 @@ pub struct Settings {
     pub downloads: Downloads,
     /// `[series]`.
     pub series: Series,
+    /// `[movies]`.
+    pub movies: Movies,
+    /// Where notifications go, in the file's order.
+    pub notify: Vec<Destination>,
+    /// `[pushover]`.
+    pub pushover: PushoverApi,
     /// The categories, in the file's order.
     pub categories: Vec<Category>,
     /// The indexers, in the file's order.

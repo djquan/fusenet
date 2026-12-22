@@ -1,6 +1,7 @@
 //! Settings, Categories: a category's folder, post-processing level, priority and the Newznab
 //! categories it covers. `*`, the category a job gets when none is asked for, is always the first
-//! and cannot be deleted; the page calls it Default, and the rest follow by name. A name is shown
+//! and cannot be deleted; the page calls it Default, and the rest follow by name. Neither can the
+//! category of a library while a show or a movie is watched. A name is shown
 //! and not edited: an app asks for a category by it, and a job keeps the name it was added under.
 //!
 //! The default category is where the level of a job with no category is set: the engine reads
@@ -25,7 +26,7 @@ use fusenet_newznab::category_name;
 use super::form::{
     Errors, Fact, Field, NO_ERRORS, Rejected, Saved, Unchanged, entries, remember, settle,
 };
-use super::{Done, Frame, Who, done_at, plain, saved_at};
+use super::{Done, Frame, Who, done_at, library, plain, saved_at};
 use crate::add::choice::output_dir;
 use crate::category_dir::{CategoryDir, OwnFolders, Refusal};
 use crate::config_edit::{put, tables};
@@ -661,6 +662,7 @@ async fn view(
     let frame = Frame::of(visit, "categories").await;
     let categories = &visit.snap.settings.categories;
     let inherited = Inherited::of(&visit.snap.settings);
+    let libraries = library::in_use(visit).await;
     let default_at = categories.iter().position(|c| c.name == DEFAULT);
     // The default category goes first, whether the file has it or not; the others follow by name.
     let mut cards = Vec::new();
@@ -704,6 +706,7 @@ async fn view(
             false,
             lands_in,
         );
+        card.can_delete &= !is_one_of(&libraries, &category.name);
         card.open = on_this.is_some();
         card.facts = facts(category, category.name == DEFAULT, inherited);
         named.push(card);
@@ -737,6 +740,10 @@ async fn view(
             new,
         }),
     )
+}
+
+fn is_one_of(names: &[String], name: &str) -> bool {
+    names.iter().any(|one| one.eq_ignore_ascii_case(name))
 }
 
 pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
@@ -924,6 +931,10 @@ async fn delete(
     fields: &[(String, String)],
 ) -> Response<Body> {
     let was = field(fields, "was").to_owned();
+    // The page has no Delete for a library: this one was made before the first show or movie.
+    if is_one_of(&library::in_use(visit).await, &was) {
+        return stale(visit, chrome).await;
+    }
     let deleted = was.clone();
     let answer = visit
         .app

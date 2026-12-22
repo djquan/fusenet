@@ -1,0 +1,54 @@
+{#- What more than one Movies template prints. The parts that the series pages have too (what something
+    is, a Search button) are theirs. -#}
+{% import "series_macros.html" as s %}
+
+{%- macro day(at) -%}
+{%- if let Some(day) = at -%}<time datetime="{{ day.iso }}" data-day>{{ day.text }}</time>{%- endif -%}
+{%- endmacro -%}
+
+{%- macro head(base) -%}
+<div class="page-head"><h1>Movies</h1><a class="btn btn--primary" href="{{ base }}/movies/add">Add</a></div>
+{%- endmacro -%}
+
+{#- A row of the list and of Wanted. The answer of the page's poller sends it out of band once it
+    changed. -#}
+{%- macro row(base, movie, oob) -%}
+<tr class="movie" id="movie-{{ movie.id }}"{% if oob %} hx-swap-oob="true"{% endif %}>
+<td class="col-title"><a href="{{ base }}/movies/{{ movie.id }}">{{ movie.heading }}</a></td>
+<td class="col-aired col-cinemas" data-label="Cinemas">{% call day(movie.cinemas) %}{% endcall %}</td>
+<td class="col-aired col-home" data-label="Home">{% call day(movie.home) %}{% endcall %}</td>
+<td class="col-state">{% call s::state(base, movie.state) %}{% endcall %}</td>
+<td class="col-act">{% if let Some(search) = movie.search %}{% call s::search_button(base, search, false) %}{% endcall %}{% endif %}</td>
+</tr>
+{%- endmacro -%}
+
+{#- What a movie is and its file, which change by themselves, and its Search: the page's poller sends
+    each out of band. -#}
+{%- macro standing(base, movie, oob) -%}
+<div class="movie-state col-state" id="movie-state"{% if oob %} hx-swap-oob="true"{% endif %}>{% call s::state(base, movie.state) %}{% endcall %}</div>
+{%- endmacro -%}
+
+{%- macro file(base, movie, oob) -%}
+<div id="movie-file" class="movie-file"{% if oob %} hx-swap-oob="true"{% endif %}>{% if movie.file.is_some() %}<dl class="facts-line"><div><dt>File</dt><dd>{{ movie.file_breaks() }}</dd></div></dl>{% if let Some(replacing) = movie.replacing %}<button id="replace-movie" class="btn btn--quiet" type="button" hx-post="{{ base }}/movies/{{ movie.id }}/{% if replacing %}keep{% else %}replace{% endif %}" hx-target="#movie-file" hx-swap="outerHTML">{% if replacing %}Keep{% else %}Replace{% endif %}</button>{% endif %}{% endif %}</div>
+{%- endmacro -%}
+
+{%- macro search(base, movie, oob) -%}
+<span id="movie-search"{% if oob %} hx-swap-oob="true"{% endif %}>{% if let Some(search) = movie.search %}{% call s::search_button(base, search, false) %}{% endcall %}{% endif %}</span>
+{%- endmacro -%}
+
+{#- The two that ask what changed, both hidden. `movies-poll` stays for as long as the page does and
+    asks when a Search was asked for (`movies-asked` says which). `movies-shown` names the rows as the
+    page has them, is swapped with each answer, and asks every two seconds while one of them moves. An
+    answer that was on its way when Search was pressed knows nothing of it, so it is given up. -#}
+{%- macro poll(base, p) -%}
+<div id="movies-poll" hidden hx-get="{{ base }}{{ p.path }}" hx-trigger="movies-asked from:body" hx-include="#movies-shown, #movies-asked" hx-sync="this:replace" hx-swap="none">{% call asked("", false) %}{% endcall %}</div>
+{% call shown(base, p, false) %}{% endcall %}
+{%- endmacro -%}
+
+{%- macro asked(search, oob) -%}
+<input type="hidden" id="movies-asked" name="asked" value="{{ search }}"{% if oob %} hx-swap-oob="true"{% endif %}>
+{%- endmacro -%}
+
+{%- macro shown(base, p, oob) -%}
+<div id="movies-shown" hidden{% if oob %} hx-swap-oob="true"{% endif %}{% if p.moving %} hx-get="{{ base }}{{ p.path }}" hx-trigger="every 2s" hx-include="#movies-shown, #movies-asked" hx-sync="#movies-poll:drop" hx-swap="none"{% endif %}><input type="hidden" name="rows" value="{{ p.rows }}"></div>
+{%- endmacro -%}

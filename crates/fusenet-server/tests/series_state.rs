@@ -307,7 +307,10 @@ async fn the_choice_reads_the_show_by_the_key_of_its_title_its_ids_and_its_resol
         .add(
             OFFICE,
             fusenet_server::domain::AddHow {
-                resolution: ResolutionFilter::Only(Resolution::R720),
+                wish: fusenet_tv::upgrade::Wish {
+                    resolution: ResolutionFilter::Only(Resolution::R720),
+                    upgrade: false,
+                },
                 monitor: Monitor::None,
             },
         )
@@ -317,7 +320,11 @@ async fn the_choice_reads_the_show_by_the_key_of_its_title_its_ids_and_its_resol
     assert_eq!(shown.keys, ["theoffice"]);
     assert_eq!(shown.tvdb, Some(73244));
     assert_eq!(shown.tvmaze, Some(OFFICE));
-    assert_eq!(shown.resolution, ResolutionFilter::Only(Resolution::R720));
+    assert_eq!(
+        shown.wish.resolution,
+        ResolutionFilter::Only(Resolution::R720)
+    );
+    assert!(!shown.wish.upgrade);
 }
 
 /// What TVmaze says of the show's network names its country, and a release that adds a country
@@ -338,6 +345,8 @@ async fn the_choice_reads_the_show_with_its_year_and_the_country_of_its_network(
         posted: None,
         tvdb: None,
         tvmaze: None,
+        tmdb: None,
+        imdb: None,
         blocked: false,
     };
     let offers = [
@@ -346,7 +355,7 @@ async fn the_choice_reads_the_show_with_its_year_and_the_country_of_its_network(
         offer("The.Office.2005.S01E03.1080p.WEB-DL-GRP"),
         offer("The.Office.2001.S01E03.720p.WEB-DL-GRP"),
     ];
-    let picked: Vec<&str> = choose(&hunt.show, &hunt.wants, &offers)
+    let picked: Vec<&str> = choose(&hunt.show, &hunt.wants, &offers, 1_700_000_000)
         .iter()
         .map(|pick| offers[pick.offer].title.as_str())
         .collect();
@@ -373,7 +382,7 @@ async fn the_choice_reads_the_show_with_its_year_and_the_country_of_its_network(
         offer("The.Office.US.S01E01.1080p.WEB-DL-GRP"),
         offer("The.Office.UK.S01E01.720p.WEB-DL-GRP"),
     ];
-    let picked: Vec<&str> = choose(&hunt.show, &hunt.wants, &offers)
+    let picked: Vec<&str> = choose(&hunt.show, &hunt.wants, &offers, 1_700_000_000)
         .iter()
         .map(|pick| offers[pick.offer].title.as_str())
         .collect();
@@ -393,6 +402,7 @@ async fn a_hunt_has_what_the_watcher_needs_of_a_show_in_one_read() {
             Settlement {
                 files: Vec::new(),
                 block: Some(BlockReason::Failed(None)),
+                ..Settlement::default()
             },
         )
         .await
@@ -436,7 +446,7 @@ async fn the_library_is_the_folder_of_the_series_category() {
     );
     assert_eq!(library.incoming(), complete.join("tv/shows/.fusenet"));
     assert!(
-        library.is_there(),
+        library.is_there().await,
         "below complete_dir, it is made when needed"
     );
 }
@@ -456,14 +466,17 @@ async fn a_library_at_a_full_path_is_there_only_while_it_is_a_folder() {
     assert_eq!(rig.series.library().root(), tv);
     assert_eq!(rig.series.library().incoming(), tv.join(".fusenet"));
     assert!(
-        !rig.series.library().is_there(),
+        !rig.series.library().is_there().await,
         "a disk that is not mounted"
     );
     std::fs::write(&tv, b"a file").unwrap();
-    assert!(!rig.series.library().is_there(), "a file is no folder");
+    assert!(
+        !rig.series.library().is_there().await,
+        "a file is no folder"
+    );
     std::fs::remove_file(&tv).unwrap();
     std::fs::create_dir(&tv).unwrap();
-    assert!(rig.series.library().is_there());
+    assert!(rig.series.library().is_there().await);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -664,6 +677,7 @@ async fn removing_a_show_leaves_nothing_of_it_in_any_table_and_not_its_files() {
             fusenet_server::store::Settlement {
                 files: vec![(e1.id, file(e1.id))],
                 block: Some(BlockReason::NoVideo("S01E02".to_owned())),
+                ..fusenet_server::store::Settlement::default()
             },
         )
         .await

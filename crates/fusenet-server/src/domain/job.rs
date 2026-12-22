@@ -61,7 +61,7 @@ impl Priority {
 }
 
 /// SABnzbd's `pp`: how far post-processing goes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Pp {
     /// 0: download only.
     Download = 0,
@@ -143,6 +143,8 @@ pub enum GrabOrigin {
     NewznabLink,
     /// The watcher of a watched show.
     Series,
+    /// The watcher of a watched movie.
+    Movie,
 }
 
 impl GrabOrigin {
@@ -153,6 +155,7 @@ impl GrabOrigin {
             Self::ApiV1 => "api_v1",
             Self::NewznabLink => "newznab_link",
             Self::Series => "series",
+            Self::Movie => "movie",
         }
     }
 
@@ -162,6 +165,7 @@ impl GrabOrigin {
             "api_v1" => Some(Self::ApiV1),
             "newznab_link" => Some(Self::NewznabLink),
             "series" => Some(Self::Series),
+            "movie" => Some(Self::Movie),
             _ => None,
         }
     }
@@ -204,6 +208,36 @@ impl Source {
             self,
             Self::Grab {
                 origin: GrabOrigin::Series
+            }
+        )
+    }
+
+    /// Whether the watcher grabbed the job for a watched movie.
+    pub fn is_movie_grab(&self) -> bool {
+        matches!(
+            self,
+            Self::Grab {
+                origin: GrabOrigin::Movie
+            }
+        )
+    }
+
+    /// Whether a watcher grabbed the job, for a show or a movie.
+    pub fn is_library_grab(&self) -> bool {
+        matches!(
+            self,
+            Self::Grab {
+                origin: GrabOrigin::Series | GrabOrigin::Movie
+            }
+        )
+    }
+
+    /// Whether a person grabbed the job on the Search page, of any release.
+    pub fn is_picked(&self) -> bool {
+        matches!(
+            self,
+            Self::Grab {
+                origin: GrabOrigin::Ui
             }
         )
     }

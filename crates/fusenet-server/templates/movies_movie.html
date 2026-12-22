@@ -1,0 +1,28 @@
+{% extends "app.html" %}
+{% import "movies_macros.html" as v %}
+{% block title %}{{ movie.heading }} - Movies - fusenet{% endblock %}
+{% block content %}
+<div id="movie" class="show">
+<header class="show-head">
+<div class="page-head"><h1>{{ movie.heading }}</h1>
+<div class="row-actions">
+<form id="resolution-form" class="show-resolution" method="post" action="{{ chrome.base }}/movies/{{ movie.id }}/wish" hx-post="{{ chrome.base }}/movies/{{ movie.id }}/wish" hx-trigger="change" hx-swap="none"><input type="hidden" name="csrf" value="{{ chrome.csrf }}"><label for="movie-resolution">Resolution</label><select id="movie-resolution" name="resolution" autocomplete="off">{% for choice in movie.resolutions() %}<option value="{{ choice.0.value }}"{% if choice.1 %} selected{% endif %}>{{ choice.0.label }}</option>{% endfor %}</select><label class="show-lower"><input type="checkbox" name="upgrade" value="1" autocomplete="off"{% if movie.upgrade %} checked{% endif %}> Accept lower until it is found</label><noscript><button class="btn btn--quiet" type="submit">Save</button></noscript></form>
+<button id="monitor-movie" class="toggle" type="button" aria-pressed="{{ movie.monitored }}" hx-post="{{ chrome.base }}/movies/{{ movie.id }}/{% if movie.monitored %}unmonitor{% else %}monitor{% endif %}" hx-swap="none">Monitored</button>
+{% call v::search(chrome.base, movie, false) %}{% endcall %}
+<button class="btn btn--quiet btn--danger" type="button" hx-post="{{ chrome.base }}/movies/{{ movie.id }}/remove" hx-swap="none" hx-confirm="Remove {{ movie.title }}? Its files stay.">Remove</button>
+</div></div>
+{% call v::standing(chrome.base, movie, false) %}{% endcall %}
+</header>
+{% call v::poll(chrome.base, poller) %}{% endcall %}
+<dl class="facts-line movie-facts" id="movie-facts">
+{% if let Some(original) = movie.original %}<div><dt>Original title</dt><dd>{{ original }}</dd></div>
+{% endif %}{% if movie.cinemas.is_some() %}<div><dt>Cinemas</dt><dd>{% call v::day(movie.cinemas) %}{% endcall %}</dd></div>
+{% endif %}{% if movie.digital.is_some() %}<div><dt>Digital</dt><dd>{% call v::day(movie.digital) %}{% endcall %}</dd></div>
+{% endif %}{% if movie.physical.is_some() %}<div><dt>Disc</dt><dd>{% call v::day(movie.physical) %}{% endcall %}</dd></div>
+{% endif %}{% if let Some(minutes) = movie.runtime %}<div><dt>Length</dt><dd>{{ minutes }} min</dd></div>
+{% endif %}<div><dt>TMDB</dt><dd><a href="{{ movie.link }}" rel="noreferrer noopener" target="_blank">{{ movie.tmdb }}</a></dd></div>
+{% if let Some((href, id)) = movie.imdb %}<div><dt>IMDb</dt><dd><a href="{{ href }}" rel="noreferrer noopener" target="_blank">{{ id }}</a></dd></div>
+{% endif %}</dl>
+{% call v::file(chrome.base, movie, false) %}{% endcall %}
+</div>
+{% endblock %}

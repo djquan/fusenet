@@ -4,8 +4,8 @@
 
 use fusenet_tv::AirDate;
 use fusenet_tv::tvmaze::{
-    Episode, MAX_BYTES, MAX_EPISODES, MAX_HITS, ReadError, Show, read_episodes, read_search,
-    read_show,
+    Episode, MAX_BYTES, MAX_EPISODES, MAX_HITS, MAX_TITLE_BYTES, MAX_TITLES, ReadError, Show,
+    read_episodes, read_search, read_show, read_titles,
 };
 use std::collections::BTreeMap;
 
@@ -32,6 +32,17 @@ fn episode(id: u32, season: u16, number: u16, name: &str, aired: Option<i64>) ->
         number: Some(number),
         name: name.to_owned(),
         aired,
+        airdate: None,
+        timed: false,
+    }
+}
+
+/// The episode without the day it airs, which has a test of its own.
+fn undated(of: &Episode) -> Episode {
+    Episode {
+        airdate: None,
+        timed: false,
+        ..of.clone()
     }
 }
 
@@ -140,11 +151,11 @@ fn an_ended_show_on_a_network_with_every_episode() {
         ]
     );
     assert_eq!(
-        show.episodes[0],
+        undated(&show.episodes[0]),
         episode(47640, 1, 1, "Pilot", Some(1_111_717_800))
     );
     assert_eq!(
-        show.episodes[201],
+        undated(&show.episodes[201]),
         episode(711_203, 9, 25, "Finale (2)", Some(1_368_754_200))
     );
     assert!(show.episodes.iter().all(|e| e.aired.is_some()));
@@ -167,11 +178,11 @@ fn a_show_with_four_seasons_of_three() {
     assert_eq!(show.imdb.as_deref(), Some("tt1475582"));
     assert_eq!(per_season(&show), [(1, 3), (2, 3), (3, 3), (4, 3)]);
     assert_eq!(
-        show.episodes[0],
+        undated(&show.episodes[0]),
         episode(32178, 1, 1, "A Study in Pink", Some(1_280_088_000))
     );
     assert_eq!(
-        show.episodes[11],
+        undated(&show.episodes[11]),
         episode(1_004_191, 4, 3, "The Final Problem", Some(1_484_514_000))
     );
 }
@@ -257,11 +268,11 @@ fn a_running_show_on_a_web_channel_has_that_channel_for_its_network() {
     assert_eq!(show.imdb.as_deref(), Some("tt11280740"));
     assert_eq!(per_season(&show), [(1, 9), (2, 10)]);
     assert_eq!(
-        show.episodes[0],
+        undated(&show.episodes[0]),
         episode(2_238_231, 1, 1, "Good News About Hell", Some(1_645_185_600))
     );
     assert_eq!(
-        show.episodes[18],
+        undated(&show.episodes[18]),
         episode(2_939_710, 2, 10, "Cold Harbor", Some(1_742_558_400))
     );
 }
@@ -272,7 +283,7 @@ fn a_network_that_has_a_country_is_read_by_its_name() {
     assert_eq!(show.network.as_deref(), Some("HBO"));
     assert_eq!(show.episodes.len(), 16);
     assert_eq!(
-        show.episodes[0],
+        undated(&show.episodes[0]),
         episode(
             2_423_934,
             1,
@@ -293,11 +304,11 @@ fn an_episode_with_no_air_stamp_has_no_air_time_and_the_rest_keep_theirs() {
     assert_eq!((show.tvdb, show.imdb.as_deref()), (None, None));
     assert_eq!(show.episodes.len(), 20);
     assert_eq!(
-        show.episodes[0],
+        undated(&show.episodes[0]),
         episode(3_848_658, 1, 1, "Aflevering 1", Some(1_791_280_800))
     );
     assert_eq!(
-        show.episodes[19],
+        undated(&show.episodes[19]),
         episode(3_848_676, 1, 20, "Aflevering 20", None)
     );
     assert_eq!(
@@ -354,7 +365,9 @@ fn a_show_needs_only_an_id_and_a_name() {
             country: None,
             tvdb: None,
             imdb: None,
+            numbering: fusenet_tv::Scheme::Seasons,
             episodes: Vec::new(),
+            titles: None,
         }
     );
     for missing in [
@@ -453,7 +466,10 @@ fn fields_it_does_not_know_are_ignored() {
               {"id":10,"season":1,"number":1,"name":"A","airstamp":"2020-01-02T00:00:00+00:00",
                "runtime":30,"rating":{"average":null},"summary":"<p>x</p>","type":"regular"}]}}"#,
     );
-    assert_eq!(show.episodes, [episode(10, 1, 1, "A", Some(1_577_923_200))]);
+    assert_eq!(
+        show.episodes.iter().map(undated).collect::<Vec<_>>(),
+        [episode(10, 1, 1, "A", Some(1_577_923_200))]
+    );
 }
 
 #[test]
@@ -553,7 +569,10 @@ fn an_episode_with_no_number_or_no_season_or_one_that_does_not_fit_is_left_out()
            {"id":8,"season":1,"number":-1},
            {"id":9,"season":1,"number":2,"name":"kept"}"#,
     );
-    assert_eq!(shown.episodes, [episode(9, 1, 2, "kept", None)]);
+    assert_eq!(
+        shown.episodes.iter().map(undated).collect::<Vec<_>>(),
+        [episode(9, 1, 2, "kept", None)]
+    );
 }
 
 #[test]
@@ -587,7 +606,7 @@ fn an_episode_that_repeats_an_id_or_a_season_and_number_is_kept_once() {
            {"id":3,"season":1,"number":3,"name":"third"}"#,
     );
     assert_eq!(
-        shown.episodes,
+        shown.episodes.iter().map(undated).collect::<Vec<_>>(),
         [
             episode(1, 1, 1, "first", None),
             episode(3, 1, 3, "third", None)
@@ -877,4 +896,138 @@ fn text_in_any_script_is_kept_as_sent() {
     );
     assert_eq!(show.name, "Страшна сила \u{1F600}");
     assert_eq!(show.episodes[0].name, "Café");
+}
+
+/// An evening in America is the next day in UTC, and TVmaze gives a show that is streamed a moment
+/// of the day but no time.
+#[test]
+fn an_episode_has_the_day_it_airs_where_it_airs_and_whether_its_time_is_known() {
+    let office = show("show-the-office");
+    let pilot = &office.episodes[0];
+    assert_eq!(pilot.aired, Some(1_111_717_800), "2005-03-25 02:30 in UTC");
+    assert_eq!(
+        (pilot.airdate, pilot.timed),
+        (Some(date(2005, 3, 24)), true)
+    );
+    let severance = show("show-severance");
+    let first = &severance.episodes[0];
+    assert_eq!(
+        (first.airdate, first.timed),
+        (Some(date(2022, 2, 18)), false)
+    );
+    let listed = read_episodes(
+        br#"[{"id":1,"season":1,"number":1,"airdate":"2024-01-15","airtime":"20:00","airstamp":null},
+             {"id":2,"season":1,"number":2,"airdate":"","airtime":"","airstamp":null},
+             {"id":3,"season":1,"number":3,"airdate":"2024-02-30","airtime":"20:00","airstamp":"2024-03-01T01:00:00+00:00"}]"#,
+    )
+    .unwrap();
+    let days: Vec<_> = listed.iter().map(|e| (e.airdate, e.timed)).collect();
+    assert_eq!(
+        days,
+        [
+            (Some(date(2024, 1, 15)), false),
+            (None, false),
+            (None, true)
+        ],
+        "a time needs the moment too, and a day that is none is none"
+    );
+}
+
+#[test]
+fn how_a_show_is_numbered_is_told_by_its_genres_its_type_and_its_days() {
+    use fusenet_tv::Scheme;
+    for (case, expected) in [
+        ("show-the-daily-show", Scheme::Daily),
+        ("show-jeopardy", Scheme::Daily),
+        ("show-frieren", Scheme::Absolute),
+        ("show-one-piece", Scheme::Absolute),
+        ("show-the-office", Scheme::Seasons),
+        ("show-severance", Scheme::Seasons),
+    ] {
+        assert_eq!(show(case).numbering, expected, "{case}");
+    }
+    let of = |rest: &str| {
+        let json = format!(r#"{{"id":1,"name":"Show"{rest}}}"#);
+        read_show(json.as_bytes()).unwrap().numbering
+    };
+    assert_eq!(of(""), Scheme::Seasons);
+    assert_eq!(
+        of(r#","type":null,"genres":null,"schedule":null"#),
+        Scheme::Seasons
+    );
+    assert_eq!(of(r#","type":"News""#), Scheme::Daily);
+    assert_eq!(of(r#","schedule":{"days":["a","b","c"]}"#), Scheme::Seasons);
+    assert_eq!(
+        of(r#","schedule":{"days":["a","b","c","d"]}"#),
+        Scheme::Daily
+    );
+    assert_eq!(
+        of(r#","type":"Talk Show","genres":["Anime"]"#),
+        Scheme::Absolute
+    );
+}
+
+/// The titles of an answer, each with its country.
+fn titles(bytes: &[u8]) -> Vec<(String, Option<String>)> {
+    let read = read_titles(bytes).unwrap();
+    read.into_iter().map(|of| (of.name, of.country)).collect()
+}
+
+fn titled(name: &str, country: Option<&str>) -> (String, Option<String>) {
+    (name.to_owned(), country.map(str::to_owned))
+}
+
+#[test]
+fn the_other_titles_of_a_show_are_read_with_the_country_of_each() {
+    assert_eq!(
+        titles(&fixture("titles-frieren", "akas.json")),
+        [
+            titled("Sousou no Frieren", Some("JP")),
+            titled("Фрірен, що проводжає в останню путь", Some("UA")),
+            titled("Frieren: Nach dem Ende der Reise", Some("DE")),
+        ]
+    );
+    let thrones = titles(&fixture("titles-game-of-thrones", "akas.json"));
+    assert_eq!(thrones.len(), 18);
+    assert!(
+        thrones.contains(&titled("GoT", None)),
+        "the show's own country is none"
+    );
+}
+
+#[test]
+fn an_answer_of_titles_is_read_as_far_as_it_makes_sense() {
+    assert_eq!(titles(b"[]"), []);
+    let odd = format!(
+        r#"[{{"name":null}},{{"name":"  "}},{{}},{{"name":"{}"}},{{"name":" Kept ","country":{{"code":"x"}}}},
+           {{"name":"Too","country":null,"more":[1]}}]"#,
+        "x".repeat(MAX_TITLE_BYTES + 1)
+    );
+    assert_eq!(
+        titles(odd.as_bytes()),
+        [titled("Kept", None), titled("Too", None)]
+    );
+    let many: Vec<String> = (0..MAX_TITLES + 5)
+        .map(|n| format!(r#"{{"name":"T{n}"}}"#))
+        .collect();
+    let kept = titles(format!("[{}]", many.join(",")).as_bytes());
+    assert_eq!(kept.len(), MAX_TITLES, "the first ones, and no error");
+    assert_eq!(kept[0].0, "T0");
+    for wrong in [
+        "{}",
+        "",
+        "[1]",
+        r#"{"name":"Not Found","status":404}"#,
+        r#"[{"name":7}]"#,
+    ] {
+        assert!(
+            matches!(read_titles(wrong.as_bytes()), Err(ReadError::Json(_))),
+            "{wrong}"
+        );
+    }
+    let long = vec![b' '; MAX_BYTES + 1];
+    assert!(matches!(
+        read_titles(&long),
+        Err(ReadError::TooLarge { .. })
+    ));
 }

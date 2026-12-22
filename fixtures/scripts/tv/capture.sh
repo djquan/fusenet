@@ -32,4 +32,11 @@ fetch show-severance show.json '/shows/44933?embed=episodes' 200
 fetch show-the-last-of-us show.json '/shows/46562?embed=episodes' 200
 fetch show-chez-dean show.json '/shows/96273?embed=episodes' 200
 fetch show-in-development show.json '/shows/66058?embed=episodes' 200
+fetch show-the-daily-show show.json '/shows/66198' 200
+fetch show-jeopardy show.json '/shows/2193' 200
+fetch show-frieren show.json '/shows/69956?embed=episodes' 200
+fetch show-one-piece show.json '/shows/1505' 200
+fetch titles-frieren akas.json '/shows/69956/akas' 200
+fetch titles-game-of-thrones akas.json '/shows/82/akas' 200
+fetch titles-overlord akas.json '/shows/4270/akas' 200
 fetch show-not-found show.json '/shows/99999999?embed=episodes' 404

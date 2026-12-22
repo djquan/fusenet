@@ -1,6 +1,8 @@
 //! Schema migrations. The database's `PRAGMA user_version` counts the migrations it has had; the
 //! list below is in order, and migration N takes version N-1 to N.
 
+use std::fs;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
@@ -24,17 +26,26 @@ pub(super) const MIGRATIONS: &[&str] = &[
     include_str!("migrations/011_series.sql"),
     include_str!("migrations/012_series_reads.sql"),
     include_str!("migrations/013_grab_release.sql"),
+    include_str!("migrations/014_notifications.sql"),
+    include_str!("migrations/015_upgrades.sql"),
+    include_str!("migrations/016_movies.sql"),
+    include_str!("migrations/017_numbering.sql"),
+    include_str!("migrations/018_movie_placing.sql"),
+    include_str!("migrations/019_series_titles.sql"),
+    include_str!("migrations/020_file_placed.sql"),
 ];
 
 /// Takes `conn`'s database to the version of the last of `migrations`, each step in its own
 /// transaction with the version bump.
 ///
 /// A database that already holds data (version 1 or more) gets a copy first, `VACUUM INTO` a
-/// 0600 file in `backups`. A database from a newer fusenet is refused and left as it is.
-pub(super) fn migrate(
+/// 0600 file in `backups`, and beside it one of each of the `settings` files that is there: this
+/// version may write to those what an older one refuses. A database from a newer fusenet is refused and left as it is.
+pub(super) fn migrate_keeping(
     conn: &mut Connection,
     migrations: &[&str],
     backups: &Path,
+    settings: &[PathBuf],
 ) -> Result<(), StoreError> {
     let found: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
     let supported = u32::try_from(migrations.len()).unwrap_or(u32::MAX);
@@ -45,7 +56,7 @@ pub(super) fn migrate(
         return Ok(());
     }
     if found > 0 {
-        let backup = back_up(conn, backups, found)?;
+        let backup = back_up(conn, backups, found, settings)?;
         tracing::info!(from = found, to = supported, backup = %backup.display(), "migrating the database");
     }
     let pending = usize::try_from(found).unwrap_or(usize::MAX);
@@ -62,11 +73,28 @@ pub(super) fn migrate(
     Ok(())
 }
 
-/// A consistent copy of the database, synced to disk before the migration changes anything.
-fn back_up(conn: &Connection, dir: &Path, version: u32) -> Result<PathBuf, StoreError> {
+/// A consistent copy of the database and of the settings files, `fusenet-v13-<time>.db` and
+/// `fusenet-v13-<time>.config.toml`, synced to disk before the migration changes anything.
+fn back_up(
+    conn: &Connection,
+    dir: &Path,
+    version: u32,
+    settings: &[PathBuf],
+) -> Result<PathBuf, StoreError> {
     files::create_dir_private(dir)?;
     files::restrict(dir, 0o700)?;
-    let path = dir.join(format!("fusenet-v{version}-{}.db", Timestamp::now().secs()));
+    let stem = format!("fusenet-v{version}-{}", Timestamp::now().secs());
+    for file in settings {
+        let text = match fs::read(file) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            read => read?,
+        };
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        let mut copy = files::create_new_private(&dir.join(format!("{stem}.{name}")))?;
+        copy.write_all(&text)?;
+        copy.sync_all()?;
+    }
+    let path = dir.join(format!("{stem}.db"));
     copy_into(conn, &path)?;
     files::sync_dir(dir)?;
     Ok(path)
@@ -86,6 +114,16 @@ pub(super) fn copy_into(conn: &Connection, path: &Path) -> Result<(), StoreError
     conn.execute("VACUUM INTO ?1", [target])?;
     files::sync_dir(path)?;
     Ok(())
+}
+
+/// [`migrate_keeping`] of a database with no settings beside it.
+#[cfg(test)]
+pub(super) fn migrate(
+    conn: &mut Connection,
+    migrations: &[&str],
+    backups: &Path,
+) -> Result<(), StoreError> {
+    migrate_keeping(conn, migrations, backups, &[])
 }
 
 #[cfg(test)]
@@ -155,12 +193,20 @@ mod tests {
                 "indexer_state",
                 "job",
                 "meta",
+                "movie",
+                "movie_block",
+                "movie_grab",
+                "movie_search",
+                "notice_event",
+                "notice_message",
                 "release",
+                "replaced_file",
                 "series",
                 "series_block",
                 "series_grab",
                 "series_grab_episode",
                 "series_search",
+                "series_title",
                 "server_day",
                 "session",
                 "sqlite_sequence",
@@ -171,6 +217,7 @@ mod tests {
             names(&conn, "index"),
             [
                 "episode_airs",
+                "episode_arrived",
                 "episode_missing",
                 "grab_at",
                 "grab_content",
@@ -183,6 +230,15 @@ mod tests {
                 "job_queue",
                 "job_release",
                 "job_target",
+                "movie_arrived",
+                "movie_folder",
+                "movie_grab_live",
+                "movie_grab_movie",
+                "movie_search_once",
+                "notice_event_told",
+                "notice_event_waiting",
+                "notice_message_due",
+                "notice_message_last",
                 "series_folder",
                 "series_grab_episode_episode",
                 "series_grab_live",
@@ -401,6 +457,46 @@ mod tests {
         );
     }
 
+    /// 017 has every show read from TVmaze again. They are due one a minute, and none later than it
+    /// would have been.
+    #[test]
+    fn the_shows_that_are_here_are_read_again_one_after_the_other() {
+        for (shows, apart) in [(1, 60), (30, 60), (1_440, 30)] {
+            let dir = TempDir::new("migrate-spread");
+            let backups = dir.path().join("backups");
+            let mut conn = Connection::open(dir.path().join("db")).unwrap();
+            migrate(&mut conn, &MIGRATIONS[..13], &backups).unwrap();
+            for id in 1..=shows {
+                conn.execute(
+                    "INSERT INTO series (id, tvmaze, title, status, folder, resolution, monitored, \
+                       added, refreshed) VALUES (?1, ?1, 'Show', 'Ended', 'Show ' || ?1, 'any', 1, 1, 5)",
+                    [id],
+                )
+                .unwrap();
+            }
+            migrate(&mut conn, MIGRATIONS, &backups).unwrap();
+            let now: i64 = conn
+                .query_row("SELECT CAST(strftime('%s', 'now') AS INTEGER)", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            let read: Vec<i64> = conn
+                .prepare("SELECT refreshed FROM series ORDER BY id")
+                .unwrap()
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            let due = |at: i64| at + 12 * 3_600;
+            assert!(due(read[0]) <= now, "the first is due now");
+            assert!(
+                read.windows(2).all(|two| two[1] - two[0] == apart),
+                "{shows}"
+            );
+            assert!(due(read[read.len() - 1]) < now + 12 * 3_600);
+        }
+    }
+
     #[test]
     fn a_hold_kept_before_its_kind_was_gets_the_kind_that_version_meant_and_every_row_stays() {
         let dir = TempDir::new("migrate-hold-kind");
@@ -612,6 +708,7 @@ mod tests {
             "series_grab_episode",
             "series_block",
             "series_search",
+            "series_title",
         ] {
             assert_eq!(
                 count(table),
@@ -688,6 +785,98 @@ mod tests {
         conn.execute(&format!("{search} (1, NULL, 1, 1)"), [])
             .unwrap();
         assert!(refused(&format!("{search} (1, NULL, 1, 9)")));
+    }
+
+    /// A file from before says which release it came from and when, so that Replace can block that
+    /// release, and has no first time, so that nothing upgrades it by itself.
+    #[test]
+    fn the_files_a_version_13_store_holds_get_the_release_they_came_from_and_no_window() {
+        let dir = TempDir::new("migrate-upgrades");
+        let mut conn = Connection::open(dir.path().join("db")).unwrap();
+        let backups = dir.path().join("backups");
+        migrate(&mut conn, &MIGRATIONS[..13], &backups).unwrap();
+        conn.execute_batch(
+            "INSERT INTO series (id, tvmaze, title, status, folder, resolution, monitored, added, \
+               refreshed) VALUES (1, 10, 'Show', 'Running', 'Show', '1080p', 1, 1, 9);
+             INSERT INTO episode (id, series, tvmaze, season, number, title, monitored, file) \
+               VALUES (1, 1, 11, 1, 1, 'One', 1, 'a.mkv'), (2, 1, 12, 1, 2, 'Two', 1, NULL), \
+                      (3, 1, 13, 1, 3, 'Three', 1, 'found.mkv');
+             INSERT INTO series_grab (nzo_id, series, indexer, guid, title, quality, grabbed, \
+               settled, outcome) VALUES \
+               ('a', 1, 1, 'g', 'Failed', '720p', 1, 2, 'failed: incomplete'), \
+               ('b', 1, 1, 'g', 'Pack', '720p', 3, 4, 'no video for S01E02');
+             INSERT INTO series_grab_episode VALUES ('a', 1), ('b', 1), ('b', 2);",
+        )
+        .unwrap();
+        migrate(&mut conn, MIGRATIONS, &backups).unwrap();
+        type Row = (Option<String>, Option<i64>, Option<i64>, i64);
+        let rows: Vec<Row> = conn
+            .prepare(
+                "SELECT file_release, file_at, file_first, file_revision FROM episode ORDER BY id",
+            )
+            .unwrap()
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let none = (None, None, None, 1);
+        assert_eq!(
+            rows,
+            [(Some("Pack".into()), Some(4), None, 1), none.clone(), none]
+        );
+        let (upgrade, refreshed): (bool, Option<i64>) = conn
+            .query_row("SELECT upgrade, refreshed FROM series", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        assert!(!upgrade, "off for everything watched");
+        let now: i64 = conn
+            .query_row("SELECT CAST(strftime('%s', 'now') AS INTEGER)", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert!(
+            refreshed.unwrap() <= now - 12 * 3_600,
+            "due now, for the days its episodes air"
+        );
+    }
+
+    /// A file that has a first time is one fusenet placed since it writes that down. Every other may be a
+    /// person's, a release it is said to be of or not.
+    #[test]
+    fn of_the_files_a_version_19_store_holds_only_those_with_a_first_time_are_fusenets() {
+        let dir = TempDir::new("migrate-placed");
+        let mut conn = Connection::open(dir.path().join("db")).unwrap();
+        let backups = dir.path().join("backups");
+        migrate(&mut conn, &MIGRATIONS[..19], &backups).unwrap();
+        conn.execute_batch(
+            "INSERT INTO series (id, tvmaze, title, status, folder, resolution, monitored, added) \
+               VALUES (1, 10, 'Show', 'Running', 'Show', '1080p', 1, 1);
+             INSERT INTO episode (id, series, tvmaze, season, number, title, monitored, file, \
+               file_release, file_first) VALUES \
+               (1, 1, 11, 1, 1, 'One', 1, 'a.mkv', 'Old', NULL), \
+               (2, 1, 12, 1, 2, 'Two', 1, 'b.mkv', NULL, NULL), \
+               (3, 1, 13, 1, 3, 'Three', 1, 'c.mkv', 'New', 5), \
+               (4, 1, 14, 1, 4, 'Four', 1, NULL, NULL, NULL);
+             INSERT INTO movie (id, tmdb, title, status, folder, resolution, monitored, added, file, \
+               file_release, file_first) VALUES \
+               (1, 21, 'One', 'Released', 'One', 'any', 1, 1, 'a.mkv', 'Old', NULL), \
+               (2, 22, 'Two', 'Released', 'Two', 'any', 1, 1, 'b.mkv', 'New', 5);",
+        )
+        .unwrap();
+        migrate(&mut conn, MIGRATIONS, &backups).unwrap();
+        let placed = |table: &str| -> Vec<bool> {
+            conn.prepare(&format!("SELECT file_placed FROM {table} ORDER BY id"))
+                .unwrap()
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        assert_eq!(placed("episode"), [false, false, true, false]);
+        assert_eq!(placed("movie"), [false, true]);
     }
 
     #[test]

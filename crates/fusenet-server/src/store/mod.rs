@@ -13,6 +13,7 @@
 //! ```
 
 mod apps;
+mod arrivals;
 mod commands;
 mod dupes;
 mod edit;
@@ -22,16 +23,20 @@ pub(crate) mod files;
 mod history;
 mod indexers;
 mod job;
+mod library;
 mod lock;
 mod marks;
 mod meta;
 mod metrics;
 mod migrate;
 mod moves;
+mod movies;
 mod narrate;
+mod notices;
 mod nzb;
 mod pause;
 mod readers;
+mod replaced;
 mod series;
 mod session;
 mod stats;
@@ -40,15 +45,20 @@ mod target;
 pub(crate) mod testing;
 mod writer;
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use fusenet::JobId;
 use rusqlite::Connection;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Mutex, mpsc, oneshot};
 
 pub use apps::{AppRemote, RemoteKind};
+pub use arrivals::{
+    Airs, ArrivedMovie, ArrivedRow, CalendarEpisode, CalendarMovie, ComingRow, Episode, MovieDays,
+    Week,
+};
 pub use edit::CategoryChange;
 pub use error::StoreError;
 pub use events::{
@@ -60,6 +70,7 @@ pub use indexers::{
     RELEASE_KEEP_SECS, ReleaseRow, StateRow, WARNING_KEEP,
 };
 pub use job::{Added, Fetch, JobRelease, NewGrab, NewJob};
+pub use library::{LibraryGrab, LibraryPick, Placing};
 pub use lock::{
     DataDirLock, Holder, LOCK_FILE, LockError, RUNNING_FILE, lock_holder, record_listen,
     recorded_listen,
@@ -68,11 +79,18 @@ pub use marks::{ReleaseMark, Standing};
 pub use meta::MetaKey;
 pub use metrics::Scrape;
 pub use moves::{Place, Removal, Removed};
+pub use movies::{
+    MovieAdded, MovieEnd, MovieFile, MovieGrab, MoviePick, MovieReplace, MovieRow, MovieSearch,
+    MovieStanding, NewMovie, NewMovieGrab,
+};
+pub use notices::{ClaimedMessage, NoticeTopic, WaitingEvent};
 pub use nzb::StagedNzb;
+pub use replaced::{GaveWay, ReplacedFile};
 pub use series::{
-    AcrossRow, EpisodeFile, EpisodeRow, LastSearch, NewSeries, NewSeriesGrab, OnDisk, Refreshed,
-    SearchResult, SearchRow, SearchScope, SeriesAdded, SeriesCounts, SeriesEpisodes, SeriesGrab,
-    SeriesPick, SeriesRow, SeriesSearch, SettledGrab, Settlement, SpecialRow, WantedShows,
+    AcrossRow, EpisodeFile, EpisodeRow, FileAge, LastSearch, NamedShow, NewSeries, NewSeriesGrab,
+    OnDisk, Refreshed, ReplaceAsked, SearchResult, SearchRow, SearchScope, SeriesAdded,
+    SeriesCounts, SeriesEpisodes, SeriesGrab, SeriesPick, SeriesRow, SeriesSearch, SettledGrab,
+    Settlement, SpecialRow, TitleRow, WantedShows,
 };
 pub use session::{SessionRow, WarningRow};
 
@@ -113,6 +131,7 @@ struct Inner {
     writes: mpsc::Sender<Message>,
     readers: Readers,
     counters: Arc<Counters>,
+    retiring: Mutex<HashSet<String>>,
 }
 
 impl Store {
@@ -120,8 +139,14 @@ impl Store {
     /// takes it to the latest schema, and starts the writer thread, which keeps the lock until it
     /// stops. Blocking: call it from startup, or from `spawn_blocking`.
     pub fn open(lock: DataDirLock) -> Result<Self, StoreError> {
+        Self::open_with(lock, None)
+    }
+
+    /// [`Store::open`] for a server that runs on the settings file `config`: when the database is
+    /// migrated, a copy of that file as it is now is kept beside that of the database.
+    pub fn open_with(lock: DataDirLock, config: Option<&Path>) -> Result<Self, StoreError> {
         let layout = Arc::new(Layout::new(lock.data_dir()));
-        let conn = open_writer(&layout)?;
+        let conn = open_writer(&layout, config)?;
         let swept = nzb::sweep(&layout)?;
         if swept > 0 {
             tracing::info!(swept, "removed NZB files that no add finished from nzb/tmp");
@@ -144,6 +169,7 @@ impl Store {
                 writes,
                 readers,
                 counters,
+                retiring: Mutex::default(),
             }),
         })
     }
@@ -194,15 +220,15 @@ impl Store {
         .await
     }
 
-    /// Adds a job as [`Store::add_grabbed`] does, for a show, and records its grab in the same
-    /// commit: the job is never there without the grab that says which show it is for. A grab
-    /// that cannot be recorded, of a show or an episode that is not stored, fails the add, and no
-    /// job is written. [`Added::Discarded`] records no grab either.
-    pub async fn add_series_job(
+    /// Adds a job as [`Store::add_grabbed`] does, for a show or a movie, and records its grab in
+    /// the same commit: the job is never there without the grab that says what it is for. A grab
+    /// that cannot be recorded, of a show, an episode or a movie that is not stored, fails the
+    /// add, and no job is written. [`Added::Discarded`] records no grab either.
+    pub async fn add_library_job(
         &self,
         job: NewJob,
         release: JobRelease,
-        grab: NewSeriesGrab,
+        grab: LibraryGrab,
     ) -> Result<Added, StoreError> {
         self.write(|reply| Command::AddJob {
             job: Box::new(job),
@@ -514,7 +540,7 @@ fn count_changes(conn: &Connection) -> Result<(), StoreError> {
 }
 
 /// The writing connection: WAL, `synchronous=FULL`, foreign keys on, at the latest schema.
-fn open_writer(layout: &Layout) -> Result<Connection, StoreError> {
+fn open_writer(layout: &Layout, config: Option<&Path>) -> Result<Connection, StoreError> {
     // SQLite gives the WAL and shm files the mode of the database file, so the database is
     // private before it holds anything.
     files::touch_private(&layout.db())?;
@@ -528,7 +554,9 @@ fn open_writer(layout: &Layout) -> Result<Connection, StoreError> {
     conn.pragma_update(None, "synchronous", "FULL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "cache_size", CACHE_SIZE)?;
-    migrate::migrate(&mut conn, migrate::MIGRATIONS, &layout.backups())?;
+    let mut settings = vec![layout.data_dir().join("secrets.toml")];
+    settings.extend(config.map(Path::to_owned));
+    migrate::migrate_keeping(&mut conn, migrate::MIGRATIONS, &layout.backups(), &settings)?;
     count_changes(&conn)?;
     for path in layout.db_files() {
         files::restrict_existing(&path, 0o600)?;
@@ -554,7 +582,7 @@ mod tests {
     #[test]
     fn the_writer_connection_has_the_pragmas_of_the_data_model() {
         let dir = TempDir::new("pragmas");
-        let conn = open_writer(&Layout::new(dir.path())).unwrap();
+        let conn = open_writer(&Layout::new(dir.path()), None).unwrap();
         assert_eq!(pragma(&conn, "journal_mode"), "wal");
         assert_eq!(pragma(&conn, "synchronous"), "2", "FULL");
         assert_eq!(pragma(&conn, "foreign_keys"), "1");
@@ -571,7 +599,7 @@ mod tests {
     #[test]
     fn no_constraint_can_stop_the_count_of_a_delete_half_way() {
         let dir = TempDir::new("delete-journal");
-        let conn = open_writer(&Layout::new(dir.path())).unwrap();
+        let conn = open_writer(&Layout::new(dir.path()), None).unwrap();
         for sql in [
             "DELETE FROM job WHERE nzo_id = 'x'",
             "DELETE FROM session WHERE token_hash = x'00'",
@@ -592,7 +620,7 @@ mod tests {
     async fn the_readers_are_read_only_with_the_same_cache() {
         let dir = TempDir::new("readers");
         let layout = Layout::new(dir.path());
-        let _writer = open_writer(&layout).unwrap();
+        let _writer = open_writer(&layout, None).unwrap();
         let readers = Readers::open(&layout.db(), READERS).unwrap();
         let (cache, write) = readers
             .read(|conn| {
@@ -605,5 +633,47 @@ mod tests {
             .unwrap();
         assert_eq!(cache, "-512");
         assert!(write.is_err(), "a reader cannot write");
+    }
+
+    /// The read calls the writer thread has made.
+    #[cfg(target_os = "linux")]
+    async fn writer_reads(store: &Store) -> u64 {
+        let count = |_: &Connection| {
+            let io = std::fs::read_to_string("/proc/thread-self/io").unwrap();
+            let calls = io.lines().find_map(|line| line.strip_prefix("syscr: "));
+            Ok(calls.unwrap().parse().unwrap())
+        };
+        store.sql(count).await.unwrap()
+    }
+
+    /// The step of every minute looks for the episodes that are due among those that are missing. By
+    /// an index of every episode it reads a page of the table for each one, wherever it is.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn what_is_due_is_found_with_no_read_for_each_episode_that_is_here() {
+        let dir = TempDir::new("due-reads");
+        let lock = DataDirLock::acquire(dir.path()).unwrap();
+        let store = Store::open(lock).unwrap();
+        let fill = |conn: &Connection| {
+            conn.execute_batch(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 200) \
+                 INSERT INTO series (id, tvmaze, title, status, folder, resolution, monitored, added) \
+                   SELECT i, i, 'Show ' || i, 'Running', 'Show ' || i, '1080p', 1, 1 FROM n; \
+                 WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 9999) \
+                 INSERT INTO episode (series, tvmaze, season, number, title, aired, monitored, file) \
+                   SELECT i / 50 + 1, i, 1, i % 50 + 1, 'Episode ' || i, (i % 50) * 604800 + i / 50, 1, \
+                     CASE WHEN i % 100 THEN 'Show/Season 01/Show - S01E01 - ' || i || '.mkv' END FROM n;",
+            )?;
+            Ok(())
+        };
+        store.sql(fill).await.unwrap();
+        let before = writer_reads(&store).await;
+        let now = Timestamp::from_secs(60 * 604_800);
+        assert_eq!(
+            store.queue_due_series_searches(now, 500).await.unwrap(),
+            100
+        );
+        let reads = writer_reads(&store).await - before;
+        assert!(reads < 1_000, "{reads} reads for 100 of 10,000 episodes");
     }
 }

@@ -97,7 +97,7 @@ dom_titles() { b_eval "Array.from(document.querySelectorAll('#results [data-f=ti
 # --- the login form
 expect "the login page loads" b_goto "$WEB_URL/login"
 b_eval "document.querySelector('#password').value = '$password'; document.querySelector('form').requestSubmit(); true" > /dev/null
-expect "the right password lands on the Queue page" b_wait "location.pathname === '/' && document.querySelector('h1').textContent === 'Queue'" 15
+expect "the right password lands on Home" b_wait "location.pathname === '/' && document.querySelector('h1').textContent === 'Home'" 15
 
 # --- the empty Search page asks nobody
 expect "the Search page loads" b_goto "$WEB_URL/search"

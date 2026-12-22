@@ -5,48 +5,72 @@ use super::assets::{Assets, File};
 use super::csrf;
 use crate::http::ctx::{Ctx, Entry};
 
-/// The six places the navigation goes, in the order it lists them.
+/// The places the navigation goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Nav {
+    Home,
     Queue,
     History,
     Search,
     Series,
+    Movies,
     Settings,
     System,
+    More,
 }
 
 impl Nav {
-    pub const ALL: [Self; 6] = [
+    /// Every place, in the order of the rail. A phone's navigation has room for six: the last ones
+    /// are under More there, which only a phone shows.
+    pub const ALL: [Self; 9] = [
+        Self::Home,
         Self::Queue,
         Self::Search,
         Self::Series,
+        Self::Movies,
         Self::History,
         Self::Settings,
         Self::System,
+        Self::More,
     ];
 
     pub const fn label(self) -> &'static str {
         match self {
+            Self::Home => "Home",
             Self::Queue => "Queue",
             Self::History => "History",
             Self::Search => "Search",
             Self::Series => "Series",
+            Self::Movies => "Movies",
             Self::Settings => "Settings",
             Self::System => "System",
+            Self::More => "More",
         }
+    }
+
+    /// Whether a phone finds it under More.
+    pub const fn is_under_more(self) -> bool {
+        matches!(self, Self::History | Self::Settings | Self::System)
+    }
+
+    /// Whether it is More, which only a phone shows.
+    pub fn is_more(self) -> bool {
+        self == Self::More
     }
 
     /// Where the entry goes. Settings and System have no page of their own: the router has only
     /// their sub-pages, so each entry opens the first.
     pub const fn path(self) -> &'static str {
         match self {
+            Self::Home => "/",
             Self::Queue => "/queue",
             Self::History => "/history",
             Self::Search => "/search",
             Self::Series => "/series",
+            Self::Movies => "/movies",
             Self::Settings => "/settings/servers",
             Self::System => "/system/status",
+            Self::More => "/more",
         }
     }
 }
@@ -57,8 +81,11 @@ pub struct NavEntry {
     pub nav: Nav,
     pub label: &'static str,
     pub href: String,
-    pub current: bool,
-    /// How many things need attention, for the entry that says so (System). Zero shows nothing.
+    /// What `aria-current` says: `page` for the place this page is in, `true` for the More of a phone
+    /// while it is one of the places under it, and nothing for any other.
+    pub current: &'static str,
+    /// How many things need attention, for the entries that say so: System, and on a phone More,
+    /// which has System under it. Zero shows nothing.
     pub badge: usize,
 }
 
@@ -80,11 +107,11 @@ pub struct Chrome {
 }
 
 impl Chrome {
-    /// This page with `count` things that need attention on the rail's System entry.
+    /// This page with `count` things that need attention on the entries that say so.
     #[must_use]
     pub fn needing_attention(mut self, count: usize) -> Self {
         for entry in &mut self.nav {
-            if entry.nav == Nav::System {
+            if matches!(entry.nav, Nav::System | Nav::More) {
                 entry.badge = count;
             }
         }
@@ -130,12 +157,18 @@ impl Chrome {
         chrome.csrf = csrf::token(ctx.snap.keys.api_key(), entry).unwrap_or_default();
         chrome.session = matches!(entry, Entry::Session(_));
         chrome.nav = Nav::ALL
-            .iter()
+            .into_iter()
             .map(|nav| NavEntry {
-                nav: *nav,
+                nav,
                 label: nav.label(),
                 href: ctx.at(nav.path()),
-                current: Some(*nav) == current,
+                current: if Some(nav) == current {
+                    "page"
+                } else if nav == Nav::More && current.is_some_and(Nav::is_under_more) {
+                    "true"
+                } else {
+                    ""
+                },
                 badge: 0,
             })
             .collect();

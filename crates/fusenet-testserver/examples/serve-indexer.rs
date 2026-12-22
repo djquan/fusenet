@@ -34,7 +34,8 @@ usage: serve-indexer [options]
   --catalog FILE         list the releases of this JSON file instead of the episodes of --show:
                          an array of objects with title, guid, posted (seconds since 1970),
                          size, nzb (a file, relative to the catalog's folder), and optionally
-                         categories (default [5000, 5040]), tvdb, season, episode and grabs
+                         categories (default [5000, 5040]), tvdb, tmdb, season, episode, grabs
+                         and aired_on, the day of a daily show's episode, like 2024-01-15
   --show NAME            the show whose episodes are listed (default Show)
   --tvdb ID              its TVDB id (default 81189)
   --releases N           how many episodes (default 25)
@@ -320,6 +321,7 @@ fn release_of(entry: &Value, folder: &Path) -> Result<Release, String> {
             .collect::<Result<_, _>>()?;
     }
     release.item.ids.tvdb = small("tvdb")?;
+    release.item.ids.tmdb = small("tmdb")?;
     if let Some(grabs) = small("grabs")? {
         release.item.grabs = Some(grabs);
     }
@@ -334,6 +336,19 @@ fn release_of(entry: &Value, folder: &Path) -> Result<Release, String> {
             .item
             .attrs
             .push(("episode".to_owned(), format!("E{episode:02}")));
+    }
+    if let Some(day) = entry.get("aired_on") {
+        let wrong = "aired_on needs a day like 2024-01-15";
+        let mut parts = day.as_str().ok_or(wrong)?.split('-');
+        let mut next = || {
+            parts
+                .next()
+                .and_then(|part| part.parse::<u16>().ok())
+                .ok_or(wrong)
+        };
+        let (year, month, day) = (next()?, next()?, next()?);
+        let small = |number: u16| u8::try_from(number).map_err(|_| wrong);
+        release = release.aired_on(year, small(month)?, small(day)?);
     }
     Ok(release)
 }

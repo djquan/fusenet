@@ -62,8 +62,8 @@ impl Actor {
                 script,
                 output_dir,
             } => {
-                let for_a_show = self.store.series_grab(id).await?.is_some();
-                let target = unbegun.filter(|_| !for_a_show).map(|nzb| Target {
+                let for_a_library = self.store.is_library_grab(id).await?;
+                let target = unbegun.filter(|_| !for_a_library).map(|nzb| Target {
                     output_dir,
                     folder: nzb.target.folder.clone(),
                 });

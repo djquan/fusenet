@@ -7,7 +7,7 @@
 {% call m::tabs(tabs, "Series") %}{% endcall %}
 <div class="list-head">{% call s::wanted_total(count, false) %}{% endcall %}</div>
 {% call s::poller(chrome.base, poller, false) %}{% endcall %}
-{% if !groups.is_empty() %}<div id="wanted" class="seasons">
+{% if !groups.is_empty() %}<div id="wanted" class="seasons" hx-include="#series-asked">
 {% for group in groups %}{% call s::wanted_group(chrome.base, group) %}{% endcall %}
 {% endfor %}</div>
 {% if pages > 1 %}<nav class="pager" aria-label="Pages">{% if page > 1 %}<a href="{{ self.page_href(page - 1) }}" rel="prev">Newer</a>{% endif %}<span data-f="page">Page {{ page }} of {{ pages }}</span>{% if page < pages %}<a href="{{ self.page_href(page + 1) }}" rel="next">Older</a>{% endif %}</nav>

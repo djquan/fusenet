@@ -68,7 +68,7 @@ expect "a curl session works" test -n "$session"
 
 expect "the login page loads" b_goto "$WEB_URL/login"
 b_eval "document.querySelector('#password').value = '$password'; document.querySelector('form').requestSubmit(); true" > /dev/null
-expect "the right password lands on the Queue page" b_wait "location.pathname === '/'" 15
+expect "the right password lands on Home" b_wait "location.pathname === '/'" 15
 
 # --- every page, with its tabs
 for path in /settings/servers /settings/categories /settings/downloads /settings/security /settings/apps /settings/import /system/status /system/log /system/orphans; do

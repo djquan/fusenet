@@ -1,0 +1,253 @@
+//! What the watched series and the watched movies share of the store: a job that a watcher grabbed
+//! for one of its libraries, whichever it is.
+
+use std::path::PathBuf;
+
+use fusenet_tv::Resolution;
+use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize};
+
+use super::movies::{self, MoviePick, NewMovieGrab};
+use super::series::{self, NewSeriesGrab, SeriesPick};
+use super::{Store, StoreError};
+use crate::domain::NzoId;
+
+/// Where an import is putting a video, as the grab's row says from before the file is there until the
+/// grab is settled. It is the one record by which an import that runs again knows a file for its own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Placing {
+    /// The path below the library.
+    pub path: PathBuf,
+    /// The size of the video in bytes.
+    pub size: u64,
+}
+
+/// What a watcher grabs a release for.
+#[derive(Debug, Clone)]
+pub enum LibraryPick {
+    /// Episodes of a show.
+    Series(SeriesPick),
+    /// A movie.
+    Movie(MoviePick),
+}
+
+impl LibraryPick {
+    /// The grab of the release `title`, which the indexer numbered `indexer` lists as `guid`.
+    pub fn of_release(self, indexer: u16, guid: String, title: String) -> LibraryGrab {
+        match self {
+            Self::Series(pick) => LibraryGrab::Series(NewSeriesGrab {
+                indexer,
+                guid,
+                title,
+                pick,
+            }),
+            Self::Movie(pick) => LibraryGrab::Movie(NewMovieGrab {
+                indexer,
+                guid,
+                title,
+                pick,
+            }),
+        }
+    }
+}
+
+/// A download made for a library, to record with its job.
+#[derive(Debug, Clone)]
+pub enum LibraryGrab {
+    /// For a show.
+    Series(NewSeriesGrab),
+    /// For a movie.
+    Movie(NewMovieGrab),
+}
+
+impl Store {
+    /// Whether the job was grabbed for a library, live or settled: it is published where the import
+    /// files it from, whatever its category becomes.
+    pub async fn is_library_grab(&self, nzo_id: &NzoId) -> Result<bool, StoreError> {
+        let nzo_id = nzo_id.clone();
+        self.inner
+            .readers
+            .read(move |conn| is_grab(conn, &nzo_id))
+            .await
+    }
+}
+
+/// Whether the job `nzo` was grabbed for a library: by a watcher, or by a person on the Search page
+/// for a show or a movie that is watched.
+pub(super) fn is_grab(conn: &Connection, nzo: &NzoId) -> Result<bool, StoreError> {
+    Ok(conn
+        .prepare(
+            "SELECT EXISTS (SELECT 1 FROM series_grab WHERE nzo_id = ?1) \
+             OR EXISTS (SELECT 1 FROM movie_grab WHERE nzo_id = ?1)",
+        )?
+        .query_row([nzo.as_str()], |row| row.get(0))?)
+}
+
+/// Writes the grab of the job `nzo`.
+pub(super) fn record(conn: &Connection, nzo: &NzoId, grab: &LibraryGrab) -> Result<(), StoreError> {
+    match grab {
+        LibraryGrab::Series(grab) => series::record_grab(conn, nzo, grab),
+        LibraryGrab::Movie(grab) => movies::record(conn, nzo, grab),
+    }
+}
+
+/// The grab that names the job `old` now names `new`, the job that retries it, which is `old`
+/// itself when a script runs again, and is live again: the watcher settled it when `old` failed,
+/// so the settling is undone, and the block of its release title and the searches that wait for
+/// what it holds, which that settling wrote, go. Nothing is done when no grab names `old`.
+pub(super) fn follow_retry(conn: &Connection, old: &NzoId, new: &NzoId) -> Result<(), StoreError> {
+    series::follow_retry(conn, old, new)?;
+    movies::follow_retry(conn, old, new)
+}
+
+/// Whether a grab that is not settled names the job of the SQL `nzo_id`.
+pub(super) fn live_grab_sql(nzo_id: &str) -> String {
+    format!(
+        "(EXISTS (SELECT 1 FROM series_grab g WHERE g.nzo_id = {nzo_id} AND g.settled IS NULL) \
+         OR EXISTS (SELECT 1 FROM movie_grab g WHERE g.nzo_id = {nzo_id} AND g.settled IS NULL))"
+    )
+}
+
+/// The job `old` of the grab table `table` becomes `new`, with its first `columns`, and is live.
+pub(super) fn rename_grab(
+    conn: &Connection,
+    table: &str,
+    columns: &str,
+    old: &NzoId,
+    new: &NzoId,
+) -> Result<(), StoreError> {
+    conn.prepare(&format!(
+        "INSERT INTO {table} (nzo_id, {columns}) SELECT ?2, {columns} FROM {table} \
+         WHERE nzo_id = ?1"
+    ))?
+    .execute(params![old.as_str(), new.as_str()])?;
+    Ok(())
+}
+
+/// When a better file than the one it has is searched for: a day and a week after the first file
+/// came, or after a person asked for another, in seconds. The feeds are read for one all the while.
+pub(super) const SEARCH_AFTER_FILE: [i64; 2] = [86_400, 7 * 86_400];
+
+/// When something is next due for a search, in SQL: the first of the times `after` the SQL `since`
+/// that is after the SQL `searched`, its last one, then `every` after that search, or never again. A
+/// search after the SQL `now` was written down by a clock that was ahead, and counts as none.
+pub(super) fn due_sql(
+    searched: &str,
+    now: &str,
+    since: &str,
+    after: &[i64],
+    every: Option<i64>,
+) -> String {
+    let searched = format!("(CASE WHEN {searched} <= {now} THEN {searched} END)");
+    let mut sql = String::from("CASE");
+    for (index, after) in after.iter().enumerate() {
+        let never = if index == 0 {
+            format!("{searched} IS NULL OR ")
+        } else {
+            String::new()
+        };
+        sql.push_str(&format!(
+            " WHEN {never}{searched} < {since} + {after} THEN {since} + {after}"
+        ));
+    }
+    if let Some(every) = every {
+        sql.push_str(&format!(" ELSE {searched} + {every}"));
+    }
+    sql.push_str(" END");
+    sql
+}
+
+/// The resolution that the text of a quality or of a filter in the SQL `column` begins with, as a
+/// number that is larger for a larger one, in SQL.
+pub(super) fn resolution_sql(column: &str) -> String {
+    let known = [
+        Resolution::R480,
+        Resolution::R576,
+        Resolution::R720,
+        Resolution::R1080,
+        Resolution::R2160,
+    ];
+    let cases: String = known
+        .iter()
+        .map(|known| format!(" WHEN {column} LIKE '{known}%' THEN {}", *known as u8))
+        .collect();
+    format!("CASE{cases} ELSE 0 END")
+}
+
+#[cfg(test)]
+mod tests {
+    use fusenet_tv::Quality;
+
+    use super::*;
+    use crate::domain::{MovieId, Timestamp};
+    use crate::store::migrate::{MIGRATIONS, migrate};
+    use crate::store::testing::TempDir;
+
+    fn job(id: &str) -> NzoId {
+        NzoId::parse(&format!("SABnzbd_nzo_{id}")).unwrap()
+    }
+
+    /// The grab of a movie, as the one of a show does, follows its job through a retry: it is live
+    /// again under the new id, and what its settling wrote is undone.
+    #[test]
+    fn the_grab_of_a_movie_follows_the_retry_of_its_job() {
+        let dir = TempDir::new("movie-grab-retry");
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        migrate(&mut conn, MIGRATIONS, dir.path()).unwrap();
+        conn.execute_batch(
+            "INSERT INTO movie (id, tmdb, title, year, status, folder, resolution, monitored, added) \
+             VALUES (3, 603, 'Film', 2020, 'Released', 'Film (2020)', '1080p', 1, 1);",
+        )
+        .unwrap();
+        let grab = LibraryPick::Movie(MoviePick {
+            movie: MovieId::new(3),
+            quality: Quality::default(),
+            revision: 2,
+            grabbed: Timestamp::from_secs(5),
+        })
+        .of_release(1, "guid".into(), "Film.2020.1080p".into());
+        let (old, new) = (job("aaaaaaaa"), job("bbbbbbbb"));
+        record(&conn, &old, &grab).unwrap();
+        let live = |id: &NzoId| -> bool {
+            conn.query_row(
+                &format!("SELECT {}", live_grab_sql("?1")),
+                [id.as_str()],
+                |row| row.get(0),
+            )
+            .unwrap()
+        };
+        assert!(live(&old) && !live(&new));
+        conn.execute_batch(
+            "UPDATE movie_grab SET settled = 9, outcome = 'failed: incomplete', tries = 2;
+             INSERT INTO movie_block VALUES (3, 'Film.2020.1080p', 'failed: incomplete', 9), \
+               (3, 'Other', 'failed: incomplete', 9);
+             INSERT INTO movie_search (movie, asked) VALUES (3, 9);",
+        )
+        .unwrap();
+        assert!(!live(&old));
+        follow_retry(&conn, &old, &new).unwrap();
+        assert!(live(&new) && !live(&old));
+        let (grabs, revision, tries, blocked, waiting): (i64, i64, i64, String, i64) = conn
+            .query_row(
+                "SELECT count(*), max(revision), max(tries), \
+                   (SELECT group_concat(title) FROM movie_block), \
+                   (SELECT count(*) FROM movie_search) FROM movie_grab",
+                [],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!((grabs, revision, tries, waiting), (1, 2, 0, 0));
+        assert_eq!(blocked, "Other");
+        follow_retry(&conn, &new, &new).unwrap();
+        assert!(live(&new), "a script that runs again keeps the id");
+    }
+}

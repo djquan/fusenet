@@ -93,6 +93,8 @@ pub enum Route {
     Logout,
     /// Row 15: the UI pages.
     Ui,
+    /// Row 16: `GET /calendar.ics`.
+    Calendar,
 }
 
 impl Route {
@@ -113,6 +115,7 @@ impl Route {
             Self::Setup => 13,
             Self::Login | Self::Logout => 14,
             Self::Ui => 15,
+            Self::Calendar => 16,
         }
     }
 }
@@ -255,6 +258,8 @@ const TABLE: &[Entry] = &[
     entry(&[Lit("history")], Get, Fixed(Route::Ui)),
     entry(&[Lit("search")], Get, Fixed(Route::Ui)),
     entry(&[Lit("series")], GetPost, Fixed(Route::Ui)),
+    entry(&[Lit("movies")], GetPost, Fixed(Route::Ui)),
+    entry(&[Lit("more")], Get, Fixed(Route::Ui)),
     entry(&[Lit("indexers")], Get, Fixed(Route::Ui)),
     // A section's own address, which the UI sends to its first page, and each page with a slash
     // after it, which the UI takes off.
@@ -264,6 +269,8 @@ const TABLE: &[Entry] = &[
     entry(&[Lit("history"), Lit("")], GetPost, Fixed(Route::Ui)),
     entry(&[Lit("search"), Lit("")], GetPost, Fixed(Route::Ui)),
     entry(&[Lit("series"), Lit("")], GetPost, Fixed(Route::Ui)),
+    entry(&[Lit("movies"), Lit("")], GetPost, Fixed(Route::Ui)),
+    entry(&[Lit("more"), Lit("")], GetPost, Fixed(Route::Ui)),
     entry(&[Lit("indexers"), Lit("")], GetPost, Fixed(Route::Ui)),
     entry(&[Lit("settings"), Lit("")], GetPost, Fixed(Route::Ui)),
     entry(&[Lit("system"), Lit("")], GetPost, Fixed(Route::Ui)),
@@ -272,9 +279,12 @@ const TABLE: &[Entry] = &[
     entry(&[Lit("history"), Rest], GetPost, Fixed(Route::Ui)),
     entry(&[Lit("search"), Rest], GetPost, Fixed(Route::Ui)),
     entry(&[Lit("series"), Rest], GetPost, Fixed(Route::Ui)),
+    entry(&[Lit("movies"), Rest], GetPost, Fixed(Route::Ui)),
     entry(&[Lit("indexers"), Rest], GetPost, Fixed(Route::Ui)),
     entry(&[Lit("settings"), Rest], GetPost, Fixed(Route::Ui)),
     entry(&[Lit("system"), Rest], GetPost, Fixed(Route::Ui)),
+    // Row 16.
+    entry(&[Lit("calendar.ics")], Get, Fixed(Route::Calendar)),
 ];
 
 impl Entry {
@@ -687,8 +697,25 @@ mod tests {
         assert_eq!(
             reserved_bases(),
             [
-                "api", "history", "indexers", "login", "logout", "metrics", "native", "newznab",
-                "ping", "queue", "sabnzbd", "search", "series", "settings", "setup", "static",
+                "api",
+                "calendar.ics",
+                "history",
+                "indexers",
+                "login",
+                "logout",
+                "metrics",
+                "more",
+                "movies",
+                "native",
+                "newznab",
+                "ping",
+                "queue",
+                "sabnzbd",
+                "search",
+                "series",
+                "settings",
+                "setup",
+                "static",
                 "system"
             ]
         );
@@ -782,6 +809,7 @@ mod tests {
             (Route::Login, 14),
             (Route::Logout, 14),
             (Route::Ui, 15),
+            (Route::Calendar, 16),
         ];
         for (route, row) in rows {
             assert_eq!(route.row(), row, "{route:?}");

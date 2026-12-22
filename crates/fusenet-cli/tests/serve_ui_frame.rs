@@ -220,11 +220,11 @@ async fn a_visitor_who_is_not_signed_in_is_sent_to_the_login_with_the_page_they_
         "{:?}",
         response.header("location")
     );
-    // The home page is where a login goes anyway.
-    for path in ["/", "/queue"] {
-        let response = serve.send(&page(path)).await;
-        assert!(goes_to(&response, 303, "/login"), "{path}");
-    }
+    // The first page is where a login goes anyway.
+    let response = serve.send(&page("/")).await;
+    assert!(goes_to(&response, 303, "/login"));
+    let response = serve.send(&page("/queue")).await;
+    assert!(goes_to(&response, 303, &login_url("/queue")));
     // What is not a page is not asked for again.
     for path in ["/settings/servers/save", "/queue/upload"] {
         let response = serve.send(&page(path)).await;
@@ -686,6 +686,8 @@ async fn the_indexers_are_a_page_of_settings_and_their_old_address_sends_anyone_
             "Categories",
             "Downloads",
             "Series",
+            "Movies",
+            "Notifications",
             "Apps",
             "Security",
             "Import"

@@ -121,7 +121,7 @@ async fn main() -> std::io::Result<()> {
 | `TvmazeServer::start(TvmazeConfig)` | Binds a free port and serves until `shutdown()`. `addr()` and `url()` say where |
 | `TvmazeConfig::new(shows)` | The shows TVmaze knows, and the first `faults` |
 | `FakeShow::new(id, name, premiered)` | A running show. `premiered` is `Some("2013-09-24")` or `None`. Chain `tvdb(id)`, `status(..)`, `ended(date)`, `network(..)`, `web_channel(..)`, `country(Some("GB"))` (the channels' country, `US` unless set, `None` for none) and `updated(seconds)` |
-| `.episode(season, number, title, airstamp)`, `.special(season, title, airstamp)` | An episode, or a special with no number and the type `significant_special`, which only `/shows/{id}/episodes?specials=1` lists. `airstamp` is seconds since 1970 or `None`: the episode's `airdate`, `airtime` and `airstamp` are written from it in UTC, and are `""`, `""` and `null` without one |
+| `.episode(season, number, title, airstamp)`, `.special(season, title, airstamp)` | An episode, or a special with no number and the type `significant_special`, which only `/shows/{id}/episodes?specials=1` lists. `airstamp` is seconds since 1970 or `None`: the episode's `airdate`, `airtime` and `airstamp` are written from it in UTC, and are `""`, `""` and `null` without one. `.untimed()` empties the `airtime` of the episode added last |
 | `set_shows`, `set_faults`, `requests()` | Replace the shows or the faults while it runs. `requests()` is every path and query seen, in order, whatever it was answered with |
 
 | Route | Answer |
@@ -136,9 +136,10 @@ async fn main() -> std::io::Result<()> {
 | `too_many` | The next N requests are `429`, then none |
 | `error` | Every request is `500`, once `too_many` is spent |
 | `hold` | A request is recorded and then waits until `set_faults` gives a set without `hold`, or the server shuts down |
+| `lose` | The next N requests are carried out and the connection breaks in the middle of the answer |
 
 ```rust
-use fusenet_testserver::{FakeShow, TvmazeConfig, TvmazeFaults, TvmazeServer};
+use fusenet_testserver::{FakeShow, TvmazeConfig, HttpFaults, TvmazeServer};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
@@ -161,7 +162,7 @@ async fn main() -> std::io::Result<()> {
     let episodes = get(&server, "/shows/1001/episodes?specials=1").await?;
     assert!(episodes.starts_with("HTTP/1.1 200") && episodes.contains("2013-09-25T00:00:00+00:00"));
 
-    server.set_faults(TvmazeFaults { too_many: 1, ..TvmazeFaults::default() });
+    server.set_faults(HttpFaults { too_many: 1, ..HttpFaults::default() });
     assert!(get(&server, "/shows/1001").await?.starts_with("HTTP/1.1 429"));
     assert!(get(&server, "/shows/1001").await?.starts_with("HTTP/1.1 200"));
     assert_eq!(server.requests().len(), 3);
@@ -170,6 +171,18 @@ async fn main() -> std::io::Result<()> {
     Ok(())
 }
 ```
+
+## The fake TMDB
+
+`TmdbServer` answers version 3 of TMDB's API for one `api_key`: `GET /3/search/movie?query=` (`year`, `primary_release_year`, `page`, 20 hits a page, the most popular first), `GET /3/movie/{id}` (with `?append_to_response=release_dates`), `GET /3/movie/{id}/release_dates` and `GET /3/authentication`. `FakeMovie::new(id, title, release_date)` is a movie; chain `original_title`, `imdb`, `status`, `runtime`, `popularity` and `release(country, ReleaseKind, day)`. A wrong key is `401` with status code 7, an unknown movie `404` with 34, too many requests `429` with 25, as TMDB has them. A test sets `[movies] metadata_url` to `url()`.
+
+## The fake Pushover
+
+`PushoverServer` takes `POST /1/messages.json` and `POST /1/users/validate.json` for one application token and one user key, and keeps what it took for `messages()`. It refuses with `400`, the field that is wrong as `"invalid"` and Pushover's words, checks the lengths Pushover's API states, and answers `429` once `remaining` messages are spent. A test sets `[pushover] url` to `url()`.
+
+## The faults of the web services
+
+TVmaze, TMDB and Pushover share `HttpFaults`: `too_many`, `error`, `hold`, and `lose`, which carries the next N requests out and breaks the connection in the middle of the answer, so the client cannot know what came of them.
 
 ## Standalone server
 
@@ -195,6 +208,8 @@ Run it with an unknown flag to list the options.
 
 ## Standalone TVmaze
 
+`examples/serve-tmdb.rs` (`--catalog FILE --api-key KEY`) runs a `TmdbServer`, and `examples/serve-pushover.rs` (`--app-token T --user-key U --messages-file FILE`, a line of JSON for each message it takes) a `PushoverServer`.
+
 `examples/serve-tvmaze.rs` runs a `TvmazeServer` on its own so a journey can point `[series] metadata_url` of `fusenet serve` at it. It knows one show (`--show`, `--id`, `--tvdb` with 0 for none, `--premiered`) with `--aired` episodes of season 1 from the premiere on and `--upcoming` more that air from 30 days from now, or the shows of a JSON file (`--catalog FILE`, with their episodes, specials and air times), prints `listening <addr>`, and serves until it is killed. `--requests-file FILE` gets the path and query of each request, within 100 ms. Run it with an unknown flag to list the options.
 
 ```sh
@@ -209,6 +224,6 @@ The flag parsing and the date of the premiere have unit tests in the example.
 
 `tests/disk.rs` runs `DiskFiller` on a real filesystem: what it holds, that its claim is too big with it and fits without it, that dropping it removes its file, and that a second filler waits for the first.
 
-`tests/tvmaze.rs` speaks HTTP to the fake TVmaze by hand. It holds every route and field name, the dates written from an airstamp (a leap day, the epoch), the search's words and order, the redirect of a lookup, the shows changing while the server runs, each fault, and a shutdown that does not wait for a held request.
+`tests/tmdb.rs` and `tests/pushover.rs` hold the answers, the refusals and the faults of those two. `tests/tvmaze.rs` speaks HTTP to the fake TVmaze by hand. It holds every route and field name, the dates written from an airstamp (a leap day, the epoch), the search's words and order, the redirect of a lookup, the shows changing while the server runs, each fault, and a shutdown that does not wait for a held request.
 
 `tests/indexer.rs` speaks HTTP to the fake indexer by hand and reads its answers with `fusenet-newznab`. It covers caps, search by text, category, ids, season and episode, paging, every link style, every fault, the faults changing while the server runs, a shutdown that does not wait for a delayed answer, and a grab that downloads the NZB and then the articles it names from a `TestServer`. The flag parsing of `serve-indexer` has unit tests in the example.

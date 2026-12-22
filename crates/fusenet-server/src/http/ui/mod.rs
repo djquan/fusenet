@@ -20,8 +20,10 @@ pub mod csrf;
 pub mod events;
 pub mod fmt;
 mod history;
+mod home;
 mod hub;
 mod indexers;
+mod movies;
 pub mod notice;
 mod pages;
 mod queue;
@@ -29,8 +31,8 @@ mod search;
 mod series;
 mod settings;
 mod system;
+mod watched;
 
-use askama::Template;
 use axum::body::Body;
 use axum::http::{HeaderValue, Response, StatusCode};
 
@@ -161,7 +163,7 @@ fn on_this_site(ctx: &Ctx, url: &str) -> Option<String> {
         .then(|| format!("/{path}"))
 }
 
-/// The page the visitor was after, when it is worth coming back to: not the home page, which the
+/// The page the visitor was after, when it is worth coming back to: not the first page, which the
 /// login goes to anyway. Its path only, with no query.
 fn asked_for(ctx: &Ctx) -> Option<String> {
     let wanted = if ctx.header("hx-request") == Some("true") {
@@ -172,8 +174,7 @@ fn asked_for(ctx: &Ctx) -> Option<String> {
         ctx.request.head.uri.path().to_owned()
     };
     let next = landing(ctx.prefix(), &wanted)?;
-    let home = [ctx.at("/"), ctx.at("/queue")];
-    (!home.contains(&next)).then_some(next)
+    (next != ctx.at("/")).then_some(next)
 }
 
 /// Where a visitor with no way in goes: the login, with the page they asked for. A page of htmx
@@ -205,6 +206,7 @@ enum Button {
     History(history::Action),
     Search(search::Action),
     Series(series::Action),
+    Movies(movies::Action),
     Indexers(indexers::Action),
     Settings(settings::Action),
     Import(settings::import::Action),
@@ -217,6 +219,7 @@ fn button(path: &str) -> Option<Button> {
         .or_else(|| history::parse(path).map(Button::History))
         .or_else(|| search::parse(path).map(Button::Search))
         .or_else(|| series::parse(path).map(Button::Series))
+        .or_else(|| movies::parse(path).map(Button::Movies))
         .or_else(|| indexers::parse(path).map(Button::Indexers))
         .or_else(|| settings::import::parse(path).map(Button::Import))
         .or_else(|| settings::parse(path).map(Button::Settings))
@@ -244,6 +247,10 @@ async fn post(mut ctx: Ctx, entry: Entry) -> Response<Body> {
         Button::History(action) => history::run(&visit, action, &fields).await,
         Button::Search(action) => search::run(&visit, action, &fields).await,
         Button::Series(action) => series::run(&visit, action, &fields).await,
+        Button::Movies(action) => {
+            let chrome = frame(&ctx, &entry, Some(Nav::Movies)).await;
+            movies::run(&visit, &chrome, action, &fields).await
+        }
         Button::Indexers(action) => indexers::run(&visit, action, &fields).await,
         Button::Settings(action) => {
             let chrome = frame(&ctx, &entry, Some(Nav::Settings)).await;
@@ -271,6 +278,17 @@ async fn page(ctx: Ctx, entry: Entry) -> Response<Body> {
         return history::ended(&Visit::of(&ctx), &job).await;
     }
     match pages::of(ctx.request.path()) {
+        Page::Home => {
+            let chrome = Chrome::app(&ctx, &entry, Some(Nav::Home));
+            let visit = Visit::of(&ctx);
+            let notices = attention::notices(&visit).await;
+            let chrome = chrome.needing_attention(notices.len());
+            home::page(&visit, &chrome, notices).await
+        }
+        Page::More => {
+            let chrome = frame(&ctx, &entry, Some(Nav::More)).await;
+            home::more(&chrome)
+        }
         Page::Queue => {
             let chrome = frame(&ctx, &entry, Some(Nav::Queue)).await;
             queue::page(&Visit::of(&ctx), &chrome).await
@@ -308,8 +326,12 @@ async fn page(ctx: Ctx, entry: Entry) -> Response<Body> {
             let chrome = frame(&ctx, &entry, Some(Nav::Series)).await;
             match series::show_page(&Visit::of(&ctx), &chrome, id).await {
                 Some(page) => page,
-                None => show(StatusCode::NOT_FOUND, &NotFoundPage { chrome: &chrome }),
+                None => not_found(&chrome),
             }
+        }
+        Page::Movies(place) => {
+            let chrome = frame(&ctx, &entry, Some(Nav::Movies)).await;
+            movies::page(&Visit::of(&ctx), &chrome, place).await
         }
         Page::Settings(which) => {
             let chrome = frame(&ctx, &entry, Some(Nav::Settings)).await;
@@ -331,7 +353,7 @@ async fn page(ctx: Ctx, entry: Entry) -> Response<Body> {
         Page::Redirect(to) => reply::redirect(&ctx.at(to)),
         Page::NotFound => {
             let chrome = frame(&ctx, &entry, None).await;
-            show(StatusCode::NOT_FOUND, &NotFoundPage { chrome: &chrome })
+            not_found(&chrome)
         }
     }
 }
@@ -344,8 +366,9 @@ fn frame(ctx: &Ctx, entry: &Entry, nav: Option<Nav>) -> impl Future<Output = Chr
     async move { chrome.needing_attention(attention::count(&visit).await) }
 }
 
-fn show(status: StatusCode, page: &impl Template) -> Response<Body> {
-    reply::html(status, render(page))
+/// The page of an address that is nothing.
+fn not_found(chrome: &Chrome) -> Response<Body> {
+    reply::html(StatusCode::NOT_FOUND, render(&NotFoundPage { chrome }))
 }
 
 #[cfg(test)]

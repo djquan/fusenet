@@ -194,10 +194,14 @@ code {
   color: var(--ink);
 }
 
-.nav a[aria-current="page"] {
+.nav a[aria-current] {
   border-left-color: var(--signal);
   color: var(--ink);
   font-weight: 600;
+}
+
+.nav-phone {
+  display: none;
 }
 
 .nav-badge {
@@ -404,6 +408,41 @@ textarea {
 input:is([type="checkbox"], [type="radio"]) {
   margin: 0;
   accent-color: var(--signal);
+}
+
+/* One box to tick, in a form, on a job and in a heading. */
+input[type="checkbox"],
+.toggle::after {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 1rem;
+  height: 1rem;
+  border: 1.5px solid var(--edge);
+  border-radius: 3px;
+  color: var(--ink);
+  font-size: var(--text-small);
+  line-height: 1;
+}
+
+input[type="checkbox"] {
+  appearance: none;
+  background: none;
+  cursor: pointer;
+}
+
+input[type="checkbox"]:checked::before,
+.toggle[aria-pressed="true"]::after {
+  content: "\2713";
+}
+
+input[type="checkbox"]:indeterminate::before {
+  content: "\2212";
+}
+
+input[type="checkbox"]:hover,
+.toggle:hover::after {
+  border-color: var(--ink);
 }
 
 /* A box to tick has its words beside it, as tall as the boxes of its row. */
@@ -752,7 +791,7 @@ textarea:focus-visible {
     align-items: center;
     justify-content: space-between;
     height: auto;
-    padding: var(--space-3) var(--space-4);
+    padding: 0 var(--space-4);
     border-right: 0;
     border-bottom: 1px solid var(--rule);
   }
@@ -775,6 +814,7 @@ textarea:focus-visible {
   .nav a {
     flex: 1 1 0;
     min-width: 0;
+    min-height: 2.75rem;
     padding: var(--space-3) 0;
     border-left: 0;
     border-top: 2px solid transparent;
@@ -784,15 +824,23 @@ textarea:focus-visible {
     position: relative;
   }
 
-  .nav a[aria-current="page"] {
+  .nav a[aria-current] {
     border-top-color: var(--signal);
   }
 
-  /* Six tabs are 65px each at 390px: the count sits on a tab's corner and does not take its width. */
+  .nav .nav-phone {
+    display: block;
+  }
+
+  .nav .nav-wide {
+    display: none;
+  }
+
+  /* Six tabs are 60px each at 360px: the count sits on a tab's corner and does not take its width. */
   .nav-badge {
     position: absolute;
     top: 0.1rem;
-    right: 0.1rem;
+    right: 0.4rem;
     min-width: 1rem;
     margin: 0;
     padding: 0 var(--space-1);
@@ -805,7 +853,7 @@ textarea:focus-visible {
   }
 
   .page {
-    padding: var(--space-4) var(--space-4) 5.5rem;
+    padding: var(--space-3) var(--space-4) 5.5rem;
   }
 
   .notice-live {
@@ -834,6 +882,7 @@ textarea:focus-visible {
   }
 
   input[type="checkbox"],
+  .toggle::after,
   input[type="radio"] {
     width: 1.25rem;
     height: 1.25rem;
@@ -904,6 +953,195 @@ textarea:focus-visible {
 .btn.htmx-request {
   opacity: 0.55;
   pointer-events: none;
+}
+
+/* Home: its parts, each a heading that leads to all of it and rows of one kind:
+
+     Arrived 12
+     ------------------------------------
+     Name                       Yesterday
+     S02E04  The title of the episode
+     ------------------------------------
+
+   A row is two lines whatever is in it, so that nothing under it moves when a job's numbers do. What
+   downloads and what needs attention take the page's width; what arrived and what comes stand side
+   by side on a wide page. */
+.home {
+  display: grid;
+  gap: var(--space-5) var(--space-6);
+  max-width: 72rem;
+}
+
+.home-part {
+  min-width: 0;
+}
+
+.home-head {
+  margin: 0;
+  border-bottom: 1px solid var(--rule);
+}
+
+.home-head > a {
+  display: block;
+  padding-bottom: var(--space-2);
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.home-head > a:hover {
+  color: var(--signal);
+}
+
+.home-head .count {
+  margin-left: var(--space-1);
+  color: var(--ink-soft);
+}
+
+.home-list,
+.home-links {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.home-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0 var(--space-3);
+  align-items: baseline;
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--rule);
+}
+
+.home-row > .row-name,
+.home-row > .row-facts > .home-note {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.home-row > .row-name {
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.home-row > .row-name:hover {
+  text-decoration: underline;
+}
+
+/* The whole row leads where its name does. */
+.home-row > .row-name::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.home-when {
+  color: var(--ink-soft);
+  font-size: var(--text-small);
+  white-space: nowrap;
+}
+
+.home-row > .row-facts {
+  grid-column: 1 / -1;
+  flex-wrap: nowrap;
+  min-height: 1.45em;
+  white-space: nowrap;
+}
+
+/* The fuse burns along the rule under the row. */
+.home-row > progress {
+  position: absolute;
+  inset: auto 0 -1px;
+  height: 2px;
+  background: none;
+}
+
+.home-row > progress::-webkit-progress-bar {
+  background: none;
+}
+
+.home-row > progress:is([value="0"], :not([value])) {
+  visibility: hidden;
+}
+
+.home-row--notice {
+  align-items: center;
+  padding-left: var(--space-3);
+  box-shadow: inset 3px 0 0 var(--red);
+}
+
+.home-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-5);
+  padding-top: var(--space-2);
+}
+
+@media (min-width: 60rem) {
+  .home {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  #home-downloads,
+  #home-attention {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 47.5rem) {
+  .home {
+    gap: var(--space-4);
+  }
+
+  .home-links a {
+    display: inline-flex;
+    align-items: center;
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+
+  .home-links {
+    padding-top: 0;
+  }
+}
+
+/* More: the places a phone's navigation has no room for. */
+.places {
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--rule);
+  list-style: none;
+}
+
+.places a {
+  display: flex;
+  align-items: center;
+  min-height: 2.75rem;
+  border-bottom: 1px solid var(--rule);
+  color: var(--ink);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.places .nav-badge {
+  position: static;
+  min-width: 1.25rem;
+  margin-left: var(--space-2);
+  line-height: 1.25rem;
+}
+
+/* Copy calendar link: the link is there for the clipboard and is not shown. */
+.calendar-link,
+.calendar-link > dd {
+  display: flex;
+  gap: var(--space-2);
+  margin: 0;
+}
+
+.list-head:has(> .calendar-link) {
+  align-items: center;
 }
 
 /* A line of a phone's row has the font of the phone, which may be a wide one, and the text size of
@@ -1117,6 +1355,8 @@ textarea:focus-visible {
 /* A link in a row goes to what the row is about, so it reads as the row's words, underlined. */
 .series-table > tbody :is(.col-title, .col-show, .col-link) > a,
 a[data-f="category"],
+[data-f="lands"] > a,
+.release-lands > a,
 .result-info {
   color: inherit;
   text-decoration-color: var(--edge);
@@ -1124,11 +1364,14 @@ a[data-f="category"],
 
 .series-table > tbody :is(.col-title, .col-show, .col-link) > a:hover,
 a[data-f="category"]:hover,
+[data-f="lands"] > a:hover,
+.release-lands > a:hover,
 .result-info:hover {
   text-decoration-color: currentColor;
 }
 
 .result-info {
+  white-space: nowrap;
   color: var(--ink-soft);
   margin-left: var(--space-2);
   font-size: var(--text-small);
@@ -1139,6 +1382,11 @@ a[data-f="category"]:hover,
 .release-facts,
 .release-lands {
   display: none;
+}
+
+/* That a release is a cam stands beside its name, and on a phone first of its facts. */
+.release-cam {
+  margin-left: var(--space-2);
 }
 
 /* The Goes in column says where the job is. */
@@ -1504,6 +1752,10 @@ a.chip {
     grid-column: 1 / -1;
   }
 
+  .release-cam {
+    display: none;
+  }
+
   .release-facts {
     display: block;
     grid-row: 3;
@@ -1603,6 +1855,7 @@ a.chip {
 
   .result-into {
     display: inline;
+    margin-left: var(--space-1);
   }
 }
 
@@ -3017,6 +3270,10 @@ h2.count {
   grid-column: 1 / -1;
 }
 
+.fields > .fields-row {
+  grid-column: 1 / -1;
+}
+
 .fields--wide {
   grid-template-columns: repeat(auto-fill, minmax(20rem, 1fr));
 }
@@ -3322,6 +3579,33 @@ input:disabled {
   .item--row .item-edit-box::details-content {
     grid-row: 2;
   }
+}
+
+/* Notifications: what a destination is sent, a box to tick for each. */
+
+.notify-kinds {
+  grid-column: 1 / -1;
+  flex-flow: row wrap;
+  gap: var(--space-1) var(--space-5);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.notify-kinds legend {
+  margin-bottom: var(--space-1);
+  padding: 0;
+  font-size: var(--text-small);
+  font-weight: 600;
+}
+
+.notify-kinds label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--control);
+  font-size: inherit;
+  font-weight: 400;
 }
 
 /* Security: a key and its Copy button on one line. */
@@ -3681,28 +3965,12 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   cursor: pointer;
 }
 
-.toggle::after {
+.toggle[aria-pressed="false"]::after {
   content: "";
-  display: grid;
-  place-items: center;
-  width: 1rem;
-  height: 1rem;
-  border: 1.5px solid var(--edge);
-  border-radius: 3px;
-  color: var(--ink);
-  line-height: 1;
-}
-
-.toggle[aria-pressed="true"]::after {
-  content: "\2713";
 }
 
 .toggle:hover {
   color: var(--ink);
-}
-
-.toggle:hover::after {
-  border-color: var(--ink);
 }
 
 .seasons--off .toggle::after {
@@ -3729,6 +3997,14 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
 .episodes {
   --number: 2rem;
   --monitor: var(--row-control);
+}
+
+.episodes--long {
+  --number: 2.75rem;
+}
+
+.episodes--counted {
+  --number: 4.25rem;
 }
 
 .episodes--wanted {
@@ -3834,6 +4110,153 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   margin-top: var(--space-2);
 }
 
+/* Upgrades: the tick beside the resolution, which any resolution has no use for, the job that brings
+   a better file beside what is here, and Replace under the file in the Details; and the numbering of a
+   show among its facts. */
+.show-lower {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--row-control);
+  color: var(--ink);
+}
+
+.show-resolution:has(option[value="any"]:checked) > .show-lower {
+  display: none;
+}
+
+.show-facts > div {
+  align-items: center;
+}
+
+.show-facts {
+  align-items: center;
+}
+
+.show-numbering {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.show-numbering > select {
+  width: auto;
+  min-height: var(--row-control);
+  padding-block: 0;
+  font-size: var(--text-small);
+}
+
+.state-quality:has(+ .state-next) {
+  margin-right: var(--space-2);
+}
+
+.state-next {
+  display: inline-block;
+}
+
+@media (max-width: 47.5rem) {
+  /* What it is comes first, then what can be done with it: from the left, with Remove apart. */
+  .show-head {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+  }
+
+  .show-head > .page-head {
+    display: contents;
+  }
+
+  .show-head > .page-head > .row-actions {
+    order: 1;
+    justify-content: flex-start;
+    margin-left: 0;
+  }
+
+  .show-head > .page-head > .row-actions > .btn--danger {
+    margin-left: auto;
+  }
+
+  .show-head .show-resolution {
+    flex: 1 1 100%;
+  }
+
+  .show-head > .page-head > .row-actions,
+  .show-resolution {
+    flex-wrap: wrap;
+  }
+
+  .show-head > .page-head > .row-actions > .toggle {
+    padding-inline: 0;
+  }
+
+  .show-lower {
+    white-space: nowrap;
+  }
+}
+
+.episode-replace {
+  margin-bottom: var(--space-3);
+}
+
+/* The other titles of a show, folded under its seasons as one of them is. */
+.show-titles {
+  margin-top: var(--space-5);
+}
+
+.show-titles[open] > .season-head > h2::before {
+  content: "\25BE";
+}
+
+.titles > tbody > tr > :is(.col-source, .col-match) {
+  color: var(--ink-soft);
+  font-size: var(--text-small);
+  white-space: nowrap;
+}
+
+.titles .col-act {
+  padding-right: 0;
+  text-align: right;
+}
+
+.title-add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  align-items: end;
+  margin-top: var(--space-3);
+}
+
+.title-add > .field {
+  flex: 0 1 24rem;
+}
+
+@media (max-width: 47.5rem) {
+  .titles > tbody > tr {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+  }
+
+  .titles > tbody > tr > .col-title {
+    grid-area: 1 / 1 / 2 / 3;
+  }
+
+  .titles > tbody > tr > .col-source {
+    grid-area: 2 / 1;
+  }
+
+  .titles > tbody > tr > .col-match {
+    grid-area: 2 / 2;
+  }
+
+  .titles > tbody > tr > .col-act {
+    grid-area: 1 / 3 / 3 / 4;
+  }
+
+  .title-add > .field {
+    flex: 1 1 12rem;
+  }
+}
+
 /* What an episode is: its word, then its quality or why it is not here. */
 .col-state > .state {
   color: var(--wire, var(--ink-soft));
@@ -3858,7 +4281,8 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
 }
 
 .state-note::before {
-  content: " \00B7  ";
+  content: "\00B7";
+  margin-inline: var(--space-1);
   color: var(--ink-soft);
 }
 
@@ -3995,6 +4419,10 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
     order: 2;
   }
 
+  .hits > tbody > tr > .col-resolution:not(:has(option[value="any"]:checked)):has(.show-lower) {
+    margin-bottom: var(--space-2);
+  }
+
   .hits > tbody > tr > td:empty {
     display: none;
   }
@@ -4003,9 +4431,9 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
     margin-left: auto;
   }
 
-  /* The facts of a show say themselves, but for TVmaze's number. */
-  .show-facts > div:not(:last-child) > dt,
-  .show-resolution > label,
+  /* The facts of a show say themselves, but for TVmaze's number and the numbering. */
+  .show-facts > div:nth-last-child(n + 3) > dt,
+  .show-resolution > label[for],
   .episodes--wanted .state--wanted {
     position: absolute;
     width: 1px;
@@ -4016,6 +4444,10 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
 
   .show-facts {
     gap: 0 var(--space-3);
+  }
+
+  .show-head {
+    margin-bottom: 0;
   }
 
   .show-resolution > select {
@@ -4058,10 +4490,6 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
     padding-left: 0;
   }
 
-  .toggle::after {
-    flex: none;
-  }
-
   .show :is(.season-count, .show-facts) progress {
     display: none;
   }
@@ -4083,6 +4511,22 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
 
   .episodes {
     --number: 1.25rem;
+  }
+
+  .episodes--long {
+    --number: 1.75rem;
+  }
+
+  .episodes--counted {
+    --number: 2rem;
+  }
+
+  .episodes--counted .col-number > span {
+    display: block;
+  }
+
+  .episodes--counted > tbody > tr > .col-number {
+    grid-row: 1 / span 2;
   }
 
   .episodes--wanted {
@@ -4134,7 +4578,7 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
     grid-column: title / monitor;
   }
 
-  .state-notes > :first-child::before {
+  .episodes .state-notes > :first-child::before {
     content: none;
   }
 
@@ -4150,6 +4594,171 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
 
   .episode-panel > summary {
     grid-row: 1 / 4;
+  }
+}
+
+/* The Movies pages: the list and Wanted are one table, and a movie is its state over its facts. */
+.series-table.movies .col-aired,
+.movies-coming .col-aired {
+  width: 7.5rem;
+}
+
+.series-table.movies .col-act {
+  width: 7rem;
+  padding-right: 0;
+  text-align: right;
+}
+
+.series-table.movies > tbody > tr > .col-act {
+  height: calc(var(--row-control) + var(--space-3));
+}
+
+.movie-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) 0;
+}
+
+.movie-state > .state-quality,
+.movie-state > .state-next + .state-note {
+  margin-left: var(--space-2);
+}
+
+.movie-facts {
+  margin-bottom: var(--space-4);
+}
+
+/* The file it has, and beside it another in its place. */
+.movie-file {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+}
+
+.movie-file dt {
+  white-space: nowrap;
+}
+
+.movie-file dd {
+  overflow-wrap: anywhere;
+}
+
+/* Add movie: whether a lower resolution will do, beside the one it is of. Any has nothing lower. */
+.hits > tbody > tr > .col-resolution > .show-lower {
+  margin-left: var(--space-3);
+  font-size: var(--text-small);
+  white-space: nowrap;
+}
+
+.hits > tbody > tr > .col-resolution:has(option[value="any"]:checked) > .show-lower {
+  display: none;
+}
+
+/* The credit TMDB asks for, quieter than fusenet's own name. */
+.tmdb-credit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+  margin-top: var(--space-6);
+  color: var(--ink-soft);
+  font-size: var(--text-small);
+}
+
+.tmdb-credit > h2 {
+  flex: 1 1 100%;
+  margin: 0;
+}
+
+.tmdb-credit > a {
+  flex: none;
+}
+
+.tmdb-credit > p {
+  flex: 1 1 14rem;
+  margin: 0;
+}
+
+.tmdb-credit svg {
+  display: block;
+  width: 5.5rem;
+  height: auto;
+}
+
+/* Settings, Movies: where a key is made, under its box. */
+.tmdb-key {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-1);
+}
+
+.tmdb-key > .field {
+  width: 100%;
+}
+
+@media (max-width: 47.5rem) {
+  /* A movie: its title and its Search, what it is, then its days while it is not here. */
+  .movies > tbody > tr {
+    grid-template-columns: max-content minmax(0, 1fr) auto;
+    /* A thousand rows: those off the screen are not laid out. The size is a row's of three lines, and
+       the focus ring of its link and its Search is outside it. */
+    content-visibility: auto;
+    contain-intrinsic-size: auto 4.4rem;
+    overflow-clip-margin: 5px;
+  }
+
+  /* A movie that is here has two lines. */
+  .movies > tbody > tr:has(.state--have) {
+    contain-intrinsic-size: auto 3.22rem;
+  }
+
+  .movies > tbody > tr > .col-title {
+    grid-area: 1 / 1 / 2 / 3;
+  }
+
+  .series-table.movies > tbody > tr > .col-act {
+    grid-area: 1 / 3 / 4 / 4;
+    align-self: center;
+    width: auto;
+    height: auto;
+  }
+
+  .movies > tbody > tr > .col-state {
+    grid-area: 2 / 1 / 3 / 3;
+  }
+
+  .series-table.movies > tbody > tr > .col-aired {
+    grid-row: 3;
+    width: auto;
+    overflow-x: clip;
+    text-overflow: ellipsis;
+  }
+
+  .series-table.movies > tbody > tr:has(.state--have) > .col-aired {
+    display: none;
+  }
+
+  .movies > tbody > tr > .col-cinemas:empty + .col-home {
+    grid-column: 1 / 3;
+  }
+
+  .movies-coming > tbody > tr {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .movies-coming > tbody > tr > .col-title {
+    grid-area: 1 / 1;
+  }
+
+  .series-table.movies-coming > tbody > tr > .col-aired {
+    grid-area: 1 / 2;
+    width: auto;
+  }
+
+  .movies-coming > tbody > tr > .col-status {
+    grid-area: 2 / 1 / 3 / 3;
   }
 }
 

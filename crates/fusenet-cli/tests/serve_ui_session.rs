@@ -517,7 +517,7 @@ async fn under_local_bypass_a_foreign_host_and_a_forwarded_request_get_no_page_a
             )
             .await;
         let back = match path {
-            "/" | "/queue" => "/login".to_owned(),
+            "/" => "/login".to_owned(),
             other => format!("/login?next={}", other.replace('/', "%2F")),
         };
         assert!(

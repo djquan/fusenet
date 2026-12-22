@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fusenet_testserver::{
-    FakeShow, IndexerConfig, IndexerFaults, IndexerServer, Release, TvmazeConfig, TvmazeFaults,
+    FakeShow, HttpFaults, IndexerConfig, IndexerFaults, IndexerServer, Release, TvmazeConfig,
     TvmazeServer,
 };
 use rusqlite::{Connection, params};
@@ -22,12 +22,12 @@ use support::sse::Sse;
 use support::stack::{Make, Stack};
 use support::ui::{HOSTILE, HOSTILE_ESCAPED, PASSWORD, Visit, set_password};
 
-const DAY: i64 = 86_400;
+pub(crate) const DAY: i64 = 86_400;
 
 /// The key the fake indexer asks for.
 const INDEXER_KEY: &str = "idxkey-0123456789abcdef0123456789abcdef";
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     i64::try_from(
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -208,22 +208,22 @@ impl World {
         format!("http://{}", self.stack.serve.addr)
     }
 
-    async fn get(&self, path: &str) -> Resp {
+    pub(crate) async fn get(&self, path: &str) -> Resp {
         self.stack.serve.send(&self.visit.get(path)).await
     }
 
-    async fn htmx_get(&self, path: &str) -> Resp {
+    pub(crate) async fn htmx_get(&self, path: &str) -> Resp {
         self.stack.serve.send(&self.visit.htmx_get(path)).await
     }
 
     /// A button as htmx posts it: the token in its header and a form with `fields`.
-    async fn htmx(&self, path: &str, fields: &[(&str, &str)]) -> Resp {
+    pub(crate) async fn htmx(&self, path: &str, fields: &[(&str, &str)]) -> Resp {
         let request = self.visit.htmx(&self.stack, path).form(fields);
         self.stack.serve.send(&request).await
     }
 
     /// A form as a browser with no script posts it: the token in its `csrf` field.
-    async fn form(&self, path: &str, fields: &[(&str, &str)]) -> Resp {
+    pub(crate) async fn form(&self, path: &str, fields: &[(&str, &str)]) -> Resp {
         let mut all = vec![("csrf", self.visit.token.as_str())];
         all.extend_from_slice(fields);
         let request = Req::post(path)
@@ -256,7 +256,7 @@ impl World {
     }
 
     /// The queue of searches: the show, the season and the episode each asks for.
-    fn searches(&self) -> Vec<(i64, Option<i64>, Option<i64>)> {
+    pub(crate) fn searches(&self) -> Vec<(i64, Option<i64>, Option<i64>)> {
         let db = self.db();
         let mut statement = db
             .prepare("SELECT series, season, episode FROM series_search ORDER BY id")
@@ -323,8 +323,8 @@ impl World {
     pub(crate) fn give_file(&self, episode: i64, quality: &str) {
         self.db()
             .execute(
-                "UPDATE episode SET file = 'Season 01/a.mkv', file_size = 1000, file_quality = ?2 \
-                 WHERE id = ?1",
+                "UPDATE episode SET file = 'Season 01/a.mkv', file_size = 1000, file_quality = ?2, \
+                   file_release = 'Release' WHERE id = ?1",
                 params![episode, quality],
             )
             .unwrap();
@@ -403,7 +403,7 @@ impl World {
     }
 
     /// Why the release `title` of the show is blocked, if it is.
-    fn block_reason(&self, series: i64, title: &str) -> Option<String> {
+    pub(crate) fn block_reason(&self, series: i64, title: &str) -> Option<String> {
         self.db()
             .query_row(
                 "SELECT reason FROM series_block WHERE series = ?1 AND title = ?2",
@@ -416,7 +416,16 @@ impl World {
     /// A grab of the episode by `job` that the watcher settled with `outcome`: `imported`, or why
     /// its release was blocked. The job need not be there.
     pub(crate) fn settled_grab(&self, series: i64, episode: i64, job: &str, outcome: &str) {
-        self.insert_grab(series, episode, job, &format!("Release.{job}"), 1);
+        let release = format!("Release.{job}");
+        self.insert_grab(series, episode, job, &release, 1);
+        if outcome == "imported" {
+            self.db()
+                .execute(
+                    "UPDATE episode SET file_release = ?2 WHERE id = ?1",
+                    params![episode, release],
+                )
+                .unwrap();
+        }
         self.db()
             .execute(
                 "UPDATE series_grab SET settled = 2, outcome = ?2 WHERE nzo_id = ?1",
@@ -444,7 +453,7 @@ impl World {
 }
 
 /// The text between the first `from` and the next `to` after it.
-fn between<'a>(text: &'a str, from: &str, to: &str) -> Option<&'a str> {
+pub(crate) fn between<'a>(text: &'a str, from: &str, to: &str) -> Option<&'a str> {
     let rest = text.split_once(from)?.1;
     Some(rest.split_once(to)?.0)
 }
@@ -458,7 +467,7 @@ fn main(page: &str) -> &str {
 
 /// The pages say what a label, a heading or a datum says and nothing more: no paragraph (a count
 /// is the one a list may have), hint, placeholder, tooltip or empty-state line.
-fn assert_no_prose(page: &str, what: &str) {
+pub(crate) fn assert_no_prose(page: &str, what: &str) {
     let main = main(page);
     let paragraphs: Vec<&str> = main
         .match_indices("<p ")
@@ -578,7 +587,7 @@ fn pressed(html: &str, id: &str) -> bool {
     tag.contains("aria-pressed=\"true\"")
 }
 
-fn notice(response: &Resp) -> serde_json::Value {
+pub(crate) fn notice(response: &Resp) -> serde_json::Value {
     serde_json::from_str(response.header("hx-trigger").unwrap()).unwrap()
 }
 
@@ -990,8 +999,7 @@ async fn upcoming_lists_the_monitored_episodes_that_air_in_the_next_fourteen_day
         .skip(1)
         .map(|row| {
             (
-                between(row, "<td class=\"col-number\">", "</a>")
-                    .map(|link| link.rsplit('>').next().unwrap())
+                between(row, "<td class=\"col-number\">", "</td>")
                     .unwrap()
                     .to_owned(),
                 between(row, "<td class=\"col-title\">", "</td>")
@@ -1144,6 +1152,30 @@ async fn saving_a_category_writes_the_file_and_it_is_chosen_after() {
         std::fs::read_to_string(&world.stack.serve.config).unwrap(),
         config
     );
+}
+
+/// Without its category the library would have no folder, and the next episode nowhere to go.
+#[tokio::test]
+async fn the_category_of_the_library_cannot_be_deleted_while_a_show_is_watched() {
+    let world = World::start("series-category-kept").await;
+    let delete = "action=\"/settings/categories/0/delete\"";
+    let page = world.get("/settings/categories").await.text();
+    assert!(
+        page.contains(delete),
+        "nothing is in the library yet: {page}"
+    );
+    let id = world.add(526, "any", "none").await;
+    let page = world.get("/settings/categories").await.text();
+    assert!(!page.contains(delete), "{page}");
+    let press = || world.form("/settings/categories/0/delete", &[("was", "series")]);
+    let refused = press().await;
+    assert_eq!(refused.status, 409, "a page from before the show was added");
+    let config = || std::fs::read_to_string(&world.stack.serve.config).unwrap();
+    assert!(config().contains("name = \"series\""));
+    let removed = world.form(&format!("/series/{id}/remove"), &[]).await;
+    assert_eq!(removed.status, 303);
+    assert_eq!(press().await.status, 303);
+    assert!(!config().contains("name = \"series\""));
 }
 
 #[tokio::test]
@@ -1399,9 +1431,9 @@ async fn a_hit_that_is_watched_already_links_to_its_show() {
 #[tokio::test]
 async fn a_search_that_tvmaze_cannot_answer_says_so_in_the_pages_words_for_a_failed_call() {
     let world = World::start("series-search-down").await;
-    world.tvmaze.set_faults(TvmazeFaults {
+    world.tvmaze.set_faults(HttpFaults {
         error: true,
-        ..TvmazeFaults::default()
+        ..HttpFaults::default()
     });
     let page = world.get("/series/add?q=office").await;
     assert_eq!(page.status, 200);
@@ -1418,7 +1450,7 @@ async fn a_search_that_tvmaze_cannot_answer_says_so_in_the_pages_words_for_a_fai
     );
     assert!(!html.contains("<table"));
 
-    world.tvmaze.set_faults(TvmazeFaults::default());
+    world.tvmaze.set_faults(HttpFaults::default());
     let hostile = world
         .get(&format!(
             "/series/add?q={}",
@@ -1511,9 +1543,9 @@ async fn an_add_that_is_wrong_or_that_tvmaze_cannot_answer_adds_nothing_and_says
     let unknown = world.htmx("/series/add/4242", &[]).await;
     assert_eq!(unknown.status, 404, "{}", unknown.text());
     assert!(unknown.text().contains("TVmaze"), "{}", unknown.text());
-    world.tvmaze.set_faults(TvmazeFaults {
+    world.tvmaze.set_faults(HttpFaults {
         too_many: 1,
-        ..TvmazeFaults::default()
+        ..HttpFaults::default()
     });
     let busy = world.htmx("/series/add/526", &[]).await;
     assert_eq!(busy.status, 502);
@@ -1522,9 +1554,9 @@ async fn an_add_that_is_wrong_or_that_tvmaze_cannot_answer_adds_nothing_and_says
         "{}",
         busy.text()
     );
-    world.tvmaze.set_faults(TvmazeFaults {
+    world.tvmaze.set_faults(HttpFaults {
         error: true,
-        ..TvmazeFaults::default()
+        ..HttpFaults::default()
     });
     let down = world.htmx("/series/add/526", &[]).await;
     assert_eq!(down.status, 502);
@@ -1771,15 +1803,22 @@ async fn the_newest_season_is_first_the_specials_last_and_a_season_with_nothing_
 }
 
 /// The page's one poller: where it asks, and when. `None` when the page asks for nothing.
-fn poller(html: &str) -> Option<(String, String)> {
+pub(crate) fn poller(html: &str) -> Option<(String, String)> {
     let tag = between(html, "<div id=\"series-poll\"", ">")?;
     let url = between(tag, "hx-get=\"", "\"")?.replace("&#38;", "&");
-    let when = between(tag, "hx-trigger=\"", "\"")?.to_owned();
+    let tick = between(html, "<div id=\"series-tick\"", ">")?;
+    let when = between(tick, "hx-trigger=\"", "\"")
+        .unwrap_or(IDLE)
+        .to_owned();
+    assert_eq!(between(tag, "hx-trigger=\"", "\""), Some(IDLE));
+    if when == MOVING {
+        assert!(tick.contains(&format!("hx-get=\"{}\"", between(tag, "hx-get=\"", "\"")?)));
+    }
     Some((url, when))
 }
 
 /// How a poller asks while something of the page can change by itself, and while nothing can.
-const MOVING: &str = "every 2s, series-asked from:body";
+const MOVING: &str = "every 2s";
 const IDLE: &str = "series-asked from:body";
 
 /// The auditor added a show, and its page said "Wanted" while six episodes were downloaded and
@@ -1950,7 +1989,9 @@ async fn the_poller_answers_a_row_that_is_gone_and_a_show_that_is_gone() {
     assert_eq!(gone.status, 200);
     assert_eq!(
         gone.text(),
-        "<div id=\"series-poll\" hx-swap-oob=\"true\" hidden></div>",
+        "<div id=\"series-poll\" hx-swap-oob=\"true\" hidden>\
+         <input type=\"hidden\" id=\"series-asked\" name=\"asked\" value=\"\"></div>\
+         <div id=\"series-tick\" hx-swap-oob=\"true\" hidden></div>",
         "the page stops asking"
     );
     for path in [
@@ -1965,7 +2006,7 @@ async fn the_poller_answers_a_row_that_is_gone_and_a_show_that_is_gone() {
 }
 
 /// The state cell of the row `episode`: its words, each link as `text -> href`.
-fn state_cell(html: &str, episode: i64) -> String {
+pub(crate) fn state_cell(html: &str, episode: i64) -> String {
     let row = between(html, &format!("id=\"episode-{episode}\""), "</tr>").unwrap();
     let cell = between(row, "<td class=\"col-state\">", "</td>").unwrap();
     let mut said = Vec::new();
@@ -2342,7 +2383,7 @@ fn sent_count(answer: &str) -> Option<String> {
 }
 
 /// The resolution the select of a show's page has chosen.
-fn resolution(page: &str) -> String {
+pub(crate) fn resolution(page: &str) -> String {
     let select = between(page, "<select id=\"show-resolution\"", "</select>").unwrap();
     let chosen: Vec<&str> = select
         .split("<option value=\"")
@@ -2500,7 +2541,7 @@ async fn a_search_makes_its_button_busy_and_its_end_draws_all_it_touched_and_say
         .await;
     assert_eq!(season.status, 200, "{}", season.text());
     assert_eq!(
-        season.header("hx-trigger"),
+        season.header("hx-trigger-after-swap"),
         Some("{\"series-asked\":true}"),
         "the poller is told"
     );
@@ -2599,6 +2640,57 @@ async fn a_search_makes_its_button_busy_and_its_end_draws_all_it_touched_and_say
         plain.header("location"),
         Some(format!("/series/{id}").as_str())
     );
+}
+
+/// A search can be over before the page's poller first hears of it: the button names it, and those
+/// asked for before it that no look has named yet.
+#[tokio::test]
+async fn a_search_that_is_over_before_the_page_looked_is_told_and_its_button_comes_back() {
+    let world = World::with_indexer("series-search-quick").await;
+    let id = world.add(526, "any", "none").await;
+    let page = world.get(&format!("/series/{id}")).await.text();
+    let (idle, _) = poller(&page).unwrap();
+    let asked = |html: &str| {
+        let input = between(html, "<input type=\"hidden\" id=\"series-asked\"", ">").unwrap();
+        between(input, "value=\"", "\"").unwrap().to_owned()
+    };
+    assert_eq!(asked(&page), "");
+    let first = world
+        .htmx(&format!("/series/{id}/season/1/search"), &[])
+        .await;
+    let first = asked(&first.text());
+    let season = world.search_id(id, Some(1), None);
+    assert_eq!(first, format!("{season}.{id}s1"));
+    let second = world
+        .htmx(&format!("/series/{id}/search"), &[("asked", &first)])
+        .await;
+    let both = asked(&second.text());
+    let show = world.search_id(id, None, None);
+    assert_eq!(both, format!("{first},{show}.{id}"));
+    for search in [season, show] {
+        world.finish_search(search, 0, None);
+    }
+    let over = world.htmx_get(&format!("{idle}&asked={both}")).await;
+    let html = over.text();
+    for label in ["Season 1", "The Office"] {
+        assert!(
+            html.contains(&format!("aria-label=\"Search {label}\">Search</button>")),
+            "{html}"
+        );
+    }
+    assert_eq!(asked(&html), "", "and they are asked about no more");
+    let said = notice(&over).to_string();
+    assert!(
+        said.contains("Season 1") && said.contains("The Office"),
+        "{said}"
+    );
+    // What is not a search of the page's is passed over.
+    let odd = [("asked", "x,1,<b>,7.0")];
+    let answer = world
+        .htmx(&format!("/series/{id}/season/2/search"), &odd)
+        .await;
+    let season = world.search_id(id, Some(2), None);
+    assert_eq!(asked(&answer.text()), format!("{season}.{id}s2"));
 }
 
 /// An episode can be fetched and filed between two looks of a page, as one is whose phone was
@@ -2752,6 +2844,9 @@ async fn every_button_is_refused_without_the_token_from_another_site_and_without
         format!("/series/{id}/remove"),
         format!("/series/{id}/season/1/unmonitor"),
         format!("/series/{id}/episode/{pilot}/unmonitor"),
+        format!("/series/{id}/episode/{pilot}/replace"),
+        format!("/series/{id}/episode/{pilot}/keep"),
+        format!("/series/{id}/resolution"),
     ];
     let before = states(&world.get(&format!("/series/{id}")).await.text());
     let asked = world.searches();
@@ -2866,7 +2961,9 @@ async fn the_pages_have_the_headers_of_every_page_and_load_nothing_inline() {
         .collect();
     assert_eq!(
         labels,
-        ["Queue", "Search", "Series", "History", "Settings", "System"]
+        [
+            "Home", "Queue", "Search", "Series", "Movies", "History", "Settings", "System", "More"
+        ]
     );
     assert!(
         nav.contains("href=\"/series\" aria-current=\"page\">Series"),

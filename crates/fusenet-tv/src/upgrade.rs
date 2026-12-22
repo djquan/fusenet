@@ -1,0 +1,133 @@
+//! What may be taken for an episode or a movie, and what replaces the file it has.
+
+use std::cmp::Reverse;
+
+use crate::choose::ResolutionFilter;
+use crate::{Quality, Resolution, Source};
+
+/// How long after its first file an episode or a movie is upgraded, in seconds: 14 days.
+pub const WINDOW_SECS: i64 = 14 * 86_400;
+
+/// What a show or a movie is wanted in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Wish {
+    /// The resolution wanted.
+    pub resolution: ResolutionFilter,
+    /// Whether a lower resolution is taken until the wanted one is found, and a file gives way to
+    /// a better one for [`WINDOW_SECS`].
+    pub upgrade: bool,
+}
+
+/// What a release says of its picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Picture {
+    /// Its resolution and source.
+    pub quality: Quality,
+    /// 1, 2 for `PROPER` and `REPACK`, 3 for `REAL.PROPER`.
+    pub revision: u8,
+}
+
+/// The file an episode or a movie has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Held {
+    /// What the release it came from said.
+    pub picture: Picture,
+    /// When the first file of the episode or the movie arrived, in unix seconds. `None` for a
+    /// file that was found in the library, which is upgraded only when a person asks.
+    pub first: Option<i64>,
+    /// Whether a person asked for another file in its place.
+    pub replace: bool,
+}
+
+impl Wish {
+    /// Whether a release of `resolution` may be taken: the wanted one, and with upgrades every
+    /// lower one too. A release that states none may be of any, so it is not a lower one.
+    pub fn takes(self, resolution: Resolution) -> bool {
+        match self.resolution {
+            ResolutionFilter::Any => true,
+            ResolutionFilter::Only(wanted) => {
+                resolution == wanted
+                    || (self.upgrade && resolution != Resolution::Unknown && resolution < wanted)
+            }
+        }
+    }
+
+    /// Whether a release of `offer` replaces the file `held` at `now`, in unix seconds. The wish
+    /// has to [take](Self::takes) it, and:
+    ///
+    /// - for a file a person asked to replace, it is of the file's resolution at least, or of the
+    ///   wanted one;
+    /// - else the wish has upgrades, the file's window is open, and it is of a higher resolution
+    ///   than a file that is below the wanted one, or a later revision of the file's own quality.
+    ///
+    /// A better source of the same resolution replaces nothing: the wanted resolution is where an
+    /// upgrade ends.
+    pub fn beats(self, offer: Picture, held: &Held, now: i64) -> bool {
+        let (new, old) = (offer.quality.resolution, held.picture.quality.resolution);
+        if !self.takes(new) {
+            return false;
+        }
+        if held.replace {
+            return new >= old || self.resolution == ResolutionFilter::Only(new);
+        }
+        if !self.may_give_way(held, now) {
+            return false;
+        }
+        let larger = matches!(self.resolution, ResolutionFilter::Only(_)) && new > old;
+        let fixed = offer.quality == held.picture.quality && offer.revision > held.picture.revision;
+        larger || fixed
+    }
+
+    /// Whether some release could replace the file `held` at `now`: a person asked for another, or
+    /// the wish has upgrades and the file's window is open.
+    pub fn may_give_way(self, held: &Held, now: i64) -> bool {
+        let open = held
+            .first
+            .is_some_and(|first| now < first.saturating_add(WINDOW_SECS));
+        held.replace || (self.upgrade && open)
+    }
+
+    /// Whether a better file than `held` is searched for, and not only taken when a feed lists it:
+    /// a person asked for another, or the file [may give way](Self::may_give_way) and is below the
+    /// wanted resolution.
+    pub fn seeks(self, held: &Held, now: i64) -> bool {
+        let below = matches!(self.resolution, ResolutionFilter::Only(wanted)
+            if held.picture.quality.resolution < wanted);
+        self.may_give_way(held, now) && (held.replace || below)
+    }
+
+    /// The order releases are taken in, the smallest first: by resolution (from the wanted one
+    /// down, or for any 1080p, 720p, 2160p, 576p, 480p, none stated), then source (remux,
+    /// Blu-ray, WEB-DL, WEBRip, TV, none stated), then revision.
+    pub fn rank(self, picture: Picture) -> impl Ord + use<> {
+        let Picture { quality, revision } = picture;
+        let resolution = match self.resolution {
+            ResolutionFilter::Any => liked(quality.resolution),
+            ResolutionFilter::Only(_) => Reverse(quality.resolution as u8),
+        };
+        (resolution, source_rank(quality.source), Reverse(revision))
+    }
+}
+
+/// How well a resolution is liked when any is taken.
+fn liked(resolution: Resolution) -> Reverse<u8> {
+    Reverse(match resolution {
+        Resolution::R1080 => 5,
+        Resolution::R720 => 4,
+        Resolution::R2160 => 3,
+        Resolution::R576 => 2,
+        Resolution::R480 => 1,
+        Resolution::Unknown => 0,
+    })
+}
+
+fn source_rank(source: Source) -> u8 {
+    match source {
+        Source::Remux => 0,
+        Source::Bluray => 1,
+        Source::WebDl => 2,
+        Source::WebRip => 3,
+        Source::Tv => 4,
+        Source::Unknown => 5,
+    }
+}

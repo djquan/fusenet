@@ -2,7 +2,7 @@
 //! the holds that a limit and a refused key put on it, each with its cause. Pure: the caller says
 //! what the time is and keeps the value in `indexer_state`.
 
-use super::classify::{DEFAULT_LIMIT_WAIT, Verdict};
+use super::classify::{DEFAULT_LIMIT_WAIT, MAX_WAIT, Verdict};
 
 /// How long each failure in a row keeps an indexer off, in minutes. The sixth failure and every
 /// later one wait as long as the fifth.
@@ -74,10 +74,14 @@ impl Hold {
 }
 
 impl Health {
-    /// Why the indexer may not be asked at `now`, if it may not.
+    /// Why the indexer may not be asked at `now`, if it may not. A hold that would last longer than
+    /// any does was written by a clock that was ahead, and holds nothing.
     pub fn blocked(&self, now: i64) -> Option<Hold> {
-        self.hold
-            .filter(|hold| hold.until().is_none_or(|until| until > now))
+        let lasts = |until: i64| u64::try_from(until.saturating_sub(now)).unwrap_or(0);
+        self.hold.filter(|hold| {
+            let until = hold.until();
+            until.is_none_or(|until| (1..=MAX_WAIT).contains(&lasts(until)))
+        })
     }
 
     /// A good answer ends every failure and every hold. Says whether anything changed.

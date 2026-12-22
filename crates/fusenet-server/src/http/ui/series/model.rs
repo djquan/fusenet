@@ -14,19 +14,19 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use fusenet_tv::Resolution;
 use fusenet_tv::choose::ResolutionFilter;
 use fusenet_tv::tvmaze::ShowHit;
+use fusenet_tv::upgrade::Wish;
+use fusenet_tv::{AirDate, Resolution, Scheme};
 
 use crate::domain::{
     BlockReason, EpisodeId, EpisodeState, GrabOutcome, Monitor, NzoId, Priority, SearchId,
-    SearchNote, SeriesId, SeriesTarget, Timestamp, counts_as_aired,
+    SearchNote, SeriesId, SeriesTarget, Timestamp, TitleId, TitleSource, counts_as_aired,
 };
 use crate::http::date::iso8601;
 use crate::http::ui::fmt::{PathBreaks, path_breaks};
-use crate::http::ui::history::model::headline;
 use crate::http::ui::queue::model::QueueState;
-use crate::series::{EpisodeView, ShowDetail, ShowSummary, SpecialView};
+use crate::series::{EpisodeView, ShowDetail, ShowSummary, SpecialView, Standing, TitleView};
 use crate::store::{AcrossRow, LastSearch, SearchResult, SeriesRow, SettledGrab};
 
 use super::live::{Digest, name_rows, name_searches};
@@ -40,8 +40,11 @@ pub const TVMAZE: &str = "https://www.tvmaze.com/";
 /// An instant as a `<time>` writes it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct When {
-    /// Seconds since 1970, which the page's script writes in the visitor's own time.
+    /// Seconds since 1970, which the page's script writes in the visitor's own time. The start of the
+    /// day in UTC when only a day is known.
     pub secs: i64,
+    /// Whether it is a moment, and not a day, which is the same day everywhere.
+    pub timed: bool,
     /// `<time datetime>`.
     pub iso: String,
     /// The instant in words for a browser that does not run the script: UTC to the minute.
@@ -54,8 +57,22 @@ impl When {
         let text = format!("{} {} UTC", &iso[..10], &iso[11..16]);
         Self {
             secs: at.secs(),
+            timed: true,
             iso,
             text,
+        }
+    }
+
+    /// When an episode airs: the day alone when TVmaze gives it no time.
+    pub fn of_air(aired: Option<Timestamp>, only_day: Option<AirDate>) -> Option<Self> {
+        match only_day {
+            Some(day) => Some(Self {
+                secs: day.unix(),
+                timed: false,
+                iso: day.to_string(),
+                text: day.to_string(),
+            }),
+            None => aired.map(Self::of),
         }
     }
 }
@@ -73,6 +90,16 @@ pub fn resolution_label(filter: ResolutionFilter) -> String {
     match filter {
         ResolutionFilter::Any => "Any".to_owned(),
         ResolutionFilter::Only(resolution) => resolution.to_string(),
+    }
+}
+
+/// How what a show is wanted in reads in a notice.
+pub fn wish_label(wish: Wish) -> String {
+    let resolution = resolution_label(wish.resolution);
+    if wish.upgrade {
+        format!("up to {resolution}")
+    } else {
+        resolution
     }
 }
 
@@ -100,7 +127,7 @@ impl Line {
             status: show.status,
             had: show.had,
             aired: show.aired,
-            next: show.next_air.map(When::of),
+            next: When::of_air(show.next_air, show.next_day),
         }
     }
 
@@ -264,7 +291,7 @@ impl AcrossLine {
             heading: heading(&row.show, row.year),
             code: code(row.season, row.number),
             title: row.title,
-            aired: row.aired.map(When::of),
+            aired: When::of_air(row.aired, row.only_day),
         }
     }
 }
@@ -314,6 +341,13 @@ pub const RESOLUTIONS: [Choice<ResolutionFilter>; 6] = [
     choice("720p", "720p", ResolutionFilter::Only(Resolution::R720)),
     choice("576p", "576p", ResolutionFilter::Only(Resolution::R576)),
     choice("480p", "480p", ResolutionFilter::Only(Resolution::R480)),
+];
+
+/// How the releases of a show number its episodes, in the order the select lists them.
+pub const NUMBERINGS: [Choice<Scheme>; 3] = [
+    choice("seasons", "By season", Scheme::Seasons),
+    choice("daily", "By air date", Scheme::Daily),
+    choice("absolute", "By absolute number", Scheme::Absolute),
 ];
 
 /// Which episodes a new show monitors, in the order the select lists them. `All` is the default.
@@ -383,6 +417,35 @@ impl Hit {
     }
 }
 
+/// Another title of a show, as its page lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Title {
+    pub id: TitleId,
+    pub title: String,
+    /// Who says it.
+    pub source: &'static str,
+    /// When a release that has it is the show.
+    pub matches: &'static str,
+}
+
+impl Title {
+    pub fn of(title: TitleView) -> Self {
+        Self {
+            id: title.id,
+            title: title.title,
+            source: match title.source {
+                TitleSource::Tvmaze => "TVmaze",
+                TitleSource::Person => "Added",
+            },
+            matches: match title.standing {
+                Standing::Alone => "Always",
+                Standing::WithId => "With ID",
+                Standing::Never => "Never",
+            },
+        }
+    }
+}
+
 /// The job that fetches an episode, as the page that lists it says it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Job {
@@ -429,6 +492,19 @@ impl Job {
         }
     }
 
+    /// The row of the job `id` on the page that lists it.
+    fn row(&self, id: &NzoId) -> String {
+        format!("{}#job-{id}", self.page)
+    }
+
+    /// Why it stands still, when the Queue says why.
+    fn notes(&self) -> Vec<Note> {
+        (!self.note.is_empty())
+            .then(|| Note::plain(self.note.clone()))
+            .into_iter()
+            .collect()
+    }
+
     /// A job that is in history, and that the watcher has not settled yet.
     pub fn over(failed: bool) -> Self {
         Self {
@@ -438,6 +514,11 @@ impl Job {
             page: "/history",
         }
     }
+}
+
+/// The job `id` of `jobs`. One that no page lists yet is queued.
+fn job_of(jobs: &Jobs, id: &NzoId) -> Job {
+    jobs.get(id).cloned().unwrap_or(Job::QUEUED)
 }
 
 /// What an episode is, as its cell says it.
@@ -454,8 +535,21 @@ pub struct State {
     pub job: Option<String>,
     /// What a file the episode has is: its resolution and its source, which may be nothing.
     pub quality: Option<(String, String)>,
+    /// Another file for an episode that has one: the job that fetches it, or that it is asked for.
+    pub next: Option<Next>,
     /// Why it is not here.
     pub notes: Vec<Note>,
+}
+
+/// Another file for an episode that has one.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Next {
+    /// The word of the job that fetches it, or `Replacing` while a person's ask has none.
+    pub word: &'static str,
+    /// The kind of chip the word is.
+    pub chip: &'static str,
+    /// Where the job is listed, at its row.
+    pub job: Option<String>,
 }
 
 /// Why an episode is not here: why its last grab was blocked, why its job stands still, or what
@@ -483,11 +577,7 @@ impl Note {
     /// What the last search for an episode that is not here came to. One that grabbed it says
     /// nothing: what became of the grab is said.
     fn of_search(search: &LastSearch) -> Option<Self> {
-        let text = match search.result.note? {
-            SearchNote::NothingWanted => return None,
-            SearchNote::NothingFound => "Not found",
-            SearchNote::NoIndexerAnswered => "No indexer answered",
-        };
+        let text = search.result.note?.said()?;
         Some(Self {
             at: Some(When::of(search.at)),
             ..Self::plain(text.to_owned())
@@ -504,7 +594,7 @@ fn history_row(last: &SettledGrab) -> Option<String> {
 /// Why a release was blocked, in History's words when its job failed (D24).
 fn reason_text(reason: &BlockReason) -> String {
     match reason {
-        BlockReason::Failed(Some(kind)) => headline(*kind).to_owned(),
+        BlockReason::Failed(Some(kind)) => kind.headline().to_owned(),
         BlockReason::Removed | BlockReason::Failed(None) | BlockReason::NoVideo(_) => {
             reason.to_string()
         }
@@ -512,7 +602,7 @@ fn reason_text(reason: &BlockReason) -> String {
 }
 
 impl State {
-    /// `last` is the grab the watcher settled last: what a Have row links to, and why an episode is
+    /// `last` is the grab the watcher settled last: what a Have row links to if it brought the file, and why an episode is
     /// wanted again. `search` is the last search for it.
     fn of(
         state: &EpisodeState,
@@ -526,6 +616,7 @@ impl State {
             chip: "",
             job: None,
             quality: None,
+            next: None,
             notes: Vec::new(),
         };
         let missing = || {
@@ -553,21 +644,17 @@ impl State {
                 ..quiet("Wanted", "wanted")
             },
             EpisodeState::Grabbed(id) => {
-                let unlisted = Job::QUEUED;
-                let job = jobs.get(id).unwrap_or(&unlisted);
+                let job = job_of(jobs, id);
                 Self {
                     chip: job.look,
-                    job: Some(format!("{}#job-{id}", job.page)),
-                    notes: (!job.note.is_empty())
-                        .then(|| Note::plain(job.note.clone()))
-                        .into_iter()
-                        .collect(),
+                    job: Some(job.row(id)),
+                    notes: job.notes(),
                     ..quiet(job.word, "coming")
                 }
             }
             EpisodeState::Have(quality) => Self {
                 chip: "done",
-                job: last.and_then(history_row),
+                job: last.filter(|last| last.brought).and_then(history_row),
                 quality: Some({
                     let text = quality.to_string();
                     let (resolution, source) = text.split_once(' ').unwrap_or((&text, ""));
@@ -575,6 +662,38 @@ impl State {
                 }),
                 ..quiet("Have", "have")
             },
+        }
+    }
+}
+
+impl State {
+    /// This state of an episode that has a file, with what brings another: the job `better`, or a
+    /// person's ask, with what became of the last search for it once none waits.
+    fn with_next(self, view: &EpisodeView, jobs: &Jobs, waiting: bool) -> Self {
+        if let Some(id) = &view.better {
+            let job = job_of(jobs, id);
+            return Self {
+                next: Some(Next {
+                    word: job.word,
+                    chip: job.look,
+                    job: Some(job.row(id)),
+                }),
+                notes: job.notes(),
+                ..self
+            };
+        }
+        if !view.replacing() {
+            return self;
+        }
+        let search = view.search.as_ref().filter(|_| !waiting);
+        Self {
+            next: Some(Next {
+                word: "Replacing",
+                chip: "wait",
+                job: None,
+            }),
+            notes: search.and_then(Note::of_search).into_iter().collect(),
+            ..self
         }
     }
 }
@@ -630,7 +749,7 @@ pub fn result_text(target: SeriesTarget, label: &str, result: &SearchResult) -> 
 
 /// Whether a search came to nothing because it could not be made.
 pub fn is_failure(result: &SearchResult) -> bool {
-    result.grabbed == 0 && result.note == Some(SearchNote::NoIndexerAnswered)
+    result.grabbed == 0 && result.note.is_some_and(SearchNote::is_failure)
 }
 
 /// One row of a season's table.
@@ -640,6 +759,8 @@ pub struct Episode {
     pub show: SeriesId,
     /// `None` for a special TVmaze gives no number, which has no button: it is never wanted.
     pub number: Option<u16>,
+    /// Its number over all the seasons, where its releases have that one and it is another.
+    pub absolute: Option<u16>,
     pub title: String,
     /// `S01E02`. Empty for a special with no number.
     pub code: String,
@@ -656,6 +777,10 @@ pub struct Episode {
     pub by_name: Option<String>,
     /// Where its file is, below the library.
     pub file: Option<String>,
+    /// Whether another file can be asked for in its place, or was: `Some(true)` once it was.
+    pub replacing: Option<bool>,
+    /// Whether its Details are drawn open: in the answer to a button in them.
+    pub open: bool,
     /// Whether it counts among the aired of its season (see `counts_as_aired`).
     counted: bool,
     /// Whether there is nothing to do for it: it is had, or it aired and is not looked for.
@@ -677,7 +802,10 @@ impl Episode {
         searching: &Searching,
     ) -> Self {
         let has = matches!(view.state, EpisodeState::Have(_));
-        let coming = matches!(view.state, EpisodeState::Grabbed(_));
+        let coming = matches!(view.state, EpisodeState::Grabbed(_)) || view.better.is_some();
+        let target = SeriesTarget::Episode(show.id, view.id);
+        let state = State::of(&view.state, jobs, view.last.as_ref(), view.search.as_ref())
+            .with_next(&view, jobs, searching.contains_key(&target));
         let code = code(view.season, view.number);
         let name = format!("{code} {}", view.title).trim_end().to_owned();
         let settled = view.last.as_ref().map(|last| last.settled);
@@ -685,9 +813,12 @@ impl Episode {
             id: view.id,
             show: show.id,
             number: Some(view.number),
-            search: (view.state != EpisodeState::Unaired && !has && !coming).then(|| {
-                SearchButton::of(SeriesTarget::Episode(show.id, view.id), &name, searching)
-            }),
+            absolute: view.absolute.filter(|number| *number != view.number),
+            search: (view.state != EpisodeState::Unaired && !has && !coming)
+                .then(|| SearchButton::of(target, &name, searching)),
+            replacing: (has && (view.better.is_none() || view.replacing()))
+                .then_some(view.replacing()),
+            open: false,
             code,
             name,
             wanted: view.state == EpisodeState::Wanted,
@@ -695,11 +826,11 @@ impl Episode {
             by_name: None,
             moved: settled.max(view.search.map(|search| search.at)),
             counted: counts_as_aired(view.aired, true, has, now),
-            idle: is_idle(&view.state),
+            idle: is_idle(&view.state) && state.next.is_none(),
             title: view.title,
-            aired: view.aired.map(When::of),
+            aired: When::of_air(view.aired, view.only_day),
             monitored: view.monitored,
-            state: State::of(&view.state, jobs, view.last.as_ref(), view.search.as_ref()),
+            state,
             file: view.file.map(|path| path.display().to_string()),
         }
     }
@@ -734,6 +865,7 @@ impl Episode {
                 .then(|| [("q", format!("{} {}", show.title, view.title))])
                 .and_then(|query| serde_urlencoded::to_string(query).ok()),
             number: None,
+            absolute: None,
             code: String::new(),
             wanted: false,
             coming: false,
@@ -744,11 +876,13 @@ impl Episode {
             counted: matches!(view.state, EpisodeState::Have(_)),
             idle: is_idle(&view.state),
             title: view.title,
-            aired: view.aired.map(When::of),
+            aired: When::of_air(view.aired, view.only_day),
             monitored: false,
             state,
             search: None,
             file: None,
+            replacing: None,
+            open: false,
         }
     }
 }
@@ -806,6 +940,25 @@ impl Season {
         }
     }
 
+    /// The class of its table, which makes room for numbers of three digits or of two counts.
+    pub fn numbers_class(&self) -> &'static str {
+        if self
+            .episodes
+            .iter()
+            .any(|episode| episode.absolute.is_some())
+        {
+            " episodes--counted"
+        } else if self
+            .episodes
+            .iter()
+            .any(|episode| episode.number > Some(99))
+        {
+            " episodes--long"
+        } else {
+            ""
+        }
+    }
+
     /// The count the heading shows: `3/10`. Nothing while none of it has aired.
     pub fn count(&self) -> String {
         match self.aired {
@@ -824,6 +977,9 @@ pub struct Show {
     pub network: String,
     pub status: String,
     pub resolution: ResolutionFilter,
+    /// Whether a lower resolution is taken until that one is found.
+    pub upgrade: bool,
+    pub numbering: Scheme,
     pub monitored: bool,
     pub had: usize,
     pub aired: usize,
@@ -863,6 +1019,8 @@ impl Show {
             network: show.network.unwrap_or_default(),
             status: show.status,
             resolution: show.resolution,
+            upgrade: show.upgrade,
+            numbering: show.numbering,
             monitored: show.monitored,
             had: seasons.iter().map(|season| season.had).sum(),
             aired: seasons.iter().map(|season| season.aired).sum(),
@@ -887,6 +1045,13 @@ impl Show {
     pub fn resolutions(&self) -> impl Iterator<Item = (Choice<ResolutionFilter>, bool)> {
         RESOLUTIONS
             .map(|choice| (choice, choice.means == self.resolution))
+            .into_iter()
+    }
+
+    /// The choices of the numbering select, each with whether it is the show's.
+    pub fn numberings(&self) -> impl Iterator<Item = (Choice<Scheme>, bool)> {
+        NUMBERINGS
+            .map(|choice| (choice, choice.means == self.numbering))
             .into_iter()
     }
 
@@ -1021,7 +1186,7 @@ pub fn fetching(shows: &[ShowDetail]) -> HashSet<NzoId> {
         .flat_map(|show| &show.episodes)
         .filter_map(|episode| match &episode.state {
             EpisodeState::Grabbed(job) => Some(job.clone()),
-            _ => None,
+            _ => episode.better.clone(),
         })
         .collect()
 }
@@ -1052,8 +1217,10 @@ mod tests {
             country: Some("US".to_owned()),
             folder: "The Office (2005)".to_owned(),
             resolution: ResolutionFilter::Only(Resolution::R1080),
+            upgrade: false,
             monitored: true,
             monitor_new: true,
+            numbering: Scheme::Seasons,
             added: Timestamp::from_secs(0),
             refreshed: None,
         }
@@ -1070,13 +1237,17 @@ mod tests {
             id: EpisodeId::new(id),
             season,
             number,
+            absolute: None,
             title: format!("Episode {number}"),
             aired: Some(Timestamp::from_secs(NOW.secs() - 100)),
+            only_day: None,
             monitored,
             state,
             last: None,
             file: None,
             search: None,
+            held: None,
+            better: None,
         }
     }
 
@@ -1096,6 +1267,7 @@ mod tests {
             season,
             title: title.to_owned(),
             aired: Some(Timestamp::from_secs(NOW.secs() - 100)),
+            only_day: None,
             state,
         }
     }
@@ -1498,6 +1670,7 @@ mod tests {
             outcome,
             settled: NOW,
             in_history,
+            brought: true,
         };
         let searched = |note| LastSearch {
             at: NOW,
@@ -1574,6 +1747,15 @@ mod tests {
             None,
             "a job no longer in history has no row to link to"
         );
+        let other = SettledGrab {
+            brought: false,
+            ..imported
+        };
+        assert_eq!(
+            shown(&have, Some(&other), None).job,
+            None,
+            "a job that did not bring the file"
+        );
         let unaired = shown(
             &EpisodeState::Unaired,
             Some(&blocked),
@@ -1629,6 +1811,7 @@ mod tests {
             outcome: GrabOutcome::Imported,
             settled: NOW,
             in_history: true,
+            brought: true,
         });
         let fetched = view(
             3,

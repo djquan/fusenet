@@ -1,0 +1,1059 @@
+//! The Movies pages and Settings, Movies through the real binary, with a fake TMDB, a fake indexer and
+//! a news server behind it, and in a browser at a desktop's and a phone's size.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use crate::support;
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use fusenet_testserver::{
+    FakeMovie, HttpFaults, IndexerConfig, IndexerServer, Release, ReleaseKind, TmdbConfig,
+    TmdbServer,
+};
+use serde_json::json;
+use support::Scratch;
+use support::browser::Browser;
+use support::serve::{Req, Resp};
+use support::sse::Sse;
+use support::stack::{Make, Stack};
+use support::ui::{HOSTILE, HOSTILE_ESCAPED, Visit, set_password};
+
+const INDEXER_KEY: &str = "idxkey-0123456789abcdef0123456789abcdef";
+/// Only a hang trips it.
+const PATIENCE: Duration = Duration::from_secs(120);
+const TMDB_KEY: &str = "00112233445566778899aabbccddeeff";
+const WRONG_KEY: &str = "ffeeddccbbaa99887766554433221100";
+const NOTICE: &str = "This product uses TMDB and the TMDB APIs but is not endorsed, certified, or \
+                      otherwise approved by TMDB.";
+
+/// The day `days` from now, as TMDB writes it.
+fn day(days: i64) -> String {
+    rusqlite::Connection::open_in_memory()
+        .unwrap()
+        .query_row("SELECT date('now', ?1 || ' days')", [days], |row| {
+            row.get(0)
+        })
+        .unwrap()
+}
+
+fn film(id: u32, title: &str, cinemas: i64, home: Option<i64>) -> FakeMovie {
+    let film = FakeMovie::new(id, title, Some(&day(cinemas))).release(
+        "US",
+        ReleaseKind::Theatrical,
+        day(cinemas),
+    );
+    match home {
+        Some(home) => film.release("US", ReleaseKind::Digital, day(home)),
+        None => film,
+    }
+}
+
+struct World {
+    stack: Stack,
+    tmdb: TmdbServer,
+    indexer: IndexerServer,
+    library: Scratch,
+    visit: Visit,
+}
+
+impl World {
+    async fn start(name: &str, key: Option<&str>) -> Self {
+        let tmdb = TmdbServer::start(TmdbConfig::new(
+            TMDB_KEY,
+            vec![
+                film(603, "Quiet Harbor", -200, Some(-100))
+                    .imdb("tt9000001")
+                    .original_title("Stiller Hafen")
+                    .popularity(9.0),
+                film(604, "Quiet Harbor: Low Tide", -3, Some(30)),
+                film(605, "Night Train", 40, None),
+                film(900, HOSTILE, -300, Some(-250)),
+            ],
+        ))
+        .await
+        .unwrap();
+        let indexer = IndexerServer::start(IndexerConfig::new(INDEXER_KEY, Vec::new()))
+            .await
+            .unwrap();
+        let library = Scratch::new(&format!("{name}-library"));
+        let key = key.map_or(String::new(), |key| format!("api_key = \"{key}\"\n"));
+        let stack = Stack::start(
+            name,
+            Make {
+                files: vec![("film.mkv", 300_000), ("better.mkv", 400_000)],
+                part_size: 100_000,
+                downloads: format!(
+                    "\n[movies]\nmetadata_url = \"{}\"\n{key}\n[[category]]\nname = \"films\"\n\
+                     dir = \"{}\"\n\n[[indexer]]\nid = 3\nname = \"Fake\"\nurl = \"{}\"\n\
+                     api_key = \"{INDEXER_KEY}\"\nallow_private = true\n",
+                    tmdb.url(),
+                    library.root.display(),
+                    indexer.url(),
+                ),
+                ..Make::default()
+            },
+        )
+        .await;
+        set_password(&stack);
+        let visit = Visit::of(&stack).await;
+        let world = Self {
+            stack,
+            tmdb,
+            indexer,
+            library,
+            visit,
+        };
+        world.list(&[("1080p.WEB-DL.H264-FUSE", 0)]);
+        world
+    }
+
+    /// The indexer lists releases of Quiet Harbor: what follows the year in the name of each, and its
+    /// file of the news server.
+    fn list(&self, releases: &[(&str, usize)]) {
+        let listed = releases.iter().map(|(rest, file)| {
+            let title = format!("Quiet.Harbor.{}.{rest}", &day(-200)[..4]);
+            let nzb = self.stack.nzb_of(*file);
+            let mut release = Release::new(&title, &title, 1_700_000_000, 300_000, nzb);
+            release.item.categories = vec![2000];
+            release.item.ids.tmdb = Some(603);
+            release
+        });
+        self.indexer.set_releases(listed.collect());
+    }
+
+    fn db(&self) -> rusqlite::Connection {
+        rusqlite::Connection::open(self.stack.serve.config.with_file_name("fusenet.db")).unwrap()
+    }
+
+    /// One text of the first movie, of the SQL `column`.
+    fn stored(&self, column: &str) -> String {
+        self.db()
+            .query_row(
+                &format!("SELECT CAST({column} AS TEXT) FROM movie"),
+                [],
+                |row| Ok(row.get::<_, Option<String>>(0)?.unwrap_or_default()),
+            )
+            .unwrap()
+    }
+
+    /// Waits until the page at `path` says of its movie what `is` takes.
+    async fn until(&self, path: &str, is: impl Fn(&str) -> bool) -> String {
+        let looks = async {
+            loop {
+                let page = self.page(path).await;
+                if is(&page) {
+                    return page;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        };
+        match tokio::time::timeout(PATIENCE, looks).await {
+            Ok(page) => page,
+            Err(_) => panic!("never: {}", self.page(path).await),
+        }
+    }
+
+    async fn get(&self, path: &str) -> Resp {
+        self.stack.serve.send(&self.visit.get(path)).await
+    }
+
+    async fn page(&self, path: &str) -> String {
+        let answer = self.get(path).await;
+        assert_eq!(answer.status, 200, "{path}: {}", answer.text());
+        answer.text()
+    }
+
+    async fn htmx(&self, path: &str, fields: &[(&str, &str)]) -> Resp {
+        let request = self.visit.htmx(&self.stack, path).form(fields);
+        self.stack.serve.send(&request).await
+    }
+
+    /// A form as a browser with no script posts it.
+    async fn form(&self, path: &str, fields: &[(&str, &str)]) -> Resp {
+        let mut all = vec![("csrf", self.visit.token.as_str())];
+        all.extend_from_slice(fields);
+        let request = Req::post(path)
+            .cookie(&self.visit.session)
+            .header("Origin", &format!("http://{}", self.stack.serve.addr))
+            .form(&all);
+        self.stack.serve.send(&request).await
+    }
+
+    async fn add(&self, tmdb: u32) -> String {
+        let answer = self.htmx(&format!("/movies/add/{tmdb}"), &[]).await;
+        assert_eq!(answer.status, 200, "{}", answer.text());
+        answer.header("hx-redirect").unwrap().to_owned()
+    }
+
+    /// The form of Settings, Movies, with `change` in place of what it holds.
+    async fn save(&self, change: &[(&str, &str)]) -> Resp {
+        self.form("/settings/movies/save", &self.settings(change))
+            .await
+    }
+
+    fn settings<'a>(&'a self, change: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
+        let dir = self.library.root.to_str().unwrap();
+        let mut fields = vec![
+            ("api_key", ""),
+            ("was_api_key", ""),
+            ("region", "US"),
+            ("category", "films"),
+            ("dir", dir),
+            ("was_dir", dir),
+            ("then", ""),
+        ];
+        for (name, value) in change {
+            fields
+                .iter_mut()
+                .find(|(known, _)| known == name)
+                .unwrap()
+                .1 = value;
+        }
+        fields
+    }
+
+    fn config(&self) -> String {
+        std::fs::read_to_string(&self.stack.serve.config).unwrap()
+    }
+}
+
+fn state_of(html: &str) -> Vec<String> {
+    html.split("class=\"state state--")
+        .skip(1)
+        .map(|rest| {
+            let rest = &rest[rest.find('>').unwrap() + 1..];
+            rest[..rest.find('<').unwrap()].to_owned()
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn with_no_key_add_goes_to_settings_and_a_save_from_there_goes_on_to_the_search() {
+    let world = World::start("movies-key", None).await;
+    let list = world.page("/movies").await;
+    assert!(list.contains("data-f=\"total\">0 movies<") && list.contains("href=\"/movies/add\""));
+    let add = world.get("/movies/add").await;
+    assert_eq!(
+        (add.status, add.header("location")),
+        (303, Some("/settings/movies?then=add"))
+    );
+    let page = world.page("/settings/movies?then=add").await;
+    assert!(page.contains("name=\"then\" value=\"add\"") && page.contains("type=\"password\""));
+
+    let wrong = world.save(&[("api_key", WRONG_KEY), ("then", "add")]).await;
+    assert_eq!(wrong.status, 422);
+    assert!(wrong.text().contains("The API key was refused."));
+    assert!(
+        !world.config().contains(WRONG_KEY),
+        "a refused key is not saved"
+    );
+
+    let none = world.save(&[("then", "add")]).await;
+    assert_eq!(none.header("location"), Some("/settings/movies?then=add"));
+    let saved = world.save(&[("api_key", TMDB_KEY), ("then", "add")]).await;
+    assert_eq!(
+        (saved.status, saved.header("location")),
+        (303, Some("/movies/add"))
+    );
+    assert!(world.config().contains(TMDB_KEY));
+    world.page("/movies/add").await;
+
+    let elsewhere = world.save(&[("then", "https://example.com/")]).await;
+    assert!(
+        elsewhere
+            .header("location")
+            .unwrap()
+            .starts_with("/settings/movies?")
+    );
+    for path in [
+        "/movies",
+        "/movies/add",
+        "/movies/wanted",
+        "/movies/upcoming",
+    ] {
+        let page = world.page(path).await;
+        assert!(
+            !page.contains("api_key") && !page.contains(TMDB_KEY),
+            "{path}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn settings_masks_the_key_tests_it_and_takes_it_out() {
+    let world = World::start("movies-settings", Some(TMDB_KEY)).await;
+    let mask = fusenet_config::MASK;
+    let page = world.page("/settings/movies").await;
+    assert!(page.contains(mask) && !page.contains(TMDB_KEY));
+    let test = async |key: &str| {
+        let fields = world.settings(&[("api_key", key), ("was_api_key", mask)]);
+        world.htmx("/settings/movies/test", &fields).await.text()
+    };
+    assert!(test(mask).await.contains("Connected ("), "the set key");
+    assert!(test(WRONG_KEY).await.contains("The API key was refused."));
+    world.tmdb.set_faults(HttpFaults {
+        error: true,
+        ..HttpFaults::default()
+    });
+    assert!(test(mask).await.contains("role=\"alert\""));
+    world.tmdb.set_faults(HttpFaults::default());
+    let full = world
+        .form(
+            "/settings/movies/test",
+            &world.settings(&[("api_key", mask)]),
+        )
+        .await;
+    assert!(full.text().contains("Connected (") && full.text().contains("<h1>Settings</h1>"));
+
+    let bad = world
+        .save(&[("api_key", mask), ("was_api_key", mask), ("region", "U.S")])
+        .await;
+    assert_eq!(bad.status, 422);
+    assert!(bad.text().contains("Two letters, like US.") && !bad.text().contains(TMDB_KEY));
+    let region = world
+        .save(&[("api_key", mask), ("was_api_key", mask), ("region", "gb")])
+        .await;
+    assert_eq!(region.status, 303);
+    assert!(world.config().contains("region = \"GB\"") && world.config().contains(TMDB_KEY));
+    let removed = [("api_key", ""), ("was_api_key", mask), ("region", "GB")];
+    assert_eq!(world.save(&removed).await.status, 303);
+    assert!(!world.config().contains(TMDB_KEY));
+    let unknown = world.save(&[("category", "no-such")]).await;
+    assert_eq!(unknown.status, 422);
+}
+
+#[tokio::test]
+async fn a_search_lists_what_tmdb_finds_and_adds_one() {
+    let world = World::start("movies-add", Some(TMDB_KEY)).await;
+    let found = world.page("/movies/add?q=quiet+harbor").await;
+    assert!(found.contains("data-f=\"total\">2 movies<"));
+    assert!(found.contains("href=\"https://www.themoviedb.org/movie/603\""));
+    assert!(
+        world
+            .page("/movies/add?q=zzz")
+            .await
+            .contains("data-f=\"total\">0 movies<")
+    );
+
+    let fields = [("resolution", "1080p")];
+    let added = world.form("/movies/add/605", &fields).await;
+    assert_eq!(
+        (added.status, added.header("location")),
+        (303, Some("/movies/1"))
+    );
+    let page = world.page("/movies/1").await;
+    assert!(page.contains("<option value=\"1080p\" selected>"));
+    assert_eq!(state_of(&page), ["Not out"]);
+    assert_eq!(world.add(605).await, "/movies/1", "it is watched already");
+    let again = world.page("/movies/add?q=night").await;
+    assert!(again.contains("<a class=\"btn\" href=\"/movies/1\">Added</a>"));
+
+    let bad = world.htmx("/movies/add/604", &[("resolution", "8k")]).await;
+    assert_eq!(bad.status, 400);
+    let missing = world.htmx("/movies/add/1", &[]).await;
+    assert_eq!(missing.status, 404, "{}", missing.text());
+    world.tmdb.set_faults(HttpFaults {
+        too_many: 1,
+        ..HttpFaults::default()
+    });
+    let busy = world.page("/movies/add?q=night").await;
+    assert!(busy.contains("role=\"alert\"") && busy.contains("429"));
+}
+
+#[tokio::test]
+async fn a_movie_out_at_home_is_filed_and_one_in_cinemas_waits() {
+    let world = World::start("movies-loop", Some(TMDB_KEY)).await;
+    let had = world.add(603).await;
+    let waits = world.add(604).await;
+    let id = had.strip_prefix("/movies/").unwrap();
+    // The poller of the page, as the page asks it: what it answers last says that the movie is had.
+    world.until(&had, |page| state_of(page) == ["Have"]).await;
+    let year = &day(-200)[..4];
+    let name = format!("Quiet Harbor ({year})");
+    let file: PathBuf = [&name, &format!("{name} [1080p WEB-DL].mkv")]
+        .iter()
+        .collect();
+    assert!(world.library.root.join(&file).is_file());
+    assert_eq!(state_of(&world.page(&waits).await), ["In cinemas"]);
+    assert_eq!(
+        state_of(&world.page("/movies").await),
+        ["Have", "In cinemas"]
+    );
+
+    let live = world.get(&format!("{had}/live?rows={id}.00000000")).await;
+    assert_eq!(live.status, 200);
+    let live = live.text();
+    assert!(live.contains("id=\"movie-state\"") && live.contains("id=\"movie-file\""));
+    assert!(
+        live.contains("id=\"movies-shown\""),
+        "and the poller, which is over"
+    );
+    assert!(!live.contains("every 2s"));
+    let gone = world.get("/movies/live?rows=99.00000000").await.text();
+    assert!(gone.contains("id=\"movie-99\" hx-swap-oob=\"delete\""));
+
+    let removed = world.htmx(&format!("{had}/remove"), &[]).await;
+    assert_eq!(removed.header("hx-redirect"), Some("/movies"));
+    assert!(world.library.root.join(&file).is_file(), "its file stays");
+    assert_eq!(world.get(&had).await.status, 404);
+}
+
+#[tokio::test]
+async fn a_hostile_title_is_text_and_each_button_passes_the_gate() {
+    let world = World::start("movies-hostile", Some(TMDB_KEY)).await;
+    let at = world.add(900).await;
+    for path in [&at, "/movies", "/movies/wanted", "/movies/add?q=img"] {
+        let page = world.page(path).await;
+        assert!(
+            page.contains(HOSTILE_ESCAPED) && !page.contains(HOSTILE),
+            "{path}"
+        );
+    }
+    for verb in [
+        "monitor",
+        "unmonitor",
+        "search",
+        "wish",
+        "replace",
+        "keep",
+        "remove",
+    ] {
+        let bare = Req::post(&format!("{at}/{verb}")).cookie(&world.visit.session);
+        let answer = world.stack.serve.send(&bare.form(&[])).await;
+        assert_eq!(answer.status, 403, "{verb} with no token");
+    }
+    let off = world.form(&format!("{at}/unmonitor"), &[]).await;
+    assert_eq!(off.status, 303);
+    assert!(
+        world.page(&at).await.contains(
+            "id=\"monitor-movie\" class=\"toggle\" type=\"button\" aria-pressed=\"false\""
+        )
+    );
+    assert_eq!(world.htmx("/movies/77/monitor", &[]).await.status, 404);
+    assert_eq!(world.htmx("/movies/77/search", &[]).await.status, 404);
+    assert_eq!(
+        world
+            .htmx(&format!("{at}/wish"), &[("resolution", "x")])
+            .await
+            .status,
+        400
+    );
+}
+
+/// TMDB's terms ask for its logo and its notice once, in a section of credits, and the operator wants
+/// no sentence on any other page.
+#[tokio::test]
+async fn tmdb_is_credited_on_settings_movies_and_nowhere_else() {
+    let world = World::start("movies-credit", Some(TMDB_KEY)).await;
+    world.add(603).await;
+    let settings = world.page("/settings/movies").await;
+    assert_eq!(settings.matches(NOTICE).count(), 1);
+    assert!(settings.contains("aria-label=\"TMDB\"") && settings.contains(">Credits</h2>"));
+    for path in [
+        "/",
+        "/movies",
+        "/movies/1",
+        "/movies/add",
+        "/movies/add?q=quiet",
+        "/movies/wanted",
+        "/movies/upcoming",
+        "/settings/series",
+    ] {
+        let page = world.page(path).await;
+        assert!(
+            !page.contains(NOTICE) && !page.contains("tmdb-credit"),
+            "{path}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn upcoming_has_the_link_of_the_calendar() {
+    let world = World::start("movies-calendar", Some(TMDB_KEY)).await;
+    world.add(605).await;
+    let page = world.page("/movies/upcoming").await;
+    let link = page
+        .split("<code class=\"sr-only\" aria-hidden=\"true\">")
+        .nth(1)
+        .unwrap();
+    let link = link.split('<').next().unwrap();
+    assert!(page.contains(">Copy link</button>"));
+    let path = link
+        .strip_prefix(&format!("http://{}", world.stack.serve.addr))
+        .unwrap();
+    let feed = world.stack.serve.get(path).await;
+    assert_eq!(feed.status, 200);
+    assert!(feed.text().contains("UID:tmdb-605-cinemas@fusenet"));
+}
+
+/// Whether `html` has the tick of the form or the row, and whether it is on.
+fn tick(html: &str) -> Option<bool> {
+    let tick = html
+        .split("<input type=\"checkbox\" name=\"upgrade\"")
+        .nth(1)?;
+    let (attributes, label) = tick.split_once('>').unwrap();
+    assert!(label.starts_with(" Accept lower until it is found</label>"));
+    Some(attributes.contains(" checked"))
+}
+
+#[tokio::test]
+async fn a_lower_resolution_is_accepted_by_a_tick_where_a_movie_is_added_and_on_its_page() {
+    let world = World::start("movies-lower", Some(TMDB_KEY)).await;
+    let hits = world.page("/movies/add?q=night").await;
+    assert_eq!(tick(&hits), Some(false), "off until it is ticked");
+    assert!(hits.contains("name=\"upgrade\" value=\"1\" form=\"add-605\""));
+    let lower = [("resolution", "1080p"), ("upgrade", "1")];
+    let added = world.htmx("/movies/add/605", &lower).await;
+    assert_eq!(added.header("hx-redirect"), Some("/movies/1"));
+    let has = |world: &World| (world.stored("resolution"), world.stored("upgrade"));
+    let is = |resolution: &str, upgrade: &str| (resolution.to_owned(), upgrade.to_owned());
+    assert_eq!(has(&world), is("1080p", "1"));
+    assert_eq!(tick(&world.page("/movies/1").await), Some(true));
+
+    let any = [("resolution", "any"), ("upgrade", "1")];
+    world.htmx("/movies/1/wish", &any).await;
+    assert_eq!(has(&world), is("any", "0"), "nothing is lower than any");
+    let plain = world.form("/movies/1/wish", &lower).await;
+    assert_eq!(plain.status, 303);
+    assert_eq!(has(&world), is("1080p", "1"), "with no script too");
+    let off = world
+        .htmx("/movies/1/wish", &[("resolution", "720p")])
+        .await;
+    assert_eq!(off.status, 204);
+    assert!(
+        off.header("hx-trigger")
+            .unwrap()
+            .contains("Resolution: 720p")
+    );
+    assert_eq!(has(&world), is("720p", "0"));
+
+    world.htmx("/movies/1/remove", &[]).await;
+    world.htmx("/movies/add/605", &any).await;
+    assert_eq!(has(&world), is("any", "0"));
+}
+
+/// Where the button of the movie's Details posts, and its word.
+fn replace_button(html: &str) -> Option<(String, String)> {
+    let button = html.split("<button id=\"replace-movie\"").nth(1)?;
+    let (button, _) = button.split_once("</button>").unwrap();
+    let path = button.split("hx-post=\"").nth(1).unwrap();
+    let path = path.split('"').next().unwrap().to_owned();
+    Some((path, button.rsplit_once('>').unwrap().1.to_owned()))
+}
+
+/// The word of what brings another file, on a page or in an answer.
+fn next_of(html: &str) -> Option<String> {
+    let next = html.split("class=\"state-next ").nth(1)?;
+    let (_, word) = next.split_once('>').unwrap();
+    Some(word.split('<').next().unwrap().to_owned())
+}
+
+#[tokio::test]
+async fn a_better_copy_replaces_a_movie_and_replace_and_keep_are_in_its_details() {
+    let mut world = World::start("movies-replace", Some(TMDB_KEY)).await;
+    world.list(&[("720p.WEB-DL.H264-ONE", 0)]);
+    let lower = [("resolution", "1080p"), ("upgrade", "1")];
+    world.htmx("/movies/add/603", &lower).await;
+    let has = |page: &str, resolution: &str| {
+        let quality = format!("<span class=\"state-quality\">{resolution}<");
+        page.contains(&quality) && next_of(page).is_none()
+    };
+    let page = world.until("/movies/1", |page| has(page, "720p")).await;
+    assert!(
+        page.contains("/movies/1/search"),
+        "a better one can be searched for"
+    );
+    let replace = ("/movies/1/replace".to_owned(), "Replace".to_owned());
+    let keep = ("/movies/1/keep".to_owned(), "Keep".to_owned());
+    assert_eq!(replace_button(&page), Some(replace.clone()));
+
+    // Replace, with nothing else listed: it stays asked, and its search says so once it is over.
+    let asked = world.htmx("/movies/1/replace", &[]).await;
+    assert_eq!(asked.status, 200, "{}", asked.text());
+    assert_eq!(asked.header("hx-trigger-after-swap"), Some("movies-asked"));
+    let answer = asked.text();
+    assert_eq!(replace_button(&answer), Some(keep));
+    assert_eq!(next_of(&answer).as_deref(), Some("Replacing"));
+    assert!(answer.contains("id=\"movies-shown\" hidden hx-swap-oob=\"true\""));
+    let search = answer.split("name=\"asked\" value=\"").nth(1).unwrap();
+    let search = search.split('"').next().unwrap();
+    world
+        .until("/movies/1", |page| page.contains("Not found"))
+        .await;
+    let live = world
+        .get(&format!("/movies/1/live?rows=1.00000000&asked={search}"))
+        .await;
+    assert!(
+        live.header("hx-trigger")
+            .unwrap()
+            .contains("Quiet Harbor: nothing found")
+    );
+    let blocked: String = world
+        .db()
+        .query_row(
+            "SELECT title || '|' || reason FROM movie_block",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(blocked.ends_with("720p.WEB-DL.H264-ONE|replaced"));
+    let kept = world.htmx("/movies/1/keep", &[]).await.text();
+    assert_eq!(replace_button(&kept), Some(replace));
+    assert_eq!(next_of(&kept), None);
+
+    // A better one is listed, and the movie has it. A restart forgets what the indexer answered.
+    world.list(&[("720p.WEB-DL.H264-ONE", 0), ("1080p.WEB-DL.H264-TWO", 1)]);
+    assert!(world.stack.serve.stop().await.success());
+    world.stack.serve.restart().await;
+    let better = world.until("/movies/1", |page| has(page, "1080p")).await;
+    assert!(
+        !better.contains("/movies/1/search"),
+        "there is nothing better"
+    );
+    let year = &day(-200)[..4];
+    let folder = world.library.root.join(format!("Quiet Harbor ({year})"));
+    let names: Vec<_> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(names, [format!("Quiet Harbor ({year}) [1080p WEB-DL].mkv")]);
+
+    let plain = world.form("/movies/1/replace", &[]).await;
+    assert_eq!(
+        (plain.status, plain.header("location")),
+        (303, Some("/movies/1"))
+    );
+    for path in [
+        "/movies/9/replace",
+        "/movies/9/keep",
+        "/movies/1/replace/now",
+    ] {
+        assert_eq!(world.htmx(path, &[]).await.status, 404, "{path}");
+    }
+}
+
+/// The category cells of the row of `job` in a page or a frame.
+fn categories_of(html: &str, job: &str) -> Vec<String> {
+    let row = html.split(&format!("id=\"job-{job}\"")).nth(1).unwrap();
+    let row = row.split("</li>").next().unwrap();
+    row.split("data-f=\"category\"")
+        .skip(1)
+        .map(|cell| cell.split_once("</").unwrap().0.to_owned())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_category_of_a_movies_job_links_to_the_movie_in_the_queue_its_stream_and_history() {
+    let world = World::start("movies-job", Some(TMDB_KEY)).await;
+    let _ = world.stack.call("mode=pause").await;
+    let request = world.visit.get("/native/v1/events");
+    let mut stream = Sse::open(&world.stack.serve, &request).await;
+    assert_eq!(stream.status, 200);
+    world.add(603).await;
+    let link = " href=\"/movies/1\" title=\"Quiet Harbor\">films";
+    let job = loop {
+        let event = stream
+            .event_named("queue", Duration::from_secs(60))
+            .await
+            .expect("the row of the grab");
+        let row = event.data.split("<li ").find(|row| row.contains("H264"));
+        if let Some(row) = row {
+            let id = row.split("id=\"job-").nth(1).unwrap();
+            let id = id.split('"').next().unwrap().to_owned();
+            assert_eq!(categories_of(&event.data, &id), [link]);
+            break id;
+        }
+    };
+    drop(stream);
+    let queue = world.page("/queue").await;
+    assert_eq!(categories_of(&queue, &job), [link]);
+
+    let _ = world.stack.call("mode=resume").await;
+    world.stack.completed(&job).await;
+    let history = world.page("/history").await;
+    assert_eq!(categories_of(&history, &job), [link, link]);
+    world.htmx("/movies/1/remove", &[]).await;
+    let history = world.page("/history").await;
+    assert_eq!(categories_of(&history, &job), [">films", ">films"]);
+}
+
+/// The rows of a search as the page loads them: the name, where it goes and the path of its Grab.
+async fn found(world: &World, q: &str) -> Vec<(String, String, String)> {
+    let page = world.visit.get(&format!("/search?q={q}"));
+    let page = page.header("HX-Request", "true");
+    let page = world.stack.serve.send(&page).await.text();
+    let rows = page.split("<tr class=\"release\"").skip(1);
+    rows.map(|row| {
+        let cell = |of: &str, end: &str| {
+            let cell = row.split(of).nth(1).unwrap_or_default();
+            cell.split(end).next().unwrap().to_owned()
+        };
+        let name = cell("data-f=\"title\">", "</span>").replace("<wbr>", "");
+        let goes = cell("data-f=\"lands\">", "</b>");
+        let grab = cell("data-grab ", "hx-target").replace("&#38;", "&");
+        let grab = grab.split("hx-post=\"").nth(1).unwrap_or_default();
+        (name, goes, grab.trim_end_matches("\" ").to_owned())
+    })
+    .collect()
+}
+
+/// A person who grabs the release of a watched movie on Search has the movie, whatever it is wanted in
+/// and whatever file it has: the file is filed as its own, and the one before it gives way.
+#[tokio::test]
+async fn a_release_of_a_watched_movie_that_a_person_grabs_on_search_is_filed_as_the_movie() {
+    let world = World::start("movies-picked", Some(TMDB_KEY)).await;
+    world.list(&[("720p.WEB-DL.H264-LOW", 0), ("2160p.BluRay.x265-BIG", 1)]);
+    let unwatched = found(&world, "quiet").await;
+    assert_eq!(unwatched.len(), 2);
+    assert!(unwatched.iter().all(|(_, goes, _)| goes == "movies"));
+    world
+        .htmx("/movies/add/603", &[("resolution", "1080p")])
+        .await;
+
+    let goes = "<a href=\"/movies/1\">films</a>";
+    let rows = found(&world, "quiet").await;
+    assert!(rows.iter().all(|(_, films, _)| films == goes), "{rows:?}");
+    let grab = |of: &str| {
+        let row = rows.iter().find(|(name, ..)| name.contains(of));
+        row.unwrap().2.clone()
+    };
+    let answer = world.htmx(&grab("720p"), &[]).await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    assert!(answer.text().contains(goes), "{}", answer.text());
+    let has = |page: &str, resolution: &str| {
+        page.contains(&format!("<span class=\"state-quality\">{resolution}<"))
+    };
+    world.until("/movies/1", |page| has(page, "720p")).await;
+    let history = world.page("/history").await;
+    assert!(history.contains("href=\"/movies/1\" title=\"Quiet Harbor\">films"));
+
+    world.htmx(&grab("2160p"), &[]).await;
+    world.until("/movies/1", |page| has(page, "2160p")).await;
+    let name = format!("Quiet Harbor ({})", &day(-200)[..4]);
+    let folder = world.library.root.join(&name);
+    let files: Vec<_> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|file| file.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(files, [format!("{name} [2160p BluRay].mkv")]);
+}
+
+/// Another category than the movie's own is a plain download, and so is a release that is never taken
+/// for a movie.
+#[tokio::test]
+async fn a_grab_into_another_category_and_a_cam_are_no_file_of_the_movie() {
+    let world = World::start("movies-elsewhere", Some(TMDB_KEY)).await;
+    world.list(&[("1080p.WEB-DL.H264-FUSE", 0), ("HDCAM.x264-FUSE", 1)]);
+    let _ = world.stack.call("mode=pause").await;
+    world
+        .htmx("/movies/add/603", &[("resolution", "2160p")])
+        .await;
+    let rows = found(&world, "quiet").await;
+    let row = |of: &str| rows.iter().find(|(name, ..)| name.contains(of)).unwrap();
+    let (_, goes, grab) = row("HDCAM");
+    assert_eq!(goes, "movies");
+    let page = world.visit.get("/search?q=quiet");
+    let page = page.header("HX-Request", "true");
+    let page = world.stack.serve.send(&page).await.text();
+    assert_eq!(page.matches("class=\"release-cam ").count(), 1);
+    assert_eq!(world.htmx(grab, &[]).await.status, 200);
+    let into = format!("{}&category=tv", row("1080p").2);
+    assert_eq!(world.htmx(&into, &[]).await.status, 200);
+    let grabs: i64 = world
+        .db()
+        .query_row("SELECT count(*) FROM movie_grab", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(grabs, 0);
+    let mut categories: Vec<String> = world
+        .db()
+        .prepare("SELECT category FROM job")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    categories.sort();
+    assert_eq!(categories, ["movies", "tv"]);
+}
+
+/// The page at a desktop's size and on a phone, where nothing is wider than the screen, with a
+/// photograph of each in `target/verify-evidence/movies/`.
+async fn photograph(browser: &Browser, name: &str) {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/verify-evidence/movies");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (width, mobile) in [(360, true), (1280, false)] {
+        let size =
+            json!({"cmd": "viewport", "width": width, "height": 800, "scale": 1, "mobile": mobile});
+        browser.call(size).await;
+        let fits = "document.documentElement.scrollWidth <= innerWidth";
+        assert_eq!(browser.eval(fits).await, true, "{name} at {width}");
+        let path = dir.join(format!("{name}-{width}.png"));
+        browser
+            .call(json!({"cmd": "screenshot", "path": path}))
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn a_person_enters_the_key_adds_a_movie_and_sees_it_arrive() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let world = World::start("browser-movies", None).await;
+    let url = format!("http://{}", world.stack.serve.addr);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser.goto(&format!("{url}/movies")).await;
+    browser.click(".page-head a.btn--primary").await;
+    browser
+        .wait_for("location.pathname === '/settings/movies'", 15)
+        .await;
+    let type_key = format!("document.getElementById('movies-api_key').value = '{TMDB_KEY}'");
+    browser.eval(&type_key).await;
+    browser.click("button[formaction$='/test']").await;
+    browser
+        .wait_for(
+            "document.querySelector('#movies-test .alert--ok') !== null",
+            15,
+        )
+        .await;
+    photograph(&browser, "settings").await;
+    browser.click("#movies-form button.btn--primary").await;
+    browser
+        .wait_for("location.pathname === '/movies/add'", 15)
+        .await;
+    browser
+        .eval("document.getElementById('movies-q').value = 'quiet harbor'")
+        .await;
+    browser.click("#movies-search button[type=submit]").await;
+    browser
+        .wait_for("document.querySelector('#hit-603') !== null", 15)
+        .await;
+    photograph(&browser, "add").await;
+    // Accept lower is there once a resolution is chosen.
+    let shown = "document.querySelector('#hit-603 .show-lower').checkVisibility()";
+    assert_eq!(browser.eval(shown).await, false);
+    browser
+        .eval("{ const pick = document.querySelector('#hit-603 select'); pick.value = '2160p'; pick.dispatchEvent(new Event('change', { bubbles: true })); }")
+        .await;
+    assert_eq!(browser.eval(shown).await, true);
+    photograph(&browser, "add-lower").await;
+    browser.click("#hit-603 .show-lower input").await;
+    browser.click("#hit-603 button").await;
+    browser
+        .wait_for("location.pathname === '/movies/1'", 15)
+        .await;
+    // The poller draws it, with no load of the page.
+    browser.eval("window.same = true").await;
+    browser
+        .wait_for(
+            "document.querySelector('#movie-state .state--have') !== null",
+            120,
+        )
+        .await;
+    assert_eq!(browser.eval("window.same").await, true);
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#resolution-form [name=upgrade]').checked")
+            .await,
+        true
+    );
+    photograph(&browser, "movie").await;
+
+    // Replace: the row says Replacing, and what the search came to, with no load of the page.
+    browser.click("#replace-movie").await;
+    browser
+        .wait_for(
+            "document.querySelector('#movie-state .state-next')?.textContent === 'Replacing'",
+            15,
+        )
+        .await;
+    browser
+        .wait_for(
+            "document.getElementById('notice-text').textContent.includes('Quiet Harbor: nothing found')",
+            60,
+        )
+        .await;
+    photograph(&browser, "movie-replacing").await;
+    assert_eq!(browser.eval("window.same").await, true);
+    browser.click("#replace-movie").await;
+    browser
+        .wait_for(
+            "document.querySelector('#movie-state .state-next') === null \
+             && document.querySelector('#replace-movie').textContent === 'Replace'",
+            15,
+        )
+        .await;
+    browser
+        .assert_clean("the page of a movie that arrived")
+        .await;
+
+    for id in [604, 605, 900] {
+        world.add(id).await;
+    }
+    browser.goto(&format!("{url}/movies")).await;
+    photograph(&browser, "list").await;
+    // The hostile movie has no release: a Search of it is busy, then over, and says so.
+    browser.click("button[aria-label^='Search <img']").await;
+    browser
+        .wait_for(
+            "document.getElementById('notice-text').textContent.includes('nothing found')",
+            60,
+        )
+        .await;
+    browser
+        .wait_for(
+            "document.querySelector('#movie-4 .col-act button[aria-busy]') === null",
+            15,
+        )
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.querySelectorAll('#movies tbody tr').length")
+            .await,
+        4
+    );
+    for page in ["wanted", "upcoming"] {
+        browser.goto(&format!("{url}/movies/{page}")).await;
+        photograph(&browser, page).await;
+    }
+    browser.goto(&format!("{url}/movies/2")).await;
+    browser.click("#monitor-movie").await;
+    browser
+        .wait_for(
+            "document.querySelector('#monitor-movie[aria-pressed=false]') !== null",
+            15,
+        )
+        .await;
+    browser.click("button.btn--danger").await;
+    assert!(browser.question().await.contains("Quiet Harbor: Low Tide"));
+    browser.confirm().await;
+    browser
+        .wait_for("location.pathname === '/movies'", 15)
+        .await;
+    browser.assert_clean("the Movies pages").await;
+}
+
+/// A phone lists a movie in lines that are apart from each other: what it is, why it is not here, and
+/// the days while it is not. On its page what can be done with it starts where its title does.
+#[tokio::test(flavor = "multi_thread")]
+async fn on_a_phone_the_words_of_a_movie_stand_apart_and_its_controls_start_at_the_left() {
+    let Some(browser) = Browser::start(360, 780, "dark").await else {
+        return;
+    };
+    let world = World::start("movies-phone", Some(TMDB_KEY)).await;
+    world.list(&[("HDCAM.x264-FUSE", 0)]);
+    let film = world.add(603).await;
+    world.add(604).await;
+    world
+        .until(&film, |page| page.contains(">Only a cam "))
+        .await;
+    let url = format!("http://{}", world.stack.serve.addr);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser
+        .call(json!({"cmd": "viewport", "width": 360, "height": 780, "mobile": true}))
+        .await;
+    for face in ["own", "wide", "large"] {
+        browser.goto(&format!("{url}/movies")).await;
+        browser.face(face).await;
+        let gaps = browser
+            .eval(
+                "[...document.querySelectorAll('tr.movie')].map((row) => { \
+                 const [a, b] = ['.col-cinemas time', '.col-home'].map((of) => row.querySelector(of).getBoundingClientRect()); \
+                 return b.left - a.right >= 6 && b.right <= innerWidth; })",
+            )
+            .await;
+        assert_eq!(gaps, json!([true, true]), "{face}: the days");
+        for path in ["/movies", film.as_str()] {
+            browser.goto(&format!("{url}{path}")).await;
+            browser.face(face).await;
+            let dot = browser
+                .eval(
+                    "(() => { const note = document.querySelector('.state-note'); const style = getComputedStyle(note, '::before'); \
+                     return [note.firstChild.data.trim(), style.content, parseFloat(style.marginLeft) >= 3 && parseFloat(style.marginRight) >= 3]; })()",
+                )
+                .await;
+            assert_eq!(dot, json!(["Only a cam", "\"·\"", true]), "{path} {face}");
+        }
+        let lefts = browser
+            .eval(
+                "['h1', '#movie-state', '#movie-resolution', '#monitor-movie', '.facts-line'].map((of) => Math.round(document.querySelector(of).getBoundingClientRect().left))",
+            )
+            .await;
+        assert_eq!(
+            lefts,
+            json!([lefts[0], lefts[0], lefts[0], lefts[0], lefts[0]]),
+            "{face}"
+        );
+    }
+    browser.assert_clean("movies on a phone").await;
+}
+
+/// A list of hundreds of movies on a phone: only the rows about the screen are laid out, Back
+/// returns to the row that was opened, and the two days of a row do not run into each other.
+#[tokio::test]
+async fn on_a_phone_the_rows_off_the_screen_are_not_laid_out_and_back_returns_to_the_same_one() {
+    let Some(browser) = Browser::start(390, 844, "light").await else {
+        return;
+    };
+    let world = World::start("browser-movies-many", Some(TMDB_KEY)).await;
+    // Two years back, so that each day is written with its year, the longest it is.
+    world
+        .db()
+        .execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 400) \
+             INSERT INTO movie (tmdb, title, year, status, folder, resolution, monitored, added, \
+               refreshed, cinemas, digital) \
+             SELECT 5000 + i, 'Film ' || i, 2020, 'Released', 'Film ' || i, '1080p', 0, \
+               unixepoch(), unixepoch(), unixepoch('now', '-800 days'), \
+               unixepoch('now', '-700 days') FROM n; \
+             UPDATE movie SET file = folder || '/a.mkv', file_size = 1, file_quality = '1080p WEB-DL' \
+             WHERE id % 3 = 0",
+        )
+        .unwrap();
+    let url = format!("http://{}", world.stack.serve.addr);
+    browser.sign_in(&url, &world.visit.session).await;
+    let phone = json!({"cmd": "viewport", "width": 390, "height": 844, "scale": 1, "mobile": true});
+    browser.call(phone).await;
+    browser.goto(&format!("{url}/movies")).await;
+    let laid_out = "[...document.querySelectorAll('#movies > tbody > tr > .col-title')]\
+                    .filter((cell) => cell.checkVisibility({ contentVisibilityAuto: true })).length";
+    browser.wait_for(&format!("{laid_out} > 0"), 15).await;
+    let rows = browser
+        .eval("document.querySelectorAll('#movies > tbody > tr').length")
+        .await;
+    assert_eq!(rows, 400);
+    let laid_out = browser.eval(laid_out).await.as_u64().unwrap();
+    assert!(laid_out < 100, "{laid_out} rows of 400 are laid out");
+    let apart = "(() => { const row = document.querySelector('#movies > tbody > tr'); \
+                 const text = (cell) => { const range = document.createRange(); \
+                   range.selectNodeContents(row.querySelector(cell)); return range.getBoundingClientRect(); }; \
+                 return text('.col-home').left - text('.col-cinemas').right; })()";
+    let apart = browser.eval(apart).await.as_f64().unwrap();
+    assert!(apart >= 4.0, "the days of a row are {apart} px apart");
+
+    browser.eval("window.scrollTo(0, 15000)").await;
+    let top = "(() => { const rows = [...document.querySelectorAll('#movies > tbody > tr')]; \
+               const row = rows.find((row) => row.getBoundingClientRect().top >= 60); \
+               return [row.id, row.getBoundingClientRect().top]; })()";
+    browser.wait_for("window.scrollY === 15000", 15).await;
+    let left = browser.eval(top).await;
+    let row = left[0].as_str().unwrap();
+    browser.click(&format!("#{row} .col-title a")).await;
+    browser
+        .wait_for("document.querySelector('#movie-state') !== null", 15)
+        .await;
+    browser.eval("history.back()").await;
+    browser
+        .wait_for(
+            "document.querySelector('#movies') !== null && window.scrollY > 0",
+            15,
+        )
+        .await;
+    let back = browser.eval(top).await;
+    assert_eq!(back[0], left[0], "the row that was opened is on top");
+    let moved = back[1].as_f64().unwrap() - left[1].as_f64().unwrap();
+    assert!(moved.abs() < 4.0, "{left} became {back}");
+    browser.assert_clean("a list of hundreds of movies").await;
+}

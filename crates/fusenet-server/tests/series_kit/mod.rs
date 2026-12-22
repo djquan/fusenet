@@ -18,7 +18,8 @@ use fusenet_server::store::{EpisodeFile, NewSeriesGrab, SeriesPick, Settlement, 
 use fusenet_testserver::{FakeShow, TvmazeConfig, TvmazeServer};
 use fusenet_tv::choose::ResolutionFilter;
 use fusenet_tv::tvmaze::{Episode, Show};
-use fusenet_tv::{AirDate, Quality, Resolution, Source};
+use fusenet_tv::upgrade::Wish;
+use fusenet_tv::{AirDate, Quality, Resolution, Scheme, Source};
 use rusqlite::Connection;
 
 use crate::common::TempDir;
@@ -134,10 +135,18 @@ impl Rig {
     }
 }
 
+/// Any resolution.
+pub fn any() -> Wish {
+    Wish {
+        resolution: ResolutionFilter::Any,
+        upgrade: false,
+    }
+}
+
 /// Any resolution, and `monitor`.
 pub fn how(monitor: Monitor) -> AddHow {
     AddHow {
-        resolution: ResolutionFilter::Any,
+        wish: any(),
         monitor,
     }
 }
@@ -188,6 +197,7 @@ pub async fn grab(rig: &Rig, series: SeriesId, episodes: &[EpisodeId], title: &s
                 pick: SeriesPick {
                     series,
                     quality: quality(),
+                    revision: 1,
                     episodes: episodes.to_vec(),
                     grabbed: rig.clock.now(),
                 },
@@ -210,6 +220,7 @@ pub async fn import(rig: &Rig, nzo_id: &NzoId, files: &[EpisodeId]) -> bool {
                     .map(|&episode| (episode, file(episode)))
                     .collect(),
                 block: None,
+                ..Settlement::default()
             },
         )
         .await
@@ -249,6 +260,7 @@ pub fn show(
         country: None,
         tvdb: None,
         imdb: None,
+        numbering: Scheme::Seasons,
         episodes: episodes
             .iter()
             .map(|&(id, season, number, name, aired)| Episode {
@@ -257,8 +269,11 @@ pub fn show(
                 number: Some(number),
                 name: name.to_owned(),
                 aired,
+                airdate: aired.and_then(AirDate::of_unix),
+                timed: aired.is_some(),
             })
             .collect(),
+        titles: Some(Vec::new()),
     }
 }
 

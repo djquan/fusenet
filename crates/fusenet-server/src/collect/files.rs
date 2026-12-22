@@ -1,0 +1,395 @@
+//! The files of an import: the videos of a finished job, and putting one in a library without ever
+//! replacing another. Everything here is blocking file work, and none of it reads the database.
+
+use std::ffi::OsStr;
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader};
+use std::os::unix::fs::MetadataExt;
+use std::path::{Component, Path, PathBuf};
+
+use fusenet_tv::Quality;
+use rustix::fs::{CWD, RenameFlags};
+use rustix::io::Errno;
+
+use super::{INCOMING, REPLACED};
+
+/// The extensions of a video, in lower case.
+pub const VIDEO_EXTENSIONS: [&str; 6] = ["mkv", "mp4", "m4v", "avi", "ts", "wmv"];
+
+/// A video whose name has the word `sample` is a sample, and is left out, when it is smaller.
+const SAMPLE_BELOW_BYTES: u64 = 300 * 1_000_000;
+
+/// How deep below the job's folder a video is looked for.
+pub(crate) const MAX_DEPTH: usize = 8;
+
+/// How many directory entries of a job's folder are looked at.
+pub(crate) const MAX_ENTRIES: usize = 10_000;
+
+/// The longest name a file gets, in bytes.
+pub const MAX_NAME_BYTES: usize = 255;
+
+/// How much of two files is compared at a time.
+const COMPARED_BYTES: usize = 1 << 20;
+
+/// What the listing of a job's folder found.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Listing {
+    /// The videos, by path.
+    pub videos: Vec<Video>,
+    /// Whether every entry of the folder was looked at: none was below [`MAX_DEPTH`] folders,
+    /// and there were no more than [`MAX_ENTRIES`].
+    pub complete: bool,
+}
+
+/// A video file of the job's folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Video {
+    /// Where it is.
+    pub path: PathBuf,
+    /// Its size in bytes.
+    pub size: u64,
+    /// The extension a library file of it gets, from [`VIDEO_EXTENSIONS`].
+    pub extension: &'static str,
+}
+
+/// The videos below `root`: regular files with a video extension, up to [`MAX_DEPTH`] folders
+/// down and [`MAX_ENTRIES`] entries looked at, by path, and whether that was every entry. A link
+/// is not followed and is no video. A sample is left out. A folder that is not there has none.
+pub fn list_videos(root: &Path) -> io::Result<Listing> {
+    let mut videos = Vec::new();
+    let mut complete = true;
+    let mut looked = 0;
+    let mut stack = vec![(root.to_owned(), 0)];
+    while let Some((dir, depth)) = stack.pop() {
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound && dir == root => {
+                return Ok(Listing { videos, complete });
+            }
+            Err(error) => return Err(error),
+        };
+        for entry in entries {
+            let entry = entry?;
+            looked += 1;
+            if looked > MAX_ENTRIES {
+                tracing::warn!(folder = %root.display(), "a finished folder has more entries than are looked at");
+                return Ok(Listing {
+                    videos: sorted(videos),
+                    complete: false,
+                });
+            }
+            let kind = entry.file_type()?;
+            let path = entry.path();
+            if kind.is_dir() {
+                if depth < MAX_DEPTH {
+                    stack.push((path, depth + 1));
+                } else {
+                    complete = false;
+                }
+            } else if kind.is_file()
+                && let Some(extension) = video_extension(&path)
+            {
+                let size = entry.metadata()?.len();
+                if is_sample(path.strip_prefix(root).unwrap_or(&path), size) {
+                    continue;
+                }
+                videos.push(Video {
+                    path,
+                    size,
+                    extension,
+                });
+            }
+        }
+    }
+    Ok(Listing {
+        videos: sorted(videos),
+        complete,
+    })
+}
+
+fn sorted(mut videos: Vec<Video>) -> Vec<Video> {
+    videos.sort_by(|a, b| a.path.cmp(&b.path));
+    videos
+}
+
+/// The extension of `path` if it is one of [`VIDEO_EXTENSIONS`], in the spelling of the list.
+pub fn video_extension(path: &Path) -> Option<&'static str> {
+    let extension = path.extension()?.to_str()?;
+    VIDEO_EXTENSIONS
+        .into_iter()
+        .find(|known| known.eq_ignore_ascii_case(extension))
+}
+
+/// Whether a file at `relative`, below the job's folder, is a sample: a name on its way, the
+/// file's or a folder's, has the word `sample`, and the file is small.
+fn is_sample(relative: &Path, size: u64) -> bool {
+    size < SAMPLE_BELOW_BYTES
+        && relative.components().any(|component| match component {
+            Component::Normal(name) => name
+                .to_string_lossy()
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|word| word.eq_ignore_ascii_case("sample")),
+            _ => false,
+        })
+}
+
+/// `text` made a safe name of at most `max` bytes, or nothing if none is left.
+pub fn cut(text: &str, max: usize) -> String {
+    let mut end = text.len().min(max);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let cut = &text[..end];
+    fusenet::folder_name(cut).unwrap_or_default()
+}
+
+/// The name a copy is written under, in the season's folder, until it is whole. It is short, so
+/// that the longest name an episode gets still has room beside it, and fixed, so that the next
+/// copy replaces what a crash cut short. The one watcher imports one file at a time.
+const PART_NAME: &str = ".fusenet-import.part";
+
+/// Puts the file `from` at `to`, which holds nothing but the same file, byte for byte: that is the
+/// same import made before, and `from`, if it is still there, is taken away. A rename, or across
+/// filesystems a copy to a name of its own, an fsync, a rename and the removal of `from`, so that
+/// `to` is never half a file. Neither rename replaces anything: `ErrorKind::AlreadyExists` when
+/// something else is at `to`, or took the name meanwhile, and when `to` is `from` itself by another
+/// name. Whether the same bytes at `to` are an earlier run's is for the caller to know.
+pub fn place(from: &Path, to: &Path, size: u64) -> io::Result<()> {
+    match fs::symlink_metadata(to) {
+        Ok(have)
+            if have.is_file()
+                && have.len() == size
+                && !one_file(from, to)?
+                && same_or_gone(from, to)? =>
+        {
+            return match fs::remove_file(from) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+                _ => Ok(()),
+            };
+        }
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "another file is at the target",
+            ));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    match rename_new(from, to) {
+        Err(error) if error.kind() == io::ErrorKind::CrossesDevices => copy_over(from, to),
+        other => other,
+    }
+}
+
+/// Whether `from` is the file at `to`, by its bytes, or is not there any more. It is read only when
+/// the two have one size, which is when a crash came between a copy and the removal of `from`.
+fn same_or_gone(from: &Path, to: &Path) -> io::Result<bool> {
+    let from = match File::open(from) {
+        Ok(from) => from,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
+        Err(error) => return Err(error),
+    };
+    let to = File::open(to)?;
+    let ids = [from.metadata()?, to.metadata()?].map(|file| (file.dev(), file.ino()));
+    if ids[0] == ids[1] {
+        return Ok(true);
+    }
+    let mut from = BufReader::with_capacity(COMPARED_BYTES, from);
+    let mut to = BufReader::with_capacity(COMPARED_BYTES, to);
+    loop {
+        let (a, b) = (from.fill_buf()?, to.fill_buf()?);
+        let len = a.len().min(b.len());
+        if len == 0 {
+            return Ok(a.len() == b.len());
+        }
+        if a[..len] != b[..len] {
+            return Ok(false);
+        }
+        from.consume(len);
+        to.consume(len);
+    }
+}
+
+/// Whether `a` and `b` are two names of one file, so that moving or removing the one takes the other
+/// away: a folder on the way is a link, or the filesystem knows no case. A hard link has a name of its
+/// own, which stays when another goes, and is no such file.
+///
+/// Names that differ in case only are looked up in the listing of their folder, which has both when
+/// they are two files. The numbers of the files do not decide there: a network share and Unraid's
+/// user shares may make them up, and give one file two.
+pub fn one_file(a: &Path, b: &Path) -> io::Result<bool> {
+    let there = |path: &Path| match fs::symlink_metadata(path) {
+        Ok(found) => Ok(Some(found)),
+        Err(error)
+            if [io::ErrorKind::NotFound, io::ErrorKind::NotADirectory].contains(&error.kind()) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    };
+    let (Some(found_a), Some(found_b)) = (there(a)?, there(b)?) else {
+        return Ok(false);
+    };
+    let (a, b) = (resolved(a)?, resolved(b)?);
+    if a == b {
+        return Ok(true);
+    }
+    if let Some((folder, names)) = parts_by_case(&a, &b) {
+        let mut listed = [false; 2];
+        for entry in fs::read_dir(folder)? {
+            let name = entry?.file_name();
+            for (listed, one) in listed.iter_mut().zip(names) {
+                *listed |= name == one;
+            }
+        }
+        return Ok(listed != [true; 2]);
+    }
+    let id = |found: &fs::Metadata| (found.dev(), found.ino());
+    Ok(id(&found_a) == id(&found_b) && found_a.nlink() == 1)
+}
+
+/// `path` with every link in its folder followed, and its own name as it is.
+fn resolved(path: &Path) -> io::Result<PathBuf> {
+    let folder = fs::canonicalize(path.parent().unwrap_or(path))?;
+    Ok(path
+        .file_name()
+        .map_or_else(|| folder.clone(), |name| folder.join(name)))
+}
+
+/// Where two paths that differ in case only part: the folder, and the name each has in it. `None` for
+/// paths that differ in more, or in nothing.
+fn parts_by_case<'a>(a: &'a Path, b: &'a Path) -> Option<(PathBuf, [&'a OsStr; 2])> {
+    let lower = |path: &Path| path.to_string_lossy().to_lowercase();
+    if lower(a) != lower(b) {
+        return None;
+    }
+    let mut folder = PathBuf::new();
+    for (one, other) in a.components().zip(b.components()) {
+        if one != other {
+            return Some((folder, [one.as_os_str(), other.as_os_str()]));
+        }
+        folder.push(one);
+    }
+    None
+}
+
+/// The size of the regular file at `path`, itself and not where a link leads, or why there is none.
+pub fn look(path: &Path) -> io::Result<Seen> {
+    match fs::symlink_metadata(path) {
+        Ok(found) if found.is_file() => Ok(Seen::File(found.len())),
+        Ok(_) => Ok(Seen::NoFile),
+        Err(error)
+            if [io::ErrorKind::NotFound, io::ErrorKind::NotADirectory].contains(&error.kind()) =>
+        {
+            Ok(Seen::Nothing)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// What [`look`] sees.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Seen {
+    /// A regular file of this size.
+    File(u64),
+    /// Something that is no regular file: a link, a folder.
+    NoFile,
+    /// Nothing has the name.
+    Nothing,
+}
+
+/// Makes sure that the file at `path`, of `size` bytes, is whole and on the disk, with its name,
+/// before the one it replaces goes.
+pub fn make_sure_of(path: &Path, size: u64) -> io::Result<()> {
+    if look(path)? != Seen::File(size) {
+        return Err(io::Error::other(format!(
+            "it is not a file of {size} bytes"
+        )));
+    }
+    File::open(path)?.sync_all()?;
+    match path.parent() {
+        Some(parent) => File::open(parent)?.sync_all(),
+        None => Ok(()),
+    }
+}
+
+/// The copy of [`place`] across filesystems. It is not begun when the target's filesystem has
+/// less room than the file needs: `ErrorKind::StorageFull`, and nothing is written.
+fn copy_over(from: &Path, to: &Path) -> io::Result<()> {
+    let part = to.with_file_name(PART_NAME);
+    match fs::remove_file(&part) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    let size = fs::metadata(from)?.len();
+    let room = fs4::available_space(to.parent().unwrap_or(to))?;
+    if room < size {
+        return Err(io::Error::new(
+            io::ErrorKind::StorageFull,
+            format!("{size} bytes do not fit in the {room} bytes free there"),
+        ));
+    }
+    let placed = fs::copy(from, &part)
+        .and_then(|_| File::open(&part)?.sync_all())
+        .and_then(|()| {
+            crash_point!("mid_library_copy");
+            rename_new(&part, to)
+        });
+    if placed.is_err() {
+        let _ = fs::remove_file(&part);
+    }
+    placed?;
+    if let Some(parent) = to.parent() {
+        File::open(parent)?.sync_all()?;
+    }
+    crash_point!("after_library_copy");
+    fs::remove_file(from)
+}
+
+/// Renames `from` to `to` in one step unless something is at `to`, and fails with
+/// `ErrorKind::AlreadyExists` then. On a filesystem whose rename cannot refuse, a hard link,
+/// which refuses the same way, puts the file at `to` and `from` is removed after.
+fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    match rustix::fs::renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
+        Ok(()) => Ok(()),
+        Err(error)
+            if [Errno::INVAL, Errno::NOSYS, Errno::NOTSUP, Errno::OPNOTSUPP].contains(&error) =>
+        {
+            fs::hard_link(from, to)?;
+            fs::remove_file(from)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Whether `path` is a folder itself, and not a link to one.
+pub fn is_folder(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|found| found.is_dir())
+}
+
+/// The quality in the brackets that end a name an import gave: `720p HDTV` of
+/// `Show - S01E01 - Pilot [720p HDTV]`.
+pub fn named_quality(stem: &str) -> Option<Quality> {
+    let (_, quality) = stem.strip_suffix(']')?.rsplit_once(" [")?;
+    quality.parse().ok()
+}
+
+/// Removes the finished folder of a job whose videos are in the library. It does so
+/// only for a folder that sits directly in an [`INCOMING`] folder, whatever the row of the job says:
+/// that of the library, or of the one it was before the category's folder changed. The folder of
+/// the files that gave way is no job's.
+pub fn remove_finished(storage: &Path) -> io::Result<()> {
+    if storage.parent().and_then(Path::file_name) != Some(OsStr::new(INCOMING))
+        || storage.file_name() == Some(OsStr::new(REPLACED))
+    {
+        return Ok(());
+    }
+    match fs::remove_dir_all(storage) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests;

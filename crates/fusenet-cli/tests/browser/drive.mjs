@@ -30,6 +30,8 @@
 //   trace                         starts a DevTools trace
 //   traceEnd seconds [skip]       ends it, and answers the numbers of `seconds` of it, from `skip`
 //                                 seconds in (1 by default)
+//   clearCache                    empties the browser's cache, so that the next page is a first visit
+//   metrics                       Chrome's own counts of the page: LayoutCount, ScriptDuration and so on
 //   screenshot path               writes a PNG
 //   problems                      the CSP violations, script errors, console errors and native
 //                                 dialogs since the last call, and clears them
@@ -170,6 +172,12 @@ const commands = {
     const { events } = trace;
     trace = null;
     return analyze(events, { skipUs: skip * 1e6, windowUs: seconds * 1e6 });
+  },
+  clearCache: () => send('Network.clearBrowserCache').then(() => true),
+  async metrics() {
+    await send('Performance.enable');
+    const { metrics } = await send('Performance.getMetrics');
+    return Object.fromEntries(metrics.map(({ name, value }) => [name, value]));
   },
   screenshot: async ({ path }) => {
     const shot = await send('Page.captureScreenshot', { format: 'png' });

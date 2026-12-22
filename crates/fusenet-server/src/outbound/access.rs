@@ -22,6 +22,8 @@ pub enum Setting {
     IndexerAllowPrivate,
     /// `metadata_url` under `[series]`.
     MetadataUrl,
+    /// `url` of the service a notification is sent through.
+    NotifyUrl,
     /// `addurl_allowed_hosts` under `[downloads]`.
     AddUrlAllowedHosts,
 }
@@ -32,6 +34,7 @@ impl Setting {
         match self {
             Self::IndexerAllowPrivate => "allow_private",
             Self::MetadataUrl => "metadata_url",
+            Self::NotifyUrl => "url",
             Self::AddUrlAllowedHosts => "addurl_allowed_hosts",
         }
     }
@@ -81,7 +84,7 @@ impl Refusal {
             Self::Private {
                 host,
                 address,
-                setting: Setting::MetadataUrl,
+                setting: Setting::MetadataUrl | Setting::NotifyUrl,
             } => Phrase::NeverReached {
                 subject: subject(host, *address),
             },
@@ -136,6 +139,16 @@ impl fmt::Display for Refusal {
                 f,
                 "{} is a private address: set metadata_url under [series] to use a TVmaze on \
                  your own network",
+                subject(host, *address)
+            ),
+            Self::Private {
+                host,
+                address,
+                setting: Setting::NotifyUrl,
+            } => write!(
+                f,
+                "{} is a private address: set the url of the service in the settings file to \
+                 send notifications through one on your own network",
                 subject(host, *address)
             ),
             Self::Private {
@@ -200,10 +213,16 @@ impl Access {
             Purpose::Metadata {
                 allow_private: false,
             } => Self::Deny(Setting::MetadataUrl),
+            Purpose::Notify {
+                allow_private: false,
+            } => Self::Deny(Setting::NotifyUrl),
             Purpose::Indexer {
                 allow_private: true,
             }
             | Purpose::Metadata {
+                allow_private: true,
+            }
+            | Purpose::Notify {
                 allow_private: true,
             }
             | Purpose::App

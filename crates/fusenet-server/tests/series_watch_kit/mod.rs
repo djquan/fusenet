@@ -10,34 +10,40 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use fusenet_config::{ConfigFile, Env};
+use fusenet_newznab::{Function, Request};
 use fusenet_server::add::choice::output_dir;
 use fusenet_server::app::{AppState, Startup};
 use fusenet_server::apps::AppSync;
+use fusenet_server::collect::INCOMING;
 use fusenet_server::config_writer::ConfigWriter;
 use fusenet_server::dispatch::{
     Dispatcher, DownloadRules, Inputs, Rules, ScriptRules, Timing, begin_run,
 };
 use fusenet_server::domain::{
-    AddHow, EpisodeState, JobRow, Monitor, NzoId, Outcome, Phase, SeriesId, Timestamp,
+    AddHow, EpisodeState, GrabOrigin, JobRow, Monitor, NzoId, Outcome, Phase, SeriesId, Timestamp,
 };
-use fusenet_server::indexers::{Clock, Indexers};
+use fusenet_server::indexers::aggregate::{Scope, Search};
+use fusenet_server::indexers::{Clock, Indexers, Who};
 use fusenet_server::logging::Logs;
 use fusenet_server::redact::Redactor;
-use fusenet_server::series::{INCOMING, Stepped, Watch};
+use fusenet_server::release;
+use fusenet_server::series::{Stepped, Watch};
 use fusenet_server::settings::Live;
 use fusenet_server::stop::StopRequest;
 use fusenet_server::store::{
-    EpisodeFile, NewSeriesGrab, SeriesGrab, SeriesPick, Settlement, Store,
+    EpisodeFile, LibraryPick, NewSeriesGrab, Placing, ReleaseRow, SeriesGrab, SeriesPick,
+    Settlement, Store,
 };
 use fusenet_testserver::{
     ArticleSource, Faults, IndexerConfig, IndexerServer, Release, SeenKind, SeenRequest,
     ServerConfig as NewsConfig, TestServer, TvmazeConfig, TvmazeServer,
 };
 use fusenet_tv::choose::ResolutionFilter;
+use fusenet_tv::upgrade::Wish;
 use fusenet_tv::{Quality, Resolution, Source};
 
 use crate::common::{self, TempDir};
-use crate::dispatch_kit::{PASSWORD, PATIENCE, Places, USER, nzb_of, source};
+use crate::dispatch_kit::{PASSWORD, PATIENCE, Places, USER, nzb_of, nzb_of_files, source};
 
 pub const DAY: i64 = 86_400;
 
@@ -48,6 +54,8 @@ const INDEXER_KEY: &str = "idxkey-0123456789abcdef0123456789abcdef";
 pub struct Spec {
     /// The files the news server has. A release's NZB is one of them (`World::nzb`), or all (`World::nzb_all`).
     pub files: Vec<(&'static str, usize)>,
+    /// The files a real post holds, in place of `files`, whose bytes are made up.
+    pub posted: Vec<(String, Vec<u8>)>,
     /// What is wrong with the news server.
     pub faults: Faults,
     /// Whether the settings name the indexer.
@@ -70,6 +78,7 @@ impl Spec {
     pub fn new(files: &[(&'static str, usize)]) -> Self {
         Self {
             files: files.to_vec(),
+            posted: Vec::new(),
             faults: Faults::default(),
             indexer: true,
             library_in_complete: false,
@@ -123,6 +132,105 @@ pub struct World {
     pub watch: Stepped,
 }
 
+/// What is left of a world whose server part stopped.
+pub struct Stopped {
+    /// When it stopped, by its clock.
+    pub now: i64,
+    pub dir: TempDir,
+    pub library: PathBuf,
+    _library: Option<TempDir>,
+    _places: Places,
+    _tvmaze: TvmazeServer,
+    pub indexer: IndexerServer,
+    _news: TestServer,
+}
+
+fn env_of(dir: &Path) -> Env {
+    Env::fixed(Some(dir.to_owned()), None, None)
+}
+
+/// The server part of a world: what one process of `fusenet serve` holds.
+pub struct Running {
+    pub store: Store,
+    pub live: Arc<Live>,
+    pub dispatcher: Dispatcher,
+    pub app: AppState,
+    pub clock: Clock,
+    pub watch: Stepped,
+}
+
+impl Running {
+    /// Starts on the data directory `dir`, by the settings in its `config.toml`.
+    pub async fn open(dir: &Path) -> Self {
+        let file = ConfigFile::open(dir.join("config.toml"), env_of(dir)).unwrap();
+        let store = Store::open(common::lock(dir)).unwrap();
+        begin_run(&store, Some("boot-1")).await.unwrap();
+        let redactor = Redactor::new();
+        let live = Arc::new(Live::start(&file, redactor.clone()).unwrap());
+        let writer = ConfigWriter::spawn(file, Arc::clone(&live), store.clone()).unwrap();
+        let clock = Clock::manual();
+        let dispatcher = Dispatcher::start(Inputs {
+            store: store.clone(),
+            engine: live.engine().clone(),
+            rules: rules_of(&live),
+            timing: Timing::quick(),
+            status: live.server_status().clone(),
+        })
+        .await
+        .unwrap();
+        let indexers = Indexers::open(store.clone(), Arc::clone(&live), clock.clone())
+            .await
+            .unwrap();
+        let apps = AppSync::new(
+            Arc::clone(&live),
+            store.clone(),
+            indexers.clone(),
+            writer.clone(),
+        )
+        .unwrap();
+        let startup = Startup {
+            config_path: dir.join("config.toml"),
+            listen: "127.0.0.1:7272".parse().unwrap(),
+            url_base: live.snapshot().settings.web.url_base.clone(),
+            tls: false,
+            data_dir: dir.to_owned(),
+            started: Instant::now(),
+            started_at: Timestamp::now(),
+            logs: Logs::new(redactor),
+            stop: StopRequest::new(),
+        };
+        let app = AppState::new(
+            Arc::clone(&live),
+            store.clone(),
+            writer,
+            dispatcher.clone(),
+            indexers,
+            apps,
+            startup,
+        )
+        .unwrap();
+        let watch = Watch::new(app.clone()).stepped();
+        Self {
+            store,
+            live,
+            dispatcher,
+            app,
+            clock,
+            watch,
+        }
+    }
+
+    /// Stops, and lets the data directory go.
+    pub async fn stop(self) {
+        self.dispatcher.stop().await;
+        if let Some(engine) = self.live.engine().get() {
+            engine.shutdown().await;
+        }
+        self.dispatcher.stopped().await;
+        self.store.shutdown().await.unwrap();
+    }
+}
+
 impl World {
     pub async fn start(spec: Spec) -> World {
         let dir = TempDir::new("series-watch");
@@ -137,7 +245,14 @@ impl World {
         } else {
             library.display().to_string()
         };
-        let source = source(&spec.files, 50_000);
+        let source = if spec.posted.is_empty() {
+            source(&spec.files, 50_000)
+        } else {
+            ArticleSource::Files {
+                files: spec.posted.clone(),
+                part_size: 50_000,
+            }
+        };
         let news = TestServer::start(NewsConfig {
             credentials: Some((USER.into(), PASSWORD.into())),
             faults: spec.faults.clone(),
@@ -186,56 +301,17 @@ impl World {
                 indexer.url()
             ));
         }
-        let env = Env::fixed(Some(dir.path().to_owned()), None, None);
-        let mut file = ConfigFile::create(dir.path().join("config.toml"), env, &text).unwrap();
+        let mut file =
+            ConfigFile::create(dir.path().join("config.toml"), env_of(dir.path()), &text).unwrap();
         file.ensure_keys().unwrap();
-        let store = Store::open(common::lock(dir.path())).unwrap();
-        begin_run(&store, Some("boot-1")).await.unwrap();
-        let redactor = Redactor::new();
-        let live = Arc::new(Live::start(&file, redactor.clone()).unwrap());
-        let writer = ConfigWriter::spawn(file, Arc::clone(&live), store.clone()).unwrap();
-        let clock = Clock::manual();
-        let dispatcher = Dispatcher::start(Inputs {
-            store: store.clone(),
-            engine: live.engine().clone(),
-            rules: rules_of(&live),
-            timing: Timing::quick(),
-            status: live.server_status().clone(),
-        })
-        .await
-        .unwrap();
-        let indexers = Indexers::open(store.clone(), Arc::clone(&live), clock.clone())
-            .await
-            .unwrap();
-        let apps = AppSync::new(
-            Arc::clone(&live),
-            store.clone(),
-            indexers.clone(),
-            writer.clone(),
-        )
-        .unwrap();
-        let startup = Startup {
-            config_path: dir.path().join("config.toml"),
-            listen: "127.0.0.1:7272".parse().unwrap(),
-            url_base: live.snapshot().settings.web.url_base.clone(),
-            tls: false,
-            data_dir: dir.path().to_owned(),
-            started: Instant::now(),
-            started_at: Timestamp::now(),
-            logs: Logs::new(redactor),
-            stop: StopRequest::new(),
-        };
-        let app = AppState::new(
-            Arc::clone(&live),
-            store.clone(),
-            writer,
-            dispatcher.clone(),
-            indexers,
-            apps,
-            startup,
-        )
-        .unwrap();
-        let watch = Watch::new(app.clone()).stepped();
+        let Running {
+            store,
+            live,
+            dispatcher,
+            app,
+            clock,
+            watch,
+        } = Running::open(dir.path()).await;
         World {
             dir,
             places,
@@ -254,6 +330,31 @@ impl World {
         }
     }
 
+    /// Stops the server part of the world, as `fusenet serve` stops: the data directory is free for
+    /// another process, and the fake servers go on.
+    pub async fn stop(self) -> Stopped {
+        let now = self.now();
+        let running = Running {
+            store: self.store,
+            live: self.live,
+            dispatcher: self.dispatcher,
+            app: self.app,
+            clock: self.clock,
+            watch: self.watch,
+        };
+        running.stop().await;
+        Stopped {
+            now,
+            dir: self.dir,
+            library: self.library,
+            _library: self._library,
+            _places: self.places,
+            _tvmaze: self.tvmaze,
+            indexer: self.indexer,
+            _news: self.news,
+        }
+    }
+
     /// The time now, in seconds.
     pub fn now(&self) -> i64 {
         self.clock.now().secs()
@@ -267,6 +368,11 @@ impl World {
     /// The NZB of every file of the news server.
     pub fn nzb_all(&self) -> Vec<u8> {
         self.source.nzb("news.test").into_bytes()
+    }
+
+    /// The NZB of the files `files` of the news server.
+    pub fn nzb_files(&self, files: &[usize]) -> Vec<u8> {
+        nzb_of_files(&self.source, files)
     }
 
     /// The bytes of file `file` of the news server, as a finished job holds them.
@@ -296,6 +402,19 @@ impl World {
         self.clock.advance(secs);
     }
 
+    /// Adds the show with every episode monitored, wanted in `resolution` with lower ones accepted
+    /// until it is found.
+    pub async fn add_up_to(&self, tvmaze: u32, resolution: Resolution) -> SeriesId {
+        let resolution = ResolutionFilter::Only(resolution);
+        let id = self.add(tvmaze, resolution, Monitor::All).await;
+        let wish = Wish {
+            resolution,
+            upgrade: true,
+        };
+        self.app.series().set_wish(id, wish).await.unwrap();
+        id
+    }
+
     /// Adds the show with every episode monitored.
     pub async fn add_all(&self, tvmaze: u32) -> SeriesId {
         self.add(tvmaze, ResolutionFilter::Any, Monitor::All).await
@@ -312,7 +431,10 @@ impl World {
             .add(
                 tvmaze,
                 AddHow {
-                    resolution,
+                    wish: Wish {
+                        resolution,
+                        upgrade: false,
+                    },
                     monitor,
                 },
             )
@@ -359,6 +481,7 @@ impl World {
                     pick: SeriesPick {
                         series,
                         quality,
+                        revision: 1,
                         episodes: vec![episode.id],
                         grabbed: now,
                     },
@@ -379,6 +502,7 @@ impl World {
                 Settlement {
                     files: vec![(episode.id, file)],
                     block: None,
+                    ..Settlement::default()
                 },
             )
             .await
@@ -405,6 +529,14 @@ impl World {
             .collect()
     }
 
+    /// Grabs the listed release `title` for the show as a person does on the Search page.
+    pub async fn grab_on_search(&self, id: SeriesId, title: &str) -> NzoId {
+        let release = found_on_search(&self.app, title).await;
+        let pick = self.app.series().pick(id, title, release.posted).await;
+        let pick = LibraryPick::Series(pick.unwrap().expect("it holds episodes of the show"));
+        press_grab(&self.app, &release, pick).await
+    }
+
     /// The searches the indexer received, tvsearch only, as `season=1&ep=2` style pairs of the
     /// parameters that say what was asked.
     pub fn tv_searches(&self) -> Vec<SeenRequest> {
@@ -429,6 +561,21 @@ impl World {
 
     pub async fn job(&self, id: &NzoId) -> Option<JobRow> {
         self.store.job(id).await.unwrap()
+    }
+
+    /// Writes on the grab of the job that an import of it is about to put `size` bytes at `path`,
+    /// below the library, as an import does before it moves anything.
+    pub async fn claim(&self, id: &NzoId, path: &str, size: usize) {
+        let placing = Placing {
+            path: PathBuf::from(path),
+            size: size as u64,
+        };
+        assert!(
+            self.store
+                .note_series_placing(id, &[placing])
+                .await
+                .unwrap()
+        );
     }
 
     /// Waits until the job is in history, and gives its row. Only a hang trips [`PATIENCE`].
@@ -569,6 +716,36 @@ impl World {
             .unwrap()
             .len()
     }
+}
+
+/// The release `title` as a search of it lists it, which is what a person who searches is shown.
+pub async fn found_on_search(app: &AppState, title: &str) -> ReleaseRow {
+    let snap = app.snapshot();
+    let mut request = Request::new(Function::Search);
+    request.query = Some(title.to_owned());
+    let search = Search {
+        snap: &snap,
+        request: &request,
+        scope: Scope::All,
+        who: &Who::default(),
+    };
+    app.indexers().search(search).await.found.unwrap();
+    let row = app.store().release_by_guid(3, title).await.unwrap();
+    row.unwrap_or_else(|| panic!("no search lists {title}"))
+}
+
+/// Grabs `release` for `pick` as Grab on the Search page does, and says the job.
+pub async fn press_grab(app: &AppState, release: &ReleaseRow, pick: LibraryPick) -> NzoId {
+    let snap = app.snapshot();
+    let category = match pick {
+        LibraryPick::Series(_) => &snap.settings.series.category,
+        LibraryPick::Movie(_) => &snap.settings.movies.category,
+    };
+    let (copies, who) = (std::slice::from_ref(release), Who::default());
+    let from = GrabOrigin::Ui;
+    let grabbed =
+        release::grab_first(app, &snap, copies, Some(category), from, &who, Some(pick)).await;
+    grabbed.unwrap().job
 }
 
 /// Every regular file below `root` as a path below it, in order.

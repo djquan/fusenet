@@ -40,6 +40,8 @@ use crate::http::router::{Router, RouterConfig};
 use crate::http::setup;
 use crate::indexers::{Clock, Indexers};
 use crate::logging::{Logs, SETUP_TOKEN_LINE};
+use crate::movies;
+use crate::notify::Notify;
 use crate::redact::Redactor;
 use crate::series::Watch;
 use crate::server_status;
@@ -189,7 +191,6 @@ pub async fn run(options: ServeOptions) -> Result<Stopped, ServeError> {
         Err(error) => return Err(error.into()),
     };
     let (mut file, created) = make_or_open(&env, &path, options.listen)?;
-    file.ensure_keys()?;
     let log_file = logs
         .attach_file(file.data_dir())
         .map_err(io_error("cannot open the log file"))?;
@@ -210,12 +211,15 @@ pub async fn run(options: ServeOptions) -> Result<Stopped, ServeError> {
         None => None,
     };
 
-    let store = tokio::task::spawn_blocking(move || Store::open(lock))
+    let config = path.clone();
+    let store = tokio::task::spawn_blocking(move || Store::open_with(lock, Some(&config)))
         .await
         .map_err(|error| ServeError::Io {
             what: "the store did not open",
             source: io::Error::other(error),
         })??;
+    // After the store kept the settings as they were: an older version refuses a key it does not know.
+    file.ensure_keys()?;
     let listen = options
         .listen
         .or(file.settings().web.listen)
@@ -362,6 +366,8 @@ pub async fn run(options: ServeOptions) -> Result<Stopped, ServeError> {
         .asked_by(app.scan_now().clone())
         .spawn();
     Watch::new(app.clone()).spawn();
+    movies::Watch::new(app.clone()).spawn();
+    Notify::new(app.clone()).spawn();
     tracing::info!(%listen, "listening");
 
     let stopped = loop {

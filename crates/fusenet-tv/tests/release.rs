@@ -31,6 +31,7 @@ fn eps(
         },
         quality,
         revision,
+        also: None,
     })
 }
 
@@ -40,6 +41,7 @@ fn pack(show: &str, season: u16, quality: Quality, revision: u8) -> Option<Relea
         numbering: Numbering::Season { season },
         quality,
         revision,
+        also: None,
     })
 }
 
@@ -49,6 +51,7 @@ fn daily(show: &str, ymd: (u16, u8, u8), quality: Quality, revision: u8) -> Opti
         numbering: Numbering::Daily(AirDate::new(ymd.0, ymd.1, ymd.2).unwrap()),
         quality,
         revision,
+        also: None,
     })
 }
 

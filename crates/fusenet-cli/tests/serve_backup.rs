@@ -351,3 +351,62 @@ async fn neither_the_answer_nor_the_log_holds_a_key_and_the_backup_is_where_they
         );
     }
 }
+
+/// The database of the version before movies: the first thirteen migrations, as it ran them.
+fn database_of_version_13(path: &Path) {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fusenet-server/src/store/migrations");
+    let conn = rusqlite::Connection::open(path).unwrap();
+    for name in &names(&dir)[..13] {
+        let sql = std::fs::read_to_string(dir.join(name)).unwrap();
+        conn.execute_batch(&sql).unwrap();
+    }
+    conn.pragma_update(None, "user_version", 13).unwrap();
+}
+
+/// A first start of this version writes keys that an older one refuses, in the settings and in the
+/// secrets. What they were is kept beside the database as it was, so the older one can run again.
+#[tokio::test]
+async fn an_upgrade_keeps_the_settings_as_they_were_beside_the_database_as_it_was() {
+    let scratch = support::Scratch::new("backup-upgrade");
+    let port = support::serve::reserve();
+    let data = scratch.root.join("conf");
+    std::fs::create_dir_all(&data).unwrap();
+    let config = data.join("config.toml");
+    let key = |n: u8| format!("{n}").repeat(32);
+    let settings = config_text(&format!(
+        "# mine\napi_key = \"{}\"\nnzb_key = \"{}\"\n",
+        key(1),
+        key(2)
+    ))
+    .replace("{listen}", &port.addr.to_string());
+    let secrets = format!("[web]\nfeed_key = \"{}\"\n", key(3));
+    for (path, text) in [(&config, &settings), (&data.join("secrets.toml"), &secrets)] {
+        std::fs::write(path, text).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    database_of_version_13(&data.join("fusenet.db"));
+
+    let mut serve = Serve::spawn(scratch, port.addr, config.clone(), Opts::default());
+    serve.wait_ready().await;
+    let now = std::fs::read_to_string(&config).unwrap();
+    assert!(now.contains("calendar_key"), "{now}");
+
+    let kept = names(&backups(&serve));
+    let stem = kept[0].split('.').next().unwrap().to_owned();
+    assert!(stem.starts_with("fusenet-v13-"), "{kept:?}");
+    assert_eq!(
+        kept,
+        ["config.toml", "db", "secrets.toml"].map(|end| format!("{stem}.{end}"))
+    );
+    let read = |end: &str| {
+        let path = backups(&serve).join(format!("{stem}.{end}"));
+        assert_eq!(mode(&path), 0o600, "{end}");
+        std::fs::read_to_string(path).unwrap()
+    };
+    assert_eq!(read("config.toml"), settings);
+    assert_eq!(read("secrets.toml"), secrets);
+
+    assert!(serve.stop().await.success());
+    serve.restart().await;
+    assert_eq!(names(&backups(&serve)), kept, "only a migration keeps one");
+}

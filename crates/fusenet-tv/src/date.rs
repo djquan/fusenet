@@ -1,3 +1,5 @@
+use std::fmt;
+
 const SECONDS_PER_DAY: i64 = 86_400;
 
 /// A calendar date, in the proleptic Gregorian calendar, with no time of day or zone. The year
@@ -36,6 +38,39 @@ impl AirDate {
         )
     }
 
+    /// The date `days` after this one, or before it when `days` is negative. `None` past the years 1
+    /// to 9999.
+    pub fn plus_days(self, days: i64) -> Option<AirDate> {
+        AirDate::of_unix(
+            self.unix()
+                .checked_add(days.checked_mul(SECONDS_PER_DAY)?)?,
+        )
+    }
+
+    /// The day in UTC that holds the moment `secs`, in unix seconds. `None` outside the years 1 to
+    /// 9999.
+    pub fn of_unix(secs: i64) -> Option<AirDate> {
+        // Howard Hinnant's `civil_from_days`.
+        let days = secs.div_euclid(SECONDS_PER_DAY) + 719_468;
+        let era = days.div_euclid(146_097);
+        let of_era = days.rem_euclid(146_097);
+        let year_of_era = (of_era - of_era / 1_460 + of_era / 36_524 - of_era / 146_096) / 365;
+        let of_year = of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+        let shifted = (5 * of_year + 2) / 153;
+        let day = of_year - (153 * shifted + 2) / 5 + 1;
+        let month = if shifted < 10 {
+            shifted + 3
+        } else {
+            shifted - 9
+        };
+        let year = year_of_era + era * 400 + i64::from(month <= 2);
+        AirDate::new(
+            u16::try_from(year).ok()?,
+            u8::try_from(month).ok()?,
+            u8::try_from(day).ok()?,
+        )
+    }
+
     /// The year.
     pub fn year(self) -> u16 {
         self.year
@@ -58,6 +93,13 @@ impl AirDate {
             i64::from(self.month),
             i64::from(self.day),
         ) * SECONDS_PER_DAY
+    }
+}
+
+impl fmt::Display for AirDate {
+    /// `YYYY-MM-DD`, which [`AirDate::parse_iso`] reads.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:04}-{:02}-{:02}", self.year, self.month, self.day)
     }
 }
 

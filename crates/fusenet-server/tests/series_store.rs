@@ -15,12 +15,11 @@ use fusenet_server::domain::{
     SeriesTarget, counts_as_aired,
 };
 use fusenet_server::store::{
-    EpisodeFile, JobRelease, NewSeries, NewSeriesGrab, OnDisk, Refreshed, SearchScope, SeriesAdded,
-    SeriesPick, Settlement, Store,
+    EpisodeFile, JobRelease, LibraryGrab, NewSeries, NewSeriesGrab, OnDisk, Refreshed, SearchScope,
+    SeriesAdded, SeriesPick, Settlement, Store,
 };
-use fusenet_tv::choose::ResolutionFilter;
 use fusenet_tv::tvmaze::Show;
-use series_kit::{at, file, nzo, quality, show};
+use series_kit::{any, at, file, nzo, quality, show};
 
 struct Rig {
     dir: TempDir,
@@ -42,7 +41,7 @@ impl Rig {
                 show,
                 folder,
                 on_disk: None,
-                resolution: ResolutionFilter::Any,
+                wish: any(),
                 monitor,
                 now: at(1_000),
             })
@@ -157,7 +156,7 @@ async fn a_show_is_stored_once() {
             show: three(1, "Show Again"),
             folder: "Show Again".to_owned(),
             on_disk: None,
-            resolution: ResolutionFilter::Any,
+            wish: any(),
             monitor: Monitor::None,
             now: at(2_000),
         })
@@ -205,7 +204,7 @@ async fn a_show_whose_folder_is_taken_in_any_case_gets_its_tvmaze_id_in_brackets
             show: three(2, "Same"),
             folder: "SAME (2020)".to_owned(),
             on_disk: None,
-            resolution: ResolutionFilter::Any,
+            wish: any(),
             monitor: Monitor::None,
             now: at(1_000),
         })
@@ -238,7 +237,7 @@ async fn a_show_whose_files_were_looked_for_in_another_folder_than_it_gets_is_no
                     show: three(2, "Same"),
                     folder: "same (2020)".to_owned(),
                     on_disk: Some(on_disk),
-                    resolution: ResolutionFilter::Any,
+                    wish: any(),
                     monitor: Monitor::All,
                     now: at(1_000),
                 })
@@ -284,7 +283,7 @@ async fn a_show_that_ends_in_the_middle_of_its_write_leaves_nothing() {
             show: broken,
             folder: "Broken".to_owned(),
             on_disk: None,
-            resolution: ResolutionFilter::Any,
+            wish: any(),
             monitor: Monitor::All,
             now: at(1),
         })
@@ -445,6 +444,7 @@ async fn a_refresh_drops_what_tvmaze_dropped_unless_it_has_a_file() {
             Settlement {
                 files: vec![(one, file(one))],
                 block: None,
+                ..Settlement::default()
             },
         )
         .await
@@ -503,6 +503,7 @@ async fn an_episode_tvmaze_gives_a_new_id_keeps_its_row_and_its_file() {
             Settlement {
                 files: vec![(first, file(first))],
                 block: None,
+                ..Settlement::default()
             },
         )
         .await
@@ -598,6 +599,7 @@ async fn an_episode_that_moves_into_the_place_of_a_dropped_one_with_a_file_takes
             Settlement {
                 files: vec![(second, file(second))],
                 block: None,
+                ..Settlement::default()
             },
         )
         .await
@@ -647,7 +649,7 @@ async fn the_shows_due_for_a_read_are_the_least_recently_read_first() {
                 show: three(tvmaze, &format!("Show {tvmaze}")),
                 folder: format!("Show {tvmaze}"),
                 on_disk: None,
-                resolution: ResolutionFilter::Any,
+                wish: any(),
                 monitor: Monitor::None,
                 now: at(now),
             })
@@ -662,7 +664,7 @@ async fn the_shows_due_for_a_read_are_the_least_recently_read_first() {
     }
     let due = |by: i64| {
         let store = rig.store.clone();
-        async move { store.series_read_by(at(by)).await.unwrap() }
+        async move { store.series_read_by(at(by), at(1_000)).await.unwrap() }
     };
     assert_eq!(due(99).await, Vec::<SeriesId>::new());
     assert_eq!(due(100).await, [ids[1]], "read at that second is due");
@@ -776,6 +778,7 @@ async fn the_counts_of_a_show_are_those_of_its_episodes_at_the_time_asked() {
             Settlement {
                 files: vec![(ids[0], file(ids[0])), (ids[6], file(ids[6]))],
                 block: None,
+                ..Settlement::default()
             },
         )
         .await
@@ -845,6 +848,7 @@ async fn an_episode_with_a_live_grab_is_not_among_the_wanted_until_the_grab_is_s
             Settlement {
                 files: vec![(ids[0], file(ids[0]))],
                 block: None,
+                ..Settlement::default()
             },
         )
         .await
@@ -934,6 +938,7 @@ fn pick(series: SeriesId, episodes: &[EpisodeId]) -> SeriesPick {
     SeriesPick {
         series,
         quality: quality(),
+        revision: 1,
         episodes: episodes.to_vec(),
         grabbed: at(1_100),
     }
@@ -947,7 +952,7 @@ async fn the_job_of_a_shows_grab_and_the_grab_are_written_in_one_commit() {
     let add = |job: fusenet_server::domain::NzoId, pick: SeriesPick| async {
         let staged = rig.store.stage(b"an nzb".to_vec()).await.unwrap();
         rig.store
-            .add_series_job(
+            .add_library_job(
                 common::new_job(job, staged),
                 JobRelease {
                     link: ReleaseLink {
@@ -957,12 +962,12 @@ async fn the_job_of_a_shows_grab_and_the_grab_are_written_in_one_commit() {
                     },
                     once_of: Vec::new(),
                 },
-                NewSeriesGrab {
+                LibraryGrab::Series(NewSeriesGrab {
                     indexer: 7,
                     guid: "guid-1".to_owned(),
                     title: "Show.S01E01.1080p.WEB-DL-GRP".to_owned(),
                     pick,
-                },
+                }),
             )
             .await
     };
@@ -1073,6 +1078,7 @@ async fn a_grab_is_live_with_its_episodes_until_it_is_settled_once() {
                 Settlement {
                     files: vec![(ids[0], file(ids[0])), (ids[1], file(ids[1]))],
                     block: None,
+                    ..Settlement::default()
                 },
             )
             .await
@@ -1102,6 +1108,7 @@ async fn a_grab_is_live_with_its_episodes_until_it_is_settled_once() {
                 Settlement {
                     files: vec![(ids[2], file(ids[2]))],
                     block: Some(BlockReason::Removed),
+                    ..Settlement::default()
                 },
             )
             .await
@@ -1151,7 +1158,7 @@ async fn a_grab_whose_job_is_in_the_queue_again_is_not_settled() {
     let job = nzo();
     let staged = rig.store.stage(b"an nzb".to_vec()).await.unwrap();
     rig.store
-        .add_series_job(
+        .add_library_job(
             common::new_job(job.clone(), staged),
             JobRelease {
                 link: ReleaseLink {
@@ -1161,7 +1168,7 @@ async fn a_grab_whose_job_is_in_the_queue_again_is_not_settled() {
                 },
                 once_of: Vec::new(),
             },
-            grab(id, &[first]),
+            LibraryGrab::Series(grab(id, &[first])),
         )
         .await
         .unwrap();
@@ -1175,6 +1182,7 @@ async fn a_grab_whose_job_is_in_the_queue_again_is_not_settled() {
                 Settlement {
                     files: Vec::new(),
                     block: Some(BlockReason::Failed(Some(FailKind::Script))),
+                    ..Settlement::default()
                 },
             )
             .await
@@ -1227,6 +1235,7 @@ async fn a_settlement_that_blocks_blocks_the_title_and_searches_for_the_episodes
                 Settlement {
                     files: Vec::new(),
                     block: Some(BlockReason::Failed(Some(FailKind::Incomplete))),
+                    ..Settlement::default()
                 },
             )
             .await
@@ -1259,6 +1268,7 @@ async fn a_settlement_that_blocks_blocks_the_title_and_searches_for_the_episodes
             Settlement {
                 files: vec![(ids[2], file(ids[2]))],
                 block: Some(no_video("S01E02")),
+                ..Settlement::default()
             },
         )
         .await
@@ -1389,6 +1399,7 @@ async fn a_search_that_waits_is_asked_once_and_stays_until_it_is_finished() {
                 .queue_series_search(target, at(now), Asker::Watcher)
                 .await
                 .unwrap()
+                .is_some()
         }
     };
     assert!(ask(SeriesTarget::Show(id), 10).await);
@@ -1467,6 +1478,7 @@ async fn a_persons_search_is_before_the_watchers_and_takes_over_the_one_that_wai
                     .queue_series_search(target, at(now), asker)
                     .await
                     .unwrap()
+                    .is_some()
             );
         }
     };
@@ -1619,6 +1631,7 @@ async fn the_searches_due_are_queued_longest_due_first_one_for_each_season_and_n
             Settlement {
                 files: vec![(a[0], file(a[0]))],
                 block: None,
+                ..Settlement::default()
             },
         )
         .await
@@ -1658,6 +1671,7 @@ async fn an_episode_is_held_while_five_of_its_grabs_were_blocked_in_the_week_bef
                     Settlement {
                         files: Vec::new(),
                         block,
+                        ..Settlement::default()
                     },
                 )
                 .await
@@ -1727,6 +1741,7 @@ async fn a_settlement_does_not_search_for_an_episode_its_block_holds() {
                 Settlement {
                     files: Vec::new(),
                     block: Some(no_video("S01E01")),
+                    ..Settlement::default()
                 },
             )
             .await
@@ -1777,7 +1792,8 @@ async fn a_search_of_nothing_that_is_there_is_not_queued() {
             !rig.store
                 .queue_series_search(target, at(1), Asker::Person)
                 .await
-                .unwrap(),
+                .unwrap()
+                .is_some(),
             "{target:?}"
         );
     }
@@ -1806,6 +1822,7 @@ async fn removing_a_show_takes_every_row_that_belongs_to_it_and_no_other() {
                 Settlement {
                     files: vec![(ids[0], file(ids[0]))],
                     block: Some(no_video("S01E02")),
+                    ..Settlement::default()
                 },
             )
             .await
@@ -1876,6 +1893,7 @@ async fn an_episodes_file_is_stored_and_read_back_whole() {
             Settlement {
                 files: vec![(first, placed.clone())],
                 block: None,
+                ..Settlement::default()
             },
         )
         .await
@@ -1902,6 +1920,7 @@ async fn an_episodes_file_is_stored_and_read_back_whole() {
                     },
                 )],
                 block: None,
+                ..Settlement::default()
             },
         )
         .await;
@@ -1915,4 +1934,128 @@ async fn an_episodes_file_is_stored_and_read_back_whole() {
             .any(|g| g.nzo_id == too_big),
         "it stays live: nothing was written"
     );
+}
+
+/// What the store keeps of a file beside its path, size and quality.
+fn kept(rig: &Rig, episode: EpisodeId) -> (Option<String>, Option<i64>, Option<i64>, Option<i64>) {
+    rig.sql(|db| {
+        db.query_row(
+            "SELECT file_release, file_first, file_at, replace_asked FROM episode WHERE id = ?1",
+            [episode.get()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap()
+    })
+}
+
+#[tokio::test]
+async fn a_file_remembers_its_release_and_when_the_first_one_came_and_is_news_once() {
+    let rig = rig();
+    let id = rig.add(three(1, "Show"), Monitor::All).await;
+    let one = rig.episodes(id).await[0].4;
+    let settle = async |release: &str, now: i64| {
+        let job = nzo();
+        let grab = NewSeriesGrab {
+            title: release.to_owned(),
+            ..grab(id, &[one])
+        };
+        rig.store.record_series_grab(&job, grab).await.unwrap();
+        let settlement = Settlement {
+            files: vec![(one, file(one))],
+            block: None,
+            ..Settlement::default()
+        };
+        let settled = rig.store.settle_series_grab(&job, at(now), settlement);
+        assert!(settled.await.unwrap());
+        rig.store.notice_topics().await.unwrap().len()
+    };
+    assert_eq!(settle("First", 100).await, 1, "an episode that had no file");
+    assert_eq!(
+        kept(&rig, one),
+        (Some("First".into()), Some(100), Some(100), None)
+    );
+    let waiting = &rig.store.notice_topics().await.unwrap()[0].waiting;
+    let ids = waiting.iter().map(|event| event.id).collect();
+    assert!(
+        rig.store
+            .route_notices(ids, None, Vec::new(), at(110))
+            .await
+            .unwrap()
+    );
+    assert_eq!(settle("Better", 200).await, 0, "a better file is no news");
+    assert_eq!(
+        kept(&rig, one),
+        (Some("Better".into()), Some(100), Some(200), None),
+        "the window counts from the first"
+    );
+    rig.sql(|db| {
+        db.execute("UPDATE episode SET replace_asked = 250", [])
+            .unwrap();
+    });
+    assert_eq!(settle("Asked", 300).await, 1, "what a person asked for is");
+    assert_eq!(
+        kept(&rig, one),
+        (Some("Asked".into()), Some(100), Some(300), None)
+    );
+}
+
+/// The review's phone was told of a bad episode five times a week for as long as it had bad releases:
+/// each block that grew a week old let one more be tried, which held the episode again.
+#[tokio::test]
+async fn an_episode_that_goes_on_failing_is_told_of_once_and_again_when_it_was_free_meanwhile() {
+    const WEEK: i64 = 7 * 86_400;
+    let rig = rig();
+    let id = rig.add(three(526, "The Office"), Monitor::None).await;
+    let pilot = rig.episodes(id).await[0].4;
+    let told = |rig: &Rig| -> i64 {
+        rig.sql(|conn| {
+            conn.query_row(
+                "SELECT COUNT(*) FROM notice_event WHERE topic LIKE 'failed%'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+        })
+    };
+    let fail = async |settled: i64| {
+        let nzo_id = nzo();
+        let new = grab(id, &[pilot]);
+        rig.store.record_series_grab(&nzo_id, new).await.unwrap();
+        let settlement = Settlement {
+            block: Some(BlockReason::Failed(Some(FailKind::Incomplete))),
+            ..Settlement::default()
+        };
+        let done = rig
+            .store
+            .settle_series_grab(&nzo_id, at(settled), settlement);
+        assert!(done.await.unwrap());
+    };
+    // Four at one moment, and the fifth with them.
+    for _ in 0..4 {
+        fail(10_000).await;
+    }
+    assert_eq!(told(&rig), 0);
+    fail(10_000).await;
+    assert_eq!(told(&rig), 1, "the watcher gives it up now");
+    // For two months each week lets five more be tried, one after the other.
+    let mut now = 10_000;
+    for _ in 0..8 {
+        now += WEEK + 3_601;
+        for minute in 0..5 {
+            fail(now + minute * 900).await;
+        }
+    }
+    let after = told(&rig);
+    assert_eq!(
+        after, 9,
+        "a hold that ended, all of its blocks being old, begins again"
+    );
+    // One block at a time grows old: the hold never ends.
+    let mut oldest = Vec::from_iter((0..5).map(|minute| now + minute * 900));
+    for _ in 0..30 {
+        let next = oldest.remove(0) + WEEK;
+        fail(next).await;
+        oldest.push(next);
+    }
+    assert_eq!(told(&rig), after, "and is told of once");
 }

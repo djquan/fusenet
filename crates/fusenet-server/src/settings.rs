@@ -25,11 +25,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use fusenet::{ByteRate, Engine};
-use fusenet_config::toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, value};
+use fusenet_config::toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, TableLike, value};
 use fusenet_config::{ConfigError, ConfigFile, EngineConfig, Secret, Settings};
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
+use crate::config_edit::{put, put_secret};
 use crate::domain::NzoId;
 use crate::domain::appsync;
 use crate::http::auth::Keys;
@@ -92,12 +93,45 @@ pub fn ensure_category(document: &mut DocumentMut, name: &str, newznab: &[u32]) 
 
 /// Sets `[series] category` to `name`, a category the file has.
 pub fn set_series_category(document: &mut DocumentMut, name: &str) {
-    let series = document
-        .entry("series")
-        .or_insert_with(|| Item::Table(Table::new()));
-    if let Some(series) = series.as_table_like_mut() {
-        series.insert("category", value(name));
+    if let Some(series) = table(document, "series") {
+        put(series, "category", name.into());
     }
+}
+
+/// What Settings, Movies changes of `[movies]`. What is `None` stays as it is.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct MoviesChange {
+    /// The category, one the file has.
+    pub category: Option<String>,
+    /// The region, two letters.
+    pub region: Option<String>,
+    /// The key of TMDB, in place of the one there is, wherever that comes from. Empty takes the
+    /// key out.
+    pub api_key: Option<String>,
+}
+
+/// Changes `[movies]` as `change` says.
+pub fn set_movies(document: &mut DocumentMut, change: &MoviesChange) {
+    let Some(movies) = table(document, "movies") else {
+        return;
+    };
+    for (key, given) in [("category", &change.category), ("region", &change.region)] {
+        if let Some(text) = given {
+            put(movies, key, text.as_str().into());
+        }
+    }
+    put_secret(movies, "api_key", change.api_key.as_deref());
+    if change.api_key.as_deref() == Some("") {
+        movies.remove("api_key");
+    }
+}
+
+/// The table `name`, made when the file has none.
+fn table<'a>(document: &'a mut DocumentMut, name: &str) -> Option<&'a mut dyn TableLike> {
+    document
+        .entry(name)
+        .or_insert_with(|| Item::Table(Table::new()))
+        .as_table_like_mut()
 }
 
 /// A rate as a person writes it and `parse_rate` reads it back to the same bytes: in the largest
@@ -224,6 +258,11 @@ pub struct Snapshot {
     /// What the sync of each `[[app]]` is made from, by the app's name, as a digest. It differs
     /// between two snapshots exactly when the apps need looking at again.
     pub app_inputs: BTreeMap<String, [u8; 32]>,
+    /// The operator's key of TMDB, wherever its source puts it.
+    pub movies_key: Option<Secret>,
+    /// The secrets of each `[[notify]]` by its name and their keys (`user_key`), wherever their
+    /// sources put them. One whose source gives nothing has none.
+    pub notify_secrets: BTreeMap<(String, &'static str), Secret>,
     /// Each `[[server]]`'s password by its position in the file, wherever its source puts it. A
     /// server with no password, or one whose source gives nothing, has none. A test of a server
     /// with a masked password reads it through [`Snapshot::kept`].
@@ -288,6 +327,20 @@ impl Snapshot {
                 (app.name.clone(), inputs)
             })
             .collect();
+        let movies_key = settings
+            .movies
+            .api_key
+            .as_ref()
+            .and_then(|source| file.secret("[movies]", "api_key", source).ok());
+        let notify_secrets = settings
+            .notify
+            .iter()
+            .flat_map(|to| to.transport.secrets().map(move |secret| (to, secret)))
+            .filter_map(|(to, (key, source))| {
+                let secret = file.secret("[[notify]]", key, source).ok()?;
+                Some(((to.name.clone(), key), secret))
+            })
+            .collect();
         let server_passwords = settings
             .servers
             .iter()
@@ -310,6 +363,8 @@ impl Snapshot {
             indexer_keys,
             app_keys,
             app_inputs,
+            movies_key,
+            notify_secrets,
             server_passwords,
             credentials: digest.finalize().into(),
             generation: 0,
@@ -749,6 +804,12 @@ fn secret_values(file: &ConfigFile) -> Vec<String> {
     for app in &settings.apps {
         add("[[app]]", "api_key", &app.api_key);
     }
+    add("[movies]", "api_key", &settings.movies.api_key);
+    for to in &settings.notify {
+        for (key, source) in to.transport.secrets() {
+            add("[[notify]]", key, &Some(source.clone()));
+        }
+    }
     for which in fusenet_config::WebSecret::ALL {
         if let Ok(Some(secret)) = file.web_secret(which) {
             values.push(secret.expose().to_owned());
@@ -881,6 +942,44 @@ mod tests {
                 ("movies".into(), "movies".into(), vec![2000]),
             ]
         );
+    }
+
+    #[test]
+    fn the_movies_table_is_made_and_changed_and_what_is_not_given_stays() {
+        let set = |text: &str, change: MoviesChange| {
+            let mut document: DocumentMut = text.parse().unwrap();
+            set_movies(&mut document, &change);
+            let text = document.to_string();
+            Settings::parse(&text).unwrap();
+            text
+        };
+        let made = set(
+            "# mine\n[web]\n",
+            MoviesChange {
+                api_key: Some("k1".into()),
+                ..MoviesChange::default()
+            },
+        );
+        assert_eq!(made, "# mine\n[web]\n\n[movies]\napi_key = \"k1\"\n");
+        let from_env = "[movies]\ncategory = \"films\" # here\napi_key_env = \"KEY\"\n";
+        let region = MoviesChange {
+            region: Some("GB".into()),
+            category: Some("cinema".into()),
+            api_key: None,
+        };
+        assert_eq!(
+            set(from_env, region),
+            "[movies]\ncategory = \"cinema\" # here\napi_key_env = \"KEY\"\nregion = \"GB\"\n"
+        );
+        for key in ["", "k2"] {
+            let change = MoviesChange {
+                api_key: Some(key.into()),
+                ..MoviesChange::default()
+            };
+            let text = set(from_env, change);
+            assert!(!text.contains("api_key_env"), "{text}");
+            assert_eq!(text.contains("api_key"), !key.is_empty(), "{text}");
+        }
     }
 
     #[test]

@@ -40,6 +40,14 @@
 #              the show Show (2013, TheTVDB id 81189, the id of the fake indexer's episodes): one
 #              episode of season 1 that has aired and one that airs in 30 days. The config gets
 #              [series] metadata_url at it. $RUN/tvmaze.requests has a line for each request.
+#   --serve-tmdb
+#              with --serve and --serve-news: also start the fake TMDB (serve-tmdb.rs), with
+#              [movies] metadata_url at it. It takes $TMDB_KEY, which is not in the config, and
+#              knows Film (2020, at home) and Film Returns (in cinemas since yesterday).
+#   --serve-pushover
+#              with --serve and --serve-news: also start the fake Pushover (serve-pushover.rs),
+#              with [pushover] url at it. It takes $PUSHOVER_TOKEN and $PUSHOVER_USER, and
+#              $PUSHOVER_MESSAGES has a line of JSON for each message.
 #   --serve-crash-points
 #              with --serve: run a second build of fusenet (target/crash-points, `--features
 #              crash-points`) as the server, and as $FUSENET for the run. It reads FUSENET_CRASH_AT,
@@ -53,6 +61,8 @@ cargo build -p fusenet-cli
 cargo build -p fusenet-testserver --example serve
 case " $* " in *" --serve-indexer "*) cargo build -p fusenet-testserver --example serve-indexer ;; esac
 case " $* " in *" --serve-tvmaze "*) cargo build -p fusenet-testserver --example serve-tvmaze ;; esac
+case " $* " in *" --serve-tmdb "*) cargo build -p fusenet-testserver --example serve-tmdb ;; esac
+case " $* " in *" --serve-pushover "*) cargo build -p fusenet-testserver --example serve-pushover ;; esac
 crash=0
 case " $* " in *" --serve-crash-points "*) crash=1 ;; esac
 if [ "$crash" = 1 ]; then
@@ -81,6 +91,8 @@ web=0
 web_news=0
 web_indexer=0
 web_tvmaze=0
+web_tmdb=0
+web_pushover=0
 serve_args=()
 while [ $# -gt 0 ]; do
   case $1 in
@@ -89,18 +101,24 @@ while [ $# -gt 0 ]; do
     --serve-news) web_news=1 ;;
     --serve-indexer) web_indexer=1 ;;
     --serve-tvmaze) web_tvmaze=1 ;;
+    --serve-tmdb) web_tmdb=1 ;;
+    --serve-pushover) web_pushover=1 ;;
     --serve-crash-points) ;;
     --part-size) part_size=$2; shift ;;
     *) serve_args+=("$1") ;;
   esac
   shift
 done
-if [ "$web" = 0 ] && [ "$web_news$web_indexer$web_tvmaze$crash" != 0000 ]; then
-  echo "--serve-news, --serve-indexer, --serve-tvmaze and --serve-crash-points need --serve" >&2
+if [ "$web" = 0 ] && [ "$web_news$web_indexer$web_tvmaze$web_tmdb$web_pushover$crash" != 000000 ]; then
+  echo "--serve-news, --serve-indexer, --serve-tvmaze, --serve-tmdb, --serve-pushover and --serve-crash-points need --serve" >&2
   exit 2
 fi
 if [ "$web_tvmaze" = 1 ] && [ "$web_news" = 0 ]; then
   echo "--serve-tvmaze needs --serve-news" >&2
+  exit 2
+fi
+if [ "$web_tmdb$web_pushover" != 00 ] && [ "$web_news" = 0 ]; then
+  echo "--serve-tmdb and --serve-pushover need --serve-news" >&2
   exit 2
 fi
 if [ "$web_indexer" = 1 ] && [ "$web_news" = 0 ]; then
@@ -212,6 +230,11 @@ web_port=0
 indexer_port=0
 indexer_key=
 tvmaze_port=0
+tmdb_port=0
+tmdb_key=00112233445566778899aabbccddeeff
+pushover_port=0
+pushover_token=averifyapptoken000000000000000
+pushover_user=uverifyuserkey0000000000000000
 web_env=()
 if [ "$crash" = 1 ]; then web_env=(FUSENET_TEST_TUNING=quick FUSENET_BOOT_ID=boot-1); fi
 if [ "$web" = 1 ]; then
@@ -270,6 +293,40 @@ if [ "$web" = 1 ]; then
       echo "metadata_url = \"http://127.0.0.1:$tvmaze_port\""
     } >> "$RUN/web/config.toml"
   fi
+  if [ "$web_tmdb" = 1 ]; then
+    # Two movies: one that came out at home long ago, and one that is in cinemas since yesterday.
+    cat > "$RUN/tmdb.json" <<MOVIES
+[{"id": 603, "title": "Film", "release_date": "2020-02-14", "imdb": "tt0133093", "popularity": 80,
+  "releases": [{"country": "US", "kind": "theatrical", "day": "2020-02-14"},
+               {"country": "US", "kind": "digital", "day": "2020-05-01"}]},
+ {"id": 604, "title": "Film Returns", "release_date": "$(date -u -d yesterday +%F)", "popularity": 90,
+  "releases": [{"country": "US", "kind": "theatrical", "day": "$(date -u -d yesterday +%F)"}]}]
+MOVIES
+    nohup "$TMDB" --catalog "$RUN/tmdb.json" --api-key "$tmdb_key" > "$RUN/tmdb.out" 2> "$RUN/tmdb.err" &
+    echo $! > "$RUN/tmdb.pid"
+    disown
+    tmdb_port=$(wait_listening "$RUN/tmdb.out" "$RUN/tmdb.err" "$RUN/tmdb.pid") || exit 1
+    [ -n "$tmdb_port" ] || { echo "the TMDB never reported its address" >&2; exit 1; }
+    {
+      echo
+      echo "[movies]"
+      echo "metadata_url = \"http://127.0.0.1:$tmdb_port\""
+    } >> "$RUN/web/config.toml"
+  fi
+  if [ "$web_pushover" = 1 ]; then
+    : > "$RUN/pushover.messages"
+    nohup "$PUSHOVER" --app-token "$pushover_token" --user-key "$pushover_user" \
+      --messages-file "$RUN/pushover.messages" > "$RUN/pushover.out" 2> "$RUN/pushover.err" &
+    echo $! > "$RUN/pushover.pid"
+    disown
+    pushover_port=$(wait_listening "$RUN/pushover.out" "$RUN/pushover.err" "$RUN/pushover.pid") || exit 1
+    [ -n "$pushover_port" ] || { echo "the Pushover never reported its address" >&2; exit 1; }
+    {
+      echo
+      echo "[pushover]"
+      echo "url = \"http://127.0.0.1:$pushover_port\""
+    } >> "$RUN/web/config.toml"
+  fi
   nohup env ${web_env[@]+"${web_env[@]}"} "$FUSENET" serve --config "$RUN/web/config.toml" --listen "127.0.0.1:$web_port" \
     > "$RUN/web.out" 2> "$RUN/web.err" &
   echo $! > "$RUN/web.pid"
@@ -307,6 +364,14 @@ export INDEXER_REQUESTS="$RUN/indexer.requests"
 export TVMAZE_PORT=$tvmaze_port
 export TVMAZE_URL=http://127.0.0.1:$tvmaze_port
 export TVMAZE_REQUESTS="$RUN/tvmaze.requests"
+export TMDB_PORT=$tmdb_port
+export TMDB_URL=http://127.0.0.1:$tmdb_port
+export TMDB_KEY=$tmdb_key
+export PUSHOVER_PORT=$pushover_port
+export PUSHOVER_TOKEN=$pushover_token
+export PUSHOVER_USER=$pushover_user
+export PUSHOVER_MESSAGES="$RUN/pushover.messages"
 ENV
-ln -sfn "$RUN" "$EVIDENCE/latest"
+# ln -f removes the link and makes it again, which two launches at once trip over; a rename does not.
+ln -sn "$RUN" "$RUN/latest" && mv -fT "$RUN/latest" "$EVIDENCE/latest"
 echo "RUN=$RUN"

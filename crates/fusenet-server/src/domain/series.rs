@@ -2,47 +2,11 @@
 //! episode, which is worked out and never stored (S-D5 of `docs/series/plan.md`).
 
 use std::fmt;
-use std::num::ParseIntError;
-use std::str::FromStr;
 
 use fusenet_tv::Quality;
-use fusenet_tv::choose::ResolutionFilter;
+use fusenet_tv::upgrade::Wish;
 
 use super::{FailKind, NzoId, Timestamp};
-
-macro_rules! row_id {
-    ($(#[$meta:meta])* $name:ident) => {
-        $(#[$meta])*
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        pub struct $name(i64);
-
-        impl $name {
-            /// The row `id` names. Nothing says a row has it.
-            pub const fn new(id: i64) -> Self {
-                Self(id)
-            }
-
-            /// The number.
-            pub const fn get(self) -> i64 {
-                self.0
-            }
-        }
-
-        impl fmt::Display for $name {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                self.0.fmt(f)
-            }
-        }
-
-        impl FromStr for $name {
-            type Err = ParseIntError;
-
-            fn from_str(text: &str) -> Result<Self, ParseIntError> {
-                text.parse().map(Self)
-            }
-        }
-    };
-}
 
 row_id! {
     /// A watched show, the number of its row. Never reused: the link to a removed show finds
@@ -58,6 +22,20 @@ row_id! {
 row_id! {
     /// A search that waits in the queue, the number of its row.
     SearchId
+}
+
+row_id! {
+    /// Another title of a watched show, the number of its row. Never reused.
+    TitleId
+}
+
+/// Who says that a show has a title.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TitleSource {
+    /// TVmaze lists it.
+    Tvmaze,
+    /// A person added it.
+    Person,
 }
 
 /// Which episodes of a new show are monitored.
@@ -76,8 +54,8 @@ pub enum Monitor {
 /// What a user chooses when adding a show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AddHow {
-    /// The resolutions the show is wanted in.
-    pub resolution: ResolutionFilter,
+    /// What the show is wanted in, and whether a lower resolution will do until it is found.
+    pub wish: Wish,
     /// Which episodes are monitored.
     pub monitor: Monitor,
 }
@@ -120,15 +98,24 @@ pub enum SearchNote {
     NothingWanted,
     /// The indexers answered, and nothing they listed was grabbed.
     NothingFound,
+    /// The same, and each release of the movie that they listed is a cam or another leak.
+    OnlyLeaks,
+    /// The same, and they listed the movie in resolutions that are not wanted.
+    OtherResolutions,
     /// No indexer answered.
     NoIndexerAnswered,
+    /// The library's folder was not there, so nothing was asked for.
+    NoLibrary,
 }
 
 impl SearchNote {
-    const ALL: [Self; 3] = [
+    const ALL: [Self; 6] = [
         Self::NothingWanted,
         Self::NothingFound,
+        Self::OnlyLeaks,
+        Self::OtherResolutions,
         Self::NoIndexerAnswered,
+        Self::NoLibrary,
     ];
 
     /// The words of the note, which are also the text the store holds.
@@ -136,8 +123,28 @@ impl SearchNote {
         match self {
             Self::NothingWanted => "nothing wanted",
             Self::NothingFound => "nothing found",
+            Self::OnlyLeaks => "only a cam found",
+            Self::OtherResolutions => "found only in other resolutions",
             Self::NoIndexerAnswered => "no indexer answered",
+            Self::NoLibrary => "the library is not there",
         }
+    }
+
+    /// The words a page has for it beside what is looked for. `None` when nothing was looked for.
+    pub const fn said(self) -> Option<&'static str> {
+        match self {
+            Self::NothingWanted => None,
+            Self::NothingFound => Some("Not found"),
+            Self::OnlyLeaks => Some("Only a cam"),
+            Self::OtherResolutions => Some("Only other resolutions"),
+            Self::NoIndexerAnswered => Some("No indexer answered"),
+            Self::NoLibrary => Some("Library not there"),
+        }
+    }
+
+    /// Whether the search could not be made: the indexers were not reached.
+    pub const fn is_failure(self) -> bool {
+        matches!(self, Self::NoIndexerAnswered | Self::NoLibrary)
     }
 
     /// The note a text of the store says. `None` for the notes an earlier version wrote of a

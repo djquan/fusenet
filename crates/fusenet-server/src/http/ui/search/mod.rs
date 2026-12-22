@@ -36,10 +36,12 @@ use axum::body::Body;
 use axum::http::{Response, StatusCode};
 use fusenet_config::Settings;
 use fusenet_newznab::{STANDARD_CATEGORIES, category_name};
+use fusenet_tv::movie;
 
 use super::queue::model::QueueState;
 use super::{Chrome, Visit, fmt};
 use crate::add::choice::grab_category;
+use crate::collect::offers::offers;
 use crate::domain::GrabOrigin;
 use crate::http::reply;
 use crate::indexers::Who;
@@ -47,10 +49,10 @@ use crate::indexers::aggregate::{Entry, Post, Scope, Search};
 use crate::indexers::classify::Why;
 use crate::indexers::health::Hold;
 use crate::release::{self, GrabError, Refused, Source};
-use crate::store::{ReleaseMark, ReleaseRow, Standing};
+use crate::store::{LibraryPick, ReleaseMark, ReleaseRow, Standing};
 use form::{Asked, PAGE_SIZE, Typed};
 use order::{Column, WINDOW};
-use sources::{MAX_COPIES, Sources};
+use sources::{MAX_COPIES, Sources, Whose};
 use view::{
     CategoryGroup, CategoryOption, Choice, CopyRow, Failed, FormView, Found, Head, Into, Mark,
     Note, Outcome, Pending, ResultRow, Sentence,
@@ -648,6 +650,7 @@ async fn rows_of(visit: &Visit, posts: Vec<&Post>, now: i64) -> Vec<ResultRow> {
             HashMap::new()
         }
     };
+    let whose = whose(visit, &posts).await;
     let queue = visit.app.hub().refresh().await;
     let settings = &visit.snap.settings;
     let grabs_full: HashSet<u16> = visit
@@ -661,7 +664,37 @@ async fn rows_of(visit: &Visit, posts: Vec<&Post>, now: i64) -> Vec<ResultRow> {
         .collect();
     posts
         .into_iter()
-        .map(|post| row_of(settings, post, &marks, &queue.state, &grabs_full, now))
+        .zip(whose)
+        .map(|(post, whose)| {
+            row_of(
+                settings,
+                post,
+                whose,
+                &marks,
+                &queue.state,
+                &grabs_full,
+                now,
+            )
+        })
+        .collect()
+}
+
+/// The watched movie or show each of `posts` is a release of. A read of the store that fails is
+/// logged, and finds none: each goes where its category says.
+async fn whose(visit: &Visit, posts: &[&Post]) -> Vec<Option<Whose>> {
+    let offers = offers(posts.iter().copied(), |_| false);
+    let movies = visit.app.movies().whose(&offers).await;
+    let movies = movies.unwrap_or_else(|error| {
+        tracing::warn!(%error, "the Search page could not look for the movies of its releases");
+        vec![None; posts.len()]
+    });
+    let shows = visit.app.series().whose(&offers).await;
+    let shows = shows.unwrap_or_else(|error| {
+        tracing::warn!(%error, "the Search page could not look for the shows of its releases");
+        vec![None; posts.len()]
+    });
+    let both = shows.into_iter().zip(movies);
+    both.map(|(show, movie)| show.map(Whose::Show).or(movie.map(Whose::Movie)))
         .collect()
 }
 
@@ -705,6 +738,7 @@ fn adjacent(posts: &[Post]) -> Vec<&Post> {
 fn row_of(
     settings: &Settings,
     post: &Post,
+    whose: Option<Whose>,
     marks: &HashMap<i64, ReleaseMark>,
     queue: &QueueState,
     grabs_full: &HashSet<u16>,
@@ -717,6 +751,7 @@ fn row_of(
     let sources = Sources {
         best: best.release,
         others: copies.iter().skip(1).map(|entry| entry.release).collect(),
+        whose,
     };
     let several = !sources.others.is_empty();
     let mut mark = mark_of(stands_for(&sources.ids(), marks), queue, settings, several);
@@ -735,7 +770,7 @@ fn row_of(
     }
     let mut row = ResultRow {
         id: sources.best,
-        others: sources.others_text(),
+        query: sources.query(),
         title: item.title.clone(),
         indexer: indexer_name(settings, best.indexer),
         size: item.size.map(fmt::bytes).unwrap_or_default(),
@@ -747,11 +782,17 @@ fn row_of(
             .map(|grabs| grabs.to_string())
             .unwrap_or_default(),
         category: number.map(category_text).unwrap_or_default(),
-        lands: if mark.offer || mark.category.is_empty() {
-            lands_in(settings, number)
-        } else {
+        lands: if !mark.offer && !mark.category.is_empty() {
             mark.category.clone()
+        } else if let Some(whose) = whose {
+            fmt::category_label(whose.category(settings)).to_owned()
+        } else {
+            lands_in(settings, number)
         },
+        of: whose.map(Whose::path),
+        cam: number.is_some_and(|number| number / 1000 == 2)
+            && movie::parse(&item.title)
+                .is_some_and(|release| release.flaw == Some(movie::Flaw::Leaked)),
         info: item.comments.clone().filter(|link| is_web_link(link)),
         mark,
         sources: String::new(),
@@ -910,7 +951,7 @@ async fn state_of(visit: &Visit, sources: &Sources) -> Result<String, Response<B
         &visit.base,
         row.id,
         &row.title,
-        &sources.others_text(),
+        sources,
         &mark,
         &into_choices(&visit.snap.settings),
     ))
@@ -973,6 +1014,14 @@ pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> 
             }
         }
     }
+    let library = match library_pick(visit, &sources, category, &copies).await {
+        Ok(library) => library,
+        Err(refused) => return refused,
+    };
+    let category = match (&library, sources.whose) {
+        (Some(_), Some(whose)) => Some(whose.category(settings)),
+        _ => category,
+    };
     match release::grab_first(
         &visit.app,
         &visit.snap,
@@ -980,7 +1029,7 @@ pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> 
         category,
         GrabOrigin::Ui,
         &who(),
-        None,
+        library,
     )
     .await
     {
@@ -998,7 +1047,7 @@ pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> 
                     &visit.base,
                     sources.best,
                     copies.first().map_or("", |row| row.title.as_str()),
-                    &sources.others_text(),
+                    &sources,
                     &mark,
                     &into_choices(settings),
                 ),
@@ -1013,6 +1062,59 @@ pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> 
             )
         }
     }
+}
+
+/// What the grab is for, when the release is of something that is watched: the same as when a watcher
+/// grabs it, unless the person picked another category than its own. A movie that is watched no more
+/// is no reason to refuse: the release goes where its category says.
+async fn library_pick(
+    visit: &Visit,
+    sources: &Sources,
+    category: Option<&str>,
+    copies: &[ReleaseRow],
+) -> Result<Option<LibraryPick>, Response<Body>> {
+    let settings = &visit.snap.settings;
+    let (Some(whose), Some(release)) = (sources.whose, copies.first()) else {
+        return Ok(None);
+    };
+    if category.is_some_and(|picked| picked != whose.category(settings)) {
+        return Ok(None);
+    }
+    let (picked, library) = match whose {
+        Whose::Movie(id) => {
+            let movies = visit.app.movies();
+            let picked = movies.pick(id, &release.title).await;
+            let picked = picked.map_err(|error| error.to_string());
+            (
+                picked.map(|pick| pick.map(LibraryPick::Movie)),
+                movies.library(),
+            )
+        }
+        Whose::Show(id) => {
+            let series = visit.app.series();
+            let picked = series.pick(id, &release.title, release.posted).await;
+            let picked = picked.map_err(|error| error.to_string());
+            (
+                picked.map(|pick| pick.map(LibraryPick::Series)),
+                series.library(),
+            )
+        }
+    };
+    let picked = picked.map_err(|error| {
+        tracing::warn!(%error, "a grab could not read what it is for");
+        refuse(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "The release could not be read.".to_owned(),
+        )
+    })?;
+    if picked.is_some() && !library.is_there().await {
+        let folder = library.root().display();
+        return Err(refuse(
+            StatusCode::CONFLICT,
+            format!("The folder {folder} is not there."),
+        ));
+    }
+    Ok(picked)
 }
 
 /// What a source that could not be had says, in a line: `Fake 3 has removed this release.` An

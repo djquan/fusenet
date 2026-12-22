@@ -13,6 +13,8 @@ case ${1:-} in
   *) echo "usage: $0 [--wipe]" >&2; exit 2 ;;
 esac
 
+# fusenet stops first, or it sees its news server go and tells the phone of it.
+systemctl --user stop "$(unit_of web)" 2> /dev/null || true
 for unit in $(known_units); do
   systemctl --user stop "$unit" 2> /dev/null || true
   systemctl --user reset-failed "$unit" 2> /dev/null || true
