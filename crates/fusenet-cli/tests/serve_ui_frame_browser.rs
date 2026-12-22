@@ -714,6 +714,78 @@ async fn a_time_under_a_day_old_reads_as_minutes_ago_with_the_full_time_in_its_t
     browser.assert_clean("the times").await;
 }
 
+/// A formatter of dates costs a browser as much as writing hundreds of dates with it, and a page of
+/// Series, History or the log has a time or two in each of its rows, all written again every half
+/// minute. The text is what the browser itself writes of each date.
+#[tokio::test]
+async fn a_page_of_many_times_makes_a_few_formatters_of_dates_and_not_one_for_each_time() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let (_fleet, visit, url) = fleet("frame-many-times").await;
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/search")).await;
+    let seen = browser
+        .eval(
+            r#"(() => {
+              const write = Date.prototype.toLocaleString;
+              const long = { dateStyle: 'medium', timeStyle: 'medium' };
+              const short = { dateStyle: 'medium', timeStyle: 'short' };
+              const now = Math.floor(Date.now() / 1000);
+              const box = document.createElement('div');
+              for (let n = 0; n < 400; n++) {
+                const time = document.createElement('time');
+                time.dataset.ts = now + (n - 200) * 90000;
+                if (n % 4 === 1) time.dataset.day = '';
+                if (n % 4 === 2) time.dataset.week = '';
+                if (n % 4 === 3) {
+                  time.dataset.week = '';
+                  time.setAttribute('datetime', new Date(time.dataset.ts * 1000).toISOString().slice(0, 10));
+                  delete time.dataset.ts;
+                }
+                box.append(time);
+              }
+              const never = document.createElement('time');
+              never.dataset.ts = '9223372036854775807';
+              never.textContent = 'as the server wrote it';
+              box.append(never);
+              document.querySelector('main').append(box);
+              let made = 0;
+              const counted = (target, name) => {
+                const own = target[name];
+                target[name] = new Proxy(own, {
+                  apply: (f, self, args) => { made += 1; return Reflect.apply(f, self, args); },
+                  construct: (f, args) => { made += 1; return Reflect.construct(f, args); },
+                });
+              };
+              counted(Intl, 'DateTimeFormat');
+              for (const name of ['toLocaleString', 'toLocaleDateString', 'toLocaleTimeString']) counted(Date.prototype, name);
+              box.dispatchEvent(new CustomEvent('htmx:load', { bubbles: true }));
+              const plain = [...box.querySelectorAll('time[data-ts]:not([data-day], [data-week])')].slice(0, -1);
+              const at = (time) => new Date(Number(time.dataset.ts) * 1000);
+              return {
+                made,
+                times: box.children.length,
+                empty: [...box.children].filter((time) => !time.textContent).length,
+                titles: plain.filter((time) => time.title !== write.call(at(time), undefined, long)).length,
+                texts: plain.filter((time) => Math.abs(at(time) - Date.now()) > 864e5 && time.textContent !== write.call(at(time), undefined, short)).length,
+                never: never.textContent,
+              };
+            })()"#,
+        )
+        .await;
+    assert_eq!(seen["times"], 401, "{seen}");
+    assert_eq!(seen["empty"], 0, "each time is written: {seen}");
+    assert_eq!(seen["titles"], 0, "as the browser writes it: {seen}");
+    assert_eq!(seen["texts"], 0, "as the browser writes it: {seen}");
+    assert_eq!(
+        seen["never"], "as the server wrote it",
+        "a moment that is no date: {seen}"
+    );
+    assert!(seen["made"].as_u64().unwrap() <= 8, "{seen}");
+    browser.assert_clean("many times").await;
+}
+
 /// What has the focus: its tag, its `data-act` or `data-menu`, and whether the menu holds it.
 const FOCUS: &str = "(() => { const e = document.activeElement; return JSON.stringify([e.tagName, e.dataset.act ?? (e.hasAttribute('data-menu') ? 'more' : e.tagName === 'SUMMARY' ? 'summary:' + e.textContent.trim() : ''), e.closest('#row-menu') !== null, e.closest('li')?.id ?? '']); })()";
 

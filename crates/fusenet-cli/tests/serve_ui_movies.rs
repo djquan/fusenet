@@ -841,3 +841,69 @@ async fn a_person_enters_the_key_adds_a_movie_and_sees_it_arrive() {
         .await;
     browser.assert_clean("the Movies pages").await;
 }
+
+/// A list of hundreds of movies on a phone: only the rows about the screen are laid out, Back
+/// returns to the row that was opened, and the two days of a row do not run into each other.
+#[tokio::test]
+async fn on_a_phone_the_rows_off_the_screen_are_not_laid_out_and_back_returns_to_the_same_one() {
+    let Some(browser) = Browser::start(390, 844, "light").await else {
+        return;
+    };
+    let world = World::start("browser-movies-many", Some(TMDB_KEY)).await;
+    // Two years back, so that each day is written with its year, the longest it is.
+    world
+        .db()
+        .execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 400) \
+             INSERT INTO movie (tmdb, title, year, status, folder, resolution, monitored, added, \
+               refreshed, cinemas, digital) \
+             SELECT 5000 + i, 'Film ' || i, 2020, 'Released', 'Film ' || i, '1080p', 0, \
+               unixepoch(), unixepoch(), unixepoch('now', '-800 days'), \
+               unixepoch('now', '-700 days') FROM n",
+        )
+        .unwrap();
+    let url = format!("http://{}", world.stack.serve.addr);
+    browser.sign_in(&url, &world.visit.session).await;
+    let phone = json!({"cmd": "viewport", "width": 390, "height": 844, "scale": 1, "mobile": true});
+    browser.call(phone).await;
+    browser.goto(&format!("{url}/movies")).await;
+    let laid_out = "[...document.querySelectorAll('#movies > tbody > tr > .col-title')]\
+                    .filter((cell) => cell.checkVisibility({ contentVisibilityAuto: true })).length";
+    browser.wait_for(&format!("{laid_out} > 0"), 15).await;
+    let rows = browser
+        .eval("document.querySelectorAll('#movies > tbody > tr').length")
+        .await;
+    assert_eq!(rows, 400);
+    let laid_out = browser.eval(laid_out).await.as_u64().unwrap();
+    assert!(laid_out < 100, "{laid_out} rows of 400 are laid out");
+    let apart = "(() => { const row = document.querySelector('#movies > tbody > tr'); \
+                 const text = (cell) => { const range = document.createRange(); \
+                   range.selectNodeContents(row.querySelector(cell)); return range.getBoundingClientRect(); }; \
+                 return text('.col-home').left - text('.col-cinemas').right; })()";
+    let apart = browser.eval(apart).await.as_f64().unwrap();
+    assert!(apart >= 4.0, "the days of a row are {apart} px apart");
+
+    browser.eval("window.scrollTo(0, 15000)").await;
+    let top = "(() => { const rows = [...document.querySelectorAll('#movies > tbody > tr')]; \
+               const row = rows.find((row) => row.getBoundingClientRect().top >= 60); \
+               return [row.id, row.getBoundingClientRect().top]; })()";
+    browser.wait_for("window.scrollY === 15000", 15).await;
+    let left = browser.eval(top).await;
+    let row = left[0].as_str().unwrap();
+    browser.click(&format!("#{row} .col-title a")).await;
+    browser
+        .wait_for("document.querySelector('#movie-state') !== null", 15)
+        .await;
+    browser.eval("history.back()").await;
+    browser
+        .wait_for(
+            "document.querySelector('#movies') !== null && window.scrollY > 0",
+            15,
+        )
+        .await;
+    let back = browser.eval(top).await;
+    assert_eq!(back[0], left[0], "the row that was opened is on top");
+    let moved = back[1].as_f64().unwrap() - left[1].as_f64().unwrap();
+    assert!(moved.abs() < 4.0, "{left} became {back}");
+    browser.assert_clean("a list of hundreds of movies").await;
+}
