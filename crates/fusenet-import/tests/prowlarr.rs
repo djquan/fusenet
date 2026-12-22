@@ -347,6 +347,32 @@ fn a_settings_text_over_a_megabyte_is_not_read() {
     assert!(reason(&found, Kind::Indexer, "Fake Geek").contains("settings cannot be read"));
 }
 
+/// A backup of a megabyte can hold a thousand of these, and what is read of each is kept until the
+/// import is planned.
+#[test]
+fn an_indexer_or_an_app_with_a_text_longer_than_any_setting_is_left_behind() {
+    for (table, name, kind, text) in [
+        ("Indexers", "Fake Geek", Kind::Indexer, "additionalParameters"),
+        ("Indexers", "Fake Geek", Kind::Indexer, "baseUrl"),
+        ("Applications", "Sonarr", Kind::App, "prowlarrUrl"),
+    ] {
+        let scratch = Scratch::new("long-text");
+        let dir = unzipped(&scratch);
+        edit(
+            &dir,
+            &format!(
+                "UPDATE {table} SET Settings = json_set(Settings, '$.{text}', 'http://h/' || printf('%.*c', 5000, 'x')) WHERE Name = '{name}';"
+            ),
+        );
+        let found = read_prowlarr(&dir).unwrap();
+        assert!(
+            reason(&found, kind, name).contains("longer than 4096 bytes"),
+            "{text}: {}",
+            reason(&found, kind, name)
+        );
+    }
+}
+
 #[test]
 fn a_name_of_megabytes_refuses_the_backup_and_settings_of_megabytes_leave_their_indexer_behind() {
     let scratch = Scratch::new("huge-values");
