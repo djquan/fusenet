@@ -8,6 +8,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use crate::dispatch_kit::PATIENCE;
+use crate::dispatch_kit::declaring;
 use crate::series_kit::{DAY, OFFICE};
 use crate::series_watch_kit::{Spec, World, files_below, pack, release};
 
@@ -228,6 +229,46 @@ async fn a_sample_is_never_the_episode_however_large() {
         Some((PILOT.to_owned(), 2_000)),
         "the episode, not the larger sample"
     );
+}
+
+/// The archive of the best release says that it unpacks to a pebibyte. Its job fails, so the release is
+/// blocked and the episode comes from another.
+#[tokio::test]
+async fn a_release_that_claims_more_than_the_disk_has_is_blocked_and_another_is_grabbed() {
+    let next = "The.Office.S01E01.720p.WEB.h264-FUSE";
+    let video = b"the pilot".repeat(2_000);
+    let mut w = World::start(Spec {
+        posted: vec![
+            ("8f3a01.rar".to_owned(), declaring(1 << 50)),
+            ("The.Office.S01E01.720p.WEB.mkv".to_owned(), video.clone()),
+        ],
+        ..Spec::new(&[])
+    })
+    .await;
+    w.tvmaze.set_shows(vec![
+        FakeShow::new(OFFICE, "The Office", Some("2005-03-24"))
+            .tvdb(TVDB)
+            .episode(1, 1, "Pilot", Some(w.now() - DAY)),
+    ]);
+    w.indexer.set_releases(vec![
+        release(E1, Some(TVDB), 1, 1, w.nzb(0)),
+        release(next, Some(TVDB), 1, 1, w.nzb(1)),
+    ]);
+    let id = w.add_all(OFFICE).await;
+    w.step().await;
+    assert_eq!(w.live_titles().await, [E1]);
+    w.failed(&w.live_grabs().await[0].nzo_id).await;
+    w.step().await;
+    assert_eq!(
+        w.blocks(id),
+        [(E1.to_owned(), "failed: disk_full".to_owned())]
+    );
+    assert_eq!(w.live_titles().await, [next]);
+    w.completed(&w.live_grabs().await[0].nzo_id).await;
+    w.step().await;
+    let filed = w.library_files();
+    assert_eq!(filed.len(), 1, "{filed:?}");
+    assert_eq!(fs::read(w.library.join(&filed[0])).unwrap(), video);
 }
 
 #[tokio::test]

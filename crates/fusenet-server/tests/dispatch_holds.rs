@@ -12,6 +12,7 @@ use std::time::Duration;
 use dispatch_kit::*;
 use fusenet::{Config, Credentials, Engine, JobOptions, PostProcess, ServerConfig, TlsMode};
 use fusenet_server::dispatch::{Files, Timing};
+use fusenet_server::domain::dispatch::DISK_FULL_TEXT;
 use fusenet_server::domain::{FailKind, Hold, Outcome, Phase, Priority, QueueState};
 use fusenet_server::server_status::{NewsServer, Probe};
 use fusenet_testserver::{
@@ -334,54 +335,6 @@ async fn a_job_the_disk_cannot_hold_is_held_while_a_job_that_fits_runs_and_goes_
     assert_eq!(row.nzo_id, big, "under the same id");
 }
 
-/// A variable-length integer of RAR 5.
-fn vint(mut value: u64) -> Vec<u8> {
-    let mut out = Vec::new();
-    while value > 0x7f {
-        out.push(value as u8 | 0x80);
-        value >>= 7;
-    }
-    out.push(value as u8);
-    out
-}
-
-/// A RAR 5 archive of one packed file that declares `size` bytes and is ten long.
-fn declaring(size: u64) -> Vec<u8> {
-    let block = |kind: u64, fields: &[Vec<u8>], data: &[u8]| {
-        let mut body = vint(kind);
-        if data.is_empty() {
-            body.extend(vint(0));
-        } else {
-            body.extend([vint(2), vint(data.len() as u64)].concat());
-        }
-        body.extend(fields.concat());
-        let sized = [vint(body.len() as u64), body].concat();
-        let crc = !sized.iter().fold(!0u32, |crc, byte| {
-            (0..8).fold(crc ^ u32::from(*byte), |crc, _| {
-                (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg())
-            })
-        });
-        [&crc.to_le_bytes()[..], &sized, data].concat()
-    };
-    let name = b"film.mkv";
-    let file = [
-        vint(0),
-        vint(size),
-        vint(0o644),
-        vint(3 << 7),
-        vint(1),
-        vint(name.len() as u64),
-        name.to_vec(),
-    ];
-    [
-        b"Rar!\x1a\x07\x01\x00".to_vec(),
-        block(1, &[vint(0)], b""),
-        block(2, &file, b"ten bytes."),
-        block(5, &[vint(0)], b""),
-    ]
-    .concat()
-}
-
 /// The size of an NZB does not say what its archive unpacks to, so the job is downloaded before
 /// the engine sees that the disk cannot hold it.
 #[tokio::test]
@@ -396,7 +349,7 @@ async fn a_job_that_unpacks_to_more_than_the_disk_has_waits_for_that_much_room()
     };
     let unpacked = filler.claim();
     let setup = Setup {
-        source: Some(fusenet_testserver::ArticleSource::Files {
+        source: Some(ArticleSource::Files {
             files: vec![("8f3a01.rar".into(), declaring(unpacked))],
             part_size: 50_000,
         }),
@@ -428,6 +381,51 @@ async fn a_job_that_unpacks_to_more_than_the_disk_has_waits_for_that_much_room()
         FailKind::DiskFull,
         "with the room back it was unpacked, and the ten bytes are no film"
     );
+}
+
+/// The setup of a job of one archive that says it unpacks to `size` bytes.
+fn unpacking_to(size: u64) -> Setup {
+    Setup {
+        source: Some(ArticleSource::Files {
+            files: vec![("8f3a01.rar".into(), declaring(size))],
+            part_size: 50_000,
+        }),
+        ..Setup::new(&[])
+    }
+}
+
+/// A header may say anything, and no wait makes a disk larger. A job that waited for a pebibyte would
+/// be there for good, and so would the grab of the watcher that fetched it.
+#[tokio::test]
+async fn a_job_that_needs_more_than_the_whole_disk_is_failed_at_once() {
+    let rig = Rig::with(unpacking_to(1 << 50)).await;
+    let job = rig.add(1, 0).await;
+    let row = rig
+        .until(&job, "stopped", |row| is_held(row) || row.is_finished())
+        .await;
+    let Phase::Finished(Outcome::Failed { kind, message, .. }) = &row.phase else {
+        panic!("{:?}", row.phase);
+    };
+    assert_eq!(
+        (*kind, message.as_str()),
+        (FailKind::DiskFull, DISK_FULL_TEXT)
+    );
+}
+
+/// The disk that is there when a held job is looked at may have no such room either. A setting that keeps
+/// more free than the disk has beside the job stands for a smaller disk here.
+#[tokio::test]
+async fn a_held_job_that_its_disk_can_hold_no_more_is_failed_when_it_is_looked_at() {
+    let rig = Rig::with(unpacking_to(scratch_size())).await;
+    let job = rig.add(1, 0).await;
+    rig.until(&job, "held", |row| is_held(row) || row.is_finished())
+        .await;
+    assert!(is_held(&rig.row(&job).await), "an empty disk would hold it");
+    rig.set_download_free(Some(1 << 20));
+    let Phase::Finished(Outcome::Failed { kind, .. }) = rig.failed(&job).await.phase else {
+        unreachable!()
+    };
+    assert_eq!(kind, FailKind::DiskFull);
 }
 
 #[tokio::test]
@@ -615,80 +613,13 @@ async fn a_busy_job_that_stays_busy_does_not_stop_the_job_that_downloads_at_ever
     rig.completed(&low).await;
 }
 
-/// A RAR5 archive whose first file, a compressed one, says it unpacks to a pebibyte.
-fn archive_no_disk_holds() -> Vec<u8> {
-    fn number(bytes: &[u8], at: &mut usize) -> u64 {
-        let mut value = 0;
-        for shift in (0..).step_by(7) {
-            let byte = bytes[*at];
-            *at += 1;
-            value |= u64::from(byte & 127) << shift;
-            if byte < 128 {
-                break;
-            }
-        }
-        value
-    }
-    fn written(mut value: u64) -> Vec<u8> {
-        let mut out = Vec::new();
-        while value > 127 {
-            out.push(value as u8 | 128);
-            value >>= 7;
-        }
-        out.push(value as u8);
-        out
-    }
-    let crc32 = |bytes: &[u8]| {
-        !bytes.iter().fold(!0u32, |crc, byte| {
-            (0..8).fold(crc ^ u32::from(*byte), |crc, _| {
-                (crc >> 1) ^ (0xEDB8_8320 * (crc & 1))
-            })
-        })
-    };
-    let archive = std::fs::read(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../fixtures/rar/rar5-compressed/archive.rar"),
-    )
-    .unwrap();
-    let (mut out, mut at, mut is_first) = (archive[..8].to_vec(), 8, true);
-    while at < archive.len() {
-        at += 4;
-        let size = number(&archive, &mut at) as usize;
-        let mut header = archive[at..at + size].to_vec();
-        at += size;
-        let mut field = 0;
-        let kind = number(&header, &mut field);
-        let flags = number(&header, &mut field);
-        if flags & 1 != 0 {
-            number(&header, &mut field);
-        }
-        let data = if flags & 2 != 0 {
-            number(&header, &mut field) as usize
-        } else {
-            0
-        };
-        if kind == 2 && std::mem::take(&mut is_first) {
-            number(&header, &mut field);
-            let from = field;
-            number(&header, &mut field);
-            header.splice(from..field, written(1 << 50));
-        }
-        let framed = [written(header.len() as u64), header].concat();
-        out.extend(crc32(&framed).to_le_bytes());
-        out.extend(framed);
-        out.extend(&archive[at..at + data]);
-        at += data;
-    }
-    out
-}
-
 /// A job whose files do not fit unpacked is held for the disk. While another job downloads it is
 /// not tried again at once until its strikes are used up: that job's end may be what makes room.
 #[tokio::test]
 async fn an_unpack_with_no_room_does_not_use_up_its_strikes_while_another_job_downloads() {
     let source = ArticleSource::Files {
         files: vec![
-            ("big.rar".into(), archive_no_disk_holds()),
+            ("big.rar".into(), declaring(scratch_size())),
             ("b.bin".into(), noise(2, 200_000)),
         ],
         part_size: 50_000,
