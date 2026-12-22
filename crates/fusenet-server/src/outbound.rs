@@ -20,13 +20,15 @@ mod access;
 mod address;
 mod body;
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use fusenet_config::HostPattern;
 use reqwest::header::CONTENT_TYPE;
 use reqwest::redirect::Policy;
 pub use reqwest::{Method, StatusCode, Url, header::HeaderMap};
+use rustls::ClientConfig;
+use rustls_platform_verifier::BuilderVerifierExt;
 
 use crate::plain::Phrase;
 use crate::redact::Redactor;
@@ -203,6 +205,22 @@ impl Error {
 #[error("the outbound HTTP client could not be built: {0}")]
 pub struct BuildError(String);
 
+/// The TLS of every client, which trusts what the system trusts, as reqwest's own does. The
+/// certificates are most of what a client holds, so they are read once, by the first.
+fn tls() -> Result<ClientConfig, rustls::Error> {
+    static SHARED: OnceLock<ClientConfig> = OnceLock::new();
+    if let Some(shared) = SHARED.get() {
+        return Ok(shared.clone());
+    }
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let mut config = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
+        .with_platform_verifier()?
+        .with_no_client_auth();
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(SHARED.get_or_init(|| config).clone())
+}
+
 #[derive(Debug, thiserror::Error)]
 #[error("more than {MAX_REDIRECTS} redirects")]
 struct TooManyRedirects;
@@ -246,7 +264,9 @@ impl Outbound {
                 })
             }
         };
+        let tls = tls().map_err(|error| BuildError(error.to_string()))?;
         let client = reqwest::Client::builder()
+            .tls_backend_preconfigured(tls)
             .no_proxy()
             .referer(false)
             .redirect(redirects)
