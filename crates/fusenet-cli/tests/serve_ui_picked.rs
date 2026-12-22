@@ -200,3 +200,63 @@ async fn a_release_of_a_watched_show_that_a_person_grabs_on_search_is_filed_as_i
     world.post(&row("BIG").2, &[]).await;
     world.until(&[high, second]).await;
 }
+
+/// The page of a show and of its episode names the file the episode has, and links to a job only when
+/// that job brought it: not to one that failed and left a person's own file.
+#[tokio::test]
+async fn the_page_of_a_show_names_the_file_it_has_and_links_only_to_the_job_that_brought_it() {
+    let world = World::start("picked-beside").await;
+    let mine = "Quiet Office (2021) - S01E01 - Pilot [720p WEB-DL].mkv";
+    let beside = "Quiet Office (2021) - S01E01 - Pilot (2) [720p WEB-DL].mkv";
+    let season = world.library.root.join("Quiet Office (2021)/Season 01");
+    std::fs::create_dir_all(&season).unwrap();
+    std::fs::write(season.join(mine), b"a person's own copy").unwrap();
+    let release = |rest: &str, nzb: Vec<u8>| {
+        let title = format!("Quiet.Office.S01E01.720p.WEB-DL.H264-{rest}");
+        Release::new(&title, &title, now() - DAY, 300_000, nzb)
+    };
+    let gone = String::from_utf8(world.stack.nzb_of(2)).unwrap();
+    let gone = gone.replace("@fusenet.test", "@gone.test").into_bytes();
+    world.indexer.set_releases(vec![
+        release("GONE", gone),
+        release("GOOD", world.stack.nzb_of(0)),
+    ]);
+    world.post("/series/add/700", &[("monitor", "none")]).await;
+    let rows = world.found().await;
+    let grab = |of: &str| &rows.iter().find(|(name, ..)| name.contains(of)).unwrap().2;
+    let row = || async {
+        let page = world.page("/series/1").await;
+        let row = page
+            .split("<tr class=\"episode\"")
+            .find(|row| row.contains("Pilot"));
+        row.unwrap().replace("<wbr>", "")
+    };
+    let settled = |grabs: i64| {
+        let file = world.stack.serve.config.with_file_name("fusenet.db");
+        async move {
+            let looks = async {
+                let count = "SELECT count(*) FROM series_grab WHERE settled IS NOT NULL";
+                let db = rusqlite::Connection::open(file).unwrap();
+                while db.query_row(count, [], |row| row.get::<_, i64>(0)).unwrap() < grabs {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            };
+            tokio::time::timeout(PATIENCE, looks).await.unwrap();
+        }
+    };
+
+    world.post(grab("GONE"), &[]).await;
+    settled(1).await;
+    let has = row().await;
+    assert!(has.contains(mine) && has.contains(">Have<"), "{has}");
+    assert!(!has.contains("/history#job-"), "no job brought it: {has}");
+
+    world.post(grab("GOOD"), &[]).await;
+    settled(2).await;
+    let has = row().await;
+    assert!(has.contains(beside) && !has.contains(mine), "{has}");
+    assert_eq!(has.matches("/history#job-").count(), 1, "{has}");
+    assert_eq!(world.season(), [beside, mine]);
+    let left = std::fs::read(season.join(mine)).unwrap();
+    assert_eq!(left, b"a person's own copy");
+}
