@@ -20,6 +20,7 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::time::Duration;
 
+use tokio::runtime::Handle;
 use tokio::task::JoinHandle;
 
 use super::hunt::{Hunter, Searching};
@@ -31,7 +32,7 @@ use crate::collect::replaced;
 use crate::collect::stand::leaving;
 use crate::collect::step::{Failing, Reach, Stopped, import_wait, secs};
 use crate::domain::{Asker, BlockReason, Outcome, Phase, SeriesTarget, Timestamp};
-use crate::store::{SeriesGrab, Settlement};
+use crate::store::{Placing, SeriesGrab, Settlement};
 
 /// How long the watcher waits for something to wake it before it looks again.
 const TICK: Duration = Duration::from_secs(60);
@@ -292,10 +293,18 @@ impl Watch {
             folder: rows.series.folder.clone(),
             storage: storage.to_owned(),
             quality: grab.quality,
+            placing: grab.placing.clone(),
             parts: import::parts(&rows, grab),
             naming: import::naming(&rows, grab),
         };
-        let imported = match tokio::task::spawn_blocking(move || import::import(&plan)).await {
+        let (runtime, noting) = (Handle::current(), self.app.store().clone());
+        let job = grab.nzo_id.clone();
+        let note = move |placing: &[Placing]| {
+            let live = runtime.block_on(noting.note_series_placing(&job, placing))?;
+            live.then_some(()).ok_or(import::ImportError::Settled)
+        };
+        let importing = tokio::task::spawn_blocking(move || import::import(&plan, note));
+        let imported = match importing.await {
             Ok(Ok(imported)) => imported,
             Ok(Err(error)) => return self.failed_import(state, grab, &error).await,
             Err(error) => return self.failed_import(state, grab, &error).await,

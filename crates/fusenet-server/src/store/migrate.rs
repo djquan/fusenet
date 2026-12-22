@@ -424,6 +424,46 @@ mod tests {
         );
     }
 
+    /// 017 has every show read from TVmaze again. They are due one a minute, and none later than it
+    /// would have been.
+    #[test]
+    fn the_shows_that_are_here_are_read_again_one_after_the_other() {
+        for (shows, apart) in [(1, 60), (30, 60), (1_440, 30)] {
+            let dir = TempDir::new("migrate-spread");
+            let backups = dir.path().join("backups");
+            let mut conn = Connection::open(dir.path().join("db")).unwrap();
+            migrate(&mut conn, &MIGRATIONS[..13], &backups).unwrap();
+            for id in 1..=shows {
+                conn.execute(
+                    "INSERT INTO series (id, tvmaze, title, status, folder, resolution, monitored, \
+                       added, refreshed) VALUES (?1, ?1, 'Show', 'Ended', 'Show ' || ?1, 'any', 1, 1, 5)",
+                    [id],
+                )
+                .unwrap();
+            }
+            migrate(&mut conn, MIGRATIONS, &backups).unwrap();
+            let now: i64 = conn
+                .query_row("SELECT CAST(strftime('%s', 'now') AS INTEGER)", [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            let read: Vec<i64> = conn
+                .prepare("SELECT refreshed FROM series ORDER BY id")
+                .unwrap()
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            let due = |at: i64| at + 12 * 3_600;
+            assert!(due(read[0]) <= now, "the first is due now");
+            assert!(
+                read.windows(2).all(|two| two[1] - two[0] == apart),
+                "{shows}"
+            );
+            assert!(due(read[read.len() - 1]) < now + 12 * 3_600);
+        }
+    }
+
     #[test]
     fn a_hold_kept_before_its_kind_was_gets_the_kind_that_version_meant_and_every_row_stays() {
         let dir = TempDir::new("migrate-hold-kind");
@@ -759,7 +799,15 @@ mod tests {
             })
             .unwrap();
         assert!(!upgrade, "off for everything watched");
-        assert_eq!(refreshed, None, "read again for the days its episodes air");
+        let now: i64 = conn
+            .query_row("SELECT CAST(strftime('%s', 'now') AS INTEGER)", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert!(
+            refreshed.unwrap() <= now - 12 * 3_600,
+            "due now, for the days its episodes air"
+        );
     }
 
     #[test]

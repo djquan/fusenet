@@ -24,6 +24,34 @@ fn adopt(
         .map(|file| (file.name, file.size, file.quality)))
 }
 
+/// An import whose notes are kept beside the library, as the row of its grab keeps them: a second run
+/// of the same plan reads what the first one wrote.
+fn import(plan: &Plan) -> Result<Imported, ImportError> {
+    let notes = plan.storage.with_extension("placing");
+    let noted = fs::read_to_string(&notes).map_or_else(
+        |_| plan.placing.clone(),
+        |text| serde_json::from_str(&text).unwrap(),
+    );
+    let plan = Plan {
+        placing: noted,
+        library: plan.library.clone(),
+        folder: plan.folder.clone(),
+        storage: plan.storage.clone(),
+        quality: plan.quality,
+        parts: plan.parts.clone(),
+        naming: Naming {
+            titles: plan.naming.titles.clone(),
+            numbers: plan.naming.numbers.clone(),
+        },
+        taken: plan.taken.clone(),
+    };
+    super::import(&plan, |placing| {
+        fs::create_dir_all(notes.parent().unwrap()).unwrap();
+        fs::write(&notes, serde_json::to_string(placing).unwrap()).unwrap();
+        Ok(())
+    })
+}
+
 /// The first name an episode's file gets.
 fn target_name(
     folder: &str,
@@ -254,6 +282,7 @@ fn plan(tmp: &TempDir, parts: Vec<Part>) -> Plan {
         quality: WEB_1080,
         parts,
         naming: Naming::default(),
+        placing: Vec::new(),
         taken: BTreeSet::new(),
     }
 }
@@ -488,7 +517,11 @@ fn an_import_that_runs_again_after_the_move_finds_the_files_it_put_there() {
 #[test]
 fn an_import_that_stopped_after_the_copy_and_before_the_removal_is_finished_by_the_next() {
     let tmp = TempDir::new("import-half");
-    let plan = plan(&tmp, parts()[..1].to_vec());
+    let mut plan = plan(&tmp, parts()[..1].to_vec());
+    plan.placing = vec![Placing {
+        path: episode_path(1, "Title 1"),
+        size: 3,
+    }];
     write(&plan.storage.join("Show.S01E01.mkv"), b"one");
     write(&plan.library.join(episode_path(1, "Title 1")), b"one");
     let imported = import(&plan).unwrap();

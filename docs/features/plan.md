@@ -39,7 +39,7 @@ The scaffold is built: the migrations 014 to 017, the config keys, the domain ty
 | F16 | An episode with no time of day is a whole day in the feed, by the date where it airs. | TVmaze gives such an episode a made-up moment (noon UTC, or another), which is the wrong day in half the world. |
 | F17 | A film's page offers Search while its file is below the wanted resolution and may still give way. | A film has one Search, where a show has a season's to look for a better copy with. |
 | F18 | TMDB's logo and notice are in a section Credits at the foot of Settings, Movies, and on no other page. | TMDB's FAQ asks for them in a section of the type About or Credits, and its terms for no place beside the content. The operator wants no sentence on the other pages. |
-| F19 | A file that was in the way when the first copy of a film or of an episode was imported is the film's or the episode's, with no window. So is the file of an episode that a pack brought no video for, unless it is of the pack's quality, which is what an import that a crash cut short left there. | It is a person's, as one that is found when a film or a show is added (F9). |
+| F19 | Only a file fusenet placed is upgraded, replaced or retired by itself, and that is written down, never told from a name: before an import moves a video, the row of its grab says where it goes and how large it is (`placing`). Any other file that is found for an episode or a film is Have, with no release and no window. | A person's file may have any name, that of an import too. The first rule here, by the name and the quality, had a person's only copy removed a week after an upgrade. |
 
 ## Facts, and where they are from
 

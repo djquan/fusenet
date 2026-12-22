@@ -1,16 +1,21 @@
 //! The downloads made for a show, the releases that failed, and the searches that wait.
 
 use std::collections::HashSet;
+use std::path::PathBuf;
 
 use fusenet_tv::Quality;
 use fusenet_tv::upgrade::WINDOW_SECS;
+use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, params};
+
+use serde::{Deserialize, Serialize};
 
 use super::super::library::{SEARCH_AFTER_FILE, due_sql, rename_grab, resolution_sql};
 use super::super::notices;
 use super::super::replaced::{GaveWay, gave_way};
 use super::{
-    EpisodeFile, Store, StoreError, file_columns, nzo_id, parsed, series_by_id, time, time_opt,
+    EpisodeFile, Store, StoreError, column_error, file_columns, nzo_id, parsed, series_by_id, time,
+    time_opt,
 };
 use crate::domain::notice::Event;
 use crate::domain::{
@@ -73,8 +78,20 @@ pub struct SeriesGrab {
     pub tries: u32,
     /// No import of its job is made before this time, after one failed.
     pub next_try: Option<Timestamp>,
+    /// What an import of its job was about to put in the library, the last time one ran.
+    pub placing: Vec<Placing>,
     /// The episodes it holds that are still stored, by id.
     pub episodes: Vec<EpisodeId>,
+}
+
+/// A video on its way into the library, as the row of its grab names it before it is moved. A file
+/// that is found there later is fusenet's when the row has it, and else a person's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Placing {
+    /// Where it goes, below the library.
+    pub path: PathBuf,
+    /// Its size in bytes.
+    pub size: u64,
 }
 
 /// How a grab ends.
@@ -207,6 +224,27 @@ impl Store {
                 Ok(held)
             })
             .await
+    }
+
+    /// Notes what an import of the live grab of `nzo_id` is about to put in the library. `false` when
+    /// no live grab has this job, and then nothing may be put there for it.
+    pub async fn note_series_placing(
+        &self,
+        nzo_id: &NzoId,
+        placing: &[Placing],
+    ) -> Result<bool, StoreError> {
+        let nzo_id = nzo_id.clone();
+        let placing = serde_json::to_string(placing)
+            .map_err(|_| StoreError::Unrepresentable("a file path that is not UTF-8"))?;
+        self.sql(move |conn| {
+            Ok(conn
+                .prepare(
+                    "UPDATE series_grab SET placing = ?2 WHERE nzo_id = ?1 AND settled IS NULL",
+                )?
+                .execute(params![nzo_id.as_str(), placing])?
+                > 0)
+        })
+        .await
     }
 
     /// Counts a failed import of the live grab of `nzo_id`, and makes the next wait until
@@ -501,6 +539,23 @@ fn held_sql(episode: &str, now: &str) -> String {
     )
 }
 
+/// Whether the episode whose id is the SQL `episode` was held already before the job `but` was settled
+/// at `now`, in SQL: a grab of it that was blocked in the week before was the last one of its own week
+/// that made it so. A release that fails when the oldest of those blocks is a week old holds the
+/// episode again, which is no news.
+fn held_before_sql(episode: &str, now: &str, but: &str) -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM series_grab_episode be JOIN series_grab bg ON bg.nzo_id = be.nzo_id \
+           WHERE be.episode = {episode} AND bg.nzo_id <> {but} AND bg.outcome IS NOT NULL \
+             AND bg.outcome <> '{IMPORTED}' AND bg.settled > {now} - {HOLD_WITHIN_SECS} \
+             AND (SELECT COUNT(*) FROM series_grab_episode he \
+                JOIN series_grab hg ON hg.nzo_id = he.nzo_id \
+                WHERE he.episode = {episode} AND hg.nzo_id <> {but} AND hg.outcome IS NOT NULL \
+                  AND hg.outcome <> '{IMPORTED}' AND hg.settled <= bg.settled \
+                  AND hg.settled > bg.settled - {HOLD_WITHIN_SECS}) >= {HOLD_AFTER_BLOCKS})"
+    )
+}
+
 /// The outcome of a grab whose job was imported with nothing missing.
 const IMPORTED: &str = "imported";
 
@@ -549,8 +604,8 @@ pub(in crate::store) fn follow_retry(
     }
     let new = [new.as_str()];
     conn.prepare(
-        "UPDATE series_grab SET settled = NULL, outcome = NULL, tries = 0, next_try = NULL \
-         WHERE nzo_id = ?1",
+        "UPDATE series_grab SET settled = NULL, outcome = NULL, tries = 0, next_try = NULL, \
+           placing = NULL WHERE nzo_id = ?1",
     )?
     .execute(new)?;
     conn.prepare(
@@ -678,12 +733,14 @@ fn settle(
     }
     let why = settlement.block;
     let reason = why.as_ref().map(ToString::to_string);
-    conn.prepare("UPDATE series_grab SET settled = ?2, outcome = ?3 WHERE nzo_id = ?1")?
-        .execute(params![
-            nzo.as_str(),
-            now.secs(),
-            reason.as_deref().unwrap_or(IMPORTED)
-        ])?;
+    conn.prepare(
+        "UPDATE series_grab SET settled = ?2, outcome = ?3, placing = NULL WHERE nzo_id = ?1",
+    )?
+    .execute(params![
+        nzo.as_str(),
+        now.secs(),
+        reason.as_deref().unwrap_or(IMPORTED)
+    ])?;
     if let Some(reason) = reason {
         block(conn, series, &title, &reason, now)?;
         conn.prepare(&format!(
@@ -698,8 +755,9 @@ fn settle(
             .prepare(&format!(
                 "SELECT EXISTS (SELECT 1 FROM series_grab_episode g \
                  JOIN episode e ON e.id = g.episode \
-                 WHERE g.nzo_id = ?1 AND {WAITS} AND {held})",
+                 WHERE g.nzo_id = ?1 AND {WAITS} AND {held} AND NOT {told})",
                 held = held_sql("e.id", "?2"),
+                told = held_before_sql("e.id", "?2", "?1"),
             ))?
             .query_row(params![nzo.as_str(), now.secs()], |row| row.get(0))?;
         if given_up && let Some(BlockReason::Failed(Some(kind))) = why {
@@ -813,7 +871,7 @@ fn grabs_where(
     let tx = conn.unchecked_transaction()?;
     let mut statement = tx.prepare(&format!(
         "SELECT nzo_id, series, indexer, guid, title, quality, grabbed, settled, outcome, \
-         tries, next_try, revision FROM series_grab {condition} ORDER BY grabbed, nzo_id"
+         tries, next_try, revision, placing FROM series_grab {condition} ORDER BY grabbed, nzo_id"
     ))?;
     let mut grabs: Vec<SeriesGrab> = statement
         .query_map(values, |row| {
@@ -830,6 +888,11 @@ fn grabs_where(
                 tries: row.get(9)?,
                 next_try: time_opt(row, 10)?,
                 revision: row.get(11)?,
+                placing: match row.get::<_, Option<String>>(12)? {
+                    Some(text) => serde_json::from_str(&text)
+                        .map_err(|error| column_error(12, Type::Text, error))?,
+                    None => Vec::new(),
+                },
                 episodes: Vec::new(),
             })
         })?

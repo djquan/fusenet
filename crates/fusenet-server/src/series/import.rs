@@ -36,9 +36,12 @@ use crate::collect::files::{
     Listing, MAX_NAME_BYTES, Video, cut, is_folder, list_videos, make_sure_of, named_quality,
     place, video_extension,
 };
-use crate::collect::stand::{Has, Stand, copy_mark, place_beside};
+use crate::collect::stand::{Has, Stand, copy_mark};
 use crate::domain::EpisodeId;
-use crate::store::{EpisodeFile, GaveWay, SeriesEpisodes, SeriesGrab};
+use crate::store::{EpisodeFile, GaveWay, Placing, SeriesEpisodes, SeriesGrab, StoreError};
+
+/// How many names are tried for a file that replaces another.
+const NAMES_TRIED: u32 = 50;
 
 /// An episode a job holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -135,6 +138,9 @@ pub(super) struct Plan {
     pub parts: Vec<Part>,
     /// How the names of the videos number their episodes.
     pub naming: Naming,
+    /// What an earlier run of this import was about to put in the library: the files that are the
+    /// job's own when they are found there.
+    pub placing: Vec<Placing>,
     /// The files below the library that a file which replaces another is never put at nor taken for:
     /// those the show's episodes have, and those that gave way and have not left yet.
     pub taken: BTreeSet<PathBuf>,
@@ -187,6 +193,12 @@ pub(super) enum ImportError {
     /// The library is not a folder that is there: the disk it is on may not be mounted.
     #[error("the library {} is not a folder that is there", .0.display())]
     Library(PathBuf),
+    /// The grab is over, so nothing is put in the library for it.
+    #[error("the grab is settled")]
+    Settled,
+    /// Where the files go could not be noted.
+    #[error(transparent)]
+    Store(#[from] StoreError),
     /// A file or a folder could not be read, made or moved.
     #[error("{what} {}: {source}", .path.display())]
     Io {
@@ -205,8 +217,13 @@ fn io_error(what: &'static str, path: &Path) -> impl FnOnce(io::Error) -> Import
 }
 
 /// Moves the videos of `plan.storage` that are episodes of the job into the library, which must
-/// be a folder that is there: the import makes the show's folders in it, never the library.
-pub(super) fn import(plan: &Plan) -> Result<Imported, ImportError> {
+/// be a folder that is there: the import makes the show's folders in it, never the library. `note`
+/// keeps where each goes before the first is moved, with what [`Plan::placing`] had, so that a run
+/// after a crash tells its own files from a person's.
+pub(super) fn import(
+    plan: &Plan,
+    note: impl FnOnce(&[Placing]) -> Result<(), ImportError>,
+) -> Result<Imported, ImportError> {
     let folder = fusenet::folder_name(&plan.folder)
         .ok_or_else(|| ImportError::Folder(plan.folder.clone()))?;
     match fs::metadata(&plan.library) {
@@ -231,19 +248,53 @@ pub(super) fn import(plan: &Plan) -> Result<Imported, ImportError> {
         let stand = stands.get(&part.id);
         stand.is_some_and(|stand| matches!(stand, Stand::Open | Stand::GivesWay(_)))
     };
-    let mut imported = Imported::default();
-    let mut placed: HashSet<&Path> = HashSet::new();
     let mut kept_out: HashSet<EpisodeId> = HashSet::new();
+    let mut going: Vec<(&Video, Vec<&Part>, PathBuf)> = Vec::new();
+    let mut placing = plan.placing.clone();
     for (video, parts) in assign(&videos, &plan.parts, &plan.naming) {
         if !parts.iter().any(|part| takes(part)) {
             continue;
         }
-        let Some(file) = file_video(plan, &folder, video, &parts)? else {
-            kept_out.extend(parts.iter().map(|part| part.id));
-            continue;
-        };
+        match target(plan, &folder, video, &parts, &going)? {
+            Some(path) => {
+                let one = Placing {
+                    path: path.clone(),
+                    size: video.size,
+                };
+                if !placing.contains(&one) {
+                    placing.push(one);
+                }
+                going.push((video, parts, path));
+            }
+            None => kept_out.extend(parts.iter().map(|part| part.id)),
+        }
+    }
+    if placing != plan.placing {
+        note(&placing)?;
+    }
+    let mut imported = Imported::default();
+    let mut placed: HashSet<&Path> = HashSet::new();
+    for (video, parts, path) in going {
+        let to = plan.library.join(&path);
+        if let Some(season_dir) = to.parent() {
+            fs::create_dir_all(season_dir)
+                .map_err(io_error("cannot make the folder", season_dir))?;
+        }
+        match place(&video.path, &to, video.size) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                kept_out.extend(parts.iter().map(|part| part.id));
+                continue;
+            }
+            Err(error) => return Err(io_error("cannot move into the library", &to)(error)),
+        }
         crash_point!("mid_library_place");
         placed.insert(&video.path);
+        let file = EpisodeFile {
+            path,
+            size: video.size,
+            quality: plan.quality,
+        };
         let taking = parts.iter().filter(|part| takes(part));
         imported
             .files
@@ -257,14 +308,10 @@ pub(super) fn import(plan: &Plan) -> Result<Imported, ImportError> {
             continue;
         }
         let season_dir = plan.library.join(&folder).join(season_folder(part.season));
-        let there = adopt(plan, &folder, part);
+        let there = there(plan, &folder, part, kept_out.contains(&part.id));
         match there.map_err(io_error("cannot read the folder", &season_dir))? {
-            Some(file)
-                if part.has.is_none() && !is_ours(plan, &file, kept_out.contains(&part.id)) =>
-            {
-                imported.found.push((part.id, file));
-            }
-            Some(file) => imported.files.push((part.id, file)),
+            Some(There::Placed(file)) => imported.files.push((part.id, file)),
+            Some(There::Found(file)) => imported.found.push((part.id, file)),
             None => imported.missing.push((part.season, part.number)),
         }
     }
@@ -290,24 +337,25 @@ pub(super) fn import(plan: &Plan) -> Result<Imported, ImportError> {
     Ok(imported)
 }
 
-/// Puts the video of `parts` in the season's folder, and says which file it became. `None` when
-/// another file has the name it would get. One that replaces a file gets another name then.
-fn file_video(
+/// Where the video of `parts` goes, below the library: the place an earlier run noted for it, else the
+/// first of its names that no file has and none of `going` gets. `None` when another file has the name
+/// it would get. One that replaces a file gets another name then.
+fn target(
     plan: &Plan,
     folder: &str,
     video: &Video,
     parts: &[&Part],
-) -> Result<Option<EpisodeFile>, ImportError> {
+    going: &[(&Video, Vec<&Part>, PathBuf)],
+) -> Result<Option<PathBuf>, ImportError> {
     let Some(&first) = parts.first() else {
         return Ok(None);
     };
     let numbers: Vec<u16> = parts.iter().map(|part| part.number).collect();
     let titles: Vec<&str> = parts.iter().map(|part| part.title.as_str()).collect();
     let season = Path::new(folder).join(season_folder(first.season));
-    let season_dir = plan.library.join(&season);
-    fs::create_dir_all(&season_dir).map_err(io_error("cannot make the folder", &season_dir))?;
-    let name = |copy| {
-        season.join(target_name(
+    let replaces = parts.iter().any(|part| part.has.is_some());
+    for copy in 1..=if replaces { NAMES_TRIED } else { 1 } {
+        let path = season.join(target_name(
             folder,
             first.season,
             &numbers,
@@ -315,28 +363,26 @@ fn file_video(
             plan.quality,
             video.extension,
             copy,
-        ))
-    };
-    let path = if parts.iter().any(|part| part.has.is_some()) {
-        place_beside(video, &plan.library, &plan.taken, name)
-            .map_err(io_error("cannot move into the library", &season_dir))?
-    } else {
-        let path = name(1);
-        let target = plan.library.join(&path);
-        match place(&video.path, &target, video.size) {
-            Ok(()) => Some(path),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                tracing::warn!(target = %target.display(), "a different file is where an episode goes");
-                None
-            }
-            Err(error) => return Err(io_error("cannot move into the library", &target)(error)),
+        ));
+        if (replaces && plan.taken.contains(&path)) || going.iter().any(|(_, _, to)| *to == path) {
+            continue;
         }
-    };
-    Ok(path.map(|path| EpisodeFile {
-        path,
-        size: video.size,
-        quality: plan.quality,
-    }))
+        if plan.placing.contains(&Placing {
+            path: path.clone(),
+            size: video.size,
+        }) {
+            return Ok(Some(path));
+        }
+        let target = plan.library.join(&path);
+        match fs::symlink_metadata(&target) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Some(path)),
+            Ok(_) => {
+                tracing::warn!(target = %target.display(), "a different file is where an episode goes");
+            }
+            Err(error) => return Err(io_error("cannot read", &target)(error)),
+        }
+    }
+    Ok(None)
 }
 
 /// Which videos are which of the job's episodes: each video with the episodes its file name
@@ -606,15 +652,21 @@ fn filed(season_dir: &Path, folder: &str, season: u16) -> io::Result<Vec<Filed>>
     Ok(found)
 }
 
-/// The file an earlier import of this episode put in its season's folder, if one is there: a file
-/// of this show's name whose number includes the episode, with its size and the quality its name
-/// says. That is what an import finds when it ran again after the move and before the grab was
-/// settled, or after another release of the episode was imported. For an episode that has a file
-/// already it is one of the release's quality that is nobody's.
-fn adopt(plan: &Plan, folder: &str, part: &Part) -> io::Result<Option<EpisodeFile>> {
+/// A file that is in the library for an episode the job brought no video of.
+enum There {
+    /// An earlier run of this import put it there, and its grab was not settled then.
+    Placed(EpisodeFile),
+    /// Somebody else did.
+    Found(EpisodeFile),
+}
+
+/// The file in its season's folder of this show's name whose number includes the episode, with its
+/// size and the quality its name says. It is the import's own when [`Plan::placing`] names it, unless
+/// it `kept_out` the video that was to go there. For an episode that has a file only the import's own
+/// counts.
+fn there(plan: &Plan, folder: &str, part: &Part, kept_out: bool) -> io::Result<Option<There>> {
     let season = Path::new(folder).join(season_folder(part.season));
-    let found = filed(&plan.library.join(&season), folder, part.season)?;
-    Ok(found
+    let mut files: Vec<EpisodeFile> = filed(&plan.library.join(&season), folder, part.season)?
         .into_iter()
         .filter(|file| file.episodes.contains(&part.number))
         .map(|file| EpisodeFile {
@@ -622,16 +674,20 @@ fn adopt(plan: &Plan, folder: &str, part: &Part) -> io::Result<Option<EpisodeFil
             size: file.size,
             quality: file.quality,
         })
-        .find(|file| {
-            part.has.is_none() || (file.quality == plan.quality && !plan.taken.contains(&file.path))
-        }))
-}
-
-/// Whether the `file` found for an episode is the one an earlier run of this import put there: the
-/// job has no video of the episode left, and the file is of the release's quality. A video that was
-/// `kept_out` by the file says that it is not.
-fn is_ours(plan: &Plan, file: &EpisodeFile, kept_out: bool) -> bool {
-    !kept_out && file.quality == plan.quality
+        .collect();
+    let is_own = |file: &EpisodeFile| {
+        !kept_out
+            && !(part.has.is_some() && plan.taken.contains(&file.path))
+            && plan.placing.contains(&Placing {
+                path: file.path.clone(),
+                size: file.size,
+            })
+    };
+    if let Some(own) = files.iter().position(is_own) {
+        return Ok(Some(There::Placed(files.swap_remove(own))));
+    }
+    let found = files.into_iter().next().filter(|_| part.has.is_none());
+    Ok(found.map(There::Found))
 }
 
 /// The files that are in the library for the `episodes` (season and number) of the show whose
