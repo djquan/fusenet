@@ -42,7 +42,7 @@ cookie=$(sign_in "$PASSWORD")
 check "the password $PASSWORD signs in" test -n "$cookie"
 check "a wrong password does not" test -z "$(sign_in wrong-password)"
 page() { curl -s -m 30 -b "fusenet_session=$cookie" "$url$1"; }
-page_has() { page "$1" | grep -qF "$2"; }
+page_has() { page "$1" | grep_all -F "$2"; }
 status_of() { curl -s -m 30 -o /dev/null -w '%{http_code}' -b "fusenet_session=$cookie" "$url$1"; }
 # videos SHOW: how many videos the library holds of the show.
 videos() { find "$STATE/library" -path "$STATE/library/$1 (*" -name '*.mkv' | wc -l; }
