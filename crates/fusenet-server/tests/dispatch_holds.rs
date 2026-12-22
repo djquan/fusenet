@@ -10,9 +10,9 @@ use crate::dispatch_kit;
 use std::time::Duration;
 
 use dispatch_kit::*;
-use fusenet::{Credentials, JobOptions, PostProcess, ServerConfig, TlsMode};
+use fusenet::{Config, Credentials, Engine, JobOptions, PostProcess, ServerConfig, TlsMode};
 use fusenet_server::dispatch::{Files, Timing};
-use fusenet_server::domain::{FailKind, Hold, Outcome, Phase, QueueState};
+use fusenet_server::domain::{FailKind, Hold, Outcome, Phase, Priority, QueueState};
 use fusenet_server::server_status::{NewsServer, Probe};
 use fusenet_testserver::{DiskFiller, Faults, ServerConfig as ServerSetup, TestServer};
 
@@ -413,6 +413,56 @@ async fn a_job_whose_work_directory_another_owner_has_is_held_as_busy_and_tried_
     rig.completed(&id).await;
     rig.assert_delivered(1, 0);
     assert_eq!(rig.row(&id).await.strikes, 0);
+}
+
+/// A job that waits for its work directory is tried again whatever downloads meanwhile, and takes
+/// the slot from a job of a lower priority as any job that waits would.
+#[tokio::test]
+async fn a_busy_job_is_tried_again_while_another_downloads() {
+    let rig = Rig::with(Setup {
+        faults: Faults {
+            hold: [all_ids(&source(&[("a.bin", 120_000), ("b.bin", 200_000)], 50_000))[4].clone()]
+                .into(),
+            ..Faults::default()
+        },
+        tuning: patient(),
+        ..Setup::new(&[("a.bin", 120_000), ("b.bin", 200_000)])
+    })
+    .await;
+    let nzb = nzb_of(&rig.source, 0);
+    let elsewhere = Engine::new(Config::new(vec![engine_server(&rig.server)], &rig.work)).unwrap();
+    let other = elsewhere
+        .submit(
+            nzb.clone(),
+            JobOptions {
+                name: Some("direct".into()),
+                post_process: PostProcess::Unpack,
+                ..JobOptions::new(rig.places.path().join("direct"))
+            },
+        )
+        .await
+        .unwrap();
+    other.pause().await;
+    let busy = rig
+        .add_nzb(1, nzb, |job| job.priority = Priority::High)
+        .await;
+    rig.until(&busy, "held as busy", |row| {
+        matches!(hold_of(row), Some(Hold::Busy { .. }))
+    })
+    .await;
+    let low = rig.add(2, 1).await;
+    rig.until(&low, "downloading", is_active).await;
+    other.cancel().await;
+    assert!(other.wait().await.is_err());
+    rig.completed(&busy).await;
+    assert!(
+        !rig.row(&low).await.is_finished(),
+        "its last article is held"
+    );
+    rig.server.set_faults(Faults::default());
+    rig.completed(&low).await;
+    rig.assert_delivered(1, 0);
+    rig.assert_delivered(2, 1);
 }
 
 #[tokio::test]
