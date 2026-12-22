@@ -2784,7 +2784,7 @@ async fn the_security_page_has_no_example_that_looks_like_a_setting_and_asks_bef
     }
     assert_eq!(
         html.matches("data-copy").count(),
-        3,
+        4,
         "each key has a Copy button"
     );
     assert!(

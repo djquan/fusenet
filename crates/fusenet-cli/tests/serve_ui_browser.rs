@@ -112,7 +112,7 @@ async fn every_page_loads_with_no_csp_violation_and_no_script_error_in_light_and
         browser.sign_in(&url, &visit.session).await;
         let mut backgrounds = Vec::new();
         for (path, heading) in [
-            ("/", "Queue"),
+            ("/", "Home"),
             ("/queue", "Queue"),
             ("/history", "History"),
             ("/search", "Search"),
@@ -128,7 +128,7 @@ async fn every_page_loads_with_no_csp_violation_and_no_script_error_in_light_and
                     "JSON.stringify({ h1: document.querySelector('h1').textContent, \
                      shell: getComputedStyle(document.querySelector('.shell')).display, \
                      bg: getComputedStyle(document.body).backgroundColor, \
-                     nav: document.querySelectorAll('.nav a').length, \
+                     nav: [...document.querySelectorAll('.nav a')].filter((a) => a.checkVisibility() && a.textContent !== 'Movies').length, \
                      current: document.querySelectorAll('.nav a[aria-current=page]').length })",
                 )
                 .await;
@@ -138,7 +138,7 @@ async fn every_page_loads_with_no_csp_violation_and_no_script_error_in_light_and
                 seen["shell"], "grid",
                 "{path}: the stylesheet applies: {seen}"
             );
-            assert_eq!(seen["nav"], 6, "{path}");
+            assert_eq!(seen["nav"], 7, "{path}");
             assert_eq!(
                 seen["current"],
                 u32::from(path != "/settings/nothing"),
@@ -313,7 +313,7 @@ async fn testing_the_news_server_on_the_first_run_page_keeps_everything_that_was
         browser
             .eval("document.querySelector('h1').textContent")
             .await,
-        "Queue"
+        "Home"
     );
     let engine = first.serve.status().await.get("engine").clone();
     assert!(engine.get("running").bool(), "{engine:?}");
@@ -434,7 +434,7 @@ async fn the_login_form_signs_in_and_log_out_everywhere_ends_this_browsers_sessi
         browser
             .eval("document.querySelector('h1').textContent")
             .await,
-        "Queue"
+        "Home"
     );
     browser.assert_clean("after the login").await;
 
@@ -3206,9 +3206,9 @@ async fn a_show_is_added_with_nothing_set_first_and_its_episodes_are_listed_and_
     );
     assert_eq!(
         browser
-            .eval("Array.from(document.querySelectorAll('.nav a')).map((a) => a.firstChild.textContent).join(',')")
+            .eval("Array.from(document.querySelectorAll('.nav a')).filter((a) => a.checkVisibility()).map((a) => a.firstChild.textContent).filter((label) => label !== 'Movies').join(',')")
             .await,
-        "Queue,Search,Series,History,Settings,System"
+        "Home,Queue,Search,Series,History,Settings,System"
     );
     browser
         .assert_clean("the Series page of a fresh server")

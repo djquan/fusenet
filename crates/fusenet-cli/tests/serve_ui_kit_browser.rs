@@ -126,6 +126,8 @@ async fn no_page_draws_two_rules_with_nothing_between_them() {
     for (name, viewport) in [("desktop", DESKTOP), ("phone", PHONE)] {
         size(&browser, viewport).await;
         for path in [
+            "/",
+            "/more",
             "/queue",
             "/history",
             "/search?q=Alpha",
