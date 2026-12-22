@@ -36,7 +36,9 @@ pub struct Tuning {
     /// the job instead, once one of its connections fails this many times in a row or this many
     /// connections are refused. Default 5.
     pub penalty_after: u32,
-    /// How long a server in the penalty box gets no connections. Default 60 s.
+    /// How long a server in the penalty box gets no connections, and how long a connection that a
+    /// server refused for having too many waits before one is tried again, twice as long each time
+    /// that is refused too. Default 60 s.
     pub penalty: Duration,
     /// How many times an article is asked for again on the same server after a failure that
     /// may pass, before the server counts as having been asked. Default 3.

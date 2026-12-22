@@ -150,7 +150,8 @@ struct Slot {
     mailbox: Option<mpsc::Sender<Assignment>>,
     /// Whether the task holds a socket.
     open: bool,
-    /// Never given work again: the server allows fewer connections than were configured.
+    /// Given no work: the server said it has too many connections. It is tried again later
+    /// ([`ServerState::regain`]).
     parked: bool,
     /// Failures in a row since it last brought an answer. They set its backoff, and judge a
     /// server that has never let a connection in.
@@ -711,7 +712,7 @@ impl Scheduler {
             } else {
                 self.tuning.backup_idle_hangup
             };
-            for _ in 0..self.servers[position].target() {
+            for number in 0..self.servers[position].configured() {
                 let conn = self.slots.len();
                 let depth = runtime.pipeline_depth.max(1);
                 let (mailbox_tx, mailbox_rx) = mpsc::channel(depth);
@@ -730,7 +731,7 @@ impl Scheduler {
                     server: runtime.id,
                     mailbox: Some(mailbox_tx),
                     open: false,
-                    parked: false,
+                    parked: number >= self.servers[position].target(),
                     failures: 0,
                     depth,
                     in_flight: 0,
@@ -982,6 +983,7 @@ impl Scheduler {
         for server in &mut self.servers {
             server.end_penalty(now);
         }
+        self.regain_connections(now);
         self.refresh(now);
     }
 

@@ -278,7 +278,9 @@ async fn a_server_that_fails_every_request_for_too_long_fails_the_job_instead_of
 #[tokio::test]
 async fn a_full_server_costs_one_connection_per_refusal_and_never_the_last_one() {
     let source = files_source(&[("a.bin", 1_200_000)], 50_000);
-    let farm = Farm::start_limited(source, vec![(Faults::default(), Some(2))], 6, steady()).await;
+    let mut tuning = steady();
+    tuning.penalty = 2 * PATIENCE;
+    let farm = Farm::start_limited(source, vec![(Faults::default(), Some(2))], 6, tuning).await;
     let (result, events) = farm.run().await;
     let report = result.unwrap();
     assert!(report.missing.is_empty());
@@ -321,7 +323,10 @@ async fn a_server_that_was_full_for_a_moment_gets_every_connection_back() {
                 .unwrap(),
         );
     }
-    until("the other sessions", || farm.servers[0].open_sessions() == 3).await;
+    until("the other sessions", || {
+        farm.servers[0].open_sessions() == 3
+    })
+    .await;
     let handle = farm
         .engine
         .submit(farm.nzb(), farm.options())

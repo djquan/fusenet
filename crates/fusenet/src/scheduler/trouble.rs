@@ -22,7 +22,7 @@ impl Scheduler {
                 Setback::Abandoned
             }
             (ServerFailure::ConnectionLimit(_), _) => {
-                backs_off = self.connection_limit(conn, server_id);
+                backs_off = self.connection_limit(conn, server_id, now);
                 Setback::Abandoned
             }
             (_, Phase::Connecting | Phase::Unanswered) => Setback::Abandoned,
@@ -76,9 +76,14 @@ impl Scheduler {
 
     /// The server refused a connection for having too many. Returns whether the connection is
     /// to try again, which it does when it is the last one the server allows.
-    pub(super) fn connection_limit(&mut self, conn: ConnId, server: ServerId) -> bool {
+    pub(super) fn connection_limit(
+        &mut self,
+        conn: ConnId,
+        server: ServerId,
+        now: Instant,
+    ) -> bool {
         let at = server.get() as usize;
-        let parked = self.servers[at].note_connection_limit();
+        let parked = self.servers[at].note_connection_limit(now, &self.tuning);
         self.warn(JobWarning::ConnectionLimit {
             server,
             connections: self.servers[at].target(),
@@ -168,14 +173,32 @@ impl Scheduler {
         Err(self.all_servers_failed())
     }
 
+    /// Lets connections that a full server cost the job try again, when that is due.
+    pub(super) fn regain_connections(&mut self, now: Instant) {
+        for at in 0..self.servers.len() {
+            let more = self.servers[at].regain(now, &self.tuning);
+            let server = self.servers[at].id();
+            let parked: Vec<ConnId> = (0..self.slots.len())
+                .filter(|&conn| self.slots[conn].parked && self.slots[conn].server == server)
+                .take(usize::from(more))
+                .collect();
+            for conn in parked {
+                self.slots[conn].parked = false;
+                self.offer(conn);
+            }
+        }
+    }
+
     /// When the scheduler next has something to do without being told: a connection leaves its
-    /// backoff, a server leaves the penalty box, or the speed limit lets the next article go.
+    /// backoff or may try a server that was full again, a server leaves the penalty box, or the
+    /// speed limit lets the next article go.
     pub(super) fn next_wake(&self) -> Option<Instant> {
         let backoffs = self.delayed.peek().map(|Reverse((at, _))| *at);
         let penalties = self.servers.iter().filter_map(ServerState::penalty_until);
         backoffs
             .into_iter()
             .chain(penalties)
+            .chain(self.servers.iter().filter_map(ServerState::regain_at))
             .chain(self.rate_wait)
             .min()
     }

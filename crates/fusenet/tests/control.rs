@@ -822,6 +822,7 @@ async fn a_server_with_fewer_connections_than_configured_still_serves_the_whole_
     .unwrap();
     let mut config = config_for(server.addr().port(), None, scratch.work());
     config.servers[0].max_connections = 6;
+    config.tuning.penalty = 2 * PATIENCE;
     let engine = Engine::new(config).unwrap();
     let handle = engine
         .submit(
