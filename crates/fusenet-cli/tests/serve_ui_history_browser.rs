@@ -44,11 +44,9 @@ async fn a_retry_with_a_wrong_password_drops_its_line_when_the_failed_row_comes_
     set_password(&stack);
     let locked = stack.add_nzb("Vault.Seven", stack.nzb.as_bytes(), "").await;
     stack.failed(&locked).await;
-    // The new job is held at its first articles until its line has been read.
-    let first = (0..stack.source.file_count()).map(|file| stack.source.message_id(file, 1));
-    stack
-        .news
-        .set_faults(support::holding(&Faults::default(), first));
+    // The new job waits in the queue until its line has been read. It has every article, so that a
+    // news server that holds one does not hold it.
+    stack.call("mode=pause").await;
     let visit = Visit::of(&stack).await;
     let url = base(&stack);
     browser.sign_in(&url, &visit.session).await;
@@ -81,7 +79,7 @@ async fn a_retry_with_a_wrong_password_drops_its_line_when_the_failed_row_comes_
         "the failed row left the list"
     );
 
-    stack.news.set_faults(Faults::default());
+    stack.call("mode=resume").await;
 
     // The new job fails on the wrong password and its row comes back: the line that says it is
     // in the queue is no longer true, and goes with the swap that brings the row.

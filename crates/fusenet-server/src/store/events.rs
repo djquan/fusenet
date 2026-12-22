@@ -4,6 +4,7 @@
 use rusqlite::{Connection, params};
 
 use super::{EventKind, Store, StoreError};
+use crate::domain::Timestamp;
 
 /// When an indexer's failures began and when the last was, in epoch seconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,36 +16,56 @@ pub struct FailureSpan {
 }
 
 impl Store {
-    /// The failures of `indexer_id` since its last good request, or `None` when it has none:
-    /// it has never failed, or the failures have been pruned with the rest of its events.
-    pub async fn failure_span(&self, indexer_id: u16) -> Result<Option<FailureSpan>, StoreError> {
+    /// The failures of `indexer_id` since its last good request, as of `now`, or `None` when it has
+    /// none: it has never failed, or the failures have been pruned with the rest of its events. An
+    /// event after `now` was written by a clock that was ahead, and counts as none.
+    pub async fn failure_span(
+        &self,
+        indexer_id: u16,
+        now: Timestamp,
+    ) -> Result<Option<FailureSpan>, StoreError> {
         self.inner
             .readers
-            .read(move |conn| failure_span(conn, indexer_id))
+            .read(move |conn| failure_span(conn, indexer_id, now))
             .await
     }
 }
 
-/// Walks the events from the newest back to the last good one of the indexer. What the index of its
-/// events finds is ninety days of them, and every page of the UI and the notifications ask this while
-/// an indexer fails.
+/// Walks the indexer's own events of each kind from the newest back to the last good one, by the
+/// index of them. Every page of the UI and the notifications ask this for as long as an indexer
+/// fails, which may be for months, beside others that answer hundreds of times a day.
 pub(super) fn failure_span(
     conn: &Connection,
     indexer_id: u16,
+    now: Timestamp,
 ) -> Result<Option<FailureSpan>, StoreError> {
-    let mut statement =
-        conn.prepare("SELECT ok, at FROM indexer_event WHERE +indexer_id = ?1 ORDER BY id DESC")?;
-    let mut rows = statement.query([indexer_id])?;
-    let mut span: Option<FailureSpan> = None;
-    while let Some(row) = rows.next()? {
-        if row.get(0)? {
-            break;
+    let mut statement = conn.prepare(
+        "SELECT ok, at, id FROM indexer_event INDEXED BY indexer_event_window \
+         WHERE indexer_id = ?1 AND kind = ?2 AND at BETWEEN ?3 AND ?4 ORDER BY at DESC, id DESC",
+    )?;
+    let mut good = (0, 0);
+    let mut failed: Vec<(i64, i64)> = Vec::new();
+    for kind in EventKind::ALL {
+        let mut rows = statement.query(params![indexer_id, kind.as_str(), good.0, now.secs()])?;
+        while let Some(row) = rows.next()? {
+            let event = (row.get(1)?, row.get(2)?);
+            if row.get(0)? {
+                good = good.max(event);
+                break;
+            }
+            failed.push(event);
         }
-        let at = row.get(1)?;
-        let (first, last) = span.map_or((at, at), |span| (span.first.min(at), span.last.max(at)));
-        span = Some(FailureSpan { first, last });
     }
-    Ok(span)
+    let since = || {
+        failed
+            .iter()
+            .filter(|event| **event > good)
+            .map(|(at, _)| *at)
+    };
+    Ok(since()
+        .min()
+        .zip(since().max())
+        .map(|(first, last)| FailureSpan { first, last }))
 }
 
 /// Which events a read looks at: those from `from` to `to`, both included, of these indexers.

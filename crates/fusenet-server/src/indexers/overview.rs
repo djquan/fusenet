@@ -10,6 +10,7 @@ use super::classify::Limited;
 use super::health::Hold;
 use super::limits::Full;
 use super::run::View;
+use crate::domain::Timestamp;
 use crate::plain;
 use crate::settings::Snapshot;
 use crate::store::FailureSpan;
@@ -172,7 +173,7 @@ impl Indexers {
                 Some(_) => self
                     .inner
                     .store
-                    .failure_span(view.id())
+                    .failure_span(view.id(), Timestamp::from_secs(now))
                     .await
                     .unwrap_or_else(|error| {
                         tracing::warn!(%error, "could not read an indexer's failures");
