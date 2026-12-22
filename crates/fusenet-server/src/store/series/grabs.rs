@@ -5,9 +5,12 @@ use std::collections::HashSet;
 use fusenet_tv::Quality;
 use rusqlite::{Connection, OptionalExtension, params};
 
+use super::super::library::rename_grab;
+use super::super::notices;
 use super::{
     EpisodeFile, Store, StoreError, file_columns, nzo_id, parsed, series_by_id, time, time_opt,
 };
+use crate::domain::notice::Event;
 use crate::domain::{
     Asker, BlockReason, EpisodeId, NzoId, SearchId, SearchNote, SeriesId, SeriesTarget, Timestamp,
 };
@@ -138,7 +141,7 @@ impl Store {
     /// Records a download made for a show as the grab of the job `nzo_id`, with the episodes it
     /// holds, in one commit. It is live until [`Store::settle_series_grab`]. An episode or a show
     /// that is not stored fails the commit. The watcher records a grab in the commit that adds its
-    /// job, with [`Store::add_series_job`].
+    /// job, with [`Store::add_library_job`].
     pub async fn record_series_grab(
         &self,
         nzo_id: &NzoId,
@@ -497,6 +500,39 @@ pub(in crate::store) fn record(
     Ok(())
 }
 
+/// `library::follow_retry` for the grab of a show.
+pub(in crate::store) fn follow_retry(
+    conn: &Connection,
+    old: &NzoId,
+    new: &NzoId,
+) -> Result<(), StoreError> {
+    if old != new {
+        const COLUMNS: &str = "series, indexer, guid, title, quality, revision, grabbed";
+        rename_grab(conn, "series_grab", COLUMNS, old, new)?;
+        conn.prepare("UPDATE series_grab_episode SET nzo_id = ?2 WHERE nzo_id = ?1")?
+            .execute(params![old.as_str(), new.as_str()])?;
+        conn.prepare("DELETE FROM series_grab WHERE nzo_id = ?1")?
+            .execute([old.as_str()])?;
+    }
+    let new = [new.as_str()];
+    conn.prepare(
+        "UPDATE series_grab SET settled = NULL, outcome = NULL, tries = 0, next_try = NULL \
+         WHERE nzo_id = ?1",
+    )?
+    .execute(new)?;
+    conn.prepare(
+        "DELETE FROM series_block WHERE (series, title) IN \
+         (SELECT series, title FROM series_grab WHERE nzo_id = ?1)",
+    )?
+    .execute(new)?;
+    conn.prepare(
+        "DELETE FROM series_search WHERE finished IS NULL AND episode IN \
+         (SELECT episode FROM series_grab_episode WHERE nzo_id = ?1)",
+    )?
+    .execute(new)?;
+    Ok(())
+}
+
 /// Queues the search of a whole show unless it waits already.
 pub(super) fn queue_whole_show_search(
     conn: &Connection,
@@ -581,25 +617,29 @@ fn settle(
     now: Timestamp,
     settlement: Settlement,
 ) -> Result<bool, StoreError> {
-    let Some((series, title)) = conn
+    let Some((series, title, show)) = conn
         .prepare(
-            "SELECT series, title FROM series_grab WHERE nzo_id = ?1 AND settled IS NULL \
+            "SELECT g.series, g.title, s.title FROM series_grab g JOIN series s ON s.id = g.series \
+             WHERE g.nzo_id = ?1 AND g.settled IS NULL \
              AND NOT EXISTS (SELECT 1 FROM job WHERE nzo_id = ?1 AND phase != 'finished')",
         )?
         .query_row([nzo.as_str()], |row| {
-            Ok((SeriesId::new(row.get(0)?), row.get::<_, String>(1)?))
+            Ok((
+                SeriesId::new(row.get(0)?),
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
         })
         .optional()?
     else {
         return Ok(false);
     };
-    let mut place = conn
-        .prepare("UPDATE episode SET file = ?2, file_size = ?3, file_quality = ?4 WHERE id = ?1")?;
-    for (episode, file) in &settlement.files {
-        let (path, size, quality) = file_columns(file)?;
-        place.execute(params![episode.get(), path, size, quality])?;
+    let ready = place(conn, nzo, &title, now, &settlement.files)?;
+    if !ready.is_empty() {
+        notices::record(conn, &Event::episodes_ready(series, &show, ready), now)?;
     }
-    let reason = settlement.block.map(|reason| reason.to_string());
+    let why = settlement.block;
+    let reason = why.as_ref().map(ToString::to_string);
     conn.prepare("UPDATE series_grab SET settled = ?2, outcome = ?3 WHERE nzo_id = ?1")?
         .execute(params![
             nzo.as_str(),
@@ -616,8 +656,63 @@ fn settle(
             held = held_sql("e.id", "?3"),
         ))?
         .execute(params![nzo.as_str(), series.get(), now.secs()])?;
+        let given_up: bool = conn
+            .prepare(&format!(
+                "SELECT EXISTS (SELECT 1 FROM series_grab_episode g \
+                 JOIN episode e ON e.id = g.episode \
+                 WHERE g.nzo_id = ?1 AND e.file IS NULL AND {held})",
+                held = held_sql("e.id", "?2"),
+            ))?
+            .query_row(params![nzo.as_str(), now.secs()], |row| row.get(0))?;
+        if given_up && let Some(BlockReason::Failed(Some(kind))) = why {
+            notices::record(conn, &Event::download_failed(nzo, &title, kind), now)?;
+        }
     }
     Ok(true)
+}
+
+/// An episode that is ready, as [`Event::episodes_ready`] takes it.
+type Ready = (EpisodeId, u16, u16, String);
+
+/// Puts the files that the job `nzo` of the release `title` brought on their episodes, and says
+/// which of them are news: those that had no file, or whose file a person asked to replace.
+fn place(
+    conn: &Connection,
+    nzo: &NzoId,
+    title: &str,
+    now: Timestamp,
+    files: &[(EpisodeId, EpisodeFile)],
+) -> Result<Vec<Ready>, StoreError> {
+    let mut news = conn.prepare(
+        "SELECT season, number, title FROM episode \
+         WHERE id = ?1 AND number IS NOT NULL AND (file IS NULL OR replace_asked IS NOT NULL)",
+    )?;
+    let mut place = conn.prepare(
+        "UPDATE episode SET file_first = CASE WHEN file IS NULL THEN ?5 ELSE file_first END, \
+           file = ?2, file_size = ?3, file_quality = ?4, file_at = ?5, file_release = ?6, \
+           file_revision = (SELECT revision FROM series_grab WHERE nzo_id = ?7), \
+           replace_asked = NULL WHERE id = ?1",
+    )?;
+    let mut ready = Vec::new();
+    for (episode, file) in files {
+        let told = news
+            .query_row([episode.get()], |row| {
+                Ok((*episode, row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .optional()?;
+        ready.extend(told);
+        let (path, size, quality) = file_columns(file)?;
+        place.execute(params![
+            episode.get(),
+            path,
+            size,
+            quality,
+            now.secs(),
+            title,
+            nzo.as_str(),
+        ])?;
+    }
+    Ok(ready)
 }
 
 /// The grabs `condition` picks, oldest first, each with its episodes.

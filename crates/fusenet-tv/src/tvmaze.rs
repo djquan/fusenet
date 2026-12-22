@@ -93,6 +93,12 @@ pub struct Episode {
     pub name: String,
     /// When it airs or aired, in unix seconds. Without a time, the start of its day in UTC.
     pub aired: Option<i64>,
+    /// The day it airs where it airs, which is another than that of `aired` in UTC for an evening
+    /// in America.
+    pub airdate: Option<AirDate>,
+    /// Whether TVmaze gives the time of day. When not, as for a show that is streamed, `aired` is
+    /// a moment of the day that TVmaze or [`read_episodes`] chose.
+    pub timed: bool,
 }
 
 /// Reads the answer of `GET /search/shows?q=`.
@@ -232,6 +238,7 @@ struct RawEpisode {
     kind: Option<String>,
     name: Option<String>,
     airdate: Option<String>,
+    airtime: Option<String>,
     airstamp: Option<String>,
 }
 
@@ -283,18 +290,17 @@ fn episodes(raw: Vec<RawEpisode>) -> Vec<Episode> {
         if !ids.insert(e.id) || number.is_some_and(|number| !numbers.insert((season, number))) {
             continue;
         }
-        let aired = e.airstamp.as_deref().and_then(parse_rfc3339).or_else(|| {
-            e.airdate
-                .as_deref()
-                .and_then(AirDate::parse_iso)
-                .map(AirDate::unix)
-        });
+        let airdate = e.airdate.as_deref().and_then(AirDate::parse_iso);
+        let stamp = e.airstamp.as_deref().and_then(parse_rfc3339);
+        let aired = stamp.or_else(|| airdate.map(AirDate::unix));
         kept.push(Episode {
             id: e.id,
             season,
             number,
             name: e.name.unwrap_or_default(),
             aired,
+            airdate,
+            timed: stamp.is_some() && e.airtime.is_some_and(|time| !time.is_empty()),
         });
     }
     kept

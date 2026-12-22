@@ -13,7 +13,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params_from_iter};
 
 use fusenet_config::NoDupes;
 
-use super::{StagedNzb, StoreError, dupes, history, narrate, target};
+use super::{StagedNzb, StoreError, dupes, history, narrate, notices, target};
 use crate::domain::{
     CategoryName, DUPLICATE_MESSAGE, FailKind, Failure, FetchUrl, Fetched, HoldKind, JobColumns,
     JobRow, NzoId, Phase, PhaseKind, Pp, Priority, QueueState, ReleaseLink, ScriptName, Source,
@@ -456,6 +456,7 @@ pub(super) fn apply<T>(
     let value = change(&mut row).map_err(|wrong| moved(id, wrong))?;
     update(conn, &row)?;
     narrate::changed(&before, &row);
+    notices::job_ended(conn, &before, &row)?;
     if was_in_history || row.in_history() {
         history::touch(conn)?;
     }

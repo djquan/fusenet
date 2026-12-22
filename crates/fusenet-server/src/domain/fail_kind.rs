@@ -110,6 +110,36 @@ impl FailKind {
         }
     }
 
+    /// What went wrong in a few words and by the names the person sees. The engine's own message,
+    /// which says how many articles were missing and where the partial files are, is what the panel
+    /// of a row in history holds.
+    pub const fn headline(self) -> &'static str {
+        match self {
+            Self::Incomplete => "Missing articles",
+            Self::Damaged => "Damaged and not repaired",
+            Self::Unrepairable => "Not enough repair data",
+            Self::RepairFailed => "Repair failed",
+            Self::ExtractFailed => "Could not unpack",
+            Self::PasswordRequired => "Needs a password",
+            Self::WrongPassword => "Wrong password",
+            Self::UnsupportedArchive => "Archive type not supported",
+            Self::ServerFailure => "News servers did not deliver",
+            Self::DiskFull => "Disk full",
+            Self::Io => "File error on the disk",
+            Self::Cancelled => "Cancelled",
+            Self::Internal => "Internal error",
+            Self::InvalidNzb => "Not a usable NZB",
+            Self::NothingToDownload => "Nothing to download",
+            Self::OutputExists => "Folder already exists",
+            Self::WorkDirMismatch => "Work folder belongs to another job",
+            Self::FetchFailed => "Could not fetch the NZB",
+            Self::AddressRefused => "Link not allowed",
+            Self::NzbLost => "NZB file lost",
+            Self::Duplicate => "Duplicate of another job",
+            Self::Script => "Script failed",
+        }
+    }
+
     /// The kind the column text names.
     pub fn parse(text: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|kind| kind.as_str() == text)

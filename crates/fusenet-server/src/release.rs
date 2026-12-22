@@ -28,7 +28,7 @@ use crate::domain::{GrabOrigin, NzoId, ReleaseLink};
 use crate::indexers::Who;
 use crate::indexers::classify::Failure;
 use crate::settings::Snapshot;
-use crate::store::{JobRelease, NewSeriesGrab, ReleaseRow, SeriesPick};
+use crate::store::{JobRelease, LibraryPick, ReleaseRow};
 
 /// Which release to grab, and how.
 pub struct Grab<'a> {
@@ -139,7 +139,7 @@ pub async fn grab(
 /// next. When none can be had, the answer says why for each; fusenet's own failure to keep an
 /// NZB ends it at once, because another copy would meet it too. A job that the add path
 /// refuses (a duplicate, an NZB it cannot use) is the end as well: that is not the indexer's.
-/// A grab for a show says what the show picked the release for, and the job is added with the
+/// A grab for a show or a movie says what it picked the release for, and the job is added with the
 /// grab of the copy that was had, in one commit. A grab from the Search page of a release whose
 /// job is not finished, by any of `copies`, is answered with that job: see the module.
 pub async fn grab_first(
@@ -149,7 +149,7 @@ pub async fn grab_first(
     category: Option<&str>,
     origin: GrabOrigin,
     who: &Who,
-    for_show: Option<SeriesPick>,
+    for_library: Option<LibraryPick>,
 ) -> Result<Grabbed, GrabError> {
     let once_of: Vec<i64> = if origin == GrabOrigin::Ui {
         copies.iter().map(|copy| copy.id).collect()
@@ -208,15 +208,16 @@ pub async fn grab_first(
         },
         once_of,
     };
-    let series = for_show.map(|pick| NewSeriesGrab {
-        indexer: release.indexer_id,
-        guid: release.guid.clone(),
-        title: release.title.clone(),
-        pick,
+    let library = for_library.map(|pick| {
+        pick.of_release(
+            release.indexer_id,
+            release.guid.clone(),
+            release.title.clone(),
+        )
     });
     let job = app
         .adder()
-        .grabbed(snap, intake, &how, link, origin, series)
+        .grabbed(snap, intake, &how, link, origin, library)
         .await
         .map_err(|error| match error {
             error @ (AddError::Invalid(_) | AddError::Duplicate) => {

@@ -24,7 +24,6 @@ use crate::domain::{
 };
 use crate::http::date::iso8601;
 use crate::http::ui::fmt::{PathBreaks, path_breaks};
-use crate::http::ui::history::model::headline;
 use crate::http::ui::queue::model::QueueState;
 use crate::series::{EpisodeView, ShowDetail, ShowSummary, SpecialView};
 use crate::store::{AcrossRow, LastSearch, SearchResult, SeriesRow, SettledGrab};
@@ -504,7 +503,7 @@ fn history_row(last: &SettledGrab) -> Option<String> {
 /// Why a release was blocked, in History's words when its job failed (D24).
 fn reason_text(reason: &BlockReason) -> String {
     match reason {
-        BlockReason::Failed(Some(kind)) => headline(*kind).to_owned(),
+        BlockReason::Failed(Some(kind)) => kind.headline().to_owned(),
         BlockReason::Removed | BlockReason::Failed(None) | BlockReason::NoVideo(_) => {
             reason.to_string()
         }
@@ -1052,6 +1051,7 @@ mod tests {
             country: Some("US".to_owned()),
             folder: "The Office (2005)".to_owned(),
             resolution: ResolutionFilter::Only(Resolution::R1080),
+            upgrade: false,
             monitored: true,
             monitor_new: true,
             added: Timestamp::from_secs(0),

@@ -10,6 +10,7 @@ mod quality;
 pub mod release;
 pub mod title;
 pub mod tvmaze;
+pub mod upgrade;
 
 pub use date::{AirDate, parse_rfc3339};
 pub use quality::{Quality, Resolution, Source, TextError};

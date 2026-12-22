@@ -40,6 +40,7 @@ use crate::http::router::{Router, RouterConfig};
 use crate::http::setup;
 use crate::indexers::{Clock, Indexers};
 use crate::logging::{Logs, SETUP_TOKEN_LINE};
+use crate::notify::Notify;
 use crate::redact::Redactor;
 use crate::series::Watch;
 use crate::server_status;
@@ -362,6 +363,7 @@ pub async fn run(options: ServeOptions) -> Result<Stopped, ServeError> {
         .asked_by(app.scan_now().clone())
         .spawn();
     Watch::new(app.clone()).spawn();
+    Notify::new(app.clone()).spawn();
     tracing::info!(%listen, "listening");
 
     let stopped = loop {

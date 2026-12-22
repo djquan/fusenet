@@ -223,36 +223,6 @@ pub enum Left {
     Nothing,
 }
 
-/// What went wrong with a job that failed, in a few words and by the names the person sees. The
-/// engine's own message, which says how many articles were missing and where the partial files
-/// are, is what the row's panel holds.
-pub fn headline(kind: FailKind) -> &'static str {
-    match kind {
-        FailKind::Incomplete => "Missing articles",
-        FailKind::Damaged => "Damaged and not repaired",
-        FailKind::Unrepairable => "Not enough repair data",
-        FailKind::RepairFailed => "Repair failed",
-        FailKind::ExtractFailed => "Could not unpack",
-        FailKind::PasswordRequired => "Needs a password",
-        FailKind::WrongPassword => "Wrong password",
-        FailKind::UnsupportedArchive => "Archive type not supported",
-        FailKind::ServerFailure => "News servers did not deliver",
-        FailKind::DiskFull => "Disk full",
-        FailKind::Io => "File error on the disk",
-        FailKind::Cancelled => "Cancelled",
-        FailKind::Internal => "Internal error",
-        FailKind::InvalidNzb => "Not a usable NZB",
-        FailKind::NothingToDownload => "Nothing to download",
-        FailKind::OutputExists => "Folder already exists",
-        FailKind::WorkDirMismatch => "Work folder belongs to another job",
-        FailKind::FetchFailed => "Could not fetch the NZB",
-        FailKind::AddressRefused => "Link not allowed",
-        FailKind::NzbLost => "NZB file lost",
-        FailKind::Duplicate => "Duplicate of another job",
-        FailKind::Script => "Script failed",
-    }
-}
-
 /// Why a job failed, as one sentence in the words the person uses (D24). The engine's message
 /// stays as it is, for the API's `fail_message` and for the panel, where it shows once under this.
 /// A count is said only where the failure carries it as data: the script's exit code, which its
@@ -493,7 +463,7 @@ impl Entry {
 
     /// What went wrong, in a few words, for a failed job.
     pub fn headline(&self) -> Option<&'static str> {
-        self.kind.map(headline)
+        self.kind.map(FailKind::headline)
     }
 
     /// Why it failed, as a sentence, for a failed job.
@@ -641,7 +611,7 @@ mod tests {
     #[test]
     fn every_kind_of_failure_has_a_headline_that_says_what_went_wrong_and_names_no_path() {
         for kind in FailKind::ALL {
-            let words = headline(kind);
+            let words = kind.headline();
             assert!(!words.is_empty(), "{kind:?}");
             assert!(
                 !words.contains('/') && !words.contains('`') && words.len() < 40,
@@ -656,7 +626,7 @@ mod tests {
             (FailKind::Unrepairable, "Not enough repair data"),
             (FailKind::DiskFull, "Disk full"),
         ] {
-            assert_eq!(headline(kind), words);
+            assert_eq!(kind.headline(), words);
         }
     }
 

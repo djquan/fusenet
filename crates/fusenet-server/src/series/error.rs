@@ -1,4 +1,5 @@
 use super::tvmaze::TvmazeError;
+use crate::collect::step::Failing;
 use crate::config_writer::ConfigWriterError;
 use crate::domain::SeriesId;
 use crate::store::StoreError;
@@ -27,4 +28,10 @@ pub enum SeriesError {
     /// The store failed.
     #[error(transparent)]
     Store(#[from] StoreError),
+}
+
+impl Failing for SeriesError {
+    fn is_closed(&self) -> bool {
+        matches!(self, Self::Store(StoreError::Closed))
+    }
 }

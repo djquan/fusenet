@@ -3,9 +3,9 @@
 //! `job::apply` with a method of `domain::lifecycle`.
 
 use fusenet_config::HistoryRetention;
-use rusqlite::{Connection, params};
+use rusqlite::Connection;
 
-use super::{StoreError, history, job, narrate};
+use super::{StoreError, history, job, library, narrate};
 use crate::domain::{HoldKind, JobRow, NzoId, Phase, Priority, Timestamp};
 
 const SECONDS_PER_DAY: i64 = 86_400;
@@ -107,46 +107,9 @@ fn renew(conn: &Connection, row: &JobRow, fresh: &JobRow) -> Result<(), StoreErr
     let old = &row.nzo_id;
     job::delete(conn, old)?;
     job::insert(conn, fresh)?;
-    follow_retry(conn, old, &fresh.nzo_id)?;
+    library::follow_retry(conn, old, &fresh.nzo_id)?;
     narrate::retried(row, &fresh.nzo_id);
     history::touch(conn)
-}
-
-/// The grab of a show that names the job `old` now names `new`, the job that retries it, which
-/// is `old` itself when a script runs again, and is live again: the watcher settled it when `old`
-/// failed, so the settling is undone, and the block of its release title and the searches that
-/// wait for its episodes, which that settling wrote, go. Nothing is done when no grab names
-/// `old`.
-pub(super) fn follow_retry(conn: &Connection, old: &NzoId, new: &NzoId) -> Result<(), StoreError> {
-    let (old, new) = (old.as_str(), new.as_str());
-    if old != new {
-        conn.prepare(
-            "INSERT INTO series_grab (nzo_id, series, indexer, guid, title, quality, grabbed) \
-             SELECT ?2, series, indexer, guid, title, quality, grabbed FROM series_grab \
-             WHERE nzo_id = ?1",
-        )?
-        .execute(params![old, new])?;
-        conn.prepare("UPDATE series_grab_episode SET nzo_id = ?2 WHERE nzo_id = ?1")?
-            .execute(params![old, new])?;
-        conn.prepare("DELETE FROM series_grab WHERE nzo_id = ?1")?
-            .execute([old])?;
-    }
-    conn.prepare(
-        "UPDATE series_grab SET settled = NULL, outcome = NULL, tries = 0, next_try = NULL \
-         WHERE nzo_id = ?1",
-    )?
-    .execute([new])?;
-    conn.prepare(
-        "DELETE FROM series_block WHERE (series, title) IN \
-         (SELECT series, title FROM series_grab WHERE nzo_id = ?1)",
-    )?
-    .execute([new])?;
-    conn.prepare(
-        "DELETE FROM series_search WHERE finished IS NULL AND episode IN \
-         (SELECT episode FROM series_grab_episode WHERE nzo_id = ?1)",
-    )?
-    .execute([new])?;
-    Ok(())
 }
 
 /// Takes every job held for `cause` back to waiting, in the position it had, and says which.
@@ -261,9 +224,8 @@ pub(super) fn retain(
     };
     let ids: Vec<String> = conn
         .prepare(&format!(
-            "SELECT nzo_id FROM ({sql}) AS old WHERE NOT EXISTS \
-             (SELECT 1 FROM series_grab g WHERE g.nzo_id = old.nzo_id AND g.settled IS NULL) \
-             ORDER BY finished, id"
+            "SELECT nzo_id FROM ({sql}) AS old WHERE NOT {live} ORDER BY finished, id",
+            live = library::live_grab_sql("old.nzo_id"),
         ))?
         .query_map([bound], |row| row.get(0))?
         .collect::<Result<_, _>>()?;

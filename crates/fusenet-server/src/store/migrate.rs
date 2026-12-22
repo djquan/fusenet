@@ -24,6 +24,10 @@ pub(super) const MIGRATIONS: &[&str] = &[
     include_str!("migrations/011_series.sql"),
     include_str!("migrations/012_series_reads.sql"),
     include_str!("migrations/013_grab_release.sql"),
+    include_str!("migrations/014_notifications.sql"),
+    include_str!("migrations/015_upgrades.sql"),
+    include_str!("migrations/016_movies.sql"),
+    include_str!("migrations/017_numbering.sql"),
 ];
 
 /// Takes `conn`'s database to the version of the last of `migrations`, each step in its own
@@ -155,7 +159,14 @@ mod tests {
                 "indexer_state",
                 "job",
                 "meta",
+                "movie",
+                "movie_block",
+                "movie_grab",
+                "movie_search",
+                "notice_event",
+                "notice_message",
                 "release",
+                "replaced_file",
                 "series",
                 "series_block",
                 "series_grab",
@@ -171,6 +182,7 @@ mod tests {
             names(&conn, "index"),
             [
                 "episode_airs",
+                "episode_arrived",
                 "episode_missing",
                 "grab_at",
                 "grab_content",
@@ -183,6 +195,15 @@ mod tests {
                 "job_queue",
                 "job_release",
                 "job_target",
+                "movie_arrived",
+                "movie_folder",
+                "movie_grab_live",
+                "movie_grab_movie",
+                "movie_search_once",
+                "notice_event_told",
+                "notice_event_waiting",
+                "notice_message_due",
+                "notice_message_last",
                 "series_folder",
                 "series_grab_episode_episode",
                 "series_grab_live",
@@ -688,6 +709,54 @@ mod tests {
         conn.execute(&format!("{search} (1, NULL, 1, 1)"), [])
             .unwrap();
         assert!(refused(&format!("{search} (1, NULL, 1, 9)")));
+    }
+
+    /// A file from before says which release it came from and when, so that Replace can block that
+    /// release, and has no first time, so that nothing upgrades it by itself.
+    #[test]
+    fn the_files_a_version_13_store_holds_get_the_release_they_came_from_and_no_window() {
+        let dir = TempDir::new("migrate-upgrades");
+        let mut conn = Connection::open(dir.path().join("db")).unwrap();
+        let backups = dir.path().join("backups");
+        migrate(&mut conn, &MIGRATIONS[..13], &backups).unwrap();
+        conn.execute_batch(
+            "INSERT INTO series (id, tvmaze, title, status, folder, resolution, monitored, added, \
+               refreshed) VALUES (1, 10, 'Show', 'Running', 'Show', '1080p', 1, 1, 9);
+             INSERT INTO episode (id, series, tvmaze, season, number, title, monitored, file) \
+               VALUES (1, 1, 11, 1, 1, 'One', 1, 'a.mkv'), (2, 1, 12, 1, 2, 'Two', 1, NULL), \
+                      (3, 1, 13, 1, 3, 'Three', 1, 'found.mkv');
+             INSERT INTO series_grab (nzo_id, series, indexer, guid, title, quality, grabbed, \
+               settled, outcome) VALUES \
+               ('a', 1, 1, 'g', 'Failed', '720p', 1, 2, 'failed: incomplete'), \
+               ('b', 1, 1, 'g', 'Pack', '720p', 3, 4, 'no video for S01E02');
+             INSERT INTO series_grab_episode VALUES ('a', 1), ('b', 1), ('b', 2);",
+        )
+        .unwrap();
+        migrate(&mut conn, MIGRATIONS, &backups).unwrap();
+        type Row = (Option<String>, Option<i64>, Option<i64>, i64);
+        let rows: Vec<Row> = conn
+            .prepare(
+                "SELECT file_release, file_at, file_first, file_revision FROM episode ORDER BY id",
+            )
+            .unwrap()
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let none = (None, None, None, 1);
+        assert_eq!(
+            rows,
+            [(Some("Pack".into()), Some(4), None, 1), none.clone(), none]
+        );
+        let (upgrade, refreshed): (bool, Option<i64>) = conn
+            .query_row("SELECT upgrade, refreshed FROM series", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .unwrap();
+        assert!(!upgrade, "off for everything watched");
+        assert_eq!(refreshed, None, "read again for the days its episodes air");
     }
 
     #[test]

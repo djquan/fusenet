@@ -33,7 +33,7 @@ The hostile input here is a release name from an indexer and a JSON answer from 
 
 ## Choosing
 
-`choose::choose(show, wants, offers)` accepts an offer when its title parses to episodes or a season, it is this show, every episode it covers is wanted (a season pack also needs its season fully aired and every monitored episode of it wanted), its resolution is the show's, and its title is not blocked. The accepted offers are ranked by resolution (1080p, 720p, 2160p, 576p, 480p, none stated), source (remux, Blu-ray, WEB-DL, WEBRip, TV, none stated), revision, the wanted episodes covered, the indexer's priority and the oldest post; walking that order, an offer is picked only when none of its episodes is in an earlier pick. The picture comes before the revision, as in Sonarr, so a `PROPER` 480p never beats a 1080p WEB-DL; of two releases of one picture and source, the better revision of one episode keeps a season pack that holds it from being picked.
+`choose::choose(show, wants, offers)` accepts an offer when its title parses to episodes or a season, it is this show, every episode it covers is wanted (a season pack also needs its season fully aired and every monitored episode of it wanted), the show's `upgrade::Wish` takes its resolution, and its title is not blocked. The accepted offers are ranked by resolution (1080p, 720p, 2160p, 576p, 480p, none stated), source (remux, Blu-ray, WEB-DL, WEBRip, TV, none stated), revision, the wanted episodes covered, the indexer's priority and the oldest post; walking that order, an offer is picked only when none of its episodes is in an earlier pick. The picture comes before the revision, as in Sonarr, so a `PROPER` 480p never beats a 1080p WEB-DL; of two releases of one picture and source, the better revision of one episode keeps a season pack that holds it from being picked.
 
 **Which show an offer is.** The item's `tvdb` or `tvmaze` id decides when both it and the show have one of a kind (an id of 0 is no id; the newznab reader leaves it out). With no id to compare, the title decides:
 
@@ -108,6 +108,7 @@ Two indexers offer the wanted episode; the better release is picked, and the off
 ```rust
 use fusenet_tv::choose::{Offer, ResolutionFilter, SeasonFacts, Show, Wants, choose};
 use fusenet_tv::title::key;
+use fusenet_tv::upgrade::Wish;
 
 fn offer(indexer: u16, title: &str) -> Offer {
     Offer {
@@ -119,6 +120,8 @@ fn offer(indexer: u16, title: &str) -> Offer {
         posted: Some(1_700_000_000),
         tvdb: None,
         tvmaze: None,
+        tmdb: None,
+        imdb: None,
         blocked: false,
     }
 }
@@ -130,7 +133,10 @@ fn main() {
         tvmaze: Some(526),
         year: Some(2005),
         country: Some("US".to_owned()),
-        resolution: ResolutionFilter::Any,
+        wish: Wish {
+            resolution: ResolutionFilter::Any,
+            upgrade: false,
+        },
     };
     let mut wants = Wants::default();
     wants.episodes.insert((1, 2));
@@ -150,8 +156,13 @@ fn main() {
 
 These examples run as doctests (`cargo test -p fusenet-tv --doc`).
 
+## What replaces a file
+
+`upgrade::Wish` is the resolution wanted and whether a lower one is taken until it is found. `takes(resolution)` says what may be taken, `rank(picture)` in which order, and `beats(offer, held, now)` whether an offer replaces the file that is here: within 14 days of the first file a higher resolution up to the wanted one or a `PROPER` of the same quality, and at any time any release of at least the file's resolution once a person asked for another. Series and movies both ask it.
+
 ## Tests
 
+- `tests/upgrade.rs` holds `Wish` to its rules, and shows over every pair of pictures that no two replace each other.
 - `tests/release.rs` holds `release::parse` to a table of over a hundred release names, file names and names that must give nothing, and checks that dots, spaces and underscores, upper and lower case, and every cut of every name say the same thing or nothing.
 - `tests/title.rs` has the pairs of titles that share a key and the ones that do not.
 - `tests/tvmaze.rs` reads the answers of [`fixtures/tv/`](../../fixtures/tv/) (captured from TVmaze; `fixtures/README.md` has each command and the licence) and hand-written hostile ones: the limits, nesting, duplicates and text that is not JSON.

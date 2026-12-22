@@ -8,7 +8,8 @@ use std::str::FromStr;
 use crate::quality::TextError;
 use crate::release::{Numbering, Release, parse};
 use crate::title::Name;
-use crate::{Quality, Resolution, Source};
+use crate::upgrade::{Picture, Wish};
+use crate::{Quality, Resolution};
 
 /// What resolution a show is wanted in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,15 +18,6 @@ pub enum ResolutionFilter {
     Any,
     /// Only this one. `Only(Resolution::Unknown)` takes only a release that states none.
     Only(Resolution),
-}
-
-impl ResolutionFilter {
-    fn allows(self, resolution: Resolution) -> bool {
-        match self {
-            ResolutionFilter::Any => true,
-            ResolutionFilter::Only(wanted) => wanted == resolution,
-        }
-    }
 }
 
 impl fmt::Display for ResolutionFilter {
@@ -67,8 +59,8 @@ pub struct Show {
     pub year: Option<u16>,
     /// The country of the show's network, as ISO 3166 gives it (`US`, `GB`), from TVmaze.
     pub country: Option<String>,
-    /// The resolution wanted.
-    pub resolution: ResolutionFilter,
+    /// What it is wanted in.
+    pub wish: Wish,
 }
 
 /// What one season holds, for the season pack rule.
@@ -129,6 +121,10 @@ pub struct Offer {
     pub tvdb: Option<u32>,
     /// The item's `tvmazeid`.
     pub tvmaze: Option<u32>,
+    /// The item's `tmdbid`.
+    pub tmdb: Option<u32>,
+    /// The item's `imdbid`, without its `tt`.
+    pub imdb: Option<u32>,
     /// Whether this title failed before.
     pub blocked: bool,
 }
@@ -164,12 +160,11 @@ pub struct Pick {
 ///    it.
 /// 3. Every episode it covers is wanted. A season pack also needs its season fully aired and
 ///    every monitored episode of it wanted.
-/// 4. Its resolution is the show's, or the show's is any.
+/// 4. The show's [`Wish`] takes its resolution.
 /// 5. Its title is not blocked.
 ///
-/// The accepted offers are ranked, best first, by: resolution (1080p, 720p, 2160p, 576p, 480p,
-/// none stated), source (remux, Blu-ray, WEB-DL, WEBRip, TV, none stated), revision, the number
-/// of wanted episodes covered, the indexer's priority (lower first), and the oldest post (an
+/// The accepted offers are ranked, best first, by: the picture ([`Wish::rank`]: resolution, then
+/// source, then revision), the number of wanted episodes covered, the indexer's priority (lower first), and the oldest post (an
 /// unknown time last). The picture comes before the revision, as in Sonarr: a `PROPER` 480p is
 /// not a 1080p WEB-DL. What those leave equal keeps the order of `offers`. Walking that order,
 /// an offer is picked only when none of its episodes is in an earlier pick.
@@ -179,7 +174,7 @@ pub fn choose(show: &Show, wants: &Wants, offers: &[Offer]) -> Vec<Pick> {
         .enumerate()
         .filter_map(|(index, offer)| Candidate::accept(index, offer, show, wants))
         .collect();
-    candidates.sort_by_key(Candidate::rank);
+    candidates.sort_by_key(|candidate| candidate.rank(show.wish));
     let mut taken = BTreeSet::new();
     let mut picks = Vec::new();
     for candidate in candidates {
@@ -224,7 +219,7 @@ impl Candidate {
     fn accept(index: usize, offer: &Offer, show: &Show, wants: &Wants) -> Option<Candidate> {
         let release = numbered_release(show, offer)?;
         let episodes = wanted_episodes(wants, &release.numbering)?;
-        if !show.resolution.allows(release.quality.resolution) {
+        if !show.wish.takes(release.quality.resolution) {
             return None;
         }
         if offer.blocked {
@@ -241,11 +236,12 @@ impl Candidate {
     }
 
     /// Smaller is better.
-    fn rank(&self) -> impl Ord + use<> {
+    fn rank(&self, wish: Wish) -> impl Ord + use<> {
         (
-            resolution_rank(self.quality.resolution),
-            source_rank(self.quality.source),
-            Reverse(self.revision),
+            wish.rank(Picture {
+                quality: self.quality,
+                revision: self.revision,
+            }),
             Reverse(self.episodes.len()),
             self.priority,
             self.posted.unwrap_or(i64::MAX),
@@ -284,27 +280,5 @@ fn wanted_episodes(wants: &Wants, numbering: &Numbering) -> Option<Vec<(u16, u16
         }
         Numbering::Season { season } => wants.season_pack(*season),
         Numbering::Daily(_) => None,
-    }
-}
-
-fn resolution_rank(resolution: Resolution) -> u8 {
-    match resolution {
-        Resolution::R1080 => 0,
-        Resolution::R720 => 1,
-        Resolution::R2160 => 2,
-        Resolution::R576 => 3,
-        Resolution::R480 => 4,
-        Resolution::Unknown => 5,
-    }
-}
-
-fn source_rank(source: Source) -> u8 {
-    match source {
-        Source::Remux => 0,
-        Source::Bluray => 1,
-        Source::WebDl => 2,
-        Source::WebRip => 3,
-        Source::Tv => 4,
-        Source::Unknown => 5,
     }
 }

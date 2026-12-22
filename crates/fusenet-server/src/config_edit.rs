@@ -354,3 +354,14 @@ pub(crate) fn put(table: &mut dyn TableLike, key: &str, mut new: Value) {
         }
     }
 }
+
+/// Gives the secret `key` the value `given` in place of the one the table has, wherever that came
+/// from, or leaves it for `None`.
+pub(crate) fn put_secret(table: &mut dyn TableLike, key: &str, given: Option<&str>) {
+    let Some(given) = given else {
+        return;
+    };
+    table.remove(&format!("{key}_env"));
+    table.remove(&format!("{key}_file"));
+    put(table, key, Value::from(given));
+}

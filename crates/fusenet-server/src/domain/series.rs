@@ -2,47 +2,11 @@
 //! episode, which is worked out and never stored (S-D5 of `docs/series/plan.md`).
 
 use std::fmt;
-use std::num::ParseIntError;
-use std::str::FromStr;
 
 use fusenet_tv::Quality;
 use fusenet_tv::choose::ResolutionFilter;
 
 use super::{FailKind, NzoId, Timestamp};
-
-macro_rules! row_id {
-    ($(#[$meta:meta])* $name:ident) => {
-        $(#[$meta])*
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        pub struct $name(i64);
-
-        impl $name {
-            /// The row `id` names. Nothing says a row has it.
-            pub const fn new(id: i64) -> Self {
-                Self(id)
-            }
-
-            /// The number.
-            pub const fn get(self) -> i64 {
-                self.0
-            }
-        }
-
-        impl fmt::Display for $name {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                self.0.fmt(f)
-            }
-        }
-
-        impl FromStr for $name {
-            type Err = ParseIntError;
-
-            fn from_str(text: &str) -> Result<Self, ParseIntError> {
-                text.parse().map(Self)
-            }
-        }
-    };
-}
 
 row_id! {
     /// A watched show, the number of its row. Never reused: the link to a removed show finds

@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 use fusenet_tv::choose::{SeasonFacts, Show, Wants};
 use fusenet_tv::title::key;
+use fusenet_tv::upgrade::Wish;
 
 use crate::domain::{EpisodeId, EpisodeState, SeriesId, Timestamp, episode_state, has_aired};
 use crate::store::{LastSearch, SeriesCounts, SeriesEpisodes, SeriesRow, SettledGrab};
@@ -313,7 +314,10 @@ pub(super) fn choose_show(series: &SeriesRow) -> Show {
         tvmaze: Some(series.tvmaze),
         year: series.year,
         country: series.country.clone(),
-        resolution: series.resolution,
+        wish: Wish {
+            resolution: series.resolution,
+            upgrade: series.upgrade,
+        },
     }
 }
 
@@ -344,6 +348,7 @@ mod tests {
             country: Some("US".to_owned()),
             folder: "The Office (2005)".to_owned(),
             resolution: ResolutionFilter::Only(Resolution::R1080),
+            upgrade: false,
             monitored: true,
             monitor_new: true,
             added: Timestamp::from_secs(1),
@@ -366,6 +371,8 @@ mod tests {
             number,
             title: format!("S{season}E{number}"),
             aired: aired.map(Timestamp::from_secs),
+            airdate: None,
+            timed: true,
             monitored,
             file: None,
             search: None,
@@ -566,6 +573,9 @@ mod tests {
         assert_eq!(shown.tvmaze, Some(526));
         assert_eq!(shown.year, Some(2005));
         assert_eq!(shown.country.as_deref(), Some("US"));
-        assert_eq!(shown.resolution, ResolutionFilter::Only(Resolution::R1080));
+        assert_eq!(
+            shown.wish.resolution,
+            ResolutionFilter::Only(Resolution::R1080)
+        );
     }
 }

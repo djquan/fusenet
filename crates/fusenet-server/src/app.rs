@@ -21,6 +21,7 @@ use crate::http::sab::server_test::AT_ONCE;
 use crate::http::ui::Hub;
 use crate::indexers::Indexers;
 use crate::logging::Logs;
+use crate::movies::Movies;
 use crate::outbound::BuildError;
 use crate::series::Series;
 use crate::server_status::ServerStatus;
@@ -79,6 +80,7 @@ struct Inner {
     indexers: Indexers,
     apps: AppSync,
     series: Series,
+    movies: Movies,
     server_status: ServerStatus,
     hasher: Hasher,
     hub: Hub,
@@ -149,6 +151,7 @@ impl AppState {
             writer.clone(),
             indexers.clock().clone(),
         )?;
+        let movies = Movies::new(Arc::clone(&live), indexers.clock().clone());
         let wake = Wake::new();
         let woken = dispatcher.clone();
         wake.set(Arc::new(move || woken.wake()));
@@ -170,6 +173,7 @@ impl AppState {
                 indexers,
                 apps,
                 series,
+                movies,
                 server_status,
                 hasher: Hasher::default(),
                 hub,
@@ -220,6 +224,11 @@ impl AppState {
     /// The watched series: the shows, their episodes and what each is, and TVmaze.
     pub fn series(&self) -> &Series {
         &self.inner.series
+    }
+
+    /// The watched movies.
+    pub fn movies(&self) -> &Movies {
+        &self.inner.movies
     }
 
     /// What fusenet last found of each news server.

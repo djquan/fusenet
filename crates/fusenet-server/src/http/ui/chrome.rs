@@ -2,36 +2,52 @@
 //! navigation, and the token its posts carry. A template reads these from its `chrome` field.
 
 use super::assets::{Assets, File};
-use super::csrf;
+use super::{csrf, home, movies};
 use crate::http::ctx::{Ctx, Entry};
 
-/// The six places the navigation goes, in the order it lists them.
+/// The places the navigation goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Nav {
+    Home,
     Queue,
     History,
     Search,
     Series,
+    Movies,
     Settings,
     System,
 }
 
 impl Nav {
-    pub const ALL: [Self; 6] = [
+    /// Every place, in the order of the rail.
+    pub const ALL: [Self; 8] = [
+        Self::Home,
         Self::Queue,
         Self::Search,
         Self::Series,
+        Self::Movies,
         Self::History,
         Self::Settings,
         Self::System,
     ];
 
+    /// The places that are there, in the order of the rail.
+    pub fn shown() -> impl Iterator<Item = Self> {
+        Self::ALL.into_iter().filter(|nav| match nav {
+            Self::Home => home::BUILT,
+            Self::Movies => movies::BUILT,
+            _ => true,
+        })
+    }
+
     pub const fn label(self) -> &'static str {
         match self {
+            Self::Home => "Home",
             Self::Queue => "Queue",
             Self::History => "History",
             Self::Search => "Search",
             Self::Series => "Series",
+            Self::Movies => "Movies",
             Self::Settings => "Settings",
             Self::System => "System",
         }
@@ -41,10 +57,12 @@ impl Nav {
     /// their sub-pages, so each entry opens the first.
     pub const fn path(self) -> &'static str {
         match self {
+            Self::Home => "/",
             Self::Queue => "/queue",
             Self::History => "/history",
             Self::Search => "/search",
             Self::Series => "/series",
+            Self::Movies => "/movies",
             Self::Settings => "/settings/servers",
             Self::System => "/system/status",
         }
@@ -129,13 +147,12 @@ impl Chrome {
         chrome.script = Self::asset(ctx, File::Script);
         chrome.csrf = csrf::token(ctx.snap.keys.api_key(), entry).unwrap_or_default();
         chrome.session = matches!(entry, Entry::Session(_));
-        chrome.nav = Nav::ALL
-            .iter()
+        chrome.nav = Nav::shown()
             .map(|nav| NavEntry {
-                nav: *nav,
+                nav,
                 label: nav.label(),
                 href: ctx.at(nav.path()),
-                current: Some(*nav) == current,
+                current: Some(nav) == current,
                 badge: 0,
             })
             .collect();

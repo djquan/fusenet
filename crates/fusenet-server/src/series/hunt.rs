@@ -24,18 +24,19 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use fusenet_newznab::{Episode, Function, Request, Season};
-use fusenet_tv::choose::{self, Offer, Pick, Show, Wants};
+use fusenet_tv::choose::{self, Pick, Show, Wants};
 
 use super::model::Named;
-use super::watch::{Reach, Stopped};
 use super::{Hunt, SeriesError, TV_NEWZNAB_CATEGORY};
 use crate::app::AppState;
+use crate::collect::offers::{GONE_FOR_SECS, Gone, has_indexer, offers, taken_since};
+use crate::collect::step::{Reach, Stopped};
 use crate::domain::{Asker, GrabOrigin, SearchNote, SeriesId, Timestamp};
 use crate::indexers::Who;
 use crate::indexers::aggregate::{Post, Scope, Search};
 use crate::release::{self, GrabError, Refused};
 use crate::settings::Snapshot;
-use crate::store::{SearchScope, SeriesPick, SeriesSearch};
+use crate::store::{LibraryPick, SearchScope, SeriesPick, SeriesSearch};
 
 /// How many times one step asks the indexers for a search: each page of an answer is one ask.
 pub(super) const SEARCHES_PER_STEP: usize = 20;
@@ -45,28 +46,6 @@ const PAGES_PER_SEARCH: usize = 5;
 
 /// How many searches of the queue are read at a time.
 const QUEUE_READ: u32 = 100;
-
-/// How long a release that was grabbed for a show is taken: a release that two shows' names both
-/// fit is never grabbed again for the other while the feeds still list it.
-const TAKEN_FOR_SECS: i64 = 14 * 86_400;
-
-/// Since when a release that was grabbed is taken at `now`.
-fn taken_since(now: Timestamp) -> Timestamp {
-    Timestamp::from_secs(now.secs() - TAKEN_FOR_SECS)
-}
-
-/// How long a release its indexer did not have is not asked for again. It costs one of the
-/// indexer's grabs each time, and a feed may list it for days.
-const GONE_FOR_SECS: i64 = 86_400;
-
-/// The releases that their indexers did not have, by row, each with when it was asked for.
-pub(super) type Gone = HashMap<i64, Timestamp>;
-
-/// Whether any indexer is on, to be asked.
-pub(super) fn has_indexer(snapshot: &Snapshot) -> bool {
-    let mut indexers = snapshot.settings.indexers.iter();
-    indexers.any(|indexer| indexer.enabled)
-}
 
 /// One search of the indexers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -182,28 +161,6 @@ pub(super) fn feed_request() -> Request {
     let mut request = Request::new(Function::TvSearch);
     request.categories = vec![TV_NEWZNAB_CATEGORY];
     request
-}
-
-/// The posts as `choose` reads them, one offer for each, in the same order. A post is blocked
-/// when `is_blocked` says so of the title of any of its copies.
-pub(super) fn offers(posts: &[Post], is_blocked: impl Fn(&str) -> bool) -> Vec<Offer> {
-    posts
-        .iter()
-        .map(|post| {
-            let best = post.best();
-            Offer {
-                indexer: best.indexer,
-                priority: best.priority,
-                guid: best.item.guid.clone(),
-                title: best.item.title.clone(),
-                size: best.item.size.unwrap_or(0),
-                posted: best.item.posted,
-                tvdb: best.item.ids.tvdb,
-                tvmaze: best.item.ids.tvmaze,
-                blocked: post.copies().any(|copy| is_blocked(&copy.item.title)),
-            }
-        })
-        .collect()
 }
 
 /// What came of asking the indexers.
@@ -685,7 +642,7 @@ impl<'a> Hunter<'a> {
             Some(category),
             GrabOrigin::Series,
             &self.who,
-            Some(for_show),
+            Some(LibraryPick::Series(for_show)),
         )
         .await;
         let grabbed = match grabbed {
@@ -732,6 +689,7 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use fusenet_tv::choose::{ResolutionFilter, SeasonFacts, Wants};
+    use fusenet_tv::upgrade::Wish;
 
     use super::*;
     use crate::domain::EpisodeId;
@@ -745,7 +703,10 @@ mod tests {
             tvmaze,
             year: None,
             country: None,
-            resolution: ResolutionFilter::Any,
+            wish: Wish {
+                resolution: ResolutionFilter::Any,
+                upgrade: false,
+            },
         }
     }
 

@@ -25,7 +25,6 @@ mod add;
 mod error;
 mod hunt;
 mod import;
-mod library;
 mod model;
 mod tvmaze;
 mod watch;
@@ -38,13 +37,14 @@ use tokio::sync::Notify;
 
 pub use add::{REFRESH_EVERY_SECS, REFRESH_PER_CALL, RefreshReport};
 pub use error::SeriesError;
-pub use library::{INCOMING, Library};
 pub use model::{EpisodeView, Hunt, ShowDetail, ShowOfJob, ShowSummary, SpecialView, Wanted};
 pub use tvmaze::{Tvmaze, TvmazeError};
 pub use watch::{Stepped, Watch};
 
 use model::Named;
 
+use crate::collect::Library;
+use crate::collect::offers::has_indexer;
 use crate::config_writer::ConfigWriter;
 use crate::domain::{Asker, JobRow, NzoId, SeriesId, SeriesTarget, Timestamp};
 use crate::indexers::Clock;
@@ -100,7 +100,8 @@ impl Series {
 
     /// The library as the settings are now: the folder of the series category.
     pub fn library(&self) -> Library {
-        Library::of(&self.inner.live.snapshot())
+        let snapshot = self.inner.live.snapshot();
+        Library::of(&snapshot, &snapshot.settings.series.category)
     }
 
     /// The time the service reads.
@@ -159,7 +160,7 @@ impl Series {
     /// ([`Asker::Person`]): it always ends, and with no indexer on it is refused with
     /// [`SeriesError::NoIndexer`] and queues nothing.
     pub async fn ask_search(&self, target: SeriesTarget) -> Result<(), SeriesError> {
-        if !hunt::has_indexer(&self.inner.live.snapshot()) {
+        if !has_indexer(&self.inner.live.snapshot()) {
             return Err(SeriesError::NoIndexer);
         }
         let now = self.inner.clock.now();

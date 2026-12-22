@@ -22,13 +22,16 @@ pub(crate) mod files;
 mod history;
 mod indexers;
 mod job;
+mod library;
 mod lock;
 mod marks;
 mod meta;
 mod metrics;
 mod migrate;
 mod moves;
+mod movies;
 mod narrate;
+mod notices;
 mod nzb;
 mod pause;
 mod readers;
@@ -60,6 +63,7 @@ pub use indexers::{
     RELEASE_KEEP_SECS, ReleaseRow, StateRow, WARNING_KEEP,
 };
 pub use job::{Added, Fetch, JobRelease, NewGrab, NewJob};
+pub use library::{LibraryGrab, LibraryPick};
 pub use lock::{
     DataDirLock, Holder, LOCK_FILE, LockError, RUNNING_FILE, lock_holder, record_listen,
     recorded_listen,
@@ -68,6 +72,8 @@ pub use marks::{ReleaseMark, Standing};
 pub use meta::MetaKey;
 pub use metrics::Scrape;
 pub use moves::{Place, Removal, Removed};
+pub use movies::{MoviePick, NewMovieGrab};
+pub use notices::{ClaimedMessage, NoticeTopic, WaitingEvent};
 pub use nzb::StagedNzb;
 pub use series::{
     AcrossRow, EpisodeFile, EpisodeRow, LastSearch, NewSeries, NewSeriesGrab, OnDisk, Refreshed,
@@ -194,15 +200,15 @@ impl Store {
         .await
     }
 
-    /// Adds a job as [`Store::add_grabbed`] does, for a show, and records its grab in the same
-    /// commit: the job is never there without the grab that says which show it is for. A grab
-    /// that cannot be recorded, of a show or an episode that is not stored, fails the add, and no
-    /// job is written. [`Added::Discarded`] records no grab either.
-    pub async fn add_series_job(
+    /// Adds a job as [`Store::add_grabbed`] does, for a show or a movie, and records its grab in
+    /// the same commit: the job is never there without the grab that says what it is for. A grab
+    /// that cannot be recorded, of a show, an episode or a movie that is not stored, fails the
+    /// add, and no job is written. [`Added::Discarded`] records no grab either.
+    pub async fn add_library_job(
         &self,
         job: NewJob,
         release: JobRelease,
-        grab: NewSeriesGrab,
+        grab: LibraryGrab,
     ) -> Result<Added, StoreError> {
         self.write(|reply| Command::AddJob {
             job: Box::new(job),

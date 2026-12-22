@@ -10,6 +10,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use fusenet_tv::AirDate;
 use fusenet_tv::tvmaze::{Episode, Show};
 use rusqlite::{Connection, params};
 
@@ -36,6 +37,8 @@ struct Stored {
     title: String,
     aired: Option<i64>,
     has_file: bool,
+    airdate: Option<AirDate>,
+    timed: bool,
 }
 
 pub(super) fn refresh(
@@ -80,21 +83,28 @@ pub(super) fn refresh(
         }
     }
     let mut update = conn.prepare(
-        "UPDATE episode SET tvmaze = ?2, season = ?3, number = ?4, title = ?5, aired = ?6 \
-         WHERE id = ?1",
+        "UPDATE episode SET tvmaze = ?2, season = ?3, number = ?4, title = ?5, aired = ?6, \
+         airdate = ?7, timed = ?8 WHERE id = ?1",
     )?;
     for &(at, listed) in &plan.update {
         let (old, new) = (&stored[at], &show.episodes[listed]);
         if differs(old, new) {
             update.execute(params![
-                old.id, new.id, new.season, new.number, new.name, new.aired
+                old.id,
+                new.id,
+                new.season,
+                new.number,
+                new.name,
+                new.aired,
+                new.airdate.map(|day| day.to_string()),
+                new.timed,
             ])?;
             counts.changed += 1;
         }
     }
     let mut insert = conn.prepare(
-        "INSERT INTO episode (series, tvmaze, season, number, title, aired, monitored) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO episode (series, tvmaze, season, number, title, aired, monitored, \
+         airdate, timed) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
     )?;
     for &new in &plan.insert {
         let new = &show.episodes[new];
@@ -106,6 +116,8 @@ pub(super) fn refresh(
             new.name,
             new.aired,
             series.monitor_new,
+            new.airdate.map(|day| day.to_string()),
+            new.timed,
         ])?;
         counts.added += 1;
     }
@@ -114,7 +126,8 @@ pub(super) fn refresh(
 
 fn stored_episodes(conn: &Connection, id: SeriesId) -> Result<Vec<Stored>, StoreError> {
     let mut statement = conn.prepare(
-        "SELECT id, tvmaze, season, number, title, aired, file IS NOT NULL FROM episode \
+        "SELECT id, tvmaze, season, number, title, aired, file IS NOT NULL, \
+         airdate, timed FROM episode \
          WHERE series = ?1 ORDER BY id",
     )?;
     let rows = statement.query_map([id.get()], |row| {
@@ -126,6 +139,11 @@ fn stored_episodes(conn: &Connection, id: SeriesId) -> Result<Vec<Stored>, Store
             title: row.get(4)?,
             aired: row.get(5)?,
             has_file: row.get(6)?,
+            airdate: row
+                .get::<_, Option<String>>(7)?
+                .as_deref()
+                .and_then(AirDate::parse_iso),
+            timed: row.get(8)?,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -137,6 +155,8 @@ fn differs(old: &Stored, new: &Episode) -> bool {
         || old.number != new.number
         || old.title != new.name
         || old.aired != new.aired
+        || old.airdate != new.airdate
+        || old.timed != new.timed
 }
 
 /// What to do with the stored episodes and TVmaze's, as indexes into the two lists.
@@ -218,6 +238,8 @@ mod tests {
             title: String::new(),
             aired: None,
             has_file: false,
+            airdate: None,
+            timed: true,
         }
     }
 
@@ -228,6 +250,8 @@ mod tests {
             number,
             name: String::new(),
             aired: None,
+            airdate: None,
+            timed: true,
         }
     }
 

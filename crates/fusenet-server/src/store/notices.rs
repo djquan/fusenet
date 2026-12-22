@@ -1,0 +1,357 @@
+//! The outbox of notifications: `notice_event` and `notice_message` (`docs/features/plan.md`).
+//!
+//! ```text
+//!   the commit that makes it happen ─► record ─► notice_event ─► route_notices ─► notice_message
+//!                                                (one for what      (one commit)    (one for each
+//!                                                 happened)                          destination)
+//!   notice_message ─► claim_message (counts the try) ─► send ─► end_message
+//! ```
+//!
+//! Each arrow is one commit, so a crash between two of them finds the work where it was. The one
+//! step that can happen twice is a send whose answer was lost, and its tries are counted before it.
+
+use std::collections::{BTreeMap, HashMap};
+
+use rusqlite::{Connection, OptionalExtension, Row, params};
+
+use super::{Store, StoreError};
+use crate::domain::FailKind;
+use crate::domain::notice::Event;
+use crate::domain::{JobRow, Outcome, Phase, Timestamp};
+
+/// How long an event that was routed and a message that ended are kept, in seconds: 30 days. The
+/// last event told of a topic stays, however old.
+const KEEP_SECS: i64 = 30 * 86_400;
+
+/// An event that is not a message yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitingEvent {
+    /// The number of its row.
+    pub id: i64,
+    /// When it happened.
+    pub at: Timestamp,
+    /// It.
+    pub event: Event,
+}
+
+/// The events of one topic that wait, the oldest first, and the last that was told of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoticeTopic {
+    /// The events that wait: at least one.
+    pub waiting: Vec<WaitingEvent>,
+    /// The last joined event messages were made of, and when that was.
+    pub told: Option<(Timestamp, Event)>,
+}
+
+/// A message to send now. This try of it is counted already.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimedMessage {
+    /// The number of its row.
+    pub id: i64,
+    /// The name of its destination.
+    pub destination: String,
+    /// What it tells of.
+    pub event: Event,
+    /// When that happened.
+    pub at: Timestamp,
+    /// How many times it was tried, this time included.
+    pub tries: u32,
+}
+
+/// Writes down that `event` happened, in the commit of whatever made it happen.
+pub(super) fn record(conn: &Connection, event: &Event, at: Timestamp) -> Result<(), StoreError> {
+    conn.prepare("INSERT INTO notice_event (topic, data, at) VALUES (?1, ?2, ?3)")?
+        .execute(params![event.topic(), json(event)?, at.secs()])?;
+    Ok(())
+}
+
+/// Writes down the end of a job that `before` was not: it failed, or it finished. A job of a show
+/// or a movie is told of by what its watcher makes of it, and one the user cancelled by nobody.
+pub(super) fn job_ended(conn: &Connection, before: &Phase, row: &JobRow) -> Result<(), StoreError> {
+    let Phase::Finished(outcome) = &row.phase else {
+        return Ok(());
+    };
+    if matches!(before, Phase::Finished(_)) || row.source.is_library_grab() {
+        return Ok(());
+    }
+    let event = match outcome {
+        Outcome::Completed { .. } => Event::download_finished(&row.nzo_id, &row.name),
+        Outcome::Failed {
+            kind: FailKind::Cancelled,
+            ..
+        } => return Ok(()),
+        Outcome::Failed { kind, .. } => Event::download_failed(&row.nzo_id, &row.name, *kind),
+    };
+    record(conn, &event, Timestamp::now())
+}
+
+impl Store {
+    /// Writes down something that happened outside any other commit.
+    pub async fn add_notice(&self, event: Event, at: Timestamp) -> Result<(), StoreError> {
+        self.sql(move |conn| record(conn, &event, at)).await
+    }
+
+    /// The topics with an event that waits to become messages, by the first of their events. An
+    /// event of a version that is not this one, whose JSON is not read, is left out.
+    pub async fn notice_topics(&self) -> Result<Vec<NoticeTopic>, StoreError> {
+        self.inner
+            .readers
+            .read(|conn| {
+                let tx = conn.unchecked_transaction()?;
+                let mut order: Vec<String> = Vec::new();
+                let mut topics: BTreeMap<String, Vec<WaitingEvent>> = BTreeMap::new();
+                let mut statement = tx.prepare(
+                    "SELECT id, topic, at, data FROM notice_event WHERE routed IS NULL ORDER BY id",
+                )?;
+                let mut rows = statement.query([])?;
+                while let Some(row) = rows.next()? {
+                    let topic: String = row.get(1)?;
+                    let Some(event) = event_at(row, 3)? else {
+                        continue;
+                    };
+                    let waiting = topics.entry(topic.clone()).or_default();
+                    if waiting.is_empty() {
+                        order.push(topic);
+                    }
+                    waiting.push(WaitingEvent {
+                        id: row.get(0)?,
+                        at: Timestamp::from_secs(row.get(2)?),
+                        event,
+                    });
+                }
+                let mut last = tx.prepare(
+                    "SELECT routed, data FROM notice_event WHERE topic = ?1 AND told = 1 \
+                     ORDER BY id DESC LIMIT 1",
+                )?;
+                order
+                    .into_iter()
+                    .map(|topic| {
+                        let told = last
+                            .query_row([&topic], |row| {
+                                Ok((Timestamp::from_secs(row.get(0)?), event_at(row, 1)?))
+                            })
+                            .optional()?
+                            .and_then(|(at, event)| Some((at, event?)));
+                        Ok(NoticeTopic {
+                            waiting: topics.remove(&topic).unwrap_or_default(),
+                            told,
+                        })
+                    })
+                    .collect()
+            })
+            .await
+    }
+
+    /// Takes the events `ids` of one topic out of the waiting, in one commit with the messages
+    /// they become: one to each of `destinations` that tells of `told`, what they come to. With
+    /// no `told` they are no news and become none. `false`, and nothing written, when any of them
+    /// was taken already.
+    pub async fn route_notices(
+        &self,
+        ids: Vec<i64>,
+        told: Option<Event>,
+        destinations: Vec<String>,
+        now: Timestamp,
+    ) -> Result<bool, StoreError> {
+        self.sql(move |conn| route(conn, &ids, told.as_ref(), &destinations, now))
+            .await
+    }
+
+    /// The message that is due longest of those to one of `destinations`, with a try counted and
+    /// the next one put off by `wait` seconds of the tries so far. `None` when none is due. A
+    /// message that was tried `most` times and not ended, as a crash leaves one, is given up.
+    pub async fn claim_message(
+        &self,
+        destinations: Vec<String>,
+        now: Timestamp,
+        most: u32,
+        wait: fn(u32) -> i64,
+    ) -> Result<Option<ClaimedMessage>, StoreError> {
+        self.sql(move |conn| claim(conn, &destinations, now, most, wait))
+            .await
+    }
+
+    /// Ends a message: it was sent, or it is given up for the reason `error`.
+    pub async fn end_message(
+        &self,
+        id: i64,
+        now: Timestamp,
+        error: Option<String>,
+    ) -> Result<(), StoreError> {
+        self.sql(move |conn| {
+            conn.prepare(
+                "UPDATE notice_message SET ended = ?2, error = ?3 WHERE id = ?1 AND ended IS NULL",
+            )?
+            .execute(params![id, now.secs(), error])?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Forgets the messages that wait for a destination that is not one of `destinations`: it was
+    /// removed or turned off.
+    pub async fn forget_messages_but(&self, destinations: Vec<String>) -> Result<(), StoreError> {
+        self.sql(move |conn| {
+            conn.prepare(
+                "DELETE FROM notice_message WHERE ended IS NULL \
+                 AND destination NOT IN (SELECT value FROM json_each(?1))",
+            )?
+            .execute([names(&destinations)])?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// How many messages wait for each destination.
+    pub async fn waiting_messages(&self) -> Result<HashMap<String, u32>, StoreError> {
+        self.inner
+            .readers
+            .read(|conn| {
+                let mut statement = conn.prepare(
+                    "SELECT destination, count(*) FROM notice_message WHERE ended IS NULL \
+                     GROUP BY destination",
+                )?;
+                let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+                Ok(rows.collect::<Result<_, _>>()?)
+            })
+            .await
+    }
+
+    /// The destinations whose last message was given up, with why. One that got a message since is
+    /// not among them.
+    pub async fn unreached_destinations(&self) -> Result<BTreeMap<String, String>, StoreError> {
+        self.inner
+            .readers
+            .read(|conn| {
+                let mut statement = conn.prepare(
+                    "SELECT m.destination, m.error FROM notice_message m \
+                     JOIN (SELECT max(id) AS id FROM notice_message WHERE ended IS NOT NULL \
+                           GROUP BY destination) last ON last.id = m.id \
+                     WHERE m.error IS NOT NULL",
+                )?;
+                let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+                Ok(rows.collect::<Result<_, _>>()?)
+            })
+            .await
+    }
+
+    /// Deletes what was dealt with more than 30 days before `now`.
+    pub async fn prune_notices(&self, now: Timestamp) -> Result<(), StoreError> {
+        self.sql(move |conn| {
+            let before = now.secs().saturating_sub(KEEP_SECS);
+            conn.prepare("DELETE FROM notice_message WHERE ended < ?1")?
+                .execute([before])?;
+            conn.prepare(
+                "DELETE FROM notice_event WHERE routed < ?1 AND id NOT IN \
+                 (SELECT max(id) FROM notice_event WHERE told = 1 GROUP BY topic)",
+            )?
+            .execute([before])?;
+            Ok(())
+        })
+        .await
+    }
+}
+
+fn route(
+    conn: &Connection,
+    ids: &[i64],
+    told: Option<&Event>,
+    destinations: &[String],
+    now: Timestamp,
+) -> Result<bool, StoreError> {
+    let Some(last) = ids.iter().max() else {
+        return Ok(false);
+    };
+    let ids = serde_json::Value::from(ids.to_vec()).to_string();
+    let (taken, at): (bool, Option<i64>) = conn
+        .prepare(
+            "SELECT count(*) = (SELECT count(*) FROM json_each(?1)), min(at) FROM notice_event \
+             WHERE routed IS NULL AND id IN (SELECT value FROM json_each(?1))",
+        )?
+        .query_row([&ids], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    let (true, Some(at)) = (taken, at) else {
+        return Ok(false);
+    };
+    conn.prepare(
+        "UPDATE notice_event SET routed = ?2 WHERE id IN (SELECT value FROM json_each(?1))",
+    )?
+    .execute(params![ids, now.secs()])?;
+    let Some(told) = told else {
+        return Ok(true);
+    };
+    let data = json(told)?;
+    conn.prepare("UPDATE notice_event SET told = 1, data = ?2 WHERE id = ?1")?
+        .execute(params![last, data])?;
+    let mut insert = conn.prepare(
+        "INSERT INTO notice_message (destination, data, at, due) VALUES (?1, ?2, ?3, ?4)",
+    )?;
+    for destination in destinations {
+        insert.execute(params![destination, data, at, now.secs()])?;
+    }
+    Ok(true)
+}
+
+fn claim(
+    conn: &Connection,
+    destinations: &[String],
+    now: Timestamp,
+    most: u32,
+    wait: fn(u32) -> i64,
+) -> Result<Option<ClaimedMessage>, StoreError> {
+    conn.prepare(
+        "UPDATE notice_message SET ended = ?1, error = 'fusenet stopped while it was sent.' \
+         WHERE ended IS NULL AND due <= ?1 AND tries >= ?2",
+    )?
+    .execute(params![now.secs(), most])?;
+    let found = conn
+        .prepare(
+            "SELECT id, destination, data, at, tries FROM notice_message \
+             WHERE ended IS NULL AND due <= ?1 \
+               AND destination IN (SELECT value FROM json_each(?2)) \
+             ORDER BY due, id LIMIT 1",
+        )?
+        .query_row(params![now.secs(), names(destinations)], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                event_at(row, 2)?,
+                Timestamp::from_secs(row.get(3)?),
+                row.get::<_, u32>(4)? + 1,
+            ))
+        })
+        .optional()?;
+    let Some((id, destination, event, at, tries)) = found else {
+        return Ok(None);
+    };
+    let Some(event) = event else {
+        conn.prepare("DELETE FROM notice_message WHERE id = ?1")?
+            .execute([id])?;
+        return Ok(None);
+    };
+    conn.prepare("UPDATE notice_message SET tries = ?2, due = ?3 WHERE id = ?1")?
+        .execute(params![id, tries, now.secs().saturating_add(wait(tries))])?;
+    Ok(Some(ClaimedMessage {
+        id,
+        destination,
+        event,
+        at,
+        tries,
+    }))
+}
+
+fn names(destinations: &[String]) -> String {
+    serde_json::Value::from(destinations.to_vec()).to_string()
+}
+
+fn json(event: &Event) -> Result<String, StoreError> {
+    serde_json::to_string(event)
+        .map_err(|_| StoreError::Unrepresentable("an event that is not JSON"))
+}
+
+/// The event of the column `index`, or none when this version does not read it.
+fn event_at(row: &Row<'_>, index: usize) -> rusqlite::Result<Option<Event>> {
+    let data: String = row.get(index)?;
+    Ok(serde_json::from_str(&data)
+        .inspect_err(|error| tracing::warn!(%error, "a stored event is not read"))
+        .ok())
+}

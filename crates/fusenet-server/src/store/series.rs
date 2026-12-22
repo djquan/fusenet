@@ -14,9 +14,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::str::FromStr;
 
-use fusenet_tv::Quality;
 use fusenet_tv::choose::ResolutionFilter;
 use fusenet_tv::tvmaze::Show;
+use fusenet_tv::{AirDate, Quality};
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -27,8 +27,8 @@ use crate::domain::{
 };
 
 use grabs::queue_whole_show_search;
-pub(super) use grabs::record as record_grab;
 pub use grabs::{NewSeriesGrab, SearchScope, SeriesGrab, SeriesPick, SeriesSearch, Settlement};
+pub(super) use grabs::{follow_retry, record as record_grab};
 pub use refresh::Refreshed;
 pub use searches::LastSearch;
 use searches::{Asked, Unanswered, asked_columns, unanswered};
@@ -59,6 +59,9 @@ pub struct SeriesRow {
     pub folder: String,
     /// The resolutions the show is wanted in.
     pub resolution: ResolutionFilter,
+    /// Whether a lower resolution is taken until the wanted one is found, and a file gives way to
+    /// a better one for a time (`fusenet_tv::upgrade`).
+    pub upgrade: bool,
     /// Whether the show is watched. While it is not, none of its episodes is wanted, and each
     /// keeps its own `monitored` for when it is again.
     pub monitored: bool,
@@ -88,6 +91,11 @@ pub struct EpisodeRow {
     pub title: String,
     /// When it airs or aired. `None` while TVmaze gives no date.
     pub aired: Option<Timestamp>,
+    /// The day it airs or aired where it airs, which is another than that of `aired` in UTC for an
+    /// evening in America.
+    pub airdate: Option<AirDate>,
+    /// Whether TVmaze gives the time of day it airs. `aired` is some moment of the day when not.
+    pub timed: bool,
     /// Whether the watcher looks for it.
     pub monitored: bool,
     /// The file the import placed, once it did.
@@ -321,12 +329,13 @@ const SERIES_OF_JOBS: &str = "SELECT g.nzo_id, s.id, s.title, \
      CROSS JOIN series s ON s.id = g.series WHERE first IS NOT NULL";
 
 const SERIES_COLUMNS: &str = "id, tvmaze, tvdb, imdb, title, year, status, network, country, \
-                              folder, resolution, monitored, monitor_new, added, refreshed";
+                              folder, resolution, monitored, monitor_new, added, refreshed, upgrade";
 
 const EPISODE_COLUMNS: &str = concat!(
     "e.id, e.series, e.tvmaze, e.season, e.number, e.title, e.aired, e.monitored, \
      e.file, e.file_size, e.file_quality, ",
-    asked_columns!()
+    asked_columns!(),
+    ", e.airdate, e.timed"
 );
 
 impl Store {
@@ -430,9 +439,9 @@ impl Store {
                 let rows = statement.query_map([now.secs()], |row| {
                     Ok(SeriesCounts {
                         series: series_row(row)?,
-                        had: row.get(15)?,
-                        aired: row.get(16)?,
-                        next_air: time_opt(row, 17)?,
+                        had: row.get(16)?,
+                        aired: row.get(17)?,
+                        next_air: time_opt(row, 18)?,
                     })
                 })?;
                 Ok(rows.collect::<Result<_, _>>()?)
@@ -730,7 +739,8 @@ fn add(conn: &Connection, new: &NewSeries) -> Result<SeriesAdded, StoreError> {
         )?;
     let mut insert = conn.prepare(
         "INSERT INTO episode (series, tvmaze, season, number, title, aired, monitored, \
-         file, file_size, file_quality) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+         file, file_size, file_quality, airdate, timed) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
     )?;
     for episode in &show.episodes {
         let monitored = match new.monitor {
@@ -756,6 +766,8 @@ fn add(conn: &Connection, new: &NewSeries) -> Result<SeriesAdded, StoreError> {
             file.as_ref().map(|(path, _, _)| path),
             file.as_ref().map(|(_, size, _)| size),
             file.as_ref().map(|(_, _, quality)| quality),
+            episode.airdate.map(|day| day.to_string()),
+            episode.timed,
         ])?;
     }
     let id = SeriesId::new(id);
@@ -818,6 +830,7 @@ fn series_row(row: &Row<'_>) -> rusqlite::Result<SeriesRow> {
         monitor_new: row.get(12)?,
         added: time(row, 13)?,
         refreshed: time_opt(row, 14)?,
+        upgrade: row.get(15)?,
     })
 }
 
@@ -836,6 +849,11 @@ fn episode_row(row: &Row<'_>, silent: &[Unanswered]) -> rusqlite::Result<Episode
         monitored: row.get(7)?,
         file: file_at(row, 8)?,
         search: Asked::at(row, 11)?.last(series, season, id, silent),
+        airdate: row
+            .get::<_, Option<String>>(13)?
+            .as_deref()
+            .and_then(AirDate::parse_iso),
+        timed: row.get(14)?,
     })
 }
 

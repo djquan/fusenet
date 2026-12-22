@@ -22,12 +22,14 @@ use std::time::Duration;
 
 use tokio::task::JoinHandle;
 
-use super::SeriesError;
-use super::hunt::{Gone, Hunter, Searching};
+use super::hunt::{Hunter, Searching};
 use super::import::{self, Part, Plan};
 use crate::app::AppState;
+use crate::collect::files::remove_finished;
+use crate::collect::offers::Gone;
+use crate::collect::step::{Failing, Reach, Stopped, import_wait, secs};
 use crate::domain::{Asker, BlockReason, Outcome, Phase, SeriesTarget, Timestamp};
-use crate::store::{SeriesGrab, Settlement, StoreError};
+use crate::store::{SeriesGrab, Settlement};
 
 /// How long the watcher waits for something to wake it before it looks again.
 const TICK: Duration = Duration::from_secs(60);
@@ -39,33 +41,6 @@ const JOB_POLL: Duration = Duration::from_secs(2);
 /// What the warning of an episode that its blocks hold says after the show and the episode.
 const HELD: &str = "five of its releases were blocked in a week, so it is grabbed again only \
                     when it is searched for";
-
-/// How long the watcher waits before it tries an import again after the first failure, the
-/// second and so on, in seconds. The last wait is kept for every failure after.
-const IMPORT_WAITS: [i64; 5] = [60, 300, 900, 3_600, 21_600];
-
-/// The store has closed: the server is stopping, and so does the watcher.
-#[derive(Debug)]
-pub(super) struct Stopped;
-
-/// What a call of the store or of the service gives, as the watcher needs it: the value, or
-/// nothing after saying why there is none, or [`Stopped`] when the store has closed.
-pub(super) trait Reach<T> {
-    fn reached(self, what: &str) -> Result<Option<T>, Stopped>;
-}
-
-impl<T, E: Into<SeriesError>> Reach<T> for Result<T, E> {
-    fn reached(self, what: &str) -> Result<Option<T>, Stopped> {
-        match self.map_err(Into::into) {
-            Ok(value) => Ok(Some(value)),
-            Err(SeriesError::Store(StoreError::Closed)) => Err(Stopped),
-            Err(error) => {
-                tracing::warn!(%error, "could not {what}");
-                Ok(None)
-            }
-        }
-    }
-}
 
 /// The watcher of the shows.
 pub struct Watch {
@@ -357,8 +332,7 @@ impl Watch {
         }
         if folder_goes {
             let storage = storage.to_owned();
-            let removed =
-                tokio::task::spawn_blocking(move || import::remove_finished(&storage)).await;
+            let removed = tokio::task::spawn_blocking(move || remove_finished(&storage)).await;
             if let Ok(Err(error)) = removed {
                 tracing::warn!(%error, release = %grab.title, "the finished folder of an imported release could not be removed");
             }
@@ -367,7 +341,7 @@ impl Watch {
     }
 
     /// An import that could not be made: the grab stays live, and is imported again once the
-    /// wait that [`IMPORT_WAITS`] gives its count of failures is over.
+    /// wait that [`import_wait`] gives its count of failures is over.
     async fn failed_import(
         &self,
         state: &mut State,
@@ -394,7 +368,7 @@ impl Watch {
         let series = self.app.series();
         let report = series.refresh_due(series.clock().now()).await;
         for (id, error) in report.failed {
-            if matches!(error, SeriesError::Store(StoreError::Closed)) {
+            if error.is_closed() {
                 return Err(Stopped);
             }
             tracing::warn!(show = %id, %error, "a show could not be read again from TVmaze");
@@ -424,35 +398,5 @@ impl Watch {
             .await
             .reached("write a warning")?;
         Ok(())
-    }
-}
-
-/// How long to wait after an import of a grab that had failed `tries` times before failed again.
-fn import_wait(tries: u32) -> i64 {
-    let last = IMPORT_WAITS.len() - 1;
-    IMPORT_WAITS[usize::try_from(tries).map_or(last, |tries| tries.min(last))]
-}
-
-/// `every` in whole seconds, as the clock counts.
-fn secs(every: Duration) -> i64 {
-    i64::try_from(every.as_secs()).unwrap_or(i64::MAX)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_import_waits_a_minute_then_five_fifteen_sixty_minutes_and_six_hours_for_good() {
-        let waits: Vec<i64> = (0..8).map(import_wait).collect();
-        assert_eq!(waits, [60, 300, 900, 3_600, 21_600, 21_600, 21_600, 21_600]);
-        assert_eq!(import_wait(u32::MAX), 21_600);
-    }
-
-    #[test]
-    fn every_is_counted_in_whole_seconds() {
-        assert_eq!(secs(Duration::from_secs(900)), 900);
-        assert_eq!(secs(Duration::from_millis(1_999)), 1);
-        assert_eq!(secs(Duration::MAX), i64::MAX);
     }
 }

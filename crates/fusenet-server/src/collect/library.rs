@@ -1,10 +1,11 @@
-//! The library: the folder of the series category, where a watched show's episodes are filed.
+//! A library: the folder of the category that watched shows, or watched movies, are filed in.
 //!
 //! ```text
-//!   <library>/                        the series category's folder, as any job's is resolved
-//!   ├── .fusenet/<job name>/          where a series grab's job is published, which media
+//!   <library>/                        the category's folder, as any job's is resolved
+//!   ├── .fusenet/<job name>/          where a job of the library is published, which media
 //!   │                                 servers skip for its dot
-//!   └── <Show (Year)>/Season NN/      where the import renames each video to
+//!   ├── <Show (Year)>/Season NN/      where the import of a show renames each video to
+//!   └── <Title (Year)>/               the same of a movie
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -12,10 +13,10 @@ use std::path::{Path, PathBuf};
 use crate::add::choice::{category, output_dir};
 use crate::settings::Snapshot;
 
-/// The folder of the library that a series grab's job is published in.
+/// The folder of a library that a job grabbed for it is published in.
 pub const INCOMING: &str = ".fusenet";
 
-/// Where the episodes of the watched shows go, as the settings are now.
+/// Where what a watcher collects goes, as the settings are now.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Library {
     root: PathBuf,
@@ -25,23 +26,21 @@ pub struct Library {
 }
 
 impl Library {
-    /// The folder of `[series] category`: `complete_dir` below the category's `dir`, or the
-    /// category's full path.
-    pub fn of(snapshot: &Snapshot) -> Self {
-        let settings = &snapshot.settings;
-        let (_, entry) = category(settings, Some(&settings.series.category));
+    /// The folder of the category `name`: its `dir` below `complete_dir`, or its full path.
+    pub fn of(snapshot: &Snapshot, name: &str) -> Self {
+        let (_, entry) = category(&snapshot.settings, Some(name));
         Self {
             root: output_dir(&snapshot.dirs.complete, entry),
             full_path: entry.is_some_and(|entry| entry.dir.is_absolute()),
         }
     }
 
-    /// The folder the shows' folders are in.
+    /// The folder the folders of the shows or the movies are in.
     pub fn root(&self) -> &Path {
         &self.root
     }
 
-    /// Where a series grab's job is published: [`INCOMING`] in the library.
+    /// Where a job grabbed for the library is published: [`INCOMING`] in the library.
     pub fn incoming(&self) -> PathBuf {
         self.root.join(INCOMING)
     }

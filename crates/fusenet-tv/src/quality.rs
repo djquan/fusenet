@@ -1,8 +1,8 @@
 use std::fmt;
 use std::str::FromStr;
 
-/// A picture size a release name states.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+/// A picture size a release name states, the smaller before the larger.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub enum Resolution {
     /// The name states none.
     #[default]
