@@ -10,10 +10,11 @@ use crate::series_kit::{DAY, OFFICE, office};
 use crate::series_watch_kit::{SearchRow, Spec, World, pack, release};
 
 use fusenet_server::domain::{EpisodeState, Monitor, SeriesId, SeriesTarget};
-use fusenet_server::series::Watch;
+use fusenet_server::series::{SeriesError, Watch};
 use fusenet_testserver::{ErrorReply, FakeShow, IndexerFaults, Release, Takedown};
 use fusenet_tv::Resolution;
 use fusenet_tv::choose::ResolutionFilter;
+use futures_util::FutureExt;
 
 const TVDB: u32 = 73_244;
 
@@ -450,6 +451,52 @@ async fn a_show_of_one_resolution_gets_only_that_one() {
     w.step().await;
     assert!(w.live_grabs().await.is_empty());
     assert_eq!(w.state(id, 1, 1).await, EpisodeState::Wanted);
+}
+
+#[tokio::test]
+async fn a_changed_resolution_is_that_of_later_grabs_and_searches_for_nothing_by_itself() {
+    let mut w = World::start(spec()).await;
+    w.tvmaze.set_shows(vec![two_seasons(w.now())]);
+    let small = "The.Office.S01E02.720p.HDTV.x264-FUSE";
+    w.indexer.set_releases(vec![
+        release(E2, Some(TVDB), 1, 2, w.nzb(0)),
+        release(small, Some(TVDB), 1, 2, w.nzb(1)),
+    ]);
+    let id = w
+        .add(
+            OFFICE,
+            ResolutionFilter::Only(Resolution::R1080),
+            Monitor::None,
+        )
+        .await;
+    w.have(id, 1, 1).await;
+    let had = w.episode(id, 1, 1).await;
+    let series = w.app.series().clone();
+    let wanted = ResolutionFilter::Only(Resolution::R720);
+    series.set_resolution(id, wanted).await.unwrap();
+
+    let detail = series.detail(id).await.unwrap().unwrap();
+    assert_eq!(detail.show.resolution, wanted);
+    assert_eq!(w.episode(id, 1, 1).await, had, "what is here stays");
+    assert!(
+        series.wake().notified().now_or_never().is_none(),
+        "the watcher has nothing to do because of it"
+    );
+    w.step().await;
+    assert!(w.searches(id).is_empty() && w.tv_searches().is_empty());
+
+    let second = w.episode(id, 1, 2).await.id;
+    series
+        .ask_search(SeriesTarget::Episode(id, second))
+        .await
+        .unwrap();
+    w.step().await;
+    assert_eq!(w.live_titles().await, [small]);
+
+    assert!(matches!(
+        series.set_resolution(SeriesId::new(99), wanted).await,
+        Err(SeriesError::NotFound)
+    ));
 }
 
 #[tokio::test]
