@@ -125,8 +125,16 @@ pub(super) fn rename_grab(
 pub(super) const SEARCH_AFTER_FILE: [i64; 2] = [86_400, 7 * 86_400];
 
 /// When something is next due for a search, in SQL: the first of the times `after` the SQL `since`
-/// that is after the SQL `searched`, its last one, then `every` after that search, or never again.
-pub(super) fn due_sql(searched: &str, since: &str, after: &[i64], every: Option<i64>) -> String {
+/// that is after the SQL `searched`, its last one, then `every` after that search, or never again. A
+/// search after the SQL `now` was written down by a clock that was ahead, and counts as none.
+pub(super) fn due_sql(
+    searched: &str,
+    now: &str,
+    since: &str,
+    after: &[i64],
+    every: Option<i64>,
+) -> String {
+    let searched = format!("(CASE WHEN {searched} <= {now} THEN {searched} END)");
     let mut sql = String::from("CASE");
     for (index, after) in after.iter().enumerate() {
         let never = if index == 0 {

@@ -279,7 +279,7 @@ fn held_sql(movie: &str, now: &str) -> String {
     format!(
         "((SELECT COUNT(*) FROM movie_grab hg WHERE hg.movie = {movie} \
              AND hg.outcome IS NOT NULL AND hg.outcome <> '{IMPORTED}' \
-             AND hg.settled > {now} - {HOLD_WITHIN_SECS}) >= {HOLD_AFTER_BLOCKS})"
+             AND hg.settled BETWEEN {now} - {HOLD_WITHIN_SECS} + 1 AND {now}) >= {HOLD_AFTER_BLOCKS})"
     )
 }
 
@@ -415,17 +415,23 @@ impl Store {
             .await
     }
 
-    /// The movies last read from TMDB at `by` or before, or never: the least recently read first.
-    pub async fn movies_read_by(&self, by: Timestamp) -> Result<Vec<MovieId>, StoreError> {
+    /// The movies last read from TMDB at `by` or before, or never, or after `now`, by a clock that was
+    /// ahead: the least recently read first.
+    pub async fn movies_read_by(
+        &self,
+        by: Timestamp,
+        now: Timestamp,
+    ) -> Result<Vec<MovieId>, StoreError> {
         self.inner
             .readers
             .read(move |conn| {
                 let mut statement = conn.prepare(
-                    "SELECT id FROM movie WHERE refreshed IS NULL OR refreshed <= ?1 \
+                    "SELECT id FROM movie \
+                     WHERE refreshed IS NULL OR refreshed <= ?1 OR refreshed > ?2 \
                      ORDER BY refreshed IS NOT NULL, refreshed, id",
                 )?;
                 let ids = statement
-                    .query_map([by.secs()], |row| Ok(MovieId::new(row.get(0)?)))?
+                    .query_map([by.secs(), now.secs()], |row| Ok(MovieId::new(row.get(0)?)))?
                     .collect::<Result<_, _>>()?;
                 Ok(ids)
             })
@@ -726,8 +732,9 @@ impl Store {
         limit: u32,
     ) -> Result<usize, StoreError> {
         self.sql(move |conn| {
-            let due =
-                |since: &str, after: &[i64], every| due_sql("m.searched", since, after, every);
+            let due = |since: &str, after: &[i64], every| {
+                due_sql("m.searched", "?1", since, after, every)
+            };
             Ok(conn
                 .prepare(&format!(
                     "INSERT OR IGNORE INTO movie_search (movie, asked) \

@@ -423,8 +423,9 @@ impl Store {
         limit: u32,
     ) -> Result<usize, StoreError> {
         self.sql(move |conn| {
-            let due =
-                |since: &str, after: &[i64], every| due_sql("e.searched", since, after, every);
+            let due = |since: &str, after: &[i64], every| {
+                due_sql("e.searched", "?1", since, after, every)
+            };
             Ok(conn
                 .prepare(&format!(
                     "WITH due AS ( \
@@ -521,7 +522,7 @@ fn held_sql(episode: &str, now: &str) -> String {
         "((SELECT COUNT(*) FROM series_grab_episode he \
            JOIN series_grab hg ON hg.nzo_id = he.nzo_id \
            WHERE he.episode = {episode} AND hg.outcome IS NOT NULL \
-             AND hg.outcome <> '{IMPORTED}' AND hg.settled > {now} - {HOLD_WITHIN_SECS}) \
+             AND hg.outcome <> '{IMPORTED}' AND hg.settled BETWEEN {now} - {HOLD_WITHIN_SECS} + 1 AND {now}) \
          >= {HOLD_AFTER_BLOCKS})"
     )
 }

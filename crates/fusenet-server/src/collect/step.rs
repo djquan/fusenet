@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use crate::domain::Timestamp;
 use crate::store::StoreError;
 
 /// How long a watcher waits before it tries an import again after the first failure, the
@@ -50,6 +51,19 @@ pub fn import_wait(tries: u32) -> i64 {
     IMPORT_WAITS[usize::try_from(tries).map_or(last, |tries| tries.min(last))]
 }
 
+/// Whether an import that is not to be tried before `next_try` is due at `now`. A time further off
+/// than any wait was written by a clock that was ahead.
+pub fn import_is_due(next_try: Option<Timestamp>, now: Timestamp) -> bool {
+    let longest = IMPORT_WAITS[IMPORT_WAITS.len() - 1];
+    next_try.is_none_or(|at| !(1..=longest).contains(&at.secs().saturating_sub(now.secs())))
+}
+
+/// Whether `wait` seconds have passed at `now` since `at`. A time after `now` was written by a clock
+/// that was ahead, and is no reason to wait until it comes.
+pub fn has_passed(at: Timestamp, wait: i64, now: Timestamp) -> bool {
+    !(0..wait).contains(&now.secs().saturating_sub(at.secs()))
+}
+
 /// `every` in whole seconds, as the clock counts.
 pub fn secs(every: Duration) -> i64 {
     i64::try_from(every.as_secs()).unwrap_or(i64::MAX)
@@ -64,6 +78,23 @@ mod tests {
         let waits: Vec<i64> = (0..8).map(import_wait).collect();
         assert_eq!(waits, [60, 300, 900, 3_600, 21_600, 21_600, 21_600, 21_600]);
         assert_eq!(import_wait(u32::MAX), 21_600);
+    }
+
+    #[test]
+    fn a_time_of_a_clock_that_was_ahead_is_no_reason_to_wait() {
+        let at = |secs: i64| Timestamp::from_secs(1_000_000 + secs);
+        assert!(!has_passed(at(0), 900, at(0)));
+        assert!(!has_passed(at(0), 900, at(899)));
+        assert!(has_passed(at(0), 900, at(900)));
+        assert!(has_passed(at(1), 900, at(0)));
+        for (next_try, is_due) in [(0, true), (1, false), (21_600, false), (21_601, true)] {
+            assert_eq!(
+                import_is_due(Some(at(next_try)), at(0)),
+                is_due,
+                "{next_try}"
+            );
+        }
+        assert!(import_is_due(None, at(0)));
     }
 
     #[test]

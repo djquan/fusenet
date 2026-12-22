@@ -28,15 +28,26 @@ pub struct Library {
     /// The category's folder is a full path, which only the operator writes: it may be a disk
     /// that is not mounted, and fusenet never makes it.
     full_path: bool,
+    /// The settings have no category of the name, so nobody says where the library is.
+    unnamed: bool,
 }
 
 impl Library {
-    /// The folder of the category `name`: its `dir` below `complete_dir`, or its full path.
+    /// The folder of the category `name`: its `dir` below `complete_dir`, or its full path. One
+    /// that the settings do not have, or have no more, is where the first add makes it, and is not
+    /// there: the default category's folder, where a job of such a name goes, is no library.
     pub fn of(snapshot: &Snapshot, name: &str) -> Self {
-        let (_, entry) = category(&snapshot.settings, Some(name));
+        let complete = &snapshot.dirs.complete;
+        let (found, entry) = category(&snapshot.settings, Some(name));
+        let unnamed = found.is_none() && name != found.as_str();
         Self {
-            root: output_dir(&snapshot.dirs.complete, entry),
-            full_path: entry.is_some_and(|entry| entry.dir.is_absolute()),
+            root: if unnamed {
+                complete.join(name)
+            } else {
+                output_dir(complete, entry)
+            },
+            full_path: !unnamed && entry.is_some_and(|entry| entry.dir.is_absolute()),
+            unnamed,
         }
     }
 
@@ -52,8 +63,8 @@ impl Library {
 
     /// Whether a release may be grabbed into the library. A job's publish makes the folders it
     /// goes in, so a library on a disk that is not mounted would be made on the disk below it:
-    /// a full path has to be a folder that is there.
+    /// a full path has to be a folder that is there. So does one in the settings.
     pub fn is_there(&self) -> bool {
-        !self.full_path || self.root.is_dir()
+        !self.unnamed && (!self.full_path || self.root.is_dir())
     }
 }

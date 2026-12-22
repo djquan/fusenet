@@ -349,6 +349,7 @@ fn searched(search: LastSearch) -> Option<Note> {
         SearchNote::NothingWanted => return None,
         SearchNote::NothingFound => "Not found",
         SearchNote::NoIndexerAnswered => "No indexer answered",
+        SearchNote::NoLibrary => "Library not there",
     };
     Some(Note {
         at: Some(When::of(search.at)),

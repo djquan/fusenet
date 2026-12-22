@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use fusenet_tv::tvmaze::{Show, ShowHit};
 
 use super::{Series, SeriesError, TvmazeError, import};
+use crate::collect::step::has_passed;
 use crate::domain::{AddHow, Monitor, SeriesId, Timestamp};
 use crate::settings::ensure_category;
 use crate::store::{NewSeries, OnDisk, Refreshed, SeriesAdded};
@@ -134,7 +135,7 @@ impl Series {
     pub async fn refresh_due(&self, now: Timestamp) -> RefreshReport {
         let mut report = RefreshReport::default();
         let by = Timestamp::from_secs(now.secs() - REFRESH_EVERY_SECS);
-        let due = match self.inner.store.series_read_by(by).await {
+        let due = match self.inner.store.series_read_by(by, now).await {
             Ok(due) => due,
             Err(error) => {
                 tracing::warn!(%error, "could not list the shows that are due for a refresh");
@@ -143,9 +144,9 @@ impl Series {
         };
         let due: Vec<SeriesId> = {
             let mut tried = lock(&self.inner.tried);
-            tried.retain(|_, at| at.secs() + RETRY_AFTER_SECS > now.secs());
+            tried.retain(|_, at| !has_passed(*at, RETRY_AFTER_SECS, now));
             let mut untitled: Vec<SeriesId> = (lock(&self.inner.untitled).iter())
-                .filter(|(id, at)| at.secs() + RETRY_AFTER_SECS <= now.secs() && !due.contains(id))
+                .filter(|(id, at)| has_passed(**at, RETRY_AFTER_SECS, now) && !due.contains(id))
                 .map(|(id, _)| *id)
                 .collect();
             untitled.sort_unstable();
