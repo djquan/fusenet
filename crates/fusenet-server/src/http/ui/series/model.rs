@@ -893,6 +893,29 @@ fn is_idle(state: &EpisodeState) -> bool {
     matches!(state, EpisodeState::Have(_) | EpisodeState::Unmonitored)
 }
 
+/// The most episodes of a show whose page has them all. A longer one, as a daily show or an anime is,
+/// has the rows of its newest seasons up to this many, and those of a folded season once it is opened:
+/// a phone takes seconds to draw a thousand.
+const LONG_SHOW: usize = 200;
+
+/// Folds the seasons of a long show that are past what its page has room for, and leaves the rows of
+/// the folded ones for later. The first that is open stays so, however long it is.
+fn shorten(seasons: &mut [Season]) {
+    let rows: usize = seasons.iter().map(|season| season.episodes.len()).sum();
+    if rows <= LONG_SHOW {
+        return;
+    }
+    let mut sent = 0;
+    for season in seasons {
+        if !season.folded {
+            let all = sent + season.episodes.len();
+            season.folded = sent > 0 && all > LONG_SHOW;
+            sent = if season.folded { sent } else { all };
+        }
+        season.later = season.folded;
+    }
+}
+
 /// A season: its heading with what it has, and its episodes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Season {
@@ -906,8 +929,11 @@ pub struct Season {
     pub aired: usize,
     /// Whether every episode of it that has a number is monitored.
     pub monitored: bool,
-    /// Whether it is shown folded under its heading: nothing is to do for any of its episodes.
+    /// Whether it is shown folded under its heading: nothing is to do for any of its episodes, or the
+    /// seasons before it have the [`LONG_SHOW`] rows of a page.
     pub folded: bool,
+    /// Whether the page is sent without its rows, which come once it is opened.
+    pub later: bool,
     /// Its Search, with its Monitored, where it has an episode with a number for them to act on:
     /// the specials can be only specials with none.
     pub search: Option<SearchButton>,
@@ -936,8 +962,15 @@ impl Season {
             aired: episodes.iter().filter(|episode| episode.counted).count(),
             monitored: numbered().all(|episode| episode.monitored),
             folded: episodes.iter().all(|episode| episode.idle),
+            later: false,
             episodes,
         }
+    }
+
+    /// The numbers of its episodes, for a link to one whose row the page does not have.
+    pub fn episode_ids(&self) -> String {
+        let ids: Vec<String> = self.episodes.iter().map(|e| e.id.to_string()).collect();
+        ids.join(" ")
     }
 
     /// The class of its table, which makes room for numbers of three digits or of two counts.
@@ -1007,10 +1040,11 @@ impl Show {
             .specials
             .into_iter()
             .map(|view| (0, Episode::special(&show, view, jobs)));
-        let seasons: Vec<Season> = by_season(episodes.chain(specials))
+        let mut seasons: Vec<Season> = by_season(episodes.chain(specials))
             .into_iter()
             .map(|(number, episodes)| Season::of(show.id, number, episodes, searching))
             .collect();
+        shorten(&mut seasons);
         Self {
             id: show.id,
             search: SearchButton::of(SeriesTarget::Show(show.id), &show.title, searching),

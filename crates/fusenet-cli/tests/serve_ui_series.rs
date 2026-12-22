@@ -73,6 +73,21 @@ fn shows() -> Vec<FakeShow> {
             .episode(2, 3, "Who Is Alive?", Some(now + 10 * DAY))
             .episode(2, 4, "Woe's Hollow", Some(now + 17 * DAY))
             .episode(2, 5, "Trojan's Horse", None),
+        (1..=12).fold(
+            FakeShow::new(4100, "Harbor Days", Some("2010-01-04")),
+            |show, season| {
+                (1..=25).fold(show, |show, number| {
+                    let aired =
+                        now - (12 - i64::from(season)) * 200 * DAY - i64::from(26 - number) * DAY;
+                    show.episode(
+                        season,
+                        number,
+                        format!("Day {season}-{number}"),
+                        Some(aired),
+                    )
+                })
+            },
+        ),
     ]
 }
 
@@ -1799,6 +1814,73 @@ async fn the_newest_season_is_first_the_specials_last_and_a_season_with_nothing_
             ("Specials".to_owned(), false)
         ],
         "an episode wanted opens its season"
+    );
+}
+
+/// A show of decades has thousands of rows, and a phone takes seconds to draw them all.
+#[tokio::test]
+async fn a_long_show_sends_the_rows_of_its_newest_seasons_and_each_other_ones_once_it_is_opened() {
+    let world = World::start("series-long").await;
+    let id = world.add(4100, "any", "all").await;
+    let page = world.get(&format!("/series/{id}")).await.text();
+    let sent: Vec<bool> = (1..=12).rev().map(|season| season > 4).collect();
+    assert_eq!(
+        seasons(&page)
+            .into_iter()
+            .map(|(_, open)| open)
+            .collect::<Vec<_>>(),
+        sent,
+        "every season wants something, and 200 rows are sent"
+    );
+    let listed: Vec<String> = rows(&page).into_iter().map(|row| row.title).collect();
+    assert_eq!(listed.len(), 200);
+    assert!(
+        listed.iter().all(|title| !title.starts_with("Day 4-")),
+        "{listed:?}"
+    );
+    assert_eq!(season_count(&page, 4), "0/25");
+
+    let (first, second) = (world.episode(id, 4, 1), world.episode(id, 4, 2));
+    let later = between(&page, "<tbody id=\"season-4-rows\"", ">").unwrap();
+    let ids = between(later, "data-episodes=\"", "\"").unwrap();
+    assert!(
+        ids.starts_with(&format!("{first} {second} ")),
+        "a link finds its season: {ids}"
+    );
+    let from = between(later, "data-from=\"", "\"").unwrap();
+    let fragment = world.get(from).await.text();
+    assert_eq!(rows(&fragment).len(), 25);
+    assert!(
+        fragment.starts_with("<tbody id=\"season-4-rows\""),
+        "{fragment}"
+    );
+    for path in [
+        format!("/series/{id}/season/99"),
+        "/series/99/season/1".to_owned(),
+    ] {
+        assert_eq!(world.get(&path).await.status, 404, "{path}");
+    }
+
+    // The poller says what became of an episode whose row the page does not have by the counts alone.
+    let (poll, _) = poller(&page).unwrap();
+    let release = world.paused_job("Release").await;
+    world.grab(id, first, &release);
+    world.give_file(first, "1080p WEB-DL");
+    world.settle(&release);
+    let without = world
+        .get(&format!("{poll}&asked=&later=4&later=3"))
+        .await
+        .text();
+    assert_eq!(sent_season_count(&without, 4).as_deref(), Some("1/25"));
+    assert!(rows(&without).is_empty(), "{without}");
+    let with = world.get(&format!("{poll}&asked=&later=3")).await.text();
+    assert_eq!(rows(&with).len(), 1);
+
+    let office = world.add(526, "any", "all").await;
+    let page = world.get(&format!("/series/{office}")).await.text();
+    assert!(
+        !page.contains("data-from"),
+        "a show of a few seasons is sent whole"
     );
 }
 

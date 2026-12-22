@@ -176,6 +176,14 @@ pub struct ShowFragment<'a> {
     pub show: &'a Show,
 }
 
+/// The rows of a season that the page was sent without.
+#[derive(Template)]
+#[template(path = "series_season_rows.html")]
+pub struct SeasonRows<'a> {
+    pub base: &'a str,
+    pub season: &'a Season,
+}
+
 /// A season, with the show's count out of band: the answer to its own Monitored button.
 #[derive(Template)]
 #[template(path = "series_season_fragment.html")]
