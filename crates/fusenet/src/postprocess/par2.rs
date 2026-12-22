@@ -728,6 +728,27 @@ impl<'a> RepairStorage for Storage<'a> {
     }
 }
 
+/// What a repair by `plan` reads: every good slice of the set, whichever file it is in, the
+/// recovery blocks it uses, and then the damaged files once more, to check them.
+fn bytes_to_read(recovery: &Recovery, plan: &RepairPlan) -> u64 {
+    let slice_size = recovery.set.slice_size;
+    let files = recovery.report.files.iter().filter_map(|(id, state)| {
+        let length = recovery.set.file(*id)?.length;
+        Some(match state {
+            FileState::Complete | FileState::Missing => length,
+            FileState::Damaged { bad_slices, .. } => {
+                let lost = bad_slices.iter().fold(0u64, |sum, &slice| {
+                    let start = u64::from(slice).saturating_mul(slice_size);
+                    sum.saturating_add(length.saturating_sub(start).min(slice_size))
+                });
+                length.saturating_sub(lost).saturating_add(length)
+            }
+        })
+    });
+    let blocks = (plan.blocks_used().len() as u64).saturating_mul(slice_size);
+    files.fold(blocks, u64::saturating_add)
+}
+
 /// Rebuilds what the plan says is lost, from the recovery blocks of `scans`, then checks the
 /// files that were damaged again.
 ///
@@ -753,15 +774,7 @@ pub(super) fn repair(
     for file in held.iter() {
         names.claim(&file.name());
     }
-    let to_read = recovery
-        .report
-        .files
-        .iter()
-        .filter(|(_, state)| *state != FileState::Complete)
-        .filter_map(|(id, _)| set.file(*id))
-        .fold(0u64, |sum, file| sum.saturating_add(file.length))
-        .saturating_add((plan.blocks_used().len() as u64).saturating_mul(set.slice_size));
-    let meter = Meter::new(observe, to_read);
+    let meter = Meter::new(observe, bytes_to_read(recovery, plan));
     let failed = Mutex::new(None);
     let mut storage = Storage {
         files_dir,
@@ -785,7 +798,6 @@ pub(super) fn repair(
         });
     let created = std::mem::take(&mut storage.created);
     drop(storage);
-    meter.finish();
     for (id, path, name) in created {
         let mut made = Held::new(None, path, 0, false);
         made.name = name;
@@ -810,7 +822,7 @@ pub(super) fn repair(
                 return Ok(false);
             };
             let file = File::open(path).map_err(|source| JobError::from_io(path, source))?;
-            match recovery.set.verify_file(id, file) {
+            match recovery.set.verify_file(id, Counted::new(file, &meter)) {
                 Ok(FileStatus::Complete) => Ok(true),
                 Ok(FileStatus::Damaged { .. }) => Ok(false),
                 Err(error) => Err(par2_error(path, "verifying a repaired file", error)),
@@ -830,6 +842,7 @@ pub(super) fn repair(
             },
         });
     }
+    meter.finish();
     recovery.mark_clean();
     Ok(stats)
 }
