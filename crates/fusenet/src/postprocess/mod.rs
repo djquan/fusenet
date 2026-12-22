@@ -53,7 +53,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use fusenet_par2::RepairStats;
+use fusenet_par2::{Kept, RepairStats};
 use rayon::prelude::*;
 
 pub(crate) use self::absent::{AbsentFile, NameSays};
@@ -305,6 +305,8 @@ pub(crate) struct PostProcessor {
     /// Every PAR2 file held, read once when it arrived.
     /// [`RecoveryBlock::source`](fusenet_par2::RecoveryBlock) is a position in this list.
     scans: Vec<Scanned>,
+    /// What those scans keep between them.
+    kept: Kept,
     par2: Par2State,
     /// Where files in the PAR2 set were found damaged by the first verification.
     damaged: HashSet<usize>,
@@ -330,6 +332,7 @@ impl PostProcessor {
             absent: input.absent,
             skipped: input.skipped,
             scans: Vec::new(),
+            kept: Kept::default(),
             par2: Par2State::Unloaded,
             damaged: HashSet::new(),
             direct: input.direct,
@@ -412,11 +415,18 @@ impl PostProcessor {
         }
         // Scanning checks the MD5 of every packet, recovery blocks and all, so the files are
         // scanned side by side.
-        let scans: Vec<Result<Scanned, JobError>> = (first..self.held.len())
-            .filter(|&held| self.held[held].par2)
+        let (held, kept) = (&self.held, &self.kept);
+        let scans: Vec<Result<Scanned, JobError>> = (first..held.len())
+            .filter(|&position| held[position].par2)
             .collect::<Vec<_>>()
             .into_par_iter()
-            .map(|held| par2::scan_file(&self.held[held].path).map(|scan| Scanned { held, scan }))
+            .map(|position| {
+                let scan = par2::scan_file(&held[position].path, kept)?;
+                Ok(Scanned {
+                    held: position,
+                    scan,
+                })
+            })
             .collect();
         for scanned in scans {
             self.scans.push(scanned?);

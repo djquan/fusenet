@@ -8,9 +8,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use fusenet_par2::{
-    DamageReport, FileDescription, FileHashes, FileId, FileState, FileStatus, Par2Error, ReadAt,
-    RecoverySet, RepairError, RepairOptions, RepairPlan, RepairStats, RepairStorage, Scan,
-    SliceHasher, Source, first_16k_md5, scan,
+    DamageReport, FileDescription, FileHashes, FileId, FileState, FileStatus, Kept, Par2Error,
+    ReadAt, RecoverySet, RepairError, RepairOptions, RepairPlan, RepairStats, RepairStorage, Scan,
+    SliceHasher, Source, first_16k_md5, scan_keeping,
 };
 use md5::{Digest, Md5};
 use rayon::prelude::*;
@@ -95,9 +95,10 @@ fn at(path: &Path, error: io::Error) -> io::Error {
     io::Error::new(error.kind(), format!("{}: {error}", path.display()))
 }
 
-pub(super) fn scan_file(path: &Path) -> Result<Scan, JobError> {
+/// Reads the packets of one of the job's PAR2 files. `kept` is shared by all of them.
+pub(super) fn scan_file(path: &Path, kept: &Kept) -> Result<Scan, JobError> {
     let mut file = File::open(path).map_err(|error| JobError::from_io(path, error))?;
-    scan(&mut file).map_err(|error| par2_error(path, "scanning a PAR2 file", error))
+    scan_keeping(&mut file, kept).map_err(|error| par2_error(path, "scanning a PAR2 file", error))
 }
 
 /// What the scans say of the post's recovery set.
@@ -160,7 +161,7 @@ pub(crate) fn read_index(path: &Path) -> Option<RecoverySet> {
     if Signature::of(path, &name).ok()? != Signature::Par2 {
         return None;
     }
-    RecoverySet::from_scans([scan_file(path).ok()?]).ok()
+    RecoverySet::from_scans([scan_file(path, &Kept::default()).ok()?]).ok()
 }
 
 impl IndexFacts {

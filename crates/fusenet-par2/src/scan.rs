@@ -1,5 +1,6 @@
 use std::collections::{HashSet, VecDeque};
 use std::io::{self, Read, Seek};
+use std::sync::{Mutex, PoisonError};
 
 use md5::{Digest, Md5};
 
@@ -14,11 +15,36 @@ const HEADER_LEN: u64 = 64;
 /// Largest whole packet kept in memory (Main, File Description, IFSC, Creator).
 const MAX_PACKET_LEN: u64 = 64 * 1024 * 1024;
 const CREATOR_CAP: usize = 1024;
-/// Most bytes one scan keeps of what its packets say, the recovery slices' data left out. A set
-/// the format allows, at most 32768 slices and 65535 recovery blocks, needs several MiB; the
-/// packets past this are dropped, so a file stuffed with packets holds no more memory than this
-/// whatever its length.
+/// Most bytes the scans of one [`Kept`] keep of what their packets say, the recovery slices'
+/// data left out. A set the format allows, at most 32768 slices and 65535 recovery blocks, needs
+/// several MiB; the packets past this are dropped, so files stuffed with packets hold no more
+/// memory than this however many and however long they are.
 const MAX_KEPT: usize = 64 * 1024 * 1024;
+
+/// What the scans of one post's PAR2 files keep between them: at most 64 MiB, and each packet
+/// that describes the set once, in the scan that came to it first. Every volume of a set repeats
+/// those packets, half a MiB of them for a large set.
+#[derive(Debug, Default)]
+pub struct Kept(Mutex<Inside>);
+
+#[derive(Debug, Default)]
+struct Inside {
+    bytes: usize,
+    described: HashSet<[u8; 16]>,
+}
+
+impl Kept {
+    /// Whether to keep a packet of `size` bytes whose checksum is `hash`. A recovery packet is
+    /// kept in every file that has it, since the file is where its data is.
+    fn take(&self, size: usize, hash: [u8; 16], recovery: bool) -> bool {
+        let mut inside = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if MAX_KEPT - inside.bytes < size || !(recovery || inside.described.insert(hash)) {
+            return false;
+        }
+        inside.bytes += size;
+        true
+    }
+}
 
 const TYPE_MAIN: [u8; 16] = *b"PAR 2.0\0Main\0\0\0\0";
 const TYPE_FILE_DESC: [u8; 16] = *b"PAR 2.0\0FileDesc";
@@ -62,7 +88,7 @@ pub(crate) struct RecoveryRef {
 ///
 /// Recovery slice data is not kept: only the exponent and where the data sits in the file.
 /// Packets that repeat byte for byte inside the file are kept once, and of what the others say
-/// only the first 64 MiB.
+/// only as much as [`Kept`] allows.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Scan {
     pub(crate) mains: Vec<Main>,
@@ -88,24 +114,27 @@ impl Scan {
         ids
     }
 
-    /// Keeps a parsed packet unless the file had it already, or the packets kept so far, `kept`
-    /// bytes of them, leave no room for it.
+    /// Keeps a parsed packet unless the file had it already, or `kept` says not to.
     fn absorb(
         &mut self,
         hash: [u8; 16],
         parsed: Option<Parsed>,
-        seen: &mut HashSet<[u8; 16]>,
-        kept: &mut usize,
+        recovery: &mut HashSet<[u8; 16]>,
+        kept: &Kept,
     ) {
         let Some(parsed) = parsed else {
             self.corrupt_packets = self.corrupt_packets.saturating_add(1);
             return;
         };
-        let size = parsed.held_bytes();
-        if MAX_KEPT - *kept < size || !seen.insert(hash) {
+        let is_recovery = matches!(parsed, Parsed::Recovery(_));
+        if (is_recovery && recovery.contains(&hash))
+            || !kept.take(parsed.held_bytes(), hash, is_recovery)
+        {
             return;
         }
-        *kept += size;
+        if is_recovery {
+            recovery.insert(hash);
+        }
         match parsed {
             Parsed::Main(m) => self.mains.push(m),
             Parsed::Description(d) => self.descriptions.push(d),
@@ -123,7 +152,18 @@ pub fn looks_like_par2(prefix: &[u8]) -> bool {
     prefix.starts_with(&MAGIC)
 }
 
-/// Parses every packet in one PAR2 file.
+/// Parses every packet in one PAR2 file, as [`scan_keeping`] does with a [`Kept`] of its own.
+///
+/// # Errors
+///
+/// Only when reading the input fails.
+pub fn scan<R: Read + Seek>(reader: &mut R) -> Result<Scan, Par2Error> {
+    scan_keeping(reader, &Kept::default())
+}
+
+/// Parses every packet in one PAR2 file of a post. `kept` is shared by the scans of all of them,
+/// which may run side by side: a packet that describes the set is in the scan that came to it
+/// first, and [`RecoverySet::from_scans`](crate::RecoverySet::from_scans) is given them all.
 ///
 /// A packet is accepted only when its MD5 checks out. After a packet that does not, the scanner
 /// resynchronises on the next packet magic, counts the failure in [`Scan::corrupt_packets`] and
@@ -139,16 +179,19 @@ pub fn looks_like_par2(prefix: &[u8]) -> bool {
 ///
 /// Only when reading the input fails. Damaged content is reported through the result, not as an
 /// error.
-pub fn scan<R: Read + Seek>(reader: &mut R) -> Result<Scan, Par2Error> {
-    scan_from(reader, Ahead::default())
+pub fn scan_keeping<R: Read + Seek>(reader: &mut R, kept: &Kept) -> Result<Scan, Par2Error> {
+    scan_from(reader, Ahead::default(), kept)
 }
 
-fn scan_from<R: Read + Seek>(reader: &mut R, mut ahead: Ahead) -> Result<Scan, Par2Error> {
+fn scan_from<R: Read + Seek>(
+    reader: &mut R,
+    mut ahead: Ahead,
+    kept: &Kept,
+) -> Result<Scan, Par2Error> {
     let mut src = Source::new(reader)?;
     let len = src.len();
     let mut out = Scan::default();
-    let mut seen = HashSet::new();
-    let mut kept = 0;
+    let mut recovery = HashSet::new();
     let mut budget = len.saturating_mul(4).saturating_add(1 << 20);
     let mut pos = 0;
     while pos < len {
@@ -161,7 +204,7 @@ fn scan_from<R: Read + Seek>(reader: &mut R, mut ahead: Ahead) -> Result<Scan, P
         };
         match outcome {
             Outcome::Packet { end, hash, parsed } => {
-                out.absorb(hash, parsed, &mut seen, &mut kept);
+                out.absorb(hash, parsed, &mut recovery, kept);
                 pos = end;
             }
             Outcome::Bad => {
@@ -666,6 +709,36 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_files_of_one_post_keep_at_most_64_mib_between_them() {
+        let kept = Kept::default();
+        let mut bytes = 0;
+        for file in 0..3u32 {
+            let mut data = Vec::new();
+            for exponent in 0..500_000u32 {
+                let said = exponent.wrapping_add(file << 24).to_le_bytes();
+                data.extend(packet(&TYPE_RECOVERY, &said));
+            }
+            let s = scan_keeping(&mut Cursor::new(&data), &kept).unwrap();
+            assert_eq!(s.corrupt_packets, 0);
+            bytes += s.recovery.len() * (size_of::<RecoveryRef>() + size_of::<[u8; 16]>());
+        }
+        assert!(
+            bytes <= 64 << 20,
+            "{bytes} bytes of recovery packets and their hashes kept"
+        );
+    }
+
+    #[test]
+    fn what_every_volume_repeats_is_kept_once_and_each_volume_keeps_its_own_recovery_packets() {
+        let kept = Kept::default();
+        let first = scan_keeping(&mut Cursor::new(volume()), &kept).unwrap();
+        let second = scan_keeping(&mut Cursor::new(volume()), &kept).unwrap();
+        assert_eq!((first.mains.len(), first.creators.len()), (1, 1));
+        assert_eq!((second.mains.len(), second.creators.len()), (0, 0));
+        assert_eq!(second.recovery, first.recovery);
+    }
+
     fn recovery(exponent: u32, size: usize) -> Vec<u8> {
         let mut body = exponent.to_le_bytes().to_vec();
         body.extend((0..size).map(|i| (i as u32 ^ exponent.wrapping_mul(2_654_435_761)) as u8));
@@ -704,7 +777,7 @@ mod tests {
             packets: VecDeque::new(),
             resume: u64::MAX,
         };
-        scan_from(&mut Cursor::new(data), off).unwrap()
+        scan_from(&mut Cursor::new(data), off, &Kept::default()).unwrap()
     }
 
     fn agrees(data: &[u8], case: &str) {
