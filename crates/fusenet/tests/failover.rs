@@ -1054,6 +1054,55 @@ async fn an_article_that_servers_of_equal_priority_both_fail_is_missing_soon() {
     );
 }
 
+/// The first server's index has parts 1 and 2 of a.bin the wrong way round and names another
+/// file's parts for them; its peer, which is slower, has both right. Whichever part the first
+/// server sends lands where the other belongs, before the peer's, so the peer's is fetched again
+/// too. A server whose article was rejected is not asked for it again, however often that
+/// happens, or the two would trade places for ever.
+#[tokio::test]
+async fn two_servers_that_disagree_about_two_parts_are_each_asked_a_bounded_number_of_times() {
+    let source = files_source(&[("a.bin", 350_000), ("b.bin", 210_000)], 70_000);
+    let part = |file, number| source.message_id(file, number);
+    let swapped = Faults {
+        serve_instead: [(part(0, 1), part(1, 2)), (part(0, 2), part(1, 1))].into(),
+        ..Faults::default()
+    };
+    let slow = Faults {
+        latency: Some(Duration::from_millis(100)),
+        ..Faults::default()
+    };
+    let first = Farm::start(source.clone(), vec![swapped], 1, steady()).await;
+    let second = Farm::start(source.clone(), vec![slow], 1, steady()).await;
+    let mut config = fusenet::Config::new(
+        vec![peer(&first, 1), peer(&second, 1)],
+        first.scratch.work(),
+    );
+    config.tuning = steady();
+    let engine = fusenet::Engine::new(config).unwrap();
+    let nzb = nzb_of(&source.nzb("news.test"), &["a.bin"]);
+    let handle = engine.submit(nzb, first.options()).await.unwrap();
+    let mut progress = handle.progress();
+    let ended = async {
+        while progress.changed().await.is_ok() {
+            let asked: u64 = [&first, &second]
+                .iter()
+                .map(|farm| farm.asked(0, &part(0, 1)) + farm.asked(0, &part(0, 2)))
+                .sum();
+            assert!(
+                asked <= 8,
+                "parts 1 and 2 were asked for {asked} times, and the job goes on"
+            );
+        }
+    };
+    patiently(ended).await;
+    let report = patiently(handle.wait()).await.unwrap();
+    assert!(report.missing.is_empty(), "{:?}", report.missing);
+    assert_eq!(
+        sha256_file(&first.output("a.bin")),
+        source.expected_sha256(0).unwrap()
+    );
+}
+
 fn peer(farm: &Farm, connections: u16) -> fusenet::ServerConfig {
     let mut config = fusenet::ServerConfig::new("127.0.0.1", farm.servers[0].addr().port());
     config.tls = fusenet::TlsMode::None;
