@@ -52,10 +52,10 @@
 
   // A swap the person did not ask for (the stream, a poll, what a page fetches as it opens) keeps
   // what the person has open, typed and focused in what it replaces, and the place of the row they
-  // look at. Each is found again in the new markup by the
-  // id of its nearest ancestor that has one, and its place among that ancestor's elements of its
-  // kind. The focus leaves before the swap: Chrome otherwise scrolls the page to keep the focused
-  // element where it was, which inserting the new markup above it moves down.
+  // look at. Each is found again in the new markup by the id of its nearest ancestor that has one,
+  // and its place among that ancestor's elements of its kind. The focus leaves before the swap:
+  // Chrome otherwise scrolls the page to keep the focused element where it was, which inserting the
+  // new markup above it moves down.
   const keyOf = (element) => {
     const owner = element.closest('[id]');
     if (!owner) return null;
@@ -438,7 +438,6 @@
   // The menus of a page that open with a click (Pause for, Add by link) close when you press
   // anywhere else, and with Escape, which puts the focus back on what opened them. Escape closes
   // the edit form of a list's row the same way. A dialog that is open takes the Escape itself.
-  const openDetails = () => document.querySelectorAll('details.menu[open]');
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape' || document.querySelector('dialog[open]')) return;
     if (menu && !menu.hidden) {
@@ -451,7 +450,7 @@
     }
   });
   document.addEventListener('click', (event) => {
-    for (const details of openDetails()) {
+    for (const details of document.querySelectorAll('details.menu[open]')) {
       if (!details.contains(event.target)) details.open = false;
     }
   });
@@ -540,11 +539,10 @@
     const pick = document.getElementById('add-pick');
     const endpoint = upload?.dataset.action ?? `${base}/queue/upload`;
     const token = upload?.dataset.csrf ?? JSON.parse(body.getAttribute('hx-headers') ?? '{}')['X-CSRF-Token'];
-    const noticeLink = document.getElementById('notice');
     let linkedFor = null;
     new MutationObserver(() => {
       if (linkedFor !== null && noticeText.textContent !== linkedFor) {
-        noticeLink.querySelector('#notice-link')?.remove();
+        document.getElementById('notice-link')?.remove();
         linkedFor = null;
       }
     }).observe(noticeText, { childList: true, characterData: true, subtree: true });
@@ -972,12 +970,12 @@
   // The Search form. On a phone the filters are behind a disclosure; on a desktop they are all
   // there. A Season and Episode that the category hides are not sent, and a search that waits for
   // its indexers says so.
+  const phone = matchMedia('(max-width: 47.5rem)');
   const searchForm = document.getElementById('search-form');
   if (searchForm) {
     const indexer = document.getElementById('search-indexer');
     const status = document.getElementById('search-status');
     const filters = searchForm.querySelector('details.search-filters');
-    const phone = matchMedia('(max-width: 47.5rem)');
     const fit = () => { filters.open = !phone.matches; };
     phone.addEventListener('change', fit);
     fit();
@@ -998,12 +996,11 @@
 
   // The indexers a search could not reach are one line on a phone, which opens to name them; on a
   // desktop they are listed. The results come after the page, so each that comes is fitted too.
-  const notesPhone = matchMedia('(max-width: 47.5rem)');
   const fitNotes = () => {
     const notes = document.getElementById('search-notes');
-    if (notes) notes.open = !notesPhone.matches;
+    if (notes) notes.open = !phone.matches;
   };
-  notesPhone.addEventListener('change', fitNotes);
+  phone.addEventListener('change', fitNotes);
   body.addEventListener('htmx:load', fitNotes);
   fitNotes();
 

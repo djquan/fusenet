@@ -9,7 +9,7 @@
 <div class="list-head">
 <span class="count" id="log-count">{{ self.count_text() }}</span>
 <div class="list-tools" id="log-tools" hidden>
-<div class="field"><label for="log-find">Find</label><input id="log-find" type="search" autocomplete="off" spellcheck="false"></div>
+<div class="field field--find"><label for="log-find">Find</label><input id="log-find" type="search" autocomplete="off" spellcheck="false"></div>
 <div class="field"><label for="log-level">Level</label><select id="log-level"><option value="">Everything</option><option value="warn">Warnings and errors</option><option value="error">Errors only</option></select></div>
 </div>
 <div class="list-acts"><a class="btn btn--quiet" href="{{ refresh }}" hx-get="{{ refresh }}" hx-target="#log-body" hx-select="#log-body" hx-select-oob="#log-count" hx-swap="outerHTML" data-busy="Refreshing…">Refresh</a><a class="btn btn--quiet" href="{{ download }}">Download log</a></div>
