@@ -507,10 +507,13 @@ fn a_file_of_another_size_at_an_episodes_name_is_kept_and_is_the_episodes_file()
         b"a different file",
     );
     let imported = import(&plan).unwrap();
+    let ids =
+        |files: &[(EpisodeId, EpisodeFile)]| files.iter().map(|(id, _)| *id).collect::<Vec<_>>();
+    assert_eq!(ids(&imported.files), [EpisodeId::new(1)]);
     assert_eq!(
-        imported.files.len(),
-        2,
-        "the first video is imported, and the second episode has the file that is there"
+        ids(&imported.found),
+        [EpisodeId::new(2)],
+        "the second episode has the file that is there, which is not the job's"
     );
     assert_eq!(
         fs::read(plan.library.join(episode_path(2, "Title 2"))).unwrap(),
@@ -574,14 +577,15 @@ fn a_library_that_is_not_there_is_not_made_and_nothing_moves() {
 }
 
 #[test]
-fn a_file_an_earlier_import_put_there_has_the_quality_its_name_says() {
+fn a_file_that_is_there_for_an_episode_has_the_quality_its_name_says() {
     let tmp = TempDir::new("import-adopt-quality");
     let plan = plan(&tmp, parts()[..1].to_vec());
     let had = PathBuf::from("Show (2005)/Season 01/Show (2005) - S01E01 - Title 1 [720p HDTV].mkv");
     write(&plan.library.join(&had), b"old");
     let imported = import(&plan).unwrap();
+    assert_eq!(imported.files, []);
     assert_eq!(
-        imported.files,
+        imported.found,
         [(
             EpisodeId::new(1),
             EpisodeFile {

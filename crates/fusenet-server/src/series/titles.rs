@@ -317,7 +317,7 @@ mod tests {
         let (of_near, of_far) = (
             others(&[
                 ("Hoshi no Daidokoro", "JP"),
-                ("Kitchen", ""),
+                ("StKn", ""),
                 ("Star Kitchen II", "JP"),
             ]),
             others(&[
@@ -349,7 +349,7 @@ mod tests {
             [
                 ("starkitchen", &of_2019[..]),
                 ("hoshinodaidokoro", &of_2019[..]),
-                ("kitchen", &[][..]),
+                ("stkn", &[][..]),
             ],
             "and the title of its second season is none"
         );
@@ -370,7 +370,7 @@ mod tests {
         );
         assert_eq!(
             of_files(&near, &of_near),
-            ["starkitchen", "hoshinodaidokoro", "kitchen"],
+            ["starkitchen", "hoshinodaidokoro", "stkn"],
             "a file of a job of the show may have any but the season's"
         );
     }

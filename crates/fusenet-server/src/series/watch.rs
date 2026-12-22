@@ -328,6 +328,7 @@ impl Watch {
                 now,
                 Settlement {
                     files: imported.files,
+                    found: imported.found,
                     replaced: imported.replaced,
                     changed: imported.changed,
                     block: block.clone(),

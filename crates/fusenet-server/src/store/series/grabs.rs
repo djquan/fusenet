@@ -82,6 +82,9 @@ pub struct SeriesGrab {
 pub struct Settlement {
     /// The file each episode got from the job.
     pub files: Vec<(EpisodeId, EpisodeFile)>,
+    /// The file that was in the library for an episode where the job's would go. It came of no
+    /// release, so it is one that no upgrade replaces.
+    pub found: Vec<(EpisodeId, EpisodeFile)>,
     /// The files that gave way to those: each goes to `.fusenet/replaced/` once no episode has it.
     pub replaced: Vec<GaveWay>,
     /// The episodes whose file is no longer the one that was recorded, a person having put
@@ -704,7 +707,8 @@ fn settle(
     else {
         return Ok(false);
     };
-    let ready = place(conn, nzo, &title, now, &settlement.files)?;
+    let mut ready = place(conn, nzo, &title, now, &settlement.files)?;
+    ready.extend(take_found(conn, now, &settlement.found)?);
     if !ready.is_empty() {
         notices::record(conn, &Event::episodes_ready(series, &show, ready), now)?;
     }
@@ -771,6 +775,44 @@ fn changed_by_hand(
 /// An episode that is ready, as [`Event::episodes_ready`] takes it.
 type Ready = (EpisodeId, u16, u16, String);
 
+/// Which of `episodes` it is news that they have a file: those that had none, or whose file a person
+/// asked to replace.
+fn news(
+    conn: &Connection,
+    episodes: impl Iterator<Item = EpisodeId>,
+) -> Result<Vec<Ready>, StoreError> {
+    let mut news = conn.prepare(
+        "SELECT season, number, title FROM episode \
+         WHERE id = ?1 AND number IS NOT NULL AND (file IS NULL OR replace_asked IS NOT NULL)",
+    )?;
+    let mut ready = Vec::new();
+    for episode in episodes {
+        let told = news.query_row([episode.get()], |row| {
+            Ok((episode, row.get(0)?, row.get(1)?, row.get(2)?))
+        });
+        ready.extend(told.optional()?);
+    }
+    Ok(ready)
+}
+
+/// Gives each episode the file of a person's that was there for it, with no release and no window.
+fn take_found(
+    conn: &Connection,
+    now: Timestamp,
+    found: &[(EpisodeId, EpisodeFile)],
+) -> Result<Vec<Ready>, StoreError> {
+    let ready = news(conn, found.iter().map(|(episode, _)| *episode))?;
+    let mut take = conn.prepare(
+        "UPDATE episode SET file = ?2, file_size = ?3, file_quality = ?4, file_at = ?5, \
+           file_first = NULL, file_release = NULL, file_revision = 1 WHERE id = ?1",
+    )?;
+    for (episode, file) in found {
+        let (path, size, quality) = file_columns(file)?;
+        take.execute(params![episode.get(), path, size, quality, now.secs()])?;
+    }
+    Ok(ready)
+}
+
 /// Puts the files that the job `nzo` of the release `title` brought on their episodes, and says
 /// which of them are news: those that had no file, or whose file a person asked to replace.
 fn place(
@@ -780,24 +822,14 @@ fn place(
     now: Timestamp,
     files: &[(EpisodeId, EpisodeFile)],
 ) -> Result<Vec<Ready>, StoreError> {
-    let mut news = conn.prepare(
-        "SELECT season, number, title FROM episode \
-         WHERE id = ?1 AND number IS NOT NULL AND (file IS NULL OR replace_asked IS NOT NULL)",
-    )?;
+    let ready = news(conn, files.iter().map(|(episode, _)| *episode))?;
     let mut place = conn.prepare(
         "UPDATE episode SET file_first = CASE WHEN file IS NULL THEN ?5 ELSE file_first END, \
            file = ?2, file_size = ?3, file_quality = ?4, file_at = ?5, file_release = ?6, \
            file_revision = (SELECT revision FROM series_grab WHERE nzo_id = ?7), \
            replace_asked = NULL WHERE id = ?1",
     )?;
-    let mut ready = Vec::new();
     for (episode, file) in files {
-        let told = news
-            .query_row([episode.get()], |row| {
-                Ok((*episode, row.get(0)?, row.get(1)?, row.get(2)?))
-            })
-            .optional()?;
-        ready.extend(told);
         let (path, size, quality) = file_columns(file)?;
         place.execute(params![
             episode.get(),

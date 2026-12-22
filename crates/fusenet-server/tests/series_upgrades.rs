@@ -1193,7 +1193,11 @@ async fn a_persons_file_in_the_way_of_the_first_import_is_never_replaced_by_itse
     }
     w.advance(DAY);
     w.step().await;
-    assert_eq!(w.live_titles().await, [""; 0], "nor by a search of the schedule");
+    assert_eq!(
+        w.live_titles().await,
+        [""; 0],
+        "nor by a search of the schedule"
+    );
     assert_eq!(w.library_files(), [PILOT_720]);
     assert_eq!(library_bytes(&w, PILOT_720), theirs);
     assert_eq!(replaced(&w), []);

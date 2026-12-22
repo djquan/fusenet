@@ -199,6 +199,9 @@ pub(super) struct Imported {
     /// The file each imported episode has, in the order of the episodes. A file that holds two
     /// episodes is on both.
     pub files: Vec<(EpisodeId, EpisodeFile)>,
+    /// The episodes that have the file that was in the library where the job's would go. It is a
+    /// person's, so no release takes its place by itself.
+    pub found: Vec<(EpisodeId, EpisodeFile)>,
     /// The episodes of the job that it was to bring a file for and did not.
     pub missing: Vec<(u16, u16)>,
     /// The files in the library that gave way to those of `files`.
@@ -222,7 +225,7 @@ impl Imported {
     /// was placed and an episode got no video, which blocks a release whose folder holds nothing
     /// the library takes: a release with nothing in it is not kept to fill the disk.
     pub(super) fn folder_goes(&self) -> bool {
-        let all_in = !self.leftover && !self.files.is_empty();
+        let all_in = !self.leftover && !(self.files.is_empty() && self.found.is_empty());
         let worthless = self.complete && self.placed == 0 && !self.missing.is_empty();
         all_in || worthless
     }
@@ -280,11 +283,13 @@ pub(super) fn import(plan: &Plan) -> Result<Imported, ImportError> {
     let takes = |part: &Part| stands.get(&part.id).is_some_and(Stand::takes);
     let mut imported = Imported::default();
     let mut placed: HashSet<&Path> = HashSet::new();
+    let mut kept_out: HashSet<EpisodeId> = HashSet::new();
     for (video, parts) in assign(&videos, &plan.parts, &plan.naming) {
         if !parts.iter().any(|part| takes(part)) {
             continue;
         }
         let Some(file) = file_video(plan, &folder, video, &parts)? else {
+            kept_out.extend(parts.iter().map(|part| part.id));
             continue;
         };
         crash_point!("mid_library_place");
@@ -302,7 +307,13 @@ pub(super) fn import(plan: &Plan) -> Result<Imported, ImportError> {
             continue;
         }
         let season_dir = plan.library.join(&folder).join(season_folder(part.season));
-        match adopt(plan, &folder, part).map_err(io_error("cannot read the folder", &season_dir))? {
+        let there = adopt(plan, &folder, part);
+        match there.map_err(io_error("cannot read the folder", &season_dir))? {
+            Some(file)
+                if part.has.is_none() && !is_ours(plan, &file, kept_out.contains(&part.id)) =>
+            {
+                imported.found.push((part.id, file));
+            }
             Some(file) => imported.files.push((part.id, file)),
             None => imported.missing.push((part.season, part.number)),
         }
@@ -668,6 +679,13 @@ fn adopt(plan: &Plan, folder: &str, part: &Part) -> io::Result<Option<EpisodeFil
         .find(|file| {
             part.has.is_none() || (file.quality == plan.quality && !plan.taken.contains(&file.path))
         }))
+}
+
+/// Whether the `file` found for an episode is the one an earlier run of this import put there: the
+/// job has no video of the episode left, and the file is of the release's quality. A video that was
+/// `kept_out` by the file says that it is not.
+fn is_ours(plan: &Plan, file: &EpisodeFile, kept_out: bool) -> bool {
+    !kept_out && file.quality == plan.quality
 }
 
 /// The files that are in the library for the `episodes` (season and number) of the show whose
