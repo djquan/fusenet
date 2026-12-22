@@ -14,13 +14,13 @@ use crate::support;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use fusenet_testserver::{IndexerConfig, IndexerServer, dated_episodes};
+use fusenet_testserver::{ErrorReply, IndexerConfig, IndexerFaults, IndexerServer, dated_episodes};
 use serde_json::{Value, json};
 use support::browser::Browser;
 use support::fleet::{Fleet, Spec};
 use support::indexers::NEWEST;
 use support::serve::{Opts, Req, Serve, config_text};
-use support::stack::Stack;
+use support::stack::{Make, Stack};
 use support::ui::{PASSWORD, Visit, set_password, stack};
 
 /// Hostile text with no slash, which no name here may hold.
@@ -1937,4 +1937,259 @@ async fn a_refused_reload_says_why_in_a_notice_on_the_page_that_asked() {
     browser
         .assert_clean_but("a refused reload", &["status of 422", "Error Code 422"])
         .await;
+}
+
+/// What has the focus: its id, or its words when it has none.
+const FOCUSED: &str = "(document.activeElement.id || document.activeElement.textContent.trim().replace(/\\s+/g, ' '))";
+
+/// The rows whose Edit is open.
+const OPENED: &str = "[...document.querySelectorAll('.item-edit-box[open]')].map((e) => e.closest('.item').id).join()";
+
+/// Has the page say when the row `id` was drawn again and every script has heard of it.
+fn watch_for_a_draw(id: &str) -> String {
+    format!(
+        "(() => {{ window.__drawn = false; document.body.addEventListener('htmx:load', (event) => {{ if (event.target.id === {id:?}) window.__drawn = true; }}); return true; }})()"
+    )
+}
+
+/// The answer of an indexer that does not take the key.
+fn key_refused() -> IndexerFaults {
+    IndexerFaults {
+        error: Some(ErrorReply {
+            status: 200,
+            code: 100,
+            description: "Incorrect user credentials".to_owned(),
+        }),
+        ..IndexerFaults::default()
+    }
+}
+
+#[tokio::test]
+async fn a_link_that_names_a_row_opens_its_form_at_the_field_that_fails() {
+    let Some(browser) = Browser::start(390, 844, "light").await else {
+        return;
+    };
+    let closed = support::ClosedPort::new();
+    let news = support::another_server(
+        &support::files_source(&[("a.bin", 1000)], 500),
+        fusenet_testserver::Faults::default(),
+    )
+    .await;
+    let fleet = Fleet::start_with(
+        "settings-browser-named",
+        vec![
+            Spec::new(1, "Alpha", 1001).faults(key_refused()),
+            Spec::new(2, "Beta", 1002),
+        ],
+        Make {
+            downloads: format!(
+                "\n[[server]]\nname = \"gone\"\nhost = \"127.0.0.1\"\nport = {}\ntls = false\n\
+                 \n[[server]]\nname = \"locked\"\nhost = \"127.0.0.1\"\nport = {}\ntls = false\nusername = \"nobody\"\npassword = \"wrong\"\n\
+                 \n[[app]]\nname = \"Sonarr\"\nkind = \"sonarr\"\nurl = \"{}\"\napi_key = \"0123456789abcdef0123456789abcdef\"\nfusenet_url = \"http://fusenet:7272\"\ncategory = \"tv\"\nsync = \"off\"\n",
+                closed.port,
+                news.addr().port(),
+                closed.url(),
+            ),
+            ..Make::default()
+        },
+    )
+    .await;
+    let stack = &fleet.stack;
+    set_password(stack);
+    let visit = Visit::of(stack).await;
+    let url = base(stack);
+    browser.sign_in(&url, &visit.session).await;
+    for (row, was) in [("servers/0", "gone"), ("servers/1", "locked")] {
+        let tested = stack
+            .serve
+            .send(
+                &visit
+                    .htmx(stack, &format!("/settings/{row}/test"))
+                    .form(&[("was", was), ("where", "row")]),
+            )
+            .await;
+        assert_eq!(tested.status, 200, "{}", tested.text());
+    }
+    let go = async |path: &str| {
+        browser.goto("about:blank").await;
+        browser.goto(&format!("{url}{path}")).await;
+    };
+
+    for (path, field) in [
+        ("/settings/servers#server-0", "s0-host"),
+        ("/settings/servers#server-1", "s1-password"),
+        ("/settings/indexers#indexer-1", "key-1"),
+    ] {
+        go(path).await;
+        browser
+            .wait_for(&format!("{FOCUSED} === {field:?}"), 15)
+            .await;
+        let row = path.split('#').nth(1).unwrap();
+        assert_eq!(browser.eval(OPENED).await, row, "{path}: that form only");
+        assert_eq!(
+            browser
+                .eval("(() => { const r = document.activeElement.getBoundingClientRect(); const nav = document.querySelector('.nav').getBoundingClientRect(); return r.top >= 0 && r.bottom <= nav.top; })()")
+                .await,
+            true,
+            "{path}: and the field is on the screen"
+        );
+    }
+    assert_eq!(
+        browser
+            .eval("(() => { const f = document.activeElement; return f.selectionEnd - f.selectionStart === f.value.length && f.value !== ''; })()")
+            .await,
+        true,
+        "the mask is selected, so what is typed or pasted takes its place"
+    );
+
+    // A row with nothing wrong opens at its own button.
+    for (path, words) in [
+        ("/settings/servers#server-2", "Close news"),
+        ("/settings/indexers#indexer-2", "Close Fake 2"),
+        ("/settings/apps#app-0", "Close Sonarr"),
+    ] {
+        go(path).await;
+        browser
+            .wait_for(&format!("{FOCUSED}.endsWith({words:?})"), 15)
+            .await;
+    }
+
+    // From where a person meets it: the note of a search, and System's list.
+    go("/search?q=Alpha").await;
+    browser.click("#search-notes li a").await;
+    browser
+        .wait_for(&format!("{FOCUSED} === 'key-1'"), 15)
+        .await;
+    go("/system/status").await;
+    let link = "[...document.querySelectorAll('.notices a')].find((a) => a.getAttribute('href').includes('/settings/indexers'))";
+    browser.eval(&format!("{link}.click(); true")).await;
+    browser
+        .wait_for(&format!("{FOCUSED} === 'key-1'"), 15)
+        .await;
+
+    // What was saved is a row that is named too, and its form stays shut, after a reload as well.
+    go("/settings/servers").await;
+    browser.click("#server-2 .item-edit-box > summary").await;
+    browser
+        .eval("document.querySelector('#server-2 form[action$=\"/save\"]').requestSubmit(); true")
+        .await;
+    browser
+        .wait_for("document.querySelector('[data-done]') !== null", 15)
+        .await;
+    assert_eq!(browser.eval(OPENED).await, "");
+    browser
+        .goto(browser.eval("location.href").await.as_str().unwrap())
+        .await;
+    assert_eq!(browser.eval(OPENED).await, "");
+    browser.assert_clean("the links that name a row").await;
+}
+
+#[tokio::test]
+async fn a_named_row_drawn_again_after_the_page_keeps_its_form_and_never_takes_the_focus_from_typing()
+ {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let fleet = Fleet::start(
+        "settings-browser-named-late",
+        vec![Spec::new(1, "Alpha", 1001), Spec::new(2, "Beta", 1002)],
+    )
+    .await;
+    set_password(&fleet.stack);
+    let visit = Visit::of(&fleet.stack).await;
+    let url = base(&fleet.stack);
+    browser.sign_in(&url, &visit.session).await;
+    // An indexer nobody has tested is tested by the page that shows it, and its row is drawn again
+    // with the answer, which is held until the person has done what the case says.
+    let waits = "document.querySelector('#indexer-1[hx-trigger]') !== null";
+    let drawn =
+        "document.querySelector('#indexer-1 [data-f=status]').textContent === 'Key refused'";
+    let open = async |id: u16| {
+        fleet.indexer(id).set_faults(IndexerFaults {
+            hold_api: true,
+            ..IndexerFaults::default()
+        });
+        browser.goto("about:blank").await;
+        browser
+            .goto(&format!("{url}/settings/indexers#indexer-{id}"))
+            .await;
+        browser
+            .wait_for(&format!("{OPENED} === 'indexer-{id}'"), 15)
+            .await;
+    };
+
+    // Nothing typed: the answer says what fails, and the focus goes there.
+    open(1).await;
+    assert_eq!(browser.eval(waits).await, true, "its test has not answered");
+    fleet.indexer(1).set_faults(key_refused());
+    browser.wait_for(drawn, 15).await;
+    browser
+        .wait_for(&format!("{FOCUSED} === 'key-1'"), 15)
+        .await;
+    assert_eq!(browser.eval(OPENED).await, "indexer-1");
+
+    // Typing in that form when the answer comes: the form, its text and the focus stay.
+    let waits = "document.querySelector('#indexer-2[hx-trigger]') !== null";
+    let drawn =
+        "document.querySelector('#indexer-2 [data-f=status]').textContent === 'Key refused'";
+    open(2).await;
+    assert_eq!(browser.eval(waits).await, true);
+    browser
+        .eval("(() => { const f = document.getElementById('name-2'); f.focus(); f.value = 'Half a na'; return true; })()")
+        .await;
+    browser.eval(&watch_for_a_draw("indexer-2")).await;
+    fleet.indexer(2).set_faults(key_refused());
+    browser.wait_for("window.__drawn", 15).await;
+    assert_eq!(browser.eval(drawn).await, true);
+    assert_eq!(browser.eval(FOCUSED).await, "name-2");
+    assert_eq!(
+        browser.eval("document.activeElement.value").await,
+        "Half a na"
+    );
+    assert_eq!(browser.eval(OPENED).await, "indexer-2");
+    browser.assert_clean("a row drawn late").await;
+}
+
+#[tokio::test]
+async fn a_named_row_drawn_late_leaves_the_focus_in_another_form() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let fleet = Fleet::start(
+        "settings-browser-named-elsewhere",
+        vec![Spec::new(1, "Alpha", 1001)],
+    )
+    .await;
+    set_password(&fleet.stack);
+    let visit = Visit::of(&fleet.stack).await;
+    let url = base(&fleet.stack);
+    browser.sign_in(&url, &visit.session).await;
+    fleet.indexer(1).set_faults(IndexerFaults {
+        hold_api: true,
+        ..IndexerFaults::default()
+    });
+    browser
+        .goto(&format!("{url}/settings/indexers#indexer-1"))
+        .await;
+    browser
+        .wait_for(&format!("{OPENED} === 'indexer-1'"), 15)
+        .await;
+    browser.click("#indexer-new > summary").await;
+    browser
+        .eval("(() => { const f = document.getElementById('add-key'); f.focus(); f.value = 'half-a-ke'; window.__at = scrollY; return true; })()")
+        .await;
+    browser.eval(&watch_for_a_draw("indexer-1")).await;
+    fleet.indexer(1).set_faults(key_refused());
+    browser.wait_for("window.__drawn", 15).await;
+    assert_eq!(browser.eval(FOCUSED).await, "add-key");
+    assert_eq!(
+        browser.eval("document.activeElement.value").await,
+        "half-a-ke"
+    );
+    assert_eq!(
+        browser.eval("Math.abs(scrollY - window.__at) <= 2").await,
+        true,
+        "nor does the page scroll away"
+    );
+    browser.assert_clean("typing in another form").await;
 }
