@@ -1527,14 +1527,23 @@
   let look = 0;
   let sought = '';
   let left = null;
-  document.addEventListener('toggle', async () => {
-    const opened = document.querySelectorAll(`${absent} input`);
-    if (!opened.length) return;
-    for (const season of opened) season.name = 'open';
-    await listening;
+  const lookIn = (milliseconds) => {
     clearTimeout(look);
-    look = setTimeout(() => htmx.trigger(document.body, 'series-asked'));
+    look = setTimeout(() => {
+      if (document.querySelector(absent)) htmx.trigger(document.body, 'series-asked');
+    }, milliseconds);
+  };
+  document.addEventListener('toggle', async () => {
+    for (const season of document.querySelectorAll('.season tbody[data-episodes] input')) {
+      season.name = season.closest('.season').open ? 'open' : 'later';
+    }
+    await listening;
+    lookIn(0);
   }, true);
+  // While the server is away the poller asks again and again. One look that is under way is let end.
+  const isLook = (event) => ['series-poll', 'series-tick'].includes(event.target.id);
+  document.body.addEventListener('htmx:beforeRequest', (event) => { if (isLook(event)) clearTimeout(look); });
+  document.body.addEventListener('htmx:afterRequest', (event) => { if (isLook(event)) lookIn(3000); });
   document.body.addEventListener('htmx:oobAfterSwap', () => {
     if (document.querySelector(absent)) return;
     if (sought) document.getElementById(sought)?.scrollIntoView({ block: 'center' });
