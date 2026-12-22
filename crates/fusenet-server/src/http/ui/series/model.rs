@@ -602,7 +602,7 @@ fn reason_text(reason: &BlockReason) -> String {
 }
 
 impl State {
-    /// `last` is the grab the watcher settled last: what a Have row links to, and why an episode is
+    /// `last` is the grab the watcher settled last: what a Have row links to if it brought the file, and why an episode is
     /// wanted again. `search` is the last search for it.
     fn of(
         state: &EpisodeState,
@@ -654,7 +654,7 @@ impl State {
             }
             EpisodeState::Have(quality) => Self {
                 chip: "done",
-                job: last.and_then(history_row),
+                job: last.filter(|last| last.brought).and_then(history_row),
                 quality: Some({
                     let text = quality.to_string();
                     let (resolution, source) = text.split_once(' ').unwrap_or((&text, ""));
@@ -1670,6 +1670,7 @@ mod tests {
             outcome,
             settled: NOW,
             in_history,
+            brought: true,
         };
         let searched = |note| LastSearch {
             at: NOW,
@@ -1746,6 +1747,15 @@ mod tests {
             None,
             "a job no longer in history has no row to link to"
         );
+        let other = SettledGrab {
+            brought: false,
+            ..imported
+        };
+        assert_eq!(
+            shown(&have, Some(&other), None).job,
+            None,
+            "a job that did not bring the file"
+        );
         let unaired = shown(
             &EpisodeState::Unaired,
             Some(&blocked),
@@ -1801,6 +1811,7 @@ mod tests {
             outcome: GrabOutcome::Imported,
             settled: NOW,
             in_history: true,
+            brought: true,
         });
         let fetched = view(
             3,

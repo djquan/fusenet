@@ -324,3 +324,50 @@ async fn a_crash_after_the_old_file_is_removed_and_before_it_is_forgotten() {
     });
     assert_eq!(owed, 0);
 }
+
+/// A person's own copy has the name of the new file, which they grabbed on the Search page. A crash
+/// between any two steps leaves the copy where it is, and the end is the new file beside it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_crash_while_a_grab_is_filed_beside_a_persons_file_leaves_it_there() {
+    for point in [
+        "after_library_claim",
+        "after_library_place",
+        "after_library_settle",
+    ] {
+        let w = World::start(Spec::new(&[("quiet.new.mkv", 20_000)])).await;
+        w.tmdb
+            .set_movies(vec![w.film(TMDB, "Quiet Harbor", -100, Some(-10))]);
+        let year = w.year(-100);
+        let folder = format!("Quiet Harbor ({year})");
+        let mine = (format!("{folder} [1080p WEB-DL].mkv"), vec![1; 20_000]);
+        let new = (format!("{folder} (2) [1080p WEB-DL].mkv"), w.video(0));
+        fs::create_dir_all(w.library.join(&folder)).unwrap();
+        fs::write(w.library.join(&folder).join(&mine.0), &mine.1).unwrap();
+        let id = w.add(TMDB).await;
+        let title = format!("Quiet.Harbor.{year}.1080p.WEB.h264-FUSE");
+        w.indexer
+            .set_releases(vec![release(&title, Some(TMDB), w.nzb(0))]);
+        let job = w.grab_on_search(id, &title).await;
+        w.completed(&job).await;
+        let world = w.stop().await;
+        let filed = || bytes_of(&world.library.join(&folder));
+
+        died(&step(&world, world.now, Some(point)), point);
+        assert_eq!(filed().get(&mine.0), Some(&mine.1), "{point}");
+        for later in [60, 120, 8 * DAY] {
+            lived(&step(&world, world.now + later, None), point);
+            assert!(
+                filed() == [mine.clone(), new.clone()].into(),
+                "{point}: {:?}",
+                filed().keys()
+            );
+            let incoming = files_below(&world.library.join(INCOMING));
+            assert!(incoming.is_empty(), "{point}: {incoming:?}");
+        }
+        let conn = rusqlite::Connection::open(world.dir.path().join("fusenet.db")).unwrap();
+        let file: String = conn
+            .query_row("SELECT file FROM movie", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(file, format!("{folder}/{}", new.0), "{point}");
+    }
+}

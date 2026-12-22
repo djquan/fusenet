@@ -134,7 +134,7 @@ fn ask(
     if size.is_some() && size != had.size {
         conn.prepare(
             "UPDATE episode SET file_size = ?2, file_release = NULL, file_revision = 1, \
-               file_first = NULL WHERE id = ?1",
+               file_first = NULL, file_placed = 0 WHERE id = ?1",
         )?
         .execute(params![episode.get(), size])?;
     } else if let Some(release) = had.release.filter(|_| !had.asked) {

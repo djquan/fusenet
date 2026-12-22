@@ -155,6 +155,8 @@ pub struct FileAge {
     pub first: Option<Timestamp>,
     /// When a person asked for another file in its place, until one is there.
     pub replace_asked: Option<Timestamp>,
+    /// Whether fusenet placed it. Any other is a person's.
+    pub placed: bool,
 }
 
 /// A show to store, with what its TVmaze answer lists.
@@ -301,6 +303,8 @@ pub struct SettledGrab {
     pub settled: Timestamp,
     /// Whether its job is in history still, where a link can find it.
     pub in_history: bool,
+    /// Whether the file the episode or the movie has now is of its release.
+    pub brought: bool,
 }
 
 /// The episodes of a watched show that are monitored and have a number, by an index that holds
@@ -370,7 +374,7 @@ const EPISODE_COLUMNS: &str = concat!(
     "e.id, e.series, e.tvmaze, e.season, e.number, e.title, e.aired, e.monitored, \
      e.file, e.file_size, e.file_quality, ",
     asked_columns!(),
-    ", e.airdate, e.timed, e.file_revision, e.file_first, e.replace_asked"
+    ", e.airdate, e.timed, e.file_revision, e.file_first, e.replace_asked, e.file_placed"
 );
 
 impl Store {
@@ -546,8 +550,10 @@ impl Store {
                 let mut statement = tx.prepare(
                     "SELECT ge.episode, g.nzo_id, g.outcome, \
                        EXISTS (SELECT 1 FROM job j \
-                                WHERE j.nzo_id = g.nzo_id AND j.phase = 'finished'), g.settled \
+                                WHERE j.nzo_id = g.nzo_id AND j.phase = 'finished'), g.settled, \
+                       e.file_release IS g.title \
                      FROM series_grab g CROSS JOIN series_grab_episode ge ON ge.nzo_id = g.nzo_id \
+                     CROSS JOIN episode e ON e.id = ge.episode \
                      WHERE g.series = ?1 AND g.settled IS NOT NULL AND g.outcome IS NOT NULL \
                      ORDER BY g.settled, g.grabbed, g.nzo_id",
                 )?;
@@ -561,6 +567,7 @@ impl Store {
                                 outcome: GrabOutcome::of(&outcome),
                                 in_history: row.get(3)?,
                                 settled: time(row, 4)?,
+                                brought: row.get(5)?,
                             },
                         ))
                     })?
@@ -931,6 +938,7 @@ fn episode_row(row: &Row<'_>, silent: &[Unanswered]) -> rusqlite::Result<Episode
             revision: row.get(15)?,
             first: time_opt(row, 16)?,
             replace_asked: time_opt(row, 17)?,
+            placed: row.get(18)?,
         },
     })
 }

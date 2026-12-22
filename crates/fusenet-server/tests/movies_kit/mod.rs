@@ -16,7 +16,7 @@ use fusenet_server::domain::{JobRow, MovieId, MovieState, NzoId, Outcome, Phase}
 use fusenet_server::indexers::Clock;
 use fusenet_server::movies::{AddMovie, MovieView, Stepped, Watch};
 use fusenet_server::settings::Live;
-use fusenet_server::store::Store;
+use fusenet_server::store::{LibraryPick, Store};
 use fusenet_testserver::{
     ArticleSource, FakeMovie, Faults, IndexerConfig, IndexerServer, Release, ReleaseKind, SeenKind,
     SeenRequest, ServerConfig as NewsConfig, TestServer, TmdbConfig, TmdbServer,
@@ -27,7 +27,7 @@ use fusenet_tv::{AirDate, Resolution};
 
 use crate::common::TempDir;
 use crate::dispatch_kit::{PASSWORD, PATIENCE, Places, USER, nzb_of, source};
-use crate::series_watch_kit::{Running, files_below};
+use crate::series_watch_kit::{Running, files_below, found_on_search, press_grab};
 
 pub const DAY: i64 = 86_400;
 
@@ -268,6 +268,14 @@ impl World {
             MovieState::Grabbed(job) => job,
             other => panic!("{other:?}"),
         }
+    }
+
+    /// Grabs the listed release `title` for the movie as a person does on the Search page.
+    pub async fn grab_on_search(&self, id: MovieId, title: &str) -> NzoId {
+        let release = found_on_search(&self.app, title).await;
+        let pick = self.app.movies().pick(id, title).await.unwrap();
+        let pick = LibraryPick::Movie(pick.expect("it may be the movie's file"));
+        press_grab(&self.app, &release, pick).await
     }
 
     /// The searches the indexer received, in order.

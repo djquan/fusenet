@@ -272,8 +272,9 @@ impl Watch {
     }
 
     /// Moves the videos of the finished job into the library and settles the grab with the files
-    /// they became. An episode that has a file by now keeps it unless the release still beats it. An episode of the grab that had no video stays wanted, and the release is
-    /// blocked for it. The job's folder goes when every video in it was imported.
+    /// they became. An episode that has a file by now keeps it unless the release still beats it. A
+    /// release that a person picked on the Search page is filed whatever the episode has. An episode of
+    /// the grab that had no video stays wanted, and the release is blocked for it. The job's folder goes when every video in it was imported.
     async fn import(
         &self,
         state: &mut State,
@@ -310,7 +311,8 @@ impl Watch {
             storage: storage.to_owned(),
             quality: grab.quality,
             placing: grab.placing.clone(),
-            parts: import::parts(&rows, grab, is_picked),
+            parts: import::parts(&rows, grab),
+            is_picked,
             naming: import::naming(&rows, grab),
         };
         let (runtime, noting) = (Handle::current(), self.app.store().clone());

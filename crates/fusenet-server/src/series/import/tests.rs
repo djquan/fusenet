@@ -39,6 +39,7 @@ fn import(plan: &Plan) -> Result<Imported, ImportError> {
         storage: plan.storage.clone(),
         quality: plan.quality,
         parts: plan.parts.clone(),
+        is_picked: plan.is_picked,
         naming: Naming {
             titles: plan.naming.titles.clone(),
             numbers: plan.naming.numbers.clone(),
@@ -281,6 +282,7 @@ fn plan(tmp: &TempDir, parts: Vec<Part>) -> Plan {
         storage: tmp.path().join("complete/Show.S01.1080p.WEB-GRP"),
         quality: WEB_1080,
         parts,
+        is_picked: false,
         naming: Naming::default(),
         placing: Vec::new(),
         taken: BTreeSet::new(),
@@ -766,6 +768,7 @@ fn an_upgrade_that_does_not_fit_leaves_the_file_there_is() {
         size: 12,
         beaten: true,
         replace: false,
+        placed: true,
     });
     plan.taken.insert(old.clone());
     let video = job.join("Show.S01E01.mkv");
