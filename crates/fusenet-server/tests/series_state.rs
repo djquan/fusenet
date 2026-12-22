@@ -352,7 +352,7 @@ async fn the_choice_reads_the_show_with_its_year_and_the_country_of_its_network(
         offer("The.Office.2005.S01E03.1080p.WEB-DL-GRP"),
         offer("The.Office.2001.S01E03.720p.WEB-DL-GRP"),
     ];
-    let picked: Vec<&str> = choose(&hunt.show, &hunt.wants, &offers)
+    let picked: Vec<&str> = choose(&hunt.show, &hunt.wants, &offers, 1_700_000_000)
         .iter()
         .map(|pick| offers[pick.offer].title.as_str())
         .collect();
@@ -379,7 +379,7 @@ async fn the_choice_reads_the_show_with_its_year_and_the_country_of_its_network(
         offer("The.Office.US.S01E01.1080p.WEB-DL-GRP"),
         offer("The.Office.UK.S01E01.720p.WEB-DL-GRP"),
     ];
-    let picked: Vec<&str> = choose(&hunt.show, &hunt.wants, &offers)
+    let picked: Vec<&str> = choose(&hunt.show, &hunt.wants, &offers, 1_700_000_000)
         .iter()
         .map(|pick| offers[pick.offer].title.as_str())
         .collect();
@@ -399,6 +399,7 @@ async fn a_hunt_has_what_the_watcher_needs_of_a_show_in_one_read() {
             Settlement {
                 files: Vec::new(),
                 block: Some(BlockReason::Failed(None)),
+                ..Settlement::default()
             },
         )
         .await
@@ -670,6 +671,7 @@ async fn removing_a_show_leaves_nothing_of_it_in_any_table_and_not_its_files() {
             fusenet_server::store::Settlement {
                 files: vec![(e1.id, file(e1.id))],
                 block: Some(BlockReason::NoVideo("S01E02".to_owned())),
+                ..fusenet_server::store::Settlement::default()
             },
         )
         .await

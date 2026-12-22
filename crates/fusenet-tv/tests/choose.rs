@@ -1,16 +1,22 @@
-//! `choose::choose`: each of the five rules, the ranking, and the picks that never overlap.
+//! `choose::choose`: each of the five rules, the ranking, the picks that never overlap, and what
+//! replaces the file an episode has.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fusenet_tv::choose::{
-    Offer, Pick, ResolutionFilter, SeasonFacts, Show, Wants, choose, is_numbered_release,
+    self, Offer, Pick, ResolutionFilter, SeasonFacts, Show, Wants, is_numbered_release,
 };
 use fusenet_tv::title::key;
-use fusenet_tv::upgrade::Wish;
+use fusenet_tv::upgrade::{Held, Picture, WINDOW_SECS, Wish};
 use fusenet_tv::{Quality, Resolution as R, Source as S};
 
 const TVDB: u32 = 81189;
 const TVMAZE: u32 = 526;
+const NOW: i64 = 1_700_000_000;
+
+fn choose(show: &Show, wants: &Wants, offers: &[Offer]) -> Vec<Pick> {
+    choose::choose(show, wants, offers, NOW)
+}
 
 fn show() -> Show {
     Show {
@@ -1229,54 +1235,165 @@ fn whatever_is_offered_the_picks_are_wanted_unblocked_and_never_overlap() {
     }
 }
 
-// `Wants`, which both `choose` and a search read the season pack rule from.
+// What has a file, and gives way to a better one.
 
-#[test]
-fn the_episodes_wanted_in_a_season_are_those_of_that_season_in_order() {
-    let wants = wants(&[(1, 3), (2, 1), (1, 1), (0, 1), (1, 2)]);
-    assert_eq!(wants.in_season(1), [(1, 1), (1, 2), (1, 3)]);
-    assert_eq!(wants.in_season(0), [(0, 1)]);
-    assert_eq!(wants.in_season(2), [(2, 1)]);
-    assert!(wants.in_season(3).is_empty());
+fn picture(resolution: R, source: S, revision: u8) -> Picture {
+    Picture {
+        quality: Quality { resolution, source },
+        revision,
+    }
 }
 
-#[test]
-fn a_pack_of_a_season_is_possible_when_it_has_aired_and_every_monitored_episode_is_wanted() {
-    let mut wants = wants(&[(1, 1), (1, 2), (1, 3)]);
-    assert_eq!(wants.season_pack(1), Some(vec![(1, 1), (1, 2), (1, 3)]));
-
-    wants.seasons.get_mut(&1).unwrap().aired = false;
-    assert_eq!(
-        wants.season_pack(1),
-        None,
-        "a season with an episode to come has no pack"
-    );
-    wants.seasons.get_mut(&1).unwrap().aired = true;
-
-    wants.seasons.get_mut(&1).unwrap().monitored = 4;
-    assert_eq!(
-        wants.season_pack(1),
-        None,
-        "a monitored episode that is had or being fetched takes the pack away"
-    );
-    wants.seasons.get_mut(&1).unwrap().monitored = 3;
-
-    wants.episodes.remove(&(1, 2));
-    assert_eq!(wants.season_pack(1), None, "two wanted of three monitored");
+/// A file of `resolution` from the web that came an hour ago.
+fn file(resolution: R) -> Held {
+    Held {
+        picture: picture(resolution, S::WebDl, 1),
+        first: Some(NOW - 3_600),
+        replace: false,
+    }
 }
 
-#[test]
-fn a_pack_needs_a_season_the_show_has_and_an_episode_wanted_in_it() {
-    let mut wants = wants(&[(1, 1)]);
-    assert_eq!(wants.season_pack(2), None, "no such season");
-    wants.seasons.insert(
-        2,
-        SeasonFacts {
-            monitored: 0,
-            aired: true,
+/// `episodes` are monitored episodes of a season that has aired, each with its file.
+fn holding(episodes: &[((u16, u16), Held)]) -> Wants {
+    let keys: Vec<(u16, u16)> = episodes.iter().map(|(key, _)| *key).collect();
+    Wants {
+        episodes: std::collections::BTreeSet::new(),
+        held: episodes.iter().copied().collect(),
+        ..wants(&keys)
+    }
+}
+
+fn up_to(resolution: R) -> Show {
+    Show {
+        wish: Wish {
+            resolution: ResolutionFilter::Only(resolution),
+            upgrade: true,
         },
+        ..show()
+    }
+}
+
+#[test]
+fn an_episode_with_a_file_is_picked_only_for_an_offer_that_beats_it() {
+    let offers = [
+        offer("Show.Name.S01E01.480p.WEB-DL"),
+        offer("Show.Name.S01E01.720p.WEB-DL"),
+        offer("Show.Name.S01E01.1080p.WEB-DL"),
+        offer("Show.Name.S01E01.2160p.WEB-DL"),
+    ];
+    let have = holding(&[((1, 1), file(R::R720))]);
+    assert_eq!(picks(&up_to(R::R1080), &have, &offers), [2]);
+    assert!(
+        picks(&only(R::R1080), &have, &offers).is_empty(),
+        "no upgrades"
     );
-    assert_eq!(wants.season_pack(2), None, "nothing wanted in it");
+    let wanted = holding(&[((1, 1), file(R::R1080))]);
+    assert!(picks(&up_to(R::R1080), &wanted, &offers).is_empty());
+    let later = choose::choose(&up_to(R::R1080), &have, &offers, NOW + WINDOW_SECS);
+    assert!(later.is_empty(), "the window is over");
+}
+
+#[test]
+fn the_wanted_resolution_is_taken_before_a_lower_one_and_a_lower_one_when_it_is_all_there_is() {
+    let lower = offer("Show.Name.S01E01.720p.WEB-DL");
+    let wanted = offer("Show.Name.S01E01.1080p.HDTV");
+    let show = up_to(R::R1080);
+    let both = [lower.clone(), wanted];
+    assert_eq!(picks(&show, &one((1, 1)), &both), [1]);
+    assert_eq!(picks(&show, &one((1, 1)), &[lower]), [0]);
+}
+
+#[test]
+fn a_release_of_two_episodes_has_to_gain_on_both() {
+    let double = [offer("Show.Name.S01E01E02.1080p.WEB-DL")];
+    let show = up_to(R::R1080);
+    let one_gains = holding(&[((1, 1), file(R::R720)), ((1, 2), file(R::R1080))]);
+    assert!(picks(&show, &one_gains, &double).is_empty());
+    let both = holding(&[((1, 1), file(R::R720)), ((1, 2), file(R::R480))]);
+    assert_eq!(picks(&show, &both, &double), [0]);
+    let mut one_is_missing = holding(&[((1, 1), file(R::R720))]);
+    one_is_missing.episodes.insert((1, 2));
+    assert_eq!(picks(&show, &one_is_missing, &double), [0]);
+}
+
+#[test]
+fn a_season_pack_needs_every_monitored_episode_to_gain() {
+    let pack = [offer("Show.Name.S01.1080p.WEB-DL")];
+    let show = up_to(R::R1080);
+    let all = holding(&[((1, 1), file(R::R720)), ((1, 2), file(R::R480))]);
+    let picked = choose(&show, &all, &pack);
+    assert_eq!(picked[0].episodes, [(1, 1), (1, 2)]);
+
+    let one_is_as_good = holding(&[((1, 1), file(R::R720)), ((1, 2), file(R::R1080))]);
+    assert!(picks(&show, &one_is_as_good, &pack).is_empty());
+
+    let mut one_is_missing = holding(&[((1, 1), file(R::R720)), ((1, 2), file(R::R720))]);
+    one_is_missing.held.remove(&(1, 2));
+    one_is_missing.episodes.insert((1, 2));
+    let picked = choose(&show, &one_is_missing, &pack);
+    assert_eq!(picked[0].episodes, [(1, 1), (1, 2)]);
+
+    one_is_missing.episodes.clear();
+    assert!(
+        picks(&show, &one_is_missing, &pack).is_empty(),
+        "a monitored episode that is being fetched does not gain"
+    );
+}
+
+/// The feeds list anything, for months, and every pick is imported: a file is replaced a few times
+/// and then never again, so no two releases replace each other in turns.
+#[test]
+fn whatever_the_feeds_list_an_episode_is_fetched_a_handful_of_times_and_no_more() {
+    let mut names = Vec::new();
+    for resolution in ["480p", "576p", "720p", "1080p", "2160p", ""] {
+        for source in ["HDTV", "WEBRip", "WEB-DL", "BluRay", "REMUX", ""] {
+            for revision in ["", "PROPER", "REPACK", "REAL.PROPER"] {
+                names.push(format!("Show.Name.S01E01.{resolution}.{source}.{revision}"));
+            }
+        }
+    }
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut next = move |bound: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        usize::try_from(state % u64::try_from(bound).unwrap()).unwrap()
+    };
+    let mut most = 0;
+    let any = Show {
+        wish: Wish {
+            resolution: ResolutionFilter::Any,
+            upgrade: true,
+        },
+        ..show()
+    };
+    for show in [any, up_to(R::R720), up_to(R::R1080), up_to(R::R2160)] {
+        for _ in 0..200 {
+            let mut wants = one((1, 1));
+            let mut grabs = 0;
+            for _ in 0..300 {
+                let listed: Vec<Offer> = (0..1 + next(3))
+                    .map(|_| offer(&names[next(names.len())]))
+                    .collect();
+                for pick in choose(&show, &wants, &listed) {
+                    grabs += 1;
+                    wants.episodes.clear();
+                    let held = Held {
+                        picture: Picture {
+                            quality: pick.quality,
+                            revision: pick.revision,
+                        },
+                        first: Some(NOW),
+                        replace: false,
+                    };
+                    wants.held.insert((1, 1), held);
+                }
+            }
+            most = most.max(grabs);
+        }
+    }
+    // Three revisions of each of the five resolutions a file can climb through.
+    assert!((2..=15).contains(&most), "{most}");
 }
 
 #[test]

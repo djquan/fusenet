@@ -3900,7 +3900,7 @@ async fn the_rows_of_a_season_have_one_height_and_its_controls_stand_in_columns(
                 "(() => { const all = (q, f) => [...new Set([...document.querySelectorAll(q)].map((e) => Math.round(f(e))))]; \
                  return { heights: all('tr.episode', (e) => e.getBoundingClientRect().height), \
                    boxes: all('.seasons .toggle', (e) => e.getBoundingClientRect().right), \
-                   acts: all('.seasons :is(.season-actions, .col-act) .btn', (e) => e.getBoundingClientRect().left), \
+                   acts: all('.seasons :is(.season-actions, .col-act) .btn:not(.episode-replace)', (e) => e.getBoundingClientRect().left), \
                    edges: all('.toggle', (e) => parseFloat(getComputedStyle(e).borderTopWidth)) }; })()",
             )
             .await;

@@ -445,6 +445,7 @@ async fn a_refresh_drops_what_tvmaze_dropped_unless_it_has_a_file() {
             Settlement {
                 files: vec![(one, file(one))],
                 block: None,
+                ..Settlement::default()
             },
         )
         .await
@@ -503,6 +504,7 @@ async fn an_episode_tvmaze_gives_a_new_id_keeps_its_row_and_its_file() {
             Settlement {
                 files: vec![(first, file(first))],
                 block: None,
+                ..Settlement::default()
             },
         )
         .await
@@ -598,6 +600,7 @@ async fn an_episode_that_moves_into_the_place_of_a_dropped_one_with_a_file_takes
             Settlement {
                 files: vec![(second, file(second))],
                 block: None,
+                ..Settlement::default()
             },
         )
         .await
@@ -776,6 +779,7 @@ async fn the_counts_of_a_show_are_those_of_its_episodes_at_the_time_asked() {
             Settlement {
                 files: vec![(ids[0], file(ids[0])), (ids[6], file(ids[6]))],
                 block: None,
+                ..Settlement::default()
             },
         )
         .await
@@ -845,6 +849,7 @@ async fn an_episode_with_a_live_grab_is_not_among_the_wanted_until_the_grab_is_s
             Settlement {
                 files: vec![(ids[0], file(ids[0]))],
                 block: None,
+                ..Settlement::default()
             },
         )
         .await
@@ -934,6 +939,7 @@ fn pick(series: SeriesId, episodes: &[EpisodeId]) -> SeriesPick {
     SeriesPick {
         series,
         quality: quality(),
+        revision: 1,
         episodes: episodes.to_vec(),
         grabbed: at(1_100),
     }
@@ -1073,6 +1079,7 @@ async fn a_grab_is_live_with_its_episodes_until_it_is_settled_once() {
                 Settlement {
                     files: vec![(ids[0], file(ids[0])), (ids[1], file(ids[1]))],
                     block: None,
+                    ..Settlement::default()
                 },
             )
             .await
@@ -1102,6 +1109,7 @@ async fn a_grab_is_live_with_its_episodes_until_it_is_settled_once() {
                 Settlement {
                     files: vec![(ids[2], file(ids[2]))],
                     block: Some(BlockReason::Removed),
+                    ..Settlement::default()
                 },
             )
             .await
@@ -1175,6 +1183,7 @@ async fn a_grab_whose_job_is_in_the_queue_again_is_not_settled() {
                 Settlement {
                     files: Vec::new(),
                     block: Some(BlockReason::Failed(Some(FailKind::Script))),
+                    ..Settlement::default()
                 },
             )
             .await
@@ -1227,6 +1236,7 @@ async fn a_settlement_that_blocks_blocks_the_title_and_searches_for_the_episodes
                 Settlement {
                     files: Vec::new(),
                     block: Some(BlockReason::Failed(Some(FailKind::Incomplete))),
+                    ..Settlement::default()
                 },
             )
             .await
@@ -1259,6 +1269,7 @@ async fn a_settlement_that_blocks_blocks_the_title_and_searches_for_the_episodes
             Settlement {
                 files: vec![(ids[2], file(ids[2]))],
                 block: Some(no_video("S01E02")),
+                ..Settlement::default()
             },
         )
         .await
@@ -1619,6 +1630,7 @@ async fn the_searches_due_are_queued_longest_due_first_one_for_each_season_and_n
             Settlement {
                 files: vec![(a[0], file(a[0]))],
                 block: None,
+                ..Settlement::default()
             },
         )
         .await
@@ -1658,6 +1670,7 @@ async fn an_episode_is_held_while_five_of_its_grabs_were_blocked_in_the_week_bef
                     Settlement {
                         files: Vec::new(),
                         block,
+                        ..Settlement::default()
                     },
                 )
                 .await
@@ -1727,6 +1740,7 @@ async fn a_settlement_does_not_search_for_an_episode_its_block_holds() {
                 Settlement {
                     files: Vec::new(),
                     block: Some(no_video("S01E01")),
+                    ..Settlement::default()
                 },
             )
             .await
@@ -1806,6 +1820,7 @@ async fn removing_a_show_takes_every_row_that_belongs_to_it_and_no_other() {
                 Settlement {
                     files: vec![(ids[0], file(ids[0]))],
                     block: Some(no_video("S01E02")),
+                    ..Settlement::default()
                 },
             )
             .await
@@ -1876,6 +1891,7 @@ async fn an_episodes_file_is_stored_and_read_back_whole() {
             Settlement {
                 files: vec![(first, placed.clone())],
                 block: None,
+                ..Settlement::default()
             },
         )
         .await
@@ -1902,6 +1918,7 @@ async fn an_episodes_file_is_stored_and_read_back_whole() {
                     },
                 )],
                 block: None,
+                ..Settlement::default()
             },
         )
         .await;
@@ -1944,6 +1961,7 @@ async fn a_file_remembers_its_release_and_when_the_first_one_came_and_is_news_on
         let settlement = Settlement {
             files: vec![(one, file(one))],
             block: None,
+            ..Settlement::default()
         };
         let settled = rig.store.settle_series_grab(&job, at(now), settlement);
         assert!(settled.await.unwrap());

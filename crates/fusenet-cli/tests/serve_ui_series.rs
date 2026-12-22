@@ -208,22 +208,22 @@ impl World {
         format!("http://{}", self.stack.serve.addr)
     }
 
-    async fn get(&self, path: &str) -> Resp {
+    pub(crate) async fn get(&self, path: &str) -> Resp {
         self.stack.serve.send(&self.visit.get(path)).await
     }
 
-    async fn htmx_get(&self, path: &str) -> Resp {
+    pub(crate) async fn htmx_get(&self, path: &str) -> Resp {
         self.stack.serve.send(&self.visit.htmx_get(path)).await
     }
 
     /// A button as htmx posts it: the token in its header and a form with `fields`.
-    async fn htmx(&self, path: &str, fields: &[(&str, &str)]) -> Resp {
+    pub(crate) async fn htmx(&self, path: &str, fields: &[(&str, &str)]) -> Resp {
         let request = self.visit.htmx(&self.stack, path).form(fields);
         self.stack.serve.send(&request).await
     }
 
     /// A form as a browser with no script posts it: the token in its `csrf` field.
-    async fn form(&self, path: &str, fields: &[(&str, &str)]) -> Resp {
+    pub(crate) async fn form(&self, path: &str, fields: &[(&str, &str)]) -> Resp {
         let mut all = vec![("csrf", self.visit.token.as_str())];
         all.extend_from_slice(fields);
         let request = Req::post(path)
@@ -256,7 +256,7 @@ impl World {
     }
 
     /// The queue of searches: the show, the season and the episode each asks for.
-    fn searches(&self) -> Vec<(i64, Option<i64>, Option<i64>)> {
+    pub(crate) fn searches(&self) -> Vec<(i64, Option<i64>, Option<i64>)> {
         let db = self.db();
         let mut statement = db
             .prepare("SELECT series, season, episode FROM series_search ORDER BY id")
@@ -403,7 +403,7 @@ impl World {
     }
 
     /// Why the release `title` of the show is blocked, if it is.
-    fn block_reason(&self, series: i64, title: &str) -> Option<String> {
+    pub(crate) fn block_reason(&self, series: i64, title: &str) -> Option<String> {
         self.db()
             .query_row(
                 "SELECT reason FROM series_block WHERE series = ?1 AND title = ?2",
@@ -444,7 +444,7 @@ impl World {
 }
 
 /// The text between the first `from` and the next `to` after it.
-fn between<'a>(text: &'a str, from: &str, to: &str) -> Option<&'a str> {
+pub(crate) fn between<'a>(text: &'a str, from: &str, to: &str) -> Option<&'a str> {
     let rest = text.split_once(from)?.1;
     Some(rest.split_once(to)?.0)
 }
@@ -458,7 +458,7 @@ fn main(page: &str) -> &str {
 
 /// The pages say what a label, a heading or a datum says and nothing more: no paragraph (a count
 /// is the one a list may have), hint, placeholder, tooltip or empty-state line.
-fn assert_no_prose(page: &str, what: &str) {
+pub(crate) fn assert_no_prose(page: &str, what: &str) {
     let main = main(page);
     let paragraphs: Vec<&str> = main
         .match_indices("<p ")
@@ -578,7 +578,7 @@ fn pressed(html: &str, id: &str) -> bool {
     tag.contains("aria-pressed=\"true\"")
 }
 
-fn notice(response: &Resp) -> serde_json::Value {
+pub(crate) fn notice(response: &Resp) -> serde_json::Value {
     serde_json::from_str(response.header("hx-trigger").unwrap()).unwrap()
 }
 
@@ -1771,7 +1771,7 @@ async fn the_newest_season_is_first_the_specials_last_and_a_season_with_nothing_
 }
 
 /// The page's one poller: where it asks, and when. `None` when the page asks for nothing.
-fn poller(html: &str) -> Option<(String, String)> {
+pub(crate) fn poller(html: &str) -> Option<(String, String)> {
     let tag = between(html, "<div id=\"series-poll\"", ">")?;
     let url = between(tag, "hx-get=\"", "\"")?.replace("&#38;", "&");
     let when = between(tag, "hx-trigger=\"", "\"")?.to_owned();
@@ -1965,7 +1965,7 @@ async fn the_poller_answers_a_row_that_is_gone_and_a_show_that_is_gone() {
 }
 
 /// The state cell of the row `episode`: its words, each link as `text -> href`.
-fn state_cell(html: &str, episode: i64) -> String {
+pub(crate) fn state_cell(html: &str, episode: i64) -> String {
     let row = between(html, &format!("id=\"episode-{episode}\""), "</tr>").unwrap();
     let cell = between(row, "<td class=\"col-state\">", "</td>").unwrap();
     let mut said = Vec::new();
@@ -2342,7 +2342,7 @@ fn sent_count(answer: &str) -> Option<String> {
 }
 
 /// The resolution the select of a show's page has chosen.
-fn resolution(page: &str) -> String {
+pub(crate) fn resolution(page: &str) -> String {
     let select = between(page, "<select id=\"show-resolution\"", "</select>").unwrap();
     let chosen: Vec<&str> = select
         .split("<option value=\"")
@@ -2752,6 +2752,9 @@ async fn every_button_is_refused_without_the_token_from_another_site_and_without
         format!("/series/{id}/remove"),
         format!("/series/{id}/season/1/unmonitor"),
         format!("/series/{id}/episode/{pilot}/unmonitor"),
+        format!("/series/{id}/episode/{pilot}/replace"),
+        format!("/series/{id}/episode/{pilot}/keep"),
+        format!("/series/{id}/resolution"),
     ];
     let before = states(&world.get(&format!("/series/{id}")).await.text());
     let asked = world.searches();
