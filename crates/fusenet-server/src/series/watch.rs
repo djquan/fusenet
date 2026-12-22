@@ -16,7 +16,6 @@
 //! that runs after a crash, a restart or a long pause finds the same things to do and does them.
 //! The count of job changes only says when to read the rows again sooner.
 
-use std::collections::HashSet;
 use std::path::Path;
 use std::time::Duration;
 
@@ -31,7 +30,9 @@ use crate::collect::offers::Gone;
 use crate::collect::replaced;
 use crate::collect::stand::leaving;
 use crate::collect::step::{Failing, Reach, Stopped, has_passed, import_is_due, import_wait, secs};
-use crate::domain::{Asker, BlockReason, Outcome, Phase, SearchNote, SeriesTarget, Timestamp};
+use crate::domain::{
+    Asker, BlockReason, Outcome, Phase, Said, SearchNote, SeriesTarget, Timestamp,
+};
 use crate::store::{Placing, SeriesGrab, Settlement};
 
 /// How long the watcher waits for something to wake it before it looks again.
@@ -58,7 +59,7 @@ struct State {
     fed: Option<Timestamp>,
     /// The warnings already written, so that a step that meets the same trouble again does not
     /// write it again.
-    said: HashSet<String>,
+    said: Said,
     /// The releases the indexers did not have lately.
     gone: Gone,
     /// The searches the last step did not finish.
@@ -421,15 +422,16 @@ impl Watch {
         Ok(())
     }
 
-    /// Writes `text` down as a `warning` row and a log line, unless it was written before.
+    /// Writes `text` down as a `warning` row and a log line, unless it was said lately ([`Said`]).
     async fn say(&self, state: &mut State, text: &str) -> Result<(), Stopped> {
-        if !state.said.insert(text.to_owned()) {
+        let now = self.app.series().clock().now();
+        if !state.said.is_news(text, now) {
             return Ok(());
         }
         tracing::warn!("{text}");
         self.app
             .store()
-            .add_warning(self.app.series().clock().now(), "series", text)
+            .add_warning(now, "series", text)
             .await
             .reached("write a warning")?;
         Ok(())

@@ -45,7 +45,6 @@ mod target;
 pub(crate) mod testing;
 mod writer;
 
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -94,7 +93,7 @@ pub use series::{
 };
 pub use session::{SessionRow, WarningRow};
 
-use crate::domain::{JobRow, NzoId, Timestamp};
+use crate::domain::{JobRow, NzoId, Said, Timestamp};
 use files::Layout;
 use readers::Readers;
 use writer::{Command, Counters, Message, Reply, Sql, Writer};
@@ -135,7 +134,7 @@ struct Inner {
     writes: mpsc::Sender<Message>,
     readers: Readers,
     counters: Arc<Counters>,
-    retiring: Mutex<HashSet<String>>,
+    retiring: Mutex<Said>,
 }
 
 impl Store {

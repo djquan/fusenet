@@ -11,7 +11,6 @@
 //! What became of a job is read from its row, never from a notice, so a step that runs after a
 //! crash, a restart or a long pause finds the same things to do and does them.
 
-use std::collections::HashSet;
 use std::io;
 use std::path::Path;
 use std::time::Duration;
@@ -27,7 +26,7 @@ use crate::collect::offers::Gone;
 use crate::collect::replaced;
 use crate::collect::stand::{Has, leaving};
 use crate::collect::step::{Failing, Reach, Stopped, has_passed, import_is_due, import_wait, secs};
-use crate::domain::{BlockReason, Outcome, Phase, SearchNote, Timestamp};
+use crate::domain::{BlockReason, Outcome, Phase, Said, SearchNote, Timestamp};
 use crate::store::{MovieEnd, MovieGrab, Placing};
 
 /// How long the watcher waits for something to wake it before it looks again.
@@ -56,7 +55,7 @@ struct State {
     fed: Option<Timestamp>,
     /// The warnings already written, so that a step that meets the same trouble again does not
     /// write it again.
-    said: HashSet<String>,
+    said: Said,
     /// The releases the indexers did not have lately.
     gone: Gone,
 }
@@ -340,7 +339,7 @@ impl Watch {
         let movies = self.app.movies();
         let report = movies.refresh_due(self.now()).await;
         if !report.refreshed.is_empty() {
-            state.said.remove(KEY_REFUSED);
+            state.said.is_over(KEY_REFUSED);
         }
         for (id, error) in report.failed {
             if error.is_closed() {
@@ -365,15 +364,16 @@ impl Watch {
         Ok(())
     }
 
-    /// Writes `text` down as a `warning` row and a log line, unless it was written before.
+    /// Writes `text` down as a `warning` row and a log line, unless it was said lately ([`Said`]).
     async fn say(&self, state: &mut State, text: &str) -> Result<(), Stopped> {
-        if !state.said.insert(text.to_owned()) {
+        let now = self.now();
+        if !state.said.is_news(text, now) {
             return Ok(());
         }
         tracing::warn!("{text}");
         self.app
             .store()
-            .add_warning(self.now(), "movies", text)
+            .add_warning(now, "movies", text)
             .await
             .reached("write a warning")?;
         Ok(())
