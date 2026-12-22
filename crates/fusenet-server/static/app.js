@@ -1196,3 +1196,54 @@
     if (event.target.id === 'log-body') apply();
   });
 })();
+
+// Series. A season, and a show of Wanted, stays folded or open as the person left it: over the swap
+// of the show's own toggle, and in this tab over a reload. A link that names an episode opens the
+// season it is in.
+(() => {
+  'use strict';
+
+  if (!document.querySelector('.seasons')) return;
+  const all = () => document.querySelectorAll('.seasons > .season');
+  const fold = (left) => {
+    for (const season of all()) if (season.id in left) season.open = left[season.id];
+  };
+
+  const key = `folds ${location.pathname}`;
+  let chosen = {};
+  try {
+    chosen = JSON.parse(sessionStorage.getItem(key)) ?? {};
+  } catch { /* no storage: a reload has the folds of the page */ }
+  document.addEventListener('click', (event) => {
+    const head = event.target.closest('.season-head');
+    if (!head || event.target.closest('button')) return;
+    // The click folds or unfolds it after this.
+    setTimeout(() => {
+      chosen[head.parentElement.id] = head.parentElement.open;
+      try {
+        sessionStorage.setItem(key, JSON.stringify(chosen));
+      } catch { /* the same */ }
+    });
+  });
+
+  let before = {};
+  document.body.addEventListener('htmx:beforeSwap', (event) => {
+    if (event.detail.target.id !== 'seasons') return;
+    before = Object.fromEntries([...all()].map((season) => [season.id, season.open]));
+  });
+  document.body.addEventListener('htmx:afterSwap', (event) => {
+    if (event.detail.target.id === 'seasons') fold(before);
+  });
+
+  const goToNamed = () => {
+    const row = document.getElementById(location.hash.slice(1));
+    const season = row?.closest('.season');
+    if (!season) return;
+    season.open = true;
+    row.scrollIntoView({ block: 'center' });
+  };
+  fold(chosen);
+  // A page that is loaded again, or come back to, is where the person left it.
+  if (performance.getEntriesByType('navigation')[0]?.type === 'navigate') goToNamed();
+  window.addEventListener('hashchange', goToNamed);
+})();
