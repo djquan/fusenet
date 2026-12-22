@@ -22,12 +22,12 @@ use support::sse::Sse;
 use support::stack::{Make, Stack};
 use support::ui::{HOSTILE, HOSTILE_ESCAPED, PASSWORD, Visit, set_password};
 
-const DAY: i64 = 86_400;
+pub(crate) const DAY: i64 = 86_400;
 
 /// The key the fake indexer asks for.
 const INDEXER_KEY: &str = "idxkey-0123456789abcdef0123456789abcdef";
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     i64::try_from(
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -1774,12 +1774,19 @@ async fn the_newest_season_is_first_the_specials_last_and_a_season_with_nothing_
 pub(crate) fn poller(html: &str) -> Option<(String, String)> {
     let tag = between(html, "<div id=\"series-poll\"", ">")?;
     let url = between(tag, "hx-get=\"", "\"")?.replace("&#38;", "&");
-    let when = between(tag, "hx-trigger=\"", "\"")?.to_owned();
+    let tick = between(html, "<div id=\"series-tick\"", ">")?;
+    let when = between(tick, "hx-trigger=\"", "\"")
+        .unwrap_or(IDLE)
+        .to_owned();
+    assert_eq!(between(tag, "hx-trigger=\"", "\""), Some(IDLE));
+    if when == MOVING {
+        assert!(tick.contains(&format!("hx-get=\"{}\"", between(tag, "hx-get=\"", "\"")?)));
+    }
     Some((url, when))
 }
 
 /// How a poller asks while something of the page can change by itself, and while nothing can.
-const MOVING: &str = "every 2s, series-asked from:body";
+const MOVING: &str = "every 2s";
 const IDLE: &str = "series-asked from:body";
 
 /// The auditor added a show, and its page said "Wanted" while six episodes were downloaded and
@@ -1950,7 +1957,9 @@ async fn the_poller_answers_a_row_that_is_gone_and_a_show_that_is_gone() {
     assert_eq!(gone.status, 200);
     assert_eq!(
         gone.text(),
-        "<div id=\"series-poll\" hx-swap-oob=\"true\" hidden></div>",
+        "<div id=\"series-poll\" hx-swap-oob=\"true\" hidden>\
+         <input type=\"hidden\" id=\"series-asked\" name=\"asked\" value=\"\"></div>\
+         <div id=\"series-tick\" hx-swap-oob=\"true\" hidden></div>",
         "the page stops asking"
     );
     for path in [
@@ -2500,7 +2509,7 @@ async fn a_search_makes_its_button_busy_and_its_end_draws_all_it_touched_and_say
         .await;
     assert_eq!(season.status, 200, "{}", season.text());
     assert_eq!(
-        season.header("hx-trigger"),
+        season.header("hx-trigger-after-swap"),
         Some("{\"series-asked\":true}"),
         "the poller is told"
     );
@@ -2599,6 +2608,57 @@ async fn a_search_makes_its_button_busy_and_its_end_draws_all_it_touched_and_say
         plain.header("location"),
         Some(format!("/series/{id}").as_str())
     );
+}
+
+/// A search can be over before the page's poller first hears of it: the button names it, and those
+/// asked for before it that no look has named yet.
+#[tokio::test]
+async fn a_search_that_is_over_before_the_page_looked_is_told_and_its_button_comes_back() {
+    let world = World::with_indexer("series-search-quick").await;
+    let id = world.add(526, "any", "none").await;
+    let page = world.get(&format!("/series/{id}")).await.text();
+    let (idle, _) = poller(&page).unwrap();
+    let asked = |html: &str| {
+        let input = between(html, "<input type=\"hidden\" id=\"series-asked\"", ">").unwrap();
+        between(input, "value=\"", "\"").unwrap().to_owned()
+    };
+    assert_eq!(asked(&page), "");
+    let first = world
+        .htmx(&format!("/series/{id}/season/1/search"), &[])
+        .await;
+    let first = asked(&first.text());
+    let season = world.search_id(id, Some(1), None);
+    assert_eq!(first, format!("{season}.{id}s1"));
+    let second = world
+        .htmx(&format!("/series/{id}/search"), &[("asked", &first)])
+        .await;
+    let both = asked(&second.text());
+    let show = world.search_id(id, None, None);
+    assert_eq!(both, format!("{first},{show}.{id}"));
+    for search in [season, show] {
+        world.finish_search(search, 0, None);
+    }
+    let over = world.htmx_get(&format!("{idle}&asked={both}")).await;
+    let html = over.text();
+    for label in ["Season 1", "The Office"] {
+        assert!(
+            html.contains(&format!("aria-label=\"Search {label}\">Search</button>")),
+            "{html}"
+        );
+    }
+    assert_eq!(asked(&html), "", "and they are asked about no more");
+    let said = notice(&over).to_string();
+    assert!(
+        said.contains("Season 1") && said.contains("The Office"),
+        "{said}"
+    );
+    // What is not a search of the page's is passed over.
+    let odd = [("asked", "x,1,<b>,7.0")];
+    let answer = world
+        .htmx(&format!("/series/{id}/season/2/search"), &odd)
+        .await;
+    let season = world.search_id(id, Some(2), None);
+    assert_eq!(asked(&answer.text()), format!("{season}.{id}s2"));
 }
 
 /// An episode can be fetched and filed between two looks of a page, as one is whose phone was

@@ -1399,6 +1399,7 @@ async fn a_search_that_waits_is_asked_once_and_stays_until_it_is_finished() {
                 .queue_series_search(target, at(now), Asker::Watcher)
                 .await
                 .unwrap()
+                .is_some()
         }
     };
     assert!(ask(SeriesTarget::Show(id), 10).await);
@@ -1477,6 +1478,7 @@ async fn a_persons_search_is_before_the_watchers_and_takes_over_the_one_that_wai
                     .queue_series_search(target, at(now), asker)
                     .await
                     .unwrap()
+                    .is_some()
             );
         }
     };
@@ -1790,7 +1792,8 @@ async fn a_search_of_nothing_that_is_there_is_not_queued() {
             !rig.store
                 .queue_series_search(target, at(1), Asker::Person)
                 .await
-                .unwrap(),
+                .unwrap()
+                .is_some(),
             "{target:?}"
         );
     }
