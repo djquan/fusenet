@@ -922,6 +922,41 @@ fn a_set_that_has_to_be_unpacked_again_takes_no_progress_back() {
     assert!(heard.is_sorted(), "{heard:?}");
 }
 
+/// The one set is waited for, and only its end shows that a file it made has a downloaded file's
+/// name, so it is unpacked again: that is the rest of the progress, and the end of it is the end.
+#[test]
+fn a_set_that_is_refused_after_the_wait_for_it_takes_no_progress_back() {
+    let mut rig = Rig::new("early-refused-late");
+    rig.add_case(STORED);
+    rig.add_bytes("readme.txt", b"a downloaded file");
+    let permits = DirectPermits::new();
+    let turn = permits.hold();
+    let busy = rig.begin_early(0, &STORED_VOLUMES, permits);
+    let pause = busy.pausing();
+    pause(true);
+    drop(turn);
+
+    let recorder = Recorder::default();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let observe = |update: Update| {
+        let moved = matches!(update, Update::Fraction(fraction) if fraction > 0.0);
+        recorder.observer()(update);
+        if moved && recorder.stages().last() == Some(&Stage::Extract) {
+            pause(false);
+        }
+        Instant::now() < deadline
+    };
+    let mut input = rig.input(PostProcess::Unpack);
+    input.direct = vec![busy];
+    let done = finished(PostProcessor::new(input).run(&observe));
+
+    assert!(!done.report.direct_unpack);
+    let (_, heard) = recorder.fractions().pop().unwrap();
+    assert!(heard.is_sorted(), "{heard:?}");
+    let whole = heard.iter().filter(|&&part| part == 1.0).count();
+    assert_eq!((whole, heard.last()), (1, Some(&1.0)), "{heard:?}");
+}
+
 /// The volumes of `rar/rar5-stored-multivolume`, under names that start with `stem`.
 fn add_subs(rig: &mut Rig, stem: &str) -> Vec<String> {
     (1..=5)
