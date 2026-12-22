@@ -1,8 +1,10 @@
 //! History: the finished rows, newest first, with the filters the SABnzbd API gives them, and
 //! the counter that says whether history changed.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::{Mutex, PoisonError};
 
 use rusqlite::Connection;
 use rusqlite::types::Value;
@@ -123,13 +125,79 @@ fn glob_of(word: &str) -> String {
     pattern
 }
 
+/// How many counts [`Kept`] keeps: the pages and the apps ask for a few, and a person who types in
+/// Find for one after the other.
+const COUNTS_KEPT: usize = 32;
+
+/// The counts of the finished jobs, each of which reads every one of them, kept until history changes
+/// ([`counter`]). An app that polls history, a scrape and the History page ask for the same ones
+/// again and again.
+#[derive(Debug, Default)]
+pub(super) struct Kept {
+    counter: u64,
+    counts: HashMap<String, Counted>,
+}
+
+impl Kept {
+    /// What `count` comes to, which reads `conn`, an open transaction. `what` names it with all that
+    /// it depends on but history.
+    fn of(
+        kept: &Mutex<Self>,
+        conn: &Connection,
+        what: String,
+        count: impl FnOnce() -> Result<Counted, StoreError>,
+    ) -> Result<Counted, StoreError> {
+        let lock = || kept.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = counter(conn)?;
+        let known = Some(lock())
+            .filter(|kept| kept.counter == now)
+            .and_then(|kept| kept.counts.get(&what).copied());
+        if let Some(known) = known {
+            return Ok(known);
+        }
+        let counted = count()?;
+        let mut kept = lock();
+        if kept.counter < now || kept.counts.len() >= COUNTS_KEPT {
+            kept.counts.clear();
+        }
+        kept.counter = kept.counter.max(now);
+        // A reader that began before the last change has counted what is no more.
+        if kept.counter == now {
+            kept.counts.insert(what, counted);
+        }
+        Ok(counted)
+    }
+
+    /// How many finished jobs match `conditions`.
+    pub(super) fn total(
+        kept: &Mutex<Self>,
+        conn: &Connection,
+        conditions: &str,
+        args: &[Value],
+    ) -> Result<u64, StoreError> {
+        let what = format!("{conditions} {args:?}");
+        let counted = Self::of(kept, conn, what, || {
+            let total: i64 = conn
+                .prepare(&format!("SELECT COUNT(*) FROM job WHERE {conditions}"))?
+                .query_row(rusqlite::params_from_iter(args), |row| row.get(0))?;
+            Ok(Counted {
+                jobs: u64::try_from(total).unwrap_or(0),
+                ..Counted::default()
+            })
+        })?;
+        Ok(counted.jobs)
+    }
+}
+
 /// One page of history, its rows, their count and the active jobs read in one transaction.
-pub(super) fn page(conn: &Connection, query: &HistoryQuery) -> Result<HistoryPage, StoreError> {
+pub(super) fn page(
+    conn: &Connection,
+    query: &HistoryQuery,
+    kept: &Mutex<Kept>,
+) -> Result<HistoryPage, StoreError> {
     let tx = conn.unchecked_transaction()?;
     let (conditions, args) = filter(query);
-    let total: i64 = tx
-        .prepare(&format!("SELECT COUNT(*) FROM job WHERE {conditions}"))?
-        .query_row(rusqlite::params_from_iter(args.iter()), |row| row.get(0))?;
+    let total = Kept::total(kept, &tx, &conditions, &args)?;
     let limit = match query.limit {
         0 => HISTORY_LIMIT,
         limit => limit.min(HISTORY_LIMIT),
@@ -144,7 +212,7 @@ pub(super) fn page(conn: &Connection, query: &HistoryQuery) -> Result<HistoryPag
     )?;
     let active = job::in_phases(&tx, &[PhaseKind::Active])?;
     Ok(HistoryPage {
-        total: u64::try_from(total).unwrap_or(0),
+        total,
         jobs,
         active,
     })
@@ -219,18 +287,23 @@ pub(super) fn count(
     conn: &Connection,
     query: &HistoryQuery,
     taking: Taking,
+    kept: &Mutex<Kept>,
 ) -> Result<Counted, StoreError> {
+    let tx = conn.unchecked_transaction()?;
     let (conditions, args) = filter(query);
-    let mut counted = Counted::default();
-    let mut statement = conn.prepare(&format!(
-        "SELECT id, finished FROM job INDEXED BY job_finished WHERE {conditions}{}",
-        taking.condition()
-    ))?;
-    let mut rows = statement.query(rusqlite::params_from_iter(args))?;
-    while let Some(row) = rows.next()? {
-        counted.add(row.get(0)?, row.get(1)?);
-    }
-    Ok(counted)
+    let what = format!("{taking:?} {conditions} {args:?}");
+    Kept::of(kept, &tx, what, || {
+        let mut counted = Counted::default();
+        let mut statement = tx.prepare(&format!(
+            "SELECT id, finished FROM job INDEXED BY job_finished WHERE {conditions}{}",
+            taking.condition()
+        ))?;
+        let mut rows = statement.query(rusqlite::params_from_iter(args.iter()))?;
+        while let Some(row) = rows.next()? {
+            counted.add(row.get(0)?, row.get(1)?);
+        }
+        Ok(counted)
+    })
 }
 
 /// The jobs that [`count`] counted for `query` as `counted`, newest first, or nothing when one of
@@ -356,14 +429,15 @@ pub(super) fn touch(conn: &Connection) -> Result<(), StoreError> {
 mod tests {
     use super::*;
     use crate::store::metrics;
-    use crate::store::testing::{job_scans, with_history};
+    use crate::store::testing::{job_scans, steps_of, with_history};
 
     #[test]
     fn a_history_read_and_a_scrape_count_history_from_an_index_and_not_row_by_row() {
         let (mut conn, _dir) = with_history(10_000);
         let tv = CategoryName::new("tv").unwrap();
         let scans = job_scans(&mut conn, |conn| {
-            let read = |query: HistoryQuery| page(conn, &query).unwrap();
+            let kept = Mutex::default();
+            let read = |query: HistoryQuery| page(conn, &query, &kept).unwrap();
             let all = read(HistoryQuery {
                 limit: 60,
                 ..HistoryQuery::default()
@@ -393,17 +467,72 @@ mod tests {
                 ..HistoryQuery::default()
             });
             assert_eq!(archived.total, 200);
-            let scrape = metrics::scrape(conn).unwrap();
+            let scrape = metrics::scrape(conn, &kept).unwrap();
             assert_eq!((scrape.completed, scrape.failed), (9_000, 1_000));
         });
         assert!(scans.is_empty(), "{scans:#?}");
+    }
+
+    /// Sonarr asks for a page of its category every minute, and Prometheus for the counts.
+    #[test]
+    fn a_poll_of_a_history_that_did_not_change_reads_the_jobs_it_lists_and_counts_none() {
+        let (mut conn, _dir) = with_history(10_000);
+        let kept = Mutex::default();
+        let query = HistoryQuery {
+            limit: 60,
+            categories: vec![CategoryName::new("tv").unwrap()],
+            ..HistoryQuery::default()
+        };
+        let poll = |conn: &mut Connection, tv, retryable, completed| {
+            steps_of(conn, |conn| {
+                let read = page(conn, &query, &kept).unwrap();
+                assert_eq!((read.total, read.jobs.len()), (tv, 60));
+                let retry = count(conn, &HistoryQuery::default(), Taking::Retryable, &kept);
+                assert_eq!(retry.unwrap().jobs, retryable);
+                let scrape = metrics::scrape(conn, &kept).unwrap();
+                assert_eq!((scrape.completed, scrape.failed), (completed, 1_000));
+            })
+        };
+        let first = poll(&mut conn, 3_267, 800, 9_000);
+        let next = poll(&mut conn, 3_267, 800, 9_000);
+        assert!(
+            first > 50_000 && next < 30_000,
+            "{first} steps, then {next}"
+        );
+
+        let id = NzoId::parse("SABnzbd_nzo_00009999").unwrap();
+        crate::store::moves::delete_history(&conn, &[id], crate::store::Removal::Delete).unwrap();
+        poll(&mut conn, 3_266, 800, 8_999);
+    }
+
+    #[test]
+    fn what_a_reader_counted_before_the_last_change_is_not_kept() {
+        let (conn, _dir) = with_history(100);
+        let kept = Mutex::default();
+        let total = || Kept::total(&kept, &conn, "phase = 'finished'", &[]).unwrap();
+        let counted = Kept::of(&kept, &conn, "phase = 'finished' []".into(), || {
+            // Another reader sees the next state first.
+            touch(&conn)?;
+            assert_eq!(total(), 100);
+            Ok(Counted {
+                jobs: 7,
+                ..Counted::default()
+            })
+        });
+        assert_eq!(counted.unwrap().jobs, 7);
+        assert_eq!(total(), 100);
     }
 
     #[test]
     fn the_bulk_acts_and_the_failures_of_a_day_are_counted_past_any_page_from_an_index() {
         let (mut conn, _dir) = with_history(10_000);
         let scans = job_scans(&mut conn, |conn| {
-            let count = |taking| count(conn, &HistoryQuery::default(), taking).unwrap().jobs;
+            let kept = Mutex::default();
+            let count = |taking| {
+                count(conn, &HistoryQuery::default(), taking, &kept)
+                    .unwrap()
+                    .jobs
+            };
             assert_eq!(count(Taking::Completed), 9_000);
             assert_eq!(count(Taking::Failed), 800);
             assert_eq!(count(Taking::Retryable), 800);

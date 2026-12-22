@@ -4,6 +4,7 @@
 //! [`StoreError::JobMoved`] with nothing written.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use fusenet::JobId;
 use fusenet_config::HistoryRetention;
@@ -337,9 +338,10 @@ impl Store {
     /// A page of history, newest first, how many rows match its filters, and the active jobs, all
     /// from one read.
     pub async fn history(&self, query: HistoryQuery) -> Result<HistoryPage, StoreError> {
+        let kept = Arc::clone(&self.inner.kept);
         self.inner
             .readers
-            .read(move |conn| history::page(conn, &query))
+            .read(move |conn| history::page(conn, &query, &kept))
             .await
     }
 
@@ -350,9 +352,10 @@ impl Store {
         query: HistoryQuery,
         taking: Taking,
     ) -> Result<Counted, StoreError> {
+        let kept = Arc::clone(&self.inner.kept);
         self.inner
             .readers
-            .read(move |conn| history::count(conn, &query, taking))
+            .read(move |conn| history::count(conn, &query, taking, &kept))
             .await
     }
 
@@ -449,7 +452,11 @@ impl Store {
 
     /// What a scrape of `/metrics` reads, from one transaction.
     pub async fn scrape(&self) -> Result<Scrape, StoreError> {
-        self.inner.readers.read(metrics::scrape).await
+        let kept = Arc::clone(&self.inner.kept);
+        self.inner
+            .readers
+            .read(move |conn| metrics::scrape(conn, &kept))
+            .await
     }
 
     /// The bytes all servers sent, for all time and for this month, week and day.

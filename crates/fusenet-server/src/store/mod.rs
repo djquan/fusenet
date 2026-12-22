@@ -137,6 +137,8 @@ struct Inner {
     retiring: Mutex<Said>,
     /// The counts of every event, which the reads of them keep up to date.
     counted: Arc<std::sync::Mutex<events::Counted>>,
+    /// The counts of history since it last changed.
+    kept: Arc<std::sync::Mutex<history::Kept>>,
 }
 
 impl Store {
@@ -176,6 +178,7 @@ impl Store {
                 counters,
                 retiring: Mutex::default(),
                 counted: Arc::default(),
+                kept: Arc::default(),
             }),
         })
     }
