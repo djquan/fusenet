@@ -768,14 +768,14 @@ mod tests {
             move || WorkDir::discard(&base, id).map_err(|error| error.to_string())
         });
         while folders.iter().all(|folder| folder.exists()) {}
-        let taken = hold_journal(&dir.root).is_ok_and(|journal| journal.is_some());
+        let found = hold_journal(&dir.root);
         let left = folders.iter().filter(|folder| folder.exists()).count();
         let _ = deleting.join().unwrap();
         mode(0o755);
         fs::remove_dir_all(&base).unwrap();
         assert!(
-            !taken,
-            "a run took the job with {left} of its folders left to delete"
+            left == 0 || matches!(found, Err(DiscardError::InUse { .. })),
+            "a run could take the job with {left} of its folders left to delete"
         );
     }
 }
