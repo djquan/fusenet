@@ -1859,6 +1859,30 @@ async fn a_long_show_sends_the_rows_of_its_newest_seasons_and_each_other_ones_on
     );
     assert!(poller(&opened).is_some(), "and is told what it has now");
 
+    // What became of the season in another tab comes with its rows, and nothing twice.
+    let landed = world.episode(id, 4, 9);
+    world.give_file(landed, "1080p WEB-DL");
+    world
+        .htmx(&format!("/series/{id}/season/4/unmonitor"), &[])
+        .await;
+    let opened = world
+        .get(&format!("{poll}&asked=&open=4&later=3"))
+        .await
+        .text();
+    assert_eq!(sent_season_count(&opened, 4).as_deref(), Some("1/25"));
+    assert!(!pressed(&opened, "monitor-season-4"));
+    let mut ids: Vec<&str> = (opened.split(" id=\"").skip(1))
+        .map(|rest| rest.split('"').next().unwrap())
+        .collect();
+    let sent = ids.len();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), sent, "{opened}");
+    world
+        .db()
+        .execute("UPDATE episode SET file = NULL, monitored = 1", [])
+        .unwrap();
+
     // With no script the season is a link, which opens it.
     let link = format!("/series/{id}?season=4#season-4");
     let without_script = between(&page, "id=\"season-4-head\"", "<table").unwrap();
