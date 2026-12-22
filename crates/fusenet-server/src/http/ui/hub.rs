@@ -27,6 +27,7 @@
 //! servers sent, a warning or a session do not count), so a queue that sits still costs a
 //! `statvfs`, the pause and a comparison a second.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -40,6 +41,7 @@ use super::fmt;
 use super::queue::model::{self, Delta, DiskRoom, Inputs, QueueState, ServersDown};
 use crate::domain::{JobRow, NzoId, Outcome, PauseReason, PauseState, Phase, PhaseKind, Timestamp};
 use crate::live::Board;
+use crate::series::{Series, ShowOfJob};
 use crate::server_status::ServerStatus;
 use crate::settings::{Live, Snapshot};
 use crate::store::Store;
@@ -74,6 +76,8 @@ pub struct Frame {
 
 struct Builder {
     rows: Vec<JobRow>,
+    /// The show that grabbed each of `rows`, for those that a watched show did.
+    shows: HashMap<NzoId, ShowOfJob>,
     /// How many times history had changed when `rows` was read.
     history: u64,
     pause: PauseState,
@@ -90,6 +94,7 @@ struct Shared {
     board: Board,
     status: ServerStatus,
     live: Arc<Live>,
+    series: Series,
     /// The links added from the page that are still in the queue, by job, with their host.
     links: std::sync::Mutex<Vec<(NzoId, String)>>,
 }
@@ -242,8 +247,14 @@ async fn failed_links(
 
 impl Hub {
     /// The hub of a server whose queue lives in `store`, whose engine reports to `board`, and
-    /// whose settings are `live`'s. Starts its tick.
-    pub fn spawn(store: Store, board: Board, status: ServerStatus, live: Arc<Live>) -> Self {
+    /// whose settings are `live`'s, with the shows of `series`. Starts its tick.
+    pub fn spawn(
+        store: Store,
+        board: Board,
+        status: ServerStatus,
+        live: Arc<Live>,
+        series: Series,
+    ) -> Self {
         let first = Frame {
             seq: 0,
             prev: 0,
@@ -259,6 +270,7 @@ impl Hub {
             stop,
             builder: Mutex::new(Builder {
                 rows: Vec::new(),
+                shows: HashMap::new(),
                 history: 0,
                 pause: PauseState::running(),
                 read_at: None,
@@ -267,6 +279,7 @@ impl Hub {
             board,
             status,
             live,
+            series,
             links: std::sync::Mutex::default(),
         });
         tokio::spawn(tick(Arc::downgrade(&shared)));
@@ -303,6 +316,12 @@ impl Hub {
         Arc::clone(&self.shared.frames.borrow())
     }
 
+    /// Has the next look read the rows again: a show is not watched any more, so its jobs lead
+    /// nowhere, and no row of `job` changed.
+    pub async fn show_left(&self) {
+        self.shared.builder.lock().await.read_at = None;
+    }
+
     /// Looks at the queue now. When it differs from the newest frame, a frame is made and sent to
     /// every stream. Says the newest frame either way. A page view and a new stream call this
     /// first, so what they show is the queue as it is and not as it was when the tick last ran.
@@ -315,6 +334,7 @@ impl Hub {
         if builder.read_at != Some(changes) {
             match shared.store.jobs_in(&STAGES).await {
                 Ok(rows) => {
+                    builder.shows = shared.series.shows_of(&rows).await;
                     builder.rows = rows;
                     builder.read_at = Some(changes);
                     let mut links = std::mem::take(
@@ -360,6 +380,7 @@ impl Hub {
         let view = shared.board.view();
         let state = model::build(&Inputs {
             rows: &builder.rows,
+            shows: &builder.shows,
             pause: &builder.pause,
             now: Timestamp::now(),
             view: &view,
@@ -422,7 +443,6 @@ mod tests {
     use crate::http::sab::slot::Status;
     use crate::http::ui::queue::model::{Inputs, build};
     use crate::live::View;
-    use std::collections::HashMap;
 
     #[test]
     fn a_link_s_host_is_named_without_its_login() {
@@ -443,6 +463,7 @@ mod tests {
             free: 1,
             limit: None,
             line: None,
+            shows: &HashMap::new(),
             grabs: &HashMap::new(),
             history: 0,
             servers_down: None,

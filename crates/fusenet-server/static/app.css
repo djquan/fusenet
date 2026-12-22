@@ -1089,12 +1089,14 @@ body:has(.offline:not([hidden])) .page {
 
 /* A link in a row goes to what the row is about, so it reads as the row's words, underlined. */
 .series-table > tbody :is(.col-title, .col-show, .col-link) > a,
+a[data-f="category"],
 .result-info {
   color: inherit;
   text-decoration-color: var(--edge);
 }
 
 .series-table > tbody :is(.col-title, .col-show, .col-link) > a:hover,
+a[data-f="category"]:hover,
 .result-info:hover {
   text-decoration-color: currentColor;
 }
@@ -1517,14 +1519,14 @@ a.chip:hover {
   }
 
   /* The link and the disclosure stand in a line of facts, and take a finger's touch around it. */
-  .release-facts > .result-info,
+  .row-facts > a,
   .release .result-sources > summary {
     position: relative;
     min-height: 0;
     margin: 0;
   }
 
-  .release-facts > .result-info::after,
+  .row-facts > a::after,
   .result-sources > summary::after {
     content: "";
     position: absolute;

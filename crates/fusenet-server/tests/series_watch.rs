@@ -128,7 +128,7 @@ async fn a_search_grabs_the_wanted_aired_episode_and_not_an_unaired_an_unmonitor
         EpisodeState::Grabbed(grabs[0].nzo_id.clone())
     );
     let job = grabs[0].nzo_id.clone();
-    let shows = w.app.series().shows_of(vec![job.clone()]).await.unwrap();
+    let shows = w.app.series().shows_of(&[w.job(&job).await.unwrap()]).await;
     assert_eq!(
         (shows[&job].title.as_str(), shows[&job].path()),
         (

@@ -46,7 +46,7 @@ pub use watch::{Stepped, Watch};
 use model::Named;
 
 use crate::config_writer::ConfigWriter;
-use crate::domain::{Asker, NzoId, SeriesId, SeriesTarget, Timestamp};
+use crate::domain::{Asker, JobRow, NzoId, SeriesId, SeriesTarget, Timestamp};
 use crate::indexers::Clock;
 use crate::outbound::BuildError;
 use crate::settings::{Live, set_series_category};
@@ -245,13 +245,28 @@ impl Series {
         }))
     }
 
-    /// The show that grabbed each of `jobs`, for those that a watched show did.
-    pub async fn shows_of(
-        &self,
-        jobs: Vec<NzoId>,
-    ) -> Result<HashMap<NzoId, ShowOfJob>, SeriesError> {
-        let found = self.inner.store.series_of_jobs(jobs).await?;
-        Ok(found
+    /// The show that grabbed each of `jobs`, for those that a watched show did, from one read of
+    /// the store, or none when the watcher grabbed none of them. A read that fails is logged, and
+    /// finds nothing: the jobs are listed without their shows.
+    pub async fn shows_of(&self, jobs: &[JobRow]) -> HashMap<NzoId, ShowOfJob> {
+        let grabbed: Vec<NzoId> = jobs
+            .iter()
+            .filter(|job| job.source.is_series_grab())
+            .map(|job| job.nzo_id.clone())
+            .collect();
+        if grabbed.is_empty() {
+            return HashMap::new();
+        }
+        let found = self
+            .inner
+            .store
+            .series_of_jobs(grabbed)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "the shows of the jobs could not be read");
+                HashMap::new()
+            });
+        found
             .into_iter()
             .map(|(job, (series, title, episode))| {
                 let show = ShowOfJob {
@@ -261,7 +276,7 @@ impl Series {
                 };
                 (job, show)
             })
-            .collect())
+            .collect()
     }
 
     /// What the watcher needs to look for the episodes of the show (see [`Hunt`]): what it wants

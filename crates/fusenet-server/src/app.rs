@@ -158,6 +158,7 @@ impl AppState {
             dispatcher.board().clone(),
             server_status.clone(),
             Arc::clone(&live),
+            series.clone(),
         );
         Ok(Self {
             inner: Arc::new(Inner {

@@ -28,6 +28,7 @@ use axum::http::{Response, StatusCode};
 
 use super::notice::{Kind, with_notice};
 use super::{Chrome, Visit, attention};
+use crate::app::AppState;
 use crate::dispatch::{DispatchError, Files};
 use crate::domain::NzoId;
 use crate::http::ctx::field;
@@ -79,20 +80,22 @@ pub fn parse(path: &str) -> Option<Action> {
 }
 
 /// The page `filter` asks for, or the last one when it asks for one past the end.
-async fn read(store: &Store, filter: &Filter) -> Result<Listing, StoreError> {
+async fn read(app: &AppState, filter: &Filter) -> Result<Listing, StoreError> {
     let mut page = filter.page;
     loop {
         let Some(query) = filter.query(page) else {
             return Ok(Listing::none());
         };
-        let read = store.history(query).await?;
+        let read = app.store().history(query).await?;
         let last = pages_of(read.total, filter.size);
         if page > last {
             page = last;
             continue;
         }
         let mut listing = Listing::sized(&read.jobs, read.total, page, filter.size);
+        let mut shows = app.series().shows_of(&read.jobs).await;
         for entry in &mut listing.entries {
+            entry.show = shows.remove(&entry.id);
             if let Some(folder) = &entry.script_folder
                 && !tokio::fs::try_exists(folder).await.unwrap_or(false)
             {
@@ -148,7 +151,7 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
         Ok(counter) => counter,
         Err(error) => return unread(&error),
     };
-    let listing = match read(store, &filter).await {
+    let listing = match read(&visit.app, &filter).await {
         Ok(listing) => listing,
         Err(error) => return unread(&error),
     };
