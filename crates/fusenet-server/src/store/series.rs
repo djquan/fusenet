@@ -312,6 +312,14 @@ const UPCOMING: &str = concat!(
      AND s.monitored = 1 ORDER BY e.aired, e.id"
 );
 
+/// The show that grabbed each job of the JSON list `?1`, with the first episode of the grab by season
+/// and number. A page of History asks it for each of its rows, so each is found by its key.
+const SERIES_OF_JOBS: &str = "SELECT g.nzo_id, s.id, s.title, \
+       (SELECT e.id FROM series_grab_episode ge CROSS JOIN episode e ON e.id = ge.episode \
+         WHERE ge.nzo_id = g.nzo_id ORDER BY e.season, e.number LIMIT 1) AS first \
+     FROM json_each(?1) job CROSS JOIN series_grab g ON g.nzo_id = job.value \
+     CROSS JOIN series s ON s.id = g.series WHERE first IS NOT NULL";
+
 const SERIES_COLUMNS: &str = "id, tvmaze, tvdb, imdb, title, year, status, network, country, \
                               folder, resolution, monitored, monitor_new, added, refreshed";
 
@@ -502,6 +510,33 @@ impl Store {
                     grabs,
                     settled,
                 }))
+            })
+            .await
+    }
+
+    /// Of `jobs`, those that a watched show grabbed: the show, its title, and the first episode the
+    /// grab holds.
+    pub async fn series_of_jobs(
+        &self,
+        jobs: Vec<NzoId>,
+    ) -> Result<HashMap<NzoId, (SeriesId, String, EpisodeId)>, StoreError> {
+        let ids: Vec<&str> = jobs.iter().map(NzoId::as_str).collect();
+        let ids = serde_json::Value::from(ids).to_string();
+        self.inner
+            .readers
+            .read(move |conn| {
+                let mut statement = conn.prepare(SERIES_OF_JOBS)?;
+                let rows = statement.query_map([ids], |row| {
+                    Ok((
+                        nzo_id(row, 0)?,
+                        (
+                            SeriesId::new(row.get(1)?),
+                            row.get(2)?,
+                            EpisodeId::new(row.get(3)?),
+                        ),
+                    ))
+                })?;
+                Ok(rows.collect::<Result<_, _>>()?)
             })
             .await
     }
@@ -902,7 +937,7 @@ fn column_error(
 mod tests {
     use rusqlite::Connection;
 
-    use super::{UPCOMING, WANTED_COUNT, WANTED_SHOWS};
+    use super::{SERIES_OF_JOBS, UPCOMING, WANTED_COUNT, WANTED_SHOWS};
     use crate::store::testing::TempDir;
 
     fn store() -> (Connection, TempDir) {
@@ -948,5 +983,18 @@ mod tests {
                 "{steps:?}"
             );
         }
+    }
+
+    /// A page that lists jobs asks for the show of each: no grab of another job is read.
+    #[test]
+    fn the_show_of_a_job_is_found_by_the_jobs_id() {
+        let (conn, _dir) = store();
+        let steps = plan(&conn, SERIES_OF_JOBS, ["[]"]);
+        assert!(
+            steps
+                .iter()
+                .all(|step| !step.starts_with("SCAN") || step.starts_with("SCAN job ")),
+            "{steps:?}"
+        );
     }
 }

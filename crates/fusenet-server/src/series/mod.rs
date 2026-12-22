@@ -39,14 +39,14 @@ use tokio::sync::Notify;
 pub use add::{REFRESH_EVERY_SECS, REFRESH_PER_CALL, RefreshReport};
 pub use error::SeriesError;
 pub use library::{INCOMING, Library};
-pub use model::{EpisodeView, Hunt, ShowDetail, ShowSummary, SpecialView, Wanted};
+pub use model::{EpisodeView, Hunt, ShowDetail, ShowOfJob, ShowSummary, SpecialView, Wanted};
 pub use tvmaze::{Tvmaze, TvmazeError};
 pub use watch::{Stepped, Watch};
 
 use model::Named;
 
 use crate::config_writer::ConfigWriter;
-use crate::domain::{Asker, SeriesId, SeriesTarget, Timestamp};
+use crate::domain::{Asker, NzoId, SeriesId, SeriesTarget, Timestamp};
 use crate::indexers::Clock;
 use crate::outbound::BuildError;
 use crate::settings::{Live, set_series_category};
@@ -243,6 +243,25 @@ impl Series {
             season_searches: rows.season_searches,
             show: rows.series,
         }))
+    }
+
+    /// The show that grabbed each of `jobs`, for those that a watched show did.
+    pub async fn shows_of(
+        &self,
+        jobs: Vec<NzoId>,
+    ) -> Result<HashMap<NzoId, ShowOfJob>, SeriesError> {
+        let found = self.inner.store.series_of_jobs(jobs).await?;
+        Ok(found
+            .into_iter()
+            .map(|(job, (series, title, episode))| {
+                let show = ShowOfJob {
+                    series,
+                    title,
+                    episode,
+                };
+                (job, show)
+            })
+            .collect())
     }
 
     /// What the watcher needs to look for the episodes of the show (see [`Hunt`]): what it wants

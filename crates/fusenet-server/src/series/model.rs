@@ -74,6 +74,24 @@ pub struct ShowDetail {
     pub season_searches: BTreeMap<u16, LastSearch>,
 }
 
+/// The show that grabbed a job, for the pages that list the job.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ShowOfJob {
+    /// The show.
+    pub series: SeriesId,
+    /// Its title.
+    pub title: String,
+    /// The first episode the grab holds.
+    pub episode: EpisodeId,
+}
+
+impl ShowOfJob {
+    /// The address of the episode's row on the page of the show, below the site's own base.
+    pub fn path(&self) -> String {
+        format!("/series/{}#episode-{}", self.series, self.episode)
+    }
+}
+
 /// A page of the shows that want an episode.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Wanted {

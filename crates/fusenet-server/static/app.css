@@ -3459,6 +3459,17 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   }
 }
 
+/* Settings, Series: where the folder is, under its box. */
+.series-folder {
+  display: grid;
+  gap: var(--space-1);
+  color: var(--ink-soft);
+}
+
+.series-folder > .field {
+  color: var(--ink);
+}
+
 /* The kit on a phone. */
 
 @media (max-width: 47.5rem) {
