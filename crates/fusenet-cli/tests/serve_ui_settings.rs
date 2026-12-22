@@ -589,8 +589,9 @@ async fn test_with_no_login_says_when_the_server_needs_one_and_only_connected_wh
     let closed: Vec<(&str, &str)> = closed.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let html = press(&stack, &visit, path, &closed).await.text();
     assert!(
-        html.contains(&format!("<p class=\"alert\" role=\"alert\">{wanted}")),
-        "{html}"
+        html.trim()
+            == format!("<span class=\"field-error\" id=\"snew-username-note\">{wanted}</span>"),
+        "with a script the answer is the field's sentence, which the page puts there: {html}"
     );
     let html = post(&stack, &visit, path, &closed).await.text();
     assert_eq!(

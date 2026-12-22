@@ -198,6 +198,16 @@ pub enum Source {
 }
 
 impl Source {
+    /// Whether the watcher grabbed the job for a watched show.
+    pub fn is_series_grab(&self) -> bool {
+        matches!(
+            self,
+            Self::Grab {
+                origin: GrabOrigin::Series
+            }
+        )
+    }
+
     /// What a stage log says of where the job came from: the file name, the link as it may be
     /// shown, or the path.
     pub fn line(&self) -> String {

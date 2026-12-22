@@ -884,6 +884,36 @@ fn what_an_earlier_import_put_in_a_season_folder_is_found_by_its_number() {
 }
 
 #[test]
+fn an_empty_video_is_no_episode_and_stays_where_it_is() {
+    let tmp = TempDir::new("import-empty-video");
+    let mut plan = plan(&tmp, parts()[..1].to_vec());
+    let season = "Show (2005)/Season 01";
+    let empty = plan
+        .library
+        .join(season)
+        .join("Show (2005) - S01E01 - Title 1 [720p HDTV].mkv");
+    write(&empty, b"");
+    let of = |library: &Path| on_disk(library, "Show (2005)", &BTreeSet::from([(1, 1)]));
+
+    assert!(
+        of(&plan.library).is_empty(),
+        "a show that is added wants it"
+    );
+    let imported = import(&plan).unwrap();
+    assert!(imported.files.is_empty(), "{:?}", imported.files);
+    assert_eq!(imported.missing, [(1, 1)]);
+
+    // A whole file of another name beside it is the episode's.
+    write(&plan.storage.join("Show.S01E01.mkv"), b"whole");
+    plan.quality = WEB_1080;
+    let imported = import(&plan).unwrap();
+    assert_eq!(imported.files.len(), 1);
+    assert_eq!(imported.files[0].1.size, 5);
+    assert_eq!(of(&plan.library)[&(1, 1)], imported.files[0].1);
+    assert_eq!(std::fs::metadata(&empty).unwrap().len(), 0);
+}
+
+#[test]
 fn only_a_folder_directly_in_the_incoming_folder_is_removed() {
     let tmp = TempDir::new("import-remove");
     let library = tmp.path().join("library");

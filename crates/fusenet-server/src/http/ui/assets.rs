@@ -385,4 +385,13 @@ mod tests {
         assert!(!matches("", etag));
         assert!(!matches("abc", etag));
     }
+
+    /// A rule that asks what the whole page holds is asked again at every number the stream writes,
+    /// which was more than half of what a write costs on a queue of 300 (HP18). A state of the page
+    /// is a class of the body, which app.js sets.
+    #[test]
+    fn no_rule_of_the_stylesheet_looks_through_the_whole_page() {
+        let css = include_str!("../../../static/app.css");
+        assert!(!css.contains("body:has("));
+    }
 }

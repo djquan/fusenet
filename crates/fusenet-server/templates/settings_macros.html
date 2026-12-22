@@ -34,7 +34,7 @@
 {%- endmacro -%}
 
 {%- macro field(f) -%}
-<div class="field{% if f.is_check() %} field--check{% endif %}{% if !f.error.is_empty() %} field--bad{% endif %}">
+<div class="field{% if f.is_check() %} field--check{% endif %}">
 {%- if f.is_check() -%}
 <label for="{{ f.id }}"><input id="{{ f.id }}" type="checkbox" name="{{ f.name }}" value="on"{% if f.checked %} checked{% endif %}{% if !f.error.is_empty() %} aria-invalid="true" autofocus aria-describedby="{{ f.id }}-note"{% endif %}> {{ f.label }}</label>
 {%- else -%}
@@ -64,7 +64,7 @@
     number, and the number is off while the choice is `off` (the page's script does that when the
     choice changes). The unit after the number follows the choice: History's days or jobs. -#}
 {%- macro field_pair(id, which, count, off) -%}
-<div class="field field--pair{% if !which.error.is_empty() || !count.error.is_empty() %} field--bad{% endif %}" id="{{ id }}">
+<div class="field field--pair" id="{{ id }}">
 <label for="{{ which.id }}">{{ which.label }}</label>
 <span class="pair"><select id="{{ which.id }}" name="{{ which.name }}" data-enables="{{ count.id }}" data-off="{{ off }}"{% if !which.error.is_empty() %} aria-invalid="true" autofocus{% endif %} aria-describedby="{{ which.id }}-note">{% for choice in which.choices %}<option value="{{ choice.value }}"{% if choice.selected %} selected{% endif %}>{{ choice.label }}</option>{% endfor %}</select>
 <input id="{{ count.id }}" type="text" name="{{ count.name }}" value="{{ count.value }}" inputmode="numeric" autocomplete="off" spellcheck="false" aria-label="{{ count.label }}"{% if count.disabled %} disabled{% endif %}{% if !count.error.is_empty() %} aria-invalid="true" autofocus{% endif %} aria-describedby="{{ count.id }}-note"><span class="unit" data-when="days">days</span><span class="unit" data-when="number">jobs</span></span>

@@ -1835,6 +1835,86 @@ async fn every_list_opens_from_above_its_rows_and_edit_stays_where_it_is_with_it
     );
 }
 
+/// The field `id` as a Test that failed on it leaves it: the sentence under it and what names it,
+/// whether it is marked, and whether it has the focus.
+pub(crate) fn marked(id: &str) -> String {
+    format!(
+        "(() => {{ const f = document.getElementById('{id}'); \
+           const note = f.parentElement.querySelector('.field-error'); \
+           const red = getComputedStyle(f).borderTopColor === getComputedStyle(note ?? f).color; \
+           return [note?.textContent ?? '', note?.id === f.getAttribute('aria-describedby'), \
+             f.getAttribute('aria-invalid') === 'true' && red, document.activeElement === f]; }})()"
+    )
+}
+
+/// flows-01: the page said so in the result only, where the page without a script marks the field.
+#[tokio::test]
+async fn a_test_that_finds_the_login_missing_marks_the_user_name_until_the_next_one() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = stack("settings-browser-test-login", false, "").await;
+    let open = fusenet_testserver::TestServer::start(fusenet_testserver::ServerConfig::new(
+        support::files_source(&[("a.bin", 1_000)], 1_000),
+    ))
+    .await
+    .unwrap();
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/settings/servers")).await;
+    browser.click("#server-new > summary").await;
+    browser
+        .eval("window.__answers = 0; document.body.addEventListener('htmx:afterSettle', () => { window.__answers += 1; }); true")
+        .await;
+    let ask = async |port: u16| {
+        browser
+            .eval(&format!(
+                "document.getElementById('snew-host').value = '127.0.0.1'; \
+                 document.getElementById('snew-port').value = '{port}'; \
+                 document.getElementById('snew-tls').checked = false; true"
+            ))
+            .await;
+        browser
+            .click("#form-server-new [formaction$='/test']")
+            .await;
+    };
+    let marked = marked("snew-username");
+    for answers in 1..=2 {
+        ask(stack.news.addr().port()).await;
+        browser
+            .wait_for(&format!("window.__answers === {answers}"), 15)
+            .await;
+        assert_eq!(
+            browser.eval(&marked).await,
+            json!([
+                "The server needs a user name and password.",
+                true,
+                true,
+                true
+            ])
+        );
+        assert_eq!(
+            browser
+                .eval("[document.querySelectorAll('#form-server-new .field-error').length, document.getElementById('test-snew').innerText, document.getElementById('snew-host').value]")
+                .await,
+            json!([1, "", "127.0.0.1"]),
+            "it is said once, and nothing that was typed is lost"
+        );
+    }
+
+    ask(open.addr().port()).await;
+    browser
+        .wait_for(
+            "document.getElementById('test-snew').innerText.startsWith('Connected (')",
+            15,
+        )
+        .await;
+    let after = browser.eval(&marked).await;
+    assert_eq!((&after[0], &after[2]), (&json!(""), &json!(false)));
+    browser.assert_clean("a Test with no login").await;
+}
+
 #[tokio::test]
 async fn a_rows_test_tests_the_saved_server_and_leaves_what_was_typed_in_its_form() {
     let Some(browser) = Browser::start(1280, 800, "light").await else {

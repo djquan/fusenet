@@ -148,7 +148,8 @@ struct SetupResult<'a> {
 }
 
 /// What the first-run form's last submit found, as the piece htmx puts in the page: what is wrong
-/// with the form, or what the test of the news server said.
+/// with the form, or what the test of the news server said. What is wrong with a field is that
+/// field's note, which the page's script puts under it.
 pub fn setup_result(errors: &[SetupError], tested: Option<&Probe>) -> String {
     render(&SetupResult { errors, tested })
 }

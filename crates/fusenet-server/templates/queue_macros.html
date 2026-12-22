@@ -9,12 +9,22 @@
     `data-confirm`), which one listener in app.js posts with htmx.ajax and swaps over the row.
     Its More button opens the one menu of the page (`#row-menu` in queue.html), which app.js
     puts beside it, so no row carries the menu's dozen elements. -#}
+{#- A job's category, which links to the episode the job is of when a show grabbed it. History
+    prints it too. -#}
+{%- macro category(label, show, base) -%}
+{%- if let Some(show) = show -%}
+<a data-f="category" href="{{ base }}{{ show.path() }}" title="{{ show.title }}">{{ label }}</a>
+{%- else -%}
+<span data-f="category">{{ label }}</span>
+{%- endif -%}
+{%- endmacro -%}
+
 {%- macro job(row, base, oob) -%}
 <li class="job job--{{ row.look() }}" id="job-{{ row.id }}" data-cat="{{ row.fixed.category }}"{% if oob %} hx-swap-oob="true"{% endif %}>
 <input class="pick" type="checkbox" aria-label="Select {{ row.fixed.name }}" data-pick>
 <div class="job-id">
 <span class="row-name" title="{{ row.fixed.name }}" data-f="name">{{ row.name_breaks() }}</span>
-<span class="row-facts"><span class="chip" data-f="status">{{ row.status_label() }}</span>{% if row.fixed.next %}<span class="job-next">Next in line</span>{% endif %}<span data-f="category">{{ row.category_label() }}</span><span{% if row.has_normal_priority() %} class="wide"{% endif %} data-f="priority">{{ row.priority_name() }}</span><span class="job-note" data-f="note">{{ row.note() }}</span></span>
+<span class="row-facts"><span class="chip" data-f="status">{{ row.status_label() }}</span>{% if row.fixed.next %}<span class="job-next">Next in line</span>{% endif %}{% call category(row.category_label(), row.fixed.show, base) %}{% endcall %}<span{% if row.has_normal_priority() %} class="wide"{% endif %} data-f="priority">{{ row.priority_name() }}</span><span class="job-note" data-f="note">{{ row.note() }}</span></span>
 </div>
 {%- if !row.is_grabbing() -%}
 <div class="job-wire"><progress max="1000"{% if let Some(bar) = row.bar() %} value="{{ bar }}"{% endif %} data-f="bar" aria-label="Progress of {{ row.fixed.name }}"></progress><b data-f="pct">{{ row.percent() }}</b></div>

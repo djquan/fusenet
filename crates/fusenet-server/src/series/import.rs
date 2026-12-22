@@ -507,7 +507,8 @@ struct Filed {
 }
 
 /// The videos in `season_dir` that have this show's name and a number of the season, by name.
-/// A link is no video, and neither is a name that is not UTF-8, which no import gives.
+/// A link is no video, and neither is an empty file, nor a name that is not UTF-8, which no import
+/// gives.
 fn filed(season_dir: &Path, folder: &str, season: u16) -> io::Result<Vec<Filed>> {
     let entries = match fs::read_dir(season_dir) {
         Ok(entries) => entries,
@@ -542,9 +543,9 @@ fn filed(season_dir: &Path, folder: &str, season: u16) -> io::Result<Vec<Filed>>
         else {
             continue;
         };
-        if of == season {
+        let size = entry.metadata()?.len();
+        if of == season && size > 0 {
             let quality = named_quality(stem).unwrap_or(read.quality);
-            let size = entry.metadata()?.len();
             found.push(Filed {
                 name,
                 size,

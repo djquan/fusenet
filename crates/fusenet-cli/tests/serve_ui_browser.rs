@@ -369,6 +369,52 @@ async fn a_test_that_fails_on_the_first_run_page_says_why_and_keeps_everything_t
         .await;
 }
 
+/// flows-01: with a script the first-run page marks the field too.
+#[tokio::test]
+async fn a_test_on_the_first_run_page_marks_the_field_it_fails_on_until_the_next_one() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let first = FirstRun::start("browser-setup-test-login").await;
+    first.type_into(&browser).await;
+    let login = async |user: &str, password: &str| {
+        browser
+            .eval(&format!(
+                "document.getElementById('server_username').value = {user:?}; \
+                 document.getElementById('server_password').value = {password:?}; true"
+            ))
+            .await;
+        browser.click("button[value=test]").await;
+    };
+    let marked = crate::serve_ui_settings_browser::marked("server_username");
+    login("", "").await;
+    browser
+        .wait_for("document.activeElement.id === 'server_username'", 15)
+        .await;
+    assert_eq!(
+        browser.eval(&marked).await,
+        json!([
+            "The server needs a user name and password.",
+            true,
+            true,
+            true
+        ])
+    );
+    login(support::USER, support::PASSWORD).await;
+    browser
+        .wait_for(
+            "document.body.innerText.includes('Connected and logged in (')",
+            15,
+        )
+        .await;
+    let after = browser.eval(&marked).await;
+    assert_eq!((&after[0], &after[2]), (&json!(""), &json!(false)));
+    first
+        .typed_still(&browser, "after a test that marked a field")
+        .await;
+    browser.assert_clean("a mark on the first-run page").await;
+}
+
 #[tokio::test]
 async fn the_login_form_signs_in_and_log_out_everywhere_ends_this_browsers_session() {
     let Some(browser) = Browser::start(1280, 800, "light").await else {
@@ -3867,6 +3913,16 @@ async fn the_rows_of_a_season_have_one_height_and_its_controls_stand_in_columns(
         }
         assert_eq!(seen["edges"], json!([0]), "a toggle is its box alone");
     }
+
+    // On a phone an episode with no date has its state where the others have their date.
+    let severance = world.add(4000, "any", "all").await;
+    browser.goto(&format!("{url}/series/{severance}")).await;
+    let lefts = browser
+        .eval(
+            "[...document.querySelectorAll('tr.episode')].map((row) => { const [title, aired, state] = ['.col-title', '.col-aired time', '.col-state > .state'].map((q) => row.querySelector(q)?.getBoundingClientRect().left); return aired === undefined ? state - title : aired - title; })",
+        )
+        .await;
+    assert_eq!(lefts, json!([0, 0, 0, 0, 0]));
 
     // On a phone a file that lands beside a long date moves no row.
     let uk = world.add(527, "any", "all").await;

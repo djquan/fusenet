@@ -615,7 +615,10 @@ pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> 
     match action {
         Action::Add(tvmaze) => add(visit, tvmaze, fields).await,
         Action::Remove(id) => match visit.app.series().remove(id).await {
-            Ok(()) | Err(SeriesError::NotFound) => landed(visit, "/series"),
+            Ok(()) | Err(SeriesError::NotFound) => {
+                visit.app.hub().show_left().await;
+                landed(visit, "/series")
+            }
             Err(error) => refused(&error),
         },
         Action::Search(target) => search(visit, target).await,

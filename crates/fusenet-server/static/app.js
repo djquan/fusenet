@@ -52,10 +52,10 @@
 
   // A swap the person did not ask for (the stream, a poll, what a page fetches as it opens) keeps
   // what the person has open, typed and focused in what it replaces, and the place of the row they
-  // look at. Each is found again in the new markup by the
-  // id of its nearest ancestor that has one, and its place among that ancestor's elements of its
-  // kind. The focus leaves before the swap: Chrome otherwise scrolls the page to keep the focused
-  // element where it was, which inserting the new markup above it moves down.
+  // look at. Each is found again in the new markup by the id of its nearest ancestor that has one,
+  // and its place among that ancestor's elements of its kind. The focus leaves before the swap:
+  // Chrome otherwise scrolls the page to keep the focused element where it was, which inserting the
+  // new markup above it moves down.
   const keyOf = (element) => {
     const owner = element.closest('[id]');
     if (!owner) return null;
@@ -118,7 +118,9 @@
         field.value = value;
         if (checked !== undefined) field.checked = checked;
       }
-      findKey(focused)?.focus({ preventScroll: true });
+      const again = findKey(focused);
+      if (again) again.focus({ preventScroll: true });
+      else if (focused?.[0] === 'history-acts') focusListHead();
     });
   };
   // A message of the stream is swapped while it is handled, and a background request's out of
@@ -269,6 +271,12 @@
   const worded = (question, row) => question
     .replaceAll('{name}', row?.querySelector('[data-f="name"]')?.textContent ?? '')
     .replaceAll('{path}', row?.dataset.path ?? '');
+  // A bulk act of History takes its own button away. The focus goes to the More it was behind, or to
+  // the count where there is none.
+  const focusListHead = () => {
+    const more = document.querySelector('#history-acts summary');
+    (more?.checkVisibility() ? more : document.getElementById('history-count'))?.focus();
+  };
   // A button that belongs to no row posts and swaps nothing: the stream brings what changed. It
   // posts what it was when it asked, though the list may have replaced it since.
   // An item of the row menu is hidden by the time it asks, so the dialog gives the focus to the
@@ -279,11 +287,12 @@
     if (confirmation && !(await ask(worded(confirmation, row), trigger, from))) return;
     if (!row) {
       await htmx.ajax('POST', url, { source: trigger.isConnected ? trigger : body, swap: 'none', values });
+      if (document.activeElement === body) focusListHead();
       return;
     }
     const id = row.id.slice(4);
     if (url.endsWith('/pause')) pin([id]);
-    else if (/\/(move|priority)\//.test(url)) unpin([id]);
+    else if (/\/(move|priority)\//.test(url)) unpinAll();
     const target = document.getElementById(row.id) || row;
     const next = target.nextElementSibling ?? target.previousElementSibling;
     await htmx.ajax('POST', url, { source: target, target, swap: 'outerHTML', values });
@@ -438,7 +447,6 @@
   // The menus of a page that open with a click (Pause for, Add by link) close when you press
   // anywhere else, and with Escape, which puts the focus back on what opened them. Escape closes
   // the edit form of a list's row the same way. A dialog that is open takes the Escape itself.
-  const openDetails = () => document.querySelectorAll('details.menu[open]');
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape' || document.querySelector('dialog[open]')) return;
     if (menu && !menu.hidden) {
@@ -451,7 +459,7 @@
     }
   });
   document.addEventListener('click', (event) => {
-    for (const details of openDetails()) {
+    for (const details of document.querySelectorAll('details.menu[open]')) {
       if (!details.contains(event.target)) details.open = false;
     }
   });
@@ -490,6 +498,7 @@
   const heardAgain = () => {
     if (!offline || offline.hidden) return;
     offline.hidden = true;
+    body.classList.remove('is-offline');
     document.title = title;
     clearInterval(probe);
     for (const readout of document.querySelectorAll('.stale')) {
@@ -502,6 +511,7 @@
   const lostContact = () => {
     if (!offline || !offline.hidden || leaving) return;
     offline.hidden = false;
+    body.classList.add('is-offline');
     title = document.title;
     document.title = 'Offline - fusenet';
     for (const readout of document.querySelectorAll(live)) {
@@ -540,11 +550,10 @@
     const pick = document.getElementById('add-pick');
     const endpoint = upload?.dataset.action ?? `${base}/queue/upload`;
     const token = upload?.dataset.csrf ?? JSON.parse(body.getAttribute('hx-headers') ?? '{}')['X-CSRF-Token'];
-    const noticeLink = document.getElementById('notice');
     let linkedFor = null;
     new MutationObserver(() => {
       if (linkedFor !== null && noticeText.textContent !== linkedFor) {
-        noticeLink.querySelector('#notice-link')?.remove();
+        document.getElementById('notice-link')?.remove();
         linkedFor = null;
       }
     }).observe(noticeText, { childList: true, characterData: true, subtree: true });
@@ -759,6 +768,7 @@
         ? `${rows.length} ${rows.length === 1 ? 'job' : 'jobs'}`
         : `${shown} of ${rows.length} jobs`;
       bar.hidden = picked.size === 0;
+      body.classList.toggle('is-picking', picked.size > 0);
       document.getElementById('bulk-count').textContent = `${picked.size} selected`;
       all.checked = shown > 0 && picked.size === shown;
       mixed = picked.size > 0 && picked.size < shown;
@@ -823,7 +833,7 @@
       }
       button.closest('details')?.removeAttribute('open');
       if (what === 'pause') pin(ids);
-      else if (what === 'priority') unpin(ids);
+      else if (what === 'priority') unpinAll();
       const values = { ids: ids.join(',') };
       if ('value' in button.dataset) values.value = button.dataset.value;
       htmx.ajax('POST', `${base}/queue/bulk/${what}`, { source: bar, target: queueList, swap: 'none', values });
@@ -937,6 +947,28 @@
     }
   });
 
+  // A Test that fails on a field answers with that field's note, which goes under it, as the page
+  // without a script has it, until the next Test of the form. A person who types keeps the focus.
+  body.addEventListener('htmx:afterSwap', (event) => {
+    const result = event.target;
+    const form = result.matches('.test-result') && result.closest('form');
+    if (!form) return;
+    const fieldOf = (note) => document.getElementById(note.id.slice(0, -'-note'.length));
+    for (const old of form.querySelectorAll('.field-error[data-tested]')) {
+      fieldOf(old).removeAttribute('aria-invalid');
+      old.remove();
+    }
+    for (const note of result.querySelectorAll('.field-error')) {
+      const field = fieldOf(note);
+      note.dataset.tested = '';
+      field.after(note);
+      field.setAttribute('aria-invalid', 'true');
+      field.setAttribute('aria-describedby', note.id);
+      if (!document.activeElement.matches('input, select, textarea')) field.focus();
+    }
+    if (!result.firstElementChild) result.replaceChildren();
+  });
+
   // The list of indexers asks for itself every 30 seconds, so that a hold counts down and ends,
   // unless a form is open or a request is at work.
   if (document.getElementById('indexers')) {
@@ -950,12 +982,12 @@
   // The Search form. On a phone the filters are behind a disclosure; on a desktop they are all
   // there. A Season and Episode that the category hides are not sent, and a search that waits for
   // its indexers says so.
+  const phone = matchMedia('(max-width: 47.5rem)');
   const searchForm = document.getElementById('search-form');
   if (searchForm) {
     const indexer = document.getElementById('search-indexer');
     const status = document.getElementById('search-status');
     const filters = searchForm.querySelector('details.search-filters');
-    const phone = matchMedia('(max-width: 47.5rem)');
     const fit = () => { filters.open = !phone.matches; };
     phone.addEventListener('change', fit);
     fit();
@@ -976,12 +1008,11 @@
 
   // The indexers a search could not reach are one line on a phone, which opens to name them; on a
   // desktop they are listed. The results come after the page, so each that comes is fitted too.
-  const notesPhone = matchMedia('(max-width: 47.5rem)');
   const fitNotes = () => {
     const notes = document.getElementById('search-notes');
-    if (notes) notes.open = !notesPhone.matches;
+    if (notes) notes.open = !phone.matches;
   };
-  notesPhone.addEventListener('change', fitNotes);
+  phone.addEventListener('change', fitNotes);
   body.addEventListener('htmx:load', fitNotes);
   fitNotes();
 
@@ -1009,6 +1040,27 @@
       landed = true;
       scrollTo({ top: back, behavior: 'instant' });
     });
+  }
+
+  // A filter that changes the address in place (History, Add show) is a step of the browser's
+  // history. htmx keeps no copy of the page, whose rows hold passwords: Back and Forward load it
+  // again, and it goes to where it was left, which the browser forgets when the list it leaves is
+  // the shorter one.
+  const stored = (key) => JSON.parse(sessionStorage.getItem(key) ?? 'null');
+  let seenAt = scrollY;
+  window.addEventListener('scroll', () => { seenAt = scrollY; }, { passive: true });
+  body.addEventListener('htmx:beforeHistorySave', (event) => {
+    sessionStorage.setItem('places', JSON.stringify({ ...stored('places'), [event.detail.path]: seenAt }));
+  });
+  window.addEventListener('popstate', (event) => {
+    if (event.state?.htmx) sessionStorage.setItem('returning', 'true');
+  });
+  if (stored('returning')) {
+    sessionStorage.removeItem('returning');
+    history.scrollRestoration = 'manual';
+    scrollTo({ top: stored('places')?.[location.pathname + location.search] ?? 0, behavior: 'instant' });
+    // Not before: the browser puts its own place back as late as the end of the load.
+    window.addEventListener('pagehide', () => { history.scrollRestoration = 'auto'; });
   }
 
   // The tabs of a section are one line on a phone, which starts at the current one.
@@ -1130,7 +1182,8 @@
 
   // A job that is paused here keeps its place while the page is open, so that its Resume is where
   // its Pause was, though the server's order puts the job that runs above it. It takes the place
-  // the server gives it when it is resumed or moved.
+  // the server gives it when it is resumed, and when any job is moved: a move is seen in the order
+  // the server has, and can be none in another.
   const pin = (ids) => {
     const list = document.getElementById('queue');
     if (order === null) order = rowIds(list);
@@ -1145,6 +1198,7 @@
     arrange(list);
     settle();
   };
+  const unpinAll = () => unpin([...pinned.keys()]);
   // A pin holds from the click, before the server says the job is paused, and ends when the job
   // was paused and is not any more.
   const recheck = () => {

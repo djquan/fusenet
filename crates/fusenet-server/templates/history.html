@@ -1,4 +1,5 @@
 {% extends "app.html" %}
+{% import "queue_macros.html" as q %}
 {% block title %}{{ self.title() }}{% endblock %}
 {% macro totals(sizes) %}<div><dt>Today</dt><dd>{{ sizes[0] }}</dd></div><div><dt>This week</dt><dd>{{ sizes[1] }}</dd></div><div><dt>This month</dt><dd>{{ sizes[2] }}</dd></div>{% endmacro %}
 {% block content %}
@@ -9,7 +10,7 @@
 </div>
 <nav id="history-tabs" class="tabs" aria-label="History or archive"><a href="{{ self.history_href() }}"{% if !filter.archived %} aria-current="page"{% endif %}>History</a><a href="{{ self.archive_href() }}"{% if filter.archived %} aria-current="page"{% endif %}>Archive ({{ archived_total }})</a></nav>
 <div class="list-head">
-<span id="history-count" class="count" data-f="total">{{ self.count_text() }}</span>
+<span id="history-count" class="count" tabindex="-1" data-f="total">{{ self.count_text() }}</span>
 <form id="history-filter" class="list-tools" method="get" action="{{ chrome.base }}/history" hx-get="{{ chrome.base }}/history" hx-target="#history-results" hx-select="#history-results" hx-select-oob="#history-tabs, #history-sizes, #history-count, #history-acts" hx-swap="outerHTML" hx-push-url="true" hx-sync="#history-live:replace" hx-trigger="submit, change, input changed delay:300ms from:#history-search">
 <div class="field field--find"><label for="history-search">Find</label><input id="history-search" type="search" name="search" value="{{ filter.search }}" autocomplete="off"></div>
 <div class="field"><label for="history-category">Category</label><select id="history-category" name="category"><option value="">All categories</option>{% for option in categories %}<option value="{{ option.name }}"{% if option.selected %} selected{% endif %}>{{ option.label }}</option>{% endfor %}</select></div>
@@ -31,15 +32,16 @@
 <ol id="history" class="entries">{% for entry in listing.entries %}<li class="entry entry--{{ entry.look() }}" id="job-{{ entry.id }}" data-path="{{ entry.path() }}">
 <div class="entry-id">
 <span class="row-name" title="{{ entry.name }}" data-f="name">{{ entry.name_breaks() }}</span>
-<span class="row-facts"><span class="chip" data-f="status">{{ entry.status() }}</span>{% if let Some(words) = entry.headline() %}<span class="entry-headline" data-f="headline">{{ words }}</span>{% endif %}<span data-f="category">{{ entry.category_label() }}</span><span data-f="size">{{ entry.size_text() }}</span><time data-f="finished" datetime="{{ entry.iso() }}" data-ts="{{ entry.finished }}">{{ entry.when_text() }}</time></span>
+<span class="row-facts"><span class="chip" data-f="status">{{ entry.status() }}</span>{% if let Some(words) = entry.headline() %}<span class="entry-headline" data-f="headline">{{ words }}</span>{% endif %}{% call q::category(entry.category_label(), entry.show, chrome.base) %}{% endcall %}<span data-f="size">{{ entry.size_text() }}</span><time data-f="finished" datetime="{{ entry.iso() }}" data-ts="{{ entry.finished }}">{{ entry.when_text() }}</time></span>
 </div>
 <div class="row-actions">{% if let Some(redo) = entry.redo() %}{% if redo.asks_password() %}<button class="btn btn--quiet" type="button" data-retry-password="{{ entry.password }}" aria-label="{{ redo.name_for(entry.name) }}"><span>Retry<span class="wide"> with password</span>…</span></button>{% else %}<button class="btn btn--quiet" type="button" data-post="{{ chrome.base }}/history/{{ entry.id }}/retry" aria-label="{{ redo.name_for(entry.name) }}">{% if redo.runs_script() %}<span>Run script<span class="wide"> again</span></span>{% else %}Retry{% endif %}</button>{% endif %}{% endif %}<button class="btn btn--quiet" type="button" data-menu data-kind="{{ entry.kind() }}" aria-label="More actions for {{ entry.name }}" aria-haspopup="menu" aria-expanded="false">More</button></div>
 <details class="entry-panel"><summary class="btn btn--quiet">Details<span class="sr-only"> of {{ entry.name }}</span></summary>
 <div class="entry-detail">
 <dl class="facts">
 <div><dt>Name</dt><dd>{{ entry.name_breaks() }}</dd></div>
-<div><dt>Category</dt><dd>{{ entry.category_label() }}</dd></div>
+<div><dt>Category</dt><dd>{% call q::category(entry.category_label(), entry.show, chrome.base) %}{% endcall %}</dd></div>
 <div><dt>Priority</dt><dd>{{ entry.priority }}</dd></div>
+<div><dt>Size</dt><dd>{{ entry.size_text() }}</dd></div>
 {% if let Some(took) = entry.took_text() %}<div><dt>Took</dt><dd data-f="took">{{ took }}</dd></div>{% endif %}
 <div><dt>Source</dt><dd class="entry-source" data-f="source">{{ entry.source }}</dd></div>
 {% if let Some(reason) = entry.reason() %}<div><dt>Why it failed</dt><dd data-f="reason">{{ reason }}{% if let Some(raw) = entry.raw_message() %}<span class="entry-message" data-f="message">{{ raw }}</span>{% endif %}</dd></div>{% endif %}

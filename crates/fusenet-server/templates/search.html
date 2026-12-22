@@ -45,7 +45,7 @@
 {% endif %}{% if !found.rows.is_empty() || !found.find.is_empty() %}<div class="list-head">
 {% if !found.rows.is_empty() %}<span class="count" data-f="count">{{ found.count }}</span>
 {% endif %}<form class="list-tools" method="get" action="{{ chrome.base }}/search">
-{% for (name, value) in found.keep %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}<div class="field"><label for="results-find">Find</label><input id="results-find" type="search" name="find" value="{{ found.find }}" autocomplete="off"></div>
+{% for (name, value) in found.keep %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}<div class="field field--find"><label for="results-find">Find</label><input id="results-find" type="search" name="find" value="{{ found.find }}" autocomplete="off"></div>
 </form>
 {% if found.paged() %}{% call s::pages(chrome.base, found) %}{% endcall %}
 {% endif %}</div>

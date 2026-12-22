@@ -510,6 +510,151 @@ async fn the_password_dialog_names_its_job_and_opens_with_the_password_that_was_
     browser.assert_clean("the password dialog").await;
 }
 
+/// The page holds the password a job was tried with, and htmx kept a copy of the page in the web
+/// storage of the tab, where it stayed after the log out.
+#[tokio::test]
+async fn no_password_is_left_in_the_browser_and_back_returns_to_the_list_and_its_place() {
+    let Some(browser) = Browser::start(PHONE.0, 500, "light").await else {
+        return;
+    };
+    let stack = Stack::start(
+        "history-browser-storage",
+        Make {
+            fixture: Some("dod5-password-data"),
+            part_size: 10_000,
+            ..Make::default()
+        },
+    )
+    .await;
+    set_password(&stack);
+    let mut ids = Vec::new();
+    for n in 1..=8 {
+        let name = format!("Vault.S01E0{n}");
+        ids.push(
+            stack
+                .add_nzb(&name, stack.nzb.as_bytes(), "&password=hunter-1")
+                .await,
+        );
+    }
+    for id in &ids {
+        stack.failed(id).await;
+    }
+    let _visit = open_history(&browser, &stack, "").await;
+    listed(&browser, &ids).await;
+    let stored = "JSON.stringify([{ ...sessionStorage }, { ...localStorage }])";
+    let shown = |search: &str, count: usize| {
+        format!(
+            "document.readyState === 'complete' && location.search === '{search}' \
+             && document.querySelectorAll('#history > li').length === {count}"
+        )
+    };
+
+    // The last row but one is at the top of the screen when the list is narrowed to one job.
+    browser
+        .eval("scrollTo(0, document.querySelector('#history > li:nth-child(6)').offsetTop); window.__top = scrollY; true")
+        .await;
+    let top = browser.eval("window.__top").await;
+    assert!(top.as_f64().unwrap() > 300.0, "{top}");
+    browser
+        .eval("(() => { const find = document.getElementById('history-search'); find.value = 'E03'; find.dispatchEvent(new Event('input', { bubbles: true })); return true; })()")
+        .await;
+    browser.wait_for(&shown("?search=E03", 1), 15).await;
+    let kept = browser.eval(stored).await;
+    assert!(!kept.as_str().unwrap().contains("hunter-1"), "{kept}");
+
+    browser.eval("history.back(); true").await;
+    browser.wait_for(&shown("", 8), 15).await;
+    browser.wait_for(&format!("scrollY === {top}"), 5).await;
+    assert_eq!(
+        browser
+            .eval("document.getElementById('history-search').value")
+            .await,
+        ""
+    );
+    browser
+        .click(&format!("#job-{} button[data-menu]", ids[2]))
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.getElementById('row-menu').checkVisibility()")
+            .await,
+        true,
+        "the page works as one that was just opened"
+    );
+    browser.press("Escape").await;
+    browser.eval("history.forward(); true").await;
+    browser.wait_for(&shown("?search=E03", 1), 15).await;
+    assert_eq!(
+        browser
+            .eval("document.getElementById('history-search').value")
+            .await,
+        "E03"
+    );
+
+    browser
+        .eval("document.querySelector('form[action$=\"/logout\"]').requestSubmit(); true")
+        .await;
+    browser.wait_for("location.pathname === '/login'", 15).await;
+    let kept = browser.eval(stored).await;
+    assert!(!kept.as_str().unwrap().contains("hunter-1"), "{kept}");
+    browser.assert_clean("Back over the filters").await;
+}
+
+/// The focus was on the body: a keyboard started again at the top of the page.
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_bulk_act_the_focus_is_on_what_is_left_of_the_lists_line() {
+    let Some(browser) = Browser::start(PHONE.0, PHONE.1, "light").await else {
+        return;
+    };
+    let stack = stack("history-browser-bulk-focus", false, "").await;
+    let done = finished(&stack, 1, 1).await;
+    let _visit = open_history(&browser, &stack, "").await;
+    for (n, width) in [PHONE.0, 1280].into_iter().enumerate() {
+        let gone = stack
+            .add_nzb(
+                &format!("Gone.{n}"),
+                &nzb(&format!("bulkfocus{n}"), None),
+                "",
+            )
+            .await;
+        stack.failed(&gone).await;
+        browser
+            .call(json!({"cmd": "viewport", "width": width, "height": 844, "mobile": width == PHONE.0}))
+            .await;
+        listed(&browser, &[gone, done[0].clone()]).await;
+        if width == PHONE.0 {
+            browser.click("#history-acts summary").await;
+        }
+        browser.click("[data-bulk=failed]").await;
+        browser.confirm().await;
+        browser
+            .wait_for(
+                "document.querySelectorAll('#history > li').length === 1 && !document.querySelector('[data-bulk=failed]')",
+                15,
+            )
+            .await;
+        // The wide page has no More: its acts stand in the line.
+        let focused = if width == PHONE.0 {
+            "document.activeElement === document.querySelector('#history-acts summary')"
+        } else {
+            "document.activeElement.id === 'history-count'"
+        };
+        browser.wait_for(focused, 5).await;
+    }
+    browser.click("[data-bulk=completed]").await;
+    browser.confirm().await;
+    browser
+        .wait_for(
+            "document.querySelectorAll('#history > li').length === 0",
+            15,
+        )
+        .await;
+    browser
+        .wait_for("document.activeElement.id === 'history-count'", 5)
+        .await;
+    browser.assert_clean("the focus after a bulk act").await;
+}
+
 #[tokio::test]
 async fn the_folder_is_copied_where_the_browser_has_no_clipboard_api() {
     let Some(browser) = Browser::start(1280, 800, "light").await else {
@@ -611,6 +756,14 @@ async fn on_a_phone_history_starts_with_its_rows_and_each_is_short() {
         browser.eval(&format!("({ROW_FITS})('#history')")).await,
         Value::Array(Vec::new()),
         "with the longer words of an older job"
+    );
+
+    // Details is a word there too: a bare mark beside Retry read as Play.
+    assert_eq!(
+        browser
+            .eval("Array.from(document.querySelectorAll('.entry-panel > summary')).filter((s) => !/^Details\\b/.test(s.innerText) || s.textContent !== `Details of ${s.closest('li').querySelector('.row-name').textContent}` || parseFloat(getComputedStyle(s).fontSize) < 12 || s.getBoundingClientRect().height < 44).length")
+            .await,
+        0
     );
 
     // What there is to do to all of it, and what it adds up to, is behind one button.

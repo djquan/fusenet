@@ -110,21 +110,50 @@ async fn a_job_that_is_paused_stays_where_it_was_until_it_is_resumed_or_moved() 
         "Resume is where Pause was, though the job that runs is above it in a page made now"
     );
 
-    // Another job that moves goes to its place around the one that stands still.
+    // Another job is moved: the page has the queue's own order again, so that the move is seen.
     browser
         .click(&format!("#job-{delta} button[data-menu]"))
         .await;
     browser
         .click("#row-menu button[data-act='move/first']")
         .await;
-    order_is(&browser, &[&alpha, &bravo, &delta, &charlie]).await;
+    order_is(&browser, &[&bravo, &delta, &alpha, &charlie]).await;
 
-    // Resumed, it takes the place the queue gives it.
+    // Paused in its place, Bravo stays there too, and a Move up of the row under it is seen.
+    browser.click(&button(&bravo)).await;
+    browser
+        .wait_for(&format!("{} === 'Downloading'", status(&delta)), 30)
+        .await;
+    order_is(&browser, &[&bravo, &delta, &alpha, &charlie]).await;
+    let order = async || -> Vec<String> {
+        let queue = stack.call("mode=queue").await;
+        let slots = queue.get("queue").get("slots").arr().iter();
+        slots
+            .map(|slot| slot.get("nzo_id").str().to_owned())
+            .collect()
+    };
+    let before = order().await;
+    browser
+        .click(&format!("#job-{charlie} button[data-menu]"))
+        .await;
+    browser.click("#row-menu button[data-act='move/up']").await;
+    let mut server = order().await;
+    while server == before {
+        tokio::task::yield_now().await;
+        server = order().await;
+    }
+    let running_first: Vec<&String> = std::iter::once(&delta)
+        .chain(server.iter().filter(|id| **id != delta))
+        .collect();
+    order_is(&browser, &running_first).await;
     browser.click(&button(&alpha)).await;
     browser
         .wait_for(&format!("{} === 'Queued'", status(&alpha)), 20)
         .await;
-    order_is(&browser, &[&bravo, &delta, &alpha, &charlie]).await;
+    browser.click(&button(&bravo)).await;
+    browser
+        .wait_for(&format!("{} === 'Queued'", status(&bravo)), 20)
+        .await;
 
     // Paused again, and moved: it goes, and a notice says where to.
     browser.click(&button(&alpha)).await;
@@ -137,7 +166,7 @@ async fn a_job_that_is_paused_stays_where_it_was_until_it_is_resumed_or_moved() 
     browser
         .click("#row-menu button[data-act='move/last']")
         .await;
-    order_is(&browser, &[&bravo, &delta, &charlie, &alpha]).await;
+    order_is(&browser, &[&delta, &charlie, &bravo, &alpha]).await;
     assert_eq!(
         browser
             .eval("document.getElementById('notice-text').textContent")

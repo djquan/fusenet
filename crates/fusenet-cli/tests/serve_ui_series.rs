@@ -8,14 +8,17 @@
 use crate::support;
 
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fusenet_testserver::{
-    FakeShow, IndexerConfig, IndexerFaults, IndexerServer, TvmazeConfig, TvmazeFaults, TvmazeServer,
+    FakeShow, IndexerConfig, IndexerFaults, IndexerServer, Release, TvmazeConfig, TvmazeFaults,
+    TvmazeServer,
 };
 use rusqlite::{Connection, params};
 use support::Scratch;
+use support::sab::nzb;
 use support::serve::{Opts, Req, Resp, Serve, config_text};
+use support::sse::Sse;
 use support::stack::{Make, Stack};
 use support::ui::{HOSTILE, HOSTILE_ESCAPED, PASSWORD, Visit, set_password};
 
@@ -41,6 +44,7 @@ fn shows() -> Vec<FakeShow> {
     let now = now();
     vec![
         FakeShow::new(526, "The Office", Some("2005-03-24"))
+            .tvdb(73_244)
             .network("NBC")
             .status("Ended")
             .episode(1, 1, "Pilot", Some(now - 40 * DAY))
@@ -61,12 +65,14 @@ fn shows() -> Vec<FakeShow> {
             .special(4, "The Abominable Bride", Some(now - 60 * DAY))
             .episode(4, 1, "The Six Thatchers", Some(now - 30 * DAY)),
         FakeShow::new(4000, "Severance", Some("2022-02-18"))
+            .tvdb(371_980)
             .web_channel("Apple TV")
             .country(None)
             .episode(2, 1, "Hello, Ms. Cobel", Some(now - 7 * DAY))
             .episode(2, 2, "Goodbye, Mrs. Selvig", Some(now + 3 * DAY))
             .episode(2, 3, "Who Is Alive?", Some(now + 10 * DAY))
-            .episode(2, 4, "Woe's Hollow", Some(now + 17 * DAY)),
+            .episode(2, 4, "Woe's Hollow", Some(now + 17 * DAY))
+            .episode(2, 5, "Trojan's Horse", None),
     ]
 }
 
@@ -76,7 +82,7 @@ pub(crate) struct World {
     pub(crate) stack: Stack,
     pub(crate) tvmaze: TvmazeServer,
     pub(crate) library: Scratch,
-    _indexer: Option<IndexerServer>,
+    indexer: Option<IndexerServer>,
     pub(crate) visit: Visit,
 }
 
@@ -110,6 +116,28 @@ impl World {
             ..IndexerFaults::default()
         });
         indexer
+    }
+
+    /// The same with a news server and an indexer that has a release of the first episode of The
+    /// Office and of Severance, which the watcher grabs once the show is added.
+    async fn with_releases(name: &str) -> Self {
+        let indexer = IndexerServer::start(IndexerConfig::new(INDEXER_KEY, Vec::new()))
+            .await
+            .unwrap();
+        let world = Self::build_with(name, true, false, Some(indexer)).await;
+        let posted = now() - DAY;
+        let release =
+            |show, tvdb, season, nzb: Vec<u8>| Release::episode(show, tvdb, season, 1, posted, nzb);
+        world.indexer.as_ref().unwrap().set_releases(vec![
+            release(
+                "The.Office",
+                73_244,
+                1,
+                world.stack.nzb.clone().into_bytes(),
+            ),
+            release("Severance", 371_980, 2, nzb("severance", None)),
+        ]);
+        world
     }
 
     /// The same with a news server, so that a job can finish.
@@ -167,7 +195,7 @@ impl World {
             stack,
             tvmaze,
             library: outside,
-            _indexer: indexer,
+            indexer,
             visit,
         }
     }
@@ -2023,6 +2051,88 @@ async fn a_grab_of_a_job_in_the_queue_is_grabbed_after_a_step_of_the_watcher() {
     let html = world.get(&format!("/series/{id}")).await.text();
     assert_eq!(states(&html), ["Wanted", "Paused", "Wanted", "Unaired"]);
     assert_eq!(by_episode(&html)[1].link, format!("/queue#job-{waiting}"));
+}
+
+/// The category cells of the row of `job`: the row's own, and in History the one in its Details.
+fn categories_of(html: &str, job: &str) -> Vec<String> {
+    let row = html.split(&format!("id=\"job-{job}\"")).nth(1).unwrap();
+    let row = row.split("</li>").next().unwrap();
+    row.split("data-f=\"category\"")
+        .skip(1)
+        .map(|cell| cell.split_once("</").unwrap().0.to_owned())
+        .collect()
+}
+
+/// series-15: the job of a show led nowhere, and the show had to be found by hand.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_category_of_a_shows_job_links_to_its_episode_in_the_queue_its_stream_and_history() {
+    let world = World::with_releases("series-job-to-show").await;
+    let _ = world.stack.call("mode=pause").await;
+    let other = world
+        .stack
+        .add_nzb("By.Hand", &nzb("by-hand", None), "")
+        .await;
+    let _ = world
+        .stack
+        .call(&format!("mode=change_cat&value={other}&value2=series"))
+        .await;
+    let mut stream = Sse::open(&world.stack.serve, &world.visit.get("/native/v1/events")).await;
+    assert_eq!(stream.status, 200);
+
+    let office = world.add(526, "any", "all").await;
+    let pilot = world.episode(office, 1, 1);
+    let link = |id: i64, episode: i64, title: &str| {
+        format!(" href=\"/series/{id}#episode-{episode}\" title=\"{title}\">series")
+    };
+    let to_pilot = link(office, pilot, "The Office");
+    let job = loop {
+        let event = stream
+            .event_named("queue", Duration::from_secs(60))
+            .await
+            .expect("the row of the grab");
+        if let Some(row) = event
+            .data
+            .split("<li ")
+            .find(|row| row.contains("The.Office"))
+        {
+            let id = between(row, "id=\"job-", "\"").unwrap();
+            assert_eq!(categories_of(&event.data, id), [to_pilot.as_str()]);
+            break id.to_owned();
+        }
+    };
+    drop(stream);
+    let queue = world.get("/queue").await.text();
+    assert_eq!(categories_of(&queue, &job), [to_pilot.as_str()]);
+    assert_eq!(
+        categories_of(&queue, &other),
+        [">series"],
+        "a job of the category that no show grabbed is not a show's"
+    );
+
+    // A show that is not watched any more has no page to go to.
+    let severance = world.add(4000, "any", "all").await;
+    let hello = world.episode(severance, 2, 1);
+    let to_hello = link(severance, hello, "Severance");
+    support::eventually("the watcher grabs an episode of Severance", || {
+        world.count_where("series_grab", "series", &severance.to_string()) == 1
+    })
+    .await;
+    assert!(world.get("/queue").await.text().contains(&to_hello));
+    let removed = world
+        .htmx(&format!("/series/{severance}/remove"), &[])
+        .await;
+    assert_eq!(removed.status, 200, "{}", removed.text());
+    let queue = world.get("/queue").await.text();
+    assert!(queue.contains("Severance.S02E01") && !queue.contains(&to_hello));
+    assert_eq!(categories_of(&queue, &job), [to_pilot.as_str()]);
+
+    let _ = world.stack.call("mode=resume").await;
+    world.stack.completed(&job).await;
+    let history = world.get("/history").await.text();
+    assert_eq!(
+        categories_of(&history, &job),
+        [to_pilot.as_str(), to_pilot.as_str()]
+    );
 }
 
 #[tokio::test]
