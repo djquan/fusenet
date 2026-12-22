@@ -122,6 +122,7 @@ Journey scripts, one per mapped feature, each ending in `RESULT: pass` or `RESUL
 | `scripts/serve-prowlarr-reads.sh [run]` | `launch.sh --serve --serve-news --serve-indexer` | [serve-prowlarr-reads](features/serve-prowlarr-reads.md) |
 | `scripts/serve-connect-app.sh [run]` | `FIXTURE=sonarr-import-video launch.sh --serve --serve-news --serve-indexer` (the journey starts Sonarr, Radarr and Lidarr in Docker, and three more indexers) | [serve-connect-app](features/serve-connect-app.md) |
 | `scripts/serve-import.sh [run]` | `launch.sh --serve` | [serve-import](features/serve-import.md) |
+| `scripts/calendar.sh [run]` | `launch.sh --serve --serve-news --serve-tvmaze` | [calendar](features/calendar.md) |
 | `scripts/notifications.sh [run]` | `PAYLOAD="Show.S01E01.1080p.WEB.h264-FUSE.mkv:300000" launch.sh --serve --serve-news --serve-indexer --serve-tvmaze --serve-pushover` | [notifications](features/notifications.md) |
 | `scripts/series.sh [run]` | `PAYLOAD="Show.S01E01.1080p.WEB.h264-FUSE.mkv:300000" launch.sh --serve --serve-news --serve-indexer --serve-tvmaze` | [series](features/series.md) |
 | `scripts/upgrades.sh [run]` | `PAYLOAD="a.720p.mkv:200000 b.1080p.mkv:300000 c.1080p.mkv:310000" launch.sh --serve --serve-news --serve-indexer --serve-tvmaze` | [upgrades](features/upgrades.md) |

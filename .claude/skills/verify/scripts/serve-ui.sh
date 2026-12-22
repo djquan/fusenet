@@ -2,8 +2,10 @@
 # Journey: the UI of `fusenet serve` in a real browser, against the real binary and a real news
 # server (feature: serve-ui, plan M8). Headless Chrome, driven over the DevTools protocol by
 # crates/fusenet-cli/tests/browser/drive.mjs (Node 22, no packages):
-#   - the login form signs in and lands on the Queue page, which has the six-entry navigation and
-#     no CSP violation or script error;
+#   - the login form signs in and lands on Home, whose five parts are each a heading and 0, with the
+#     seven-entry navigation of a wide page and no CSP violation or script error;
+#   - Home shows the job that downloads with a bar that moves, on a wide page and on a phone, where the
+#     navigation ends in More, whose page has History, Settings and System;
 #   - four jobs added through the SABnzbd API show as rows in the API's order, one of them named
 #     `<img src=x onerror="window.__xss=1">`, which is text in the DOM: no img, no inline script,
 #     nothing ran;
@@ -78,10 +80,15 @@ expect "the login page loads" b_goto "$WEB_URL/login"
 expect "the stylesheet applies to it (the login column is 24rem wide)" \
   test "$(b_eval "getComputedStyle(document.querySelector('.gate')).maxWidth")" = 384px
 b_eval "document.querySelector('#password').value = '$password'; document.querySelector('form').requestSubmit(); true" > /dev/null
-expect "the right password lands on the Queue page" b_wait "location.pathname === '/' && document.querySelector('h1').textContent === 'Queue'" 15
-expect "its title is Queue - fusenet" test "$(b_eval 'document.title')" = 'Queue - fusenet'
-expect "the navigation has Queue, Search, Series, History, Settings and System, Queue marked" \
-  test "$(b_eval "Array.from(document.querySelectorAll('.nav a')).map((a) => a.textContent + (a.getAttribute('aria-current') ? '*' : '')).join(' ')")" = 'Queue* Search Series History Settings System'
+expect "the right password lands on Home" b_wait "location.pathname === '/' && document.querySelector('h1').textContent === 'Home'" 15
+expect "its title is Home - fusenet" test "$(b_eval 'document.title')" = 'Home - fusenet'
+tabs() { b_eval "Array.from(document.querySelectorAll('.nav a')).filter((a) => a.checkVisibility() && a.textContent !== 'Movies').map((a) => a.firstChild.textContent + (a.getAttribute('aria-current') ? '*' : '')).join(' ')"; }
+expect "the navigation has Home, Queue, Search, Series, History, Settings and System, Home marked" \
+  test "$(tabs)" = 'Home* Queue Search Series History Settings System'
+parts() { b_eval "Array.from(document.querySelectorAll('.home-head')).map((h) => h.textContent).join(', ')"; }
+expect "each part of an empty Home is its heading and 0" \
+  test "$(parts)" = 'Downloads 0, Needs attention 0, Arrived 0, Coming 0, Wanted 0'
+expect "and has no row" test "$(b_eval "document.querySelectorAll('.home li').length")" = 0
 
 # --- four jobs
 a=$(add 'Paper.Comets.S06E03.1080p.WEB-DL.DDP5.1.H.264-FUSE' a tv 0)
@@ -89,6 +96,18 @@ c=$(add 'The Paper Lanterns - Quiet Rooms (2007) [FLAC]' c music 0)
 bb=$(add 'Glass.Harbor.Part.Two.2024.2160p.UHD.BluRay.REMUX.HDR.HEVC.Atmos-FUSE' b movies 1)
 h=$(add "$HOSTILE" d tv 0)
 expect "four jobs were added" test -n "$a" -a -n "$bb" -a -n "$c" -a -n "$h"
+expect "Home counts them with no reload, and lists the one that downloads" \
+  b_wait "document.querySelector('#home-downloads .count').textContent === '4' && document.querySelector('#home-downloads li')?.id === 'job-$a'" 30
+expect "its bar moves" b_wait "document.querySelector('#job-$a progress').value > 0" 30
+b_shot "$d/home-desktop.png" > /dev/null
+b_viewport 360 740 true > /dev/null
+expect "a phone's navigation ends in More" test "$(tabs)" = 'Home* Queue Search Series More'
+b_shot "$d/home-phone.png" > /dev/null
+b_click '.nav a[href="/more"]' > /dev/null
+expect "More lists History, Settings and System" \
+  b_wait "Array.from(document.querySelectorAll('.places a')).map((a) => a.textContent).join(' ') === 'History Settings System'" 15
+b_viewport 1280 800 > /dev/null
+expect "the Queue page loads" b_goto "$WEB_URL/queue"
 wait_dom() { b_wait "document.querySelectorAll('#queue > li').length === 4" 15; }
 expect "four rows are on the page" wait_dom
 expect "their order is the API's" test "$(dom_ids)" = "$(queue_ids)"
@@ -341,7 +360,7 @@ b_click "#sessions form[action\$='/logout/everywhere'] button" > /dev/null
 b_confirm
 expect "Log out everywhere (the page's dialog says yes) sends the browser to the login" b_wait "location.pathname === '/login'" 15
 expect "the session made with curl is dead too" \
-  test "$(curl -s -m 20 -o /dev/null -w '%{http_code} %{redirect_url}' -b "fusenet_session=$second" "$WEB_URL/queue")" = "303 $WEB_URL/login"
+  test "$(curl -s -m 20 -o /dev/null -w '%{http_code} %{redirect_url}' -b "fusenet_session=$second" "$WEB_URL/")" = "303 $WEB_URL/login"
 
 # --- nothing went wrong in the page
 b_problems > "$d/problems.json"

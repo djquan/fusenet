@@ -1,0 +1,5 @@
+{#- The button that puts the address of the calendar feed on the clipboard. The address holds the
+    feed's key, so the page does not show it. -#}
+{%- macro copy_link(link) -%}
+{% if !link.is_empty() %}<dl class="calendar-link"><dt class="sr-only">Calendar</dt><dd><code class="sr-only" aria-hidden="true">{{ link }}</code><button class="btn btn--quiet" type="button" data-copy>Copy calendar link</button></dd></dl>{% endif %}
+{%- endmacro -%}

@@ -162,7 +162,7 @@ fn on_this_site(ctx: &Ctx, url: &str) -> Option<String> {
         .then(|| format!("/{path}"))
 }
 
-/// The page the visitor was after, when it is worth coming back to: not the home page, which the
+/// The page the visitor was after, when it is worth coming back to: not the first page, which the
 /// login goes to anyway. Its path only, with no query.
 fn asked_for(ctx: &Ctx) -> Option<String> {
     let wanted = if ctx.header("hx-request") == Some("true") {
@@ -173,8 +173,7 @@ fn asked_for(ctx: &Ctx) -> Option<String> {
         ctx.request.head.uri.path().to_owned()
     };
     let next = landing(ctx.prefix(), &wanted)?;
-    let home = [ctx.at("/"), ctx.at("/queue")];
-    (!home.contains(&next)).then_some(next)
+    (next != ctx.at("/")).then_some(next)
 }
 
 /// Where a visitor with no way in goes: the login, with the page they asked for. A page of htmx
@@ -279,12 +278,15 @@ async fn page(ctx: Ctx, entry: Entry) -> Response<Body> {
     }
     match pages::of(ctx.request.path()) {
         Page::Home => {
-            let chrome = frame(&ctx, &entry, Some(Nav::Home)).await;
-            home::page(&Visit::of(&ctx), &chrome).await
+            let chrome = Chrome::app(&ctx, &entry, Some(Nav::Home));
+            let visit = Visit::of(&ctx);
+            let notices = attention::notices(&visit).await;
+            let chrome = chrome.needing_attention(notices.len());
+            home::page(&visit, &chrome, notices).await
         }
         Page::More => {
-            let chrome = frame(&ctx, &entry, None).await;
-            home::more(&Visit::of(&ctx), &chrome).await
+            let chrome = frame(&ctx, &entry, Some(Nav::More)).await;
+            home::more(&chrome)
         }
         Page::Queue => {
             let chrome = frame(&ctx, &entry, Some(Nav::Queue)).await;

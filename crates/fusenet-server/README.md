@@ -578,14 +578,16 @@ flowchart LR
 | `http/ui/queue/` | The Queue page: `model.rs` (the state, `build`, `diff`, pure), `view.rs` (askama), `mod.rs` (the page and the buttons) |
 | `http/ui/history/` | The History page: `model.rs` (`Filter`, `Entry`, `Listing`, pure), `view.rs` (askama), `mod.rs` (the page and the buttons) |
 | `http/ui/series/` | The Series pages: `model.rs` (`Line`, `Hit`, `Show`, `Season`, `Episode`, `State`, pure), `view.rs` (askama), `mod.rs` (the pages, the fragments and the buttons). [Below](#the-series-pages) |
+| `http/ui/home.rs`, `home/model.rs` | [Home and More](#home-and-more): `model.rs` is what the five parts say, pure |
 | `http/ui/hub.rs`, `events.rs` | The live queue for every browser, and `GET /native/v1/events` |
+| `calendar.rs`, `http/calendar.rs` | [The calendar feed](#the-calendar-feed): `entries`, `write` and `tag`, and the handler of `/calendar.ics` |
 | `http/pages.rs` | The pages with no visitor: login, first run, a refused `Host`. They extend `layout.html` too |
 
 ### Sessions, CSRF and the headers
 
 - A session is the cookie `fusenet_session` (`HttpOnly; SameSite=Strict; Path=<base>`, `Secure` when `public_url` is https or a trusted proxy says so), 30 days idle or 90 days old at most. The database keeps its SHA-256. **Log out everywhere** (`POST /logout/everywhere`) deletes every session, this one too; a password or key change does the same. A session row also keeps the digest of the keys and the password hash it was made under (`session.credentials`): the login's snapshot, or the live one after a change. It opens nothing once the live digest differs, so a login that checked the old password while the password changed gets a cookie that opens nothing, and a session made before fusenet kept the digest logs in again once.
 - Every state change a visitor makes through the UI needs two things: an `Origin` or `Referer` that names this host (a request with neither passes, since it is no browser's cross-site post), and the visitor's token. The token is `HMAC-SHA256(api_key, "fusenet-csrf-1" | identity)`: nothing is stored, a page that stays open across a restart still posts, and a key rotation ends every token. It goes in the `X-CSRF-Token` header (the `<body>` has it in `hx-headers`, so htmx adds it to every request, and the script's `htmx.ajax` too) or in a form's `csrf` field (the logout forms). Calls by key carry no cookie and are exempt.
-- A visitor with no session is sent to `/login?next=<path>`: the path of the page asked for, or for htmx the page it was on (`HX-Current-URL`), or for a form its `Referer`, on this host only, and never the query (a key can ride in it). The home page is not carried. The login goes to `next` only when `ui::landing` passes it: a page of this site under the base the client used, no query, no `//`, no backslash, no control character. `/login` says "Your login ended. Log in again to continue." when it has one and the browser sent a session cookie (a session that ended, not a first visit), and `/login?bye=1`, where a logout goes, says "You are logged out." A wrong password says how to reset it: "run fusenet auth set-password on the server". A page whose stream finds the session ended goes to `/login?next=<its path>`.
+- A visitor with no session is sent to `/login?next=<path>`: the path of the page asked for, or for htmx the page it was on (`HX-Current-URL`), or for a form its `Referer`, on this host only, and never the query (a key can ride in it). The first page (`/`) is not carried. The login goes to `next` only when `ui::landing` passes it: a page of this site under the base the client used, no query, no `//`, no backslash, no control character. `/login` says "Your login ended. Log in again to continue." when it has one and the browser sent a session cookie (a session that ended, not a first visit), and `/login?bye=1`, where a logout goes, says "You are logged out." A wrong password says how to reset it: "run fusenet auth set-password on the server". A page whose stream finds the session ended goes to `/login?next=<its path>`.
 - A post by htmx with no session gets 401 and `HX-Redirect` to the login, because a redirect would be followed and the login page swapped into the page. A form gets the 303.
 - Every page has the CSP above, `X-Frame-Options: SAMEORIGIN`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin` and `Cache-Control: no-store`. `<meta name="htmx-config">` sets `allowEval` and `includeIndicatorStyles` to false: htmx would otherwise inject an inline `<style>`, which the CSP blocks. It sets `historyCacheSize` to 0 and `refreshOnHistoryMiss`: htmx would otherwise keep a copy of the page in the tab's web storage, which outlives a log out, and History's rows hold the password a job was tried with. Back and Forward over a filter load the page again, and `app.js` puts it where it was left.
 
@@ -613,6 +615,42 @@ A row has a **fixed** part (name, category, priority, status, notes, size) and a
 One frame is built for all streams, and the numbers are encoded once. A stream gets the frame's delta only when it has the frame before; otherwise (it just connected, or lagged: a `watch` keeps the newest only) it gets the whole state. A page carries `rev`, a digest of the markup it was rendered from, in the stream's URL; when it is still current the stream starts with the numbers alone, so the list the user is clicking in is not replaced. A stream checks every 5 s that the keys and the password are as they were, and reads its session when one was deleted (`Store::session_ends`, kept like `job_changes`) and every 5 minutes, which also keeps the session of a page that stays open fresh; it ends when they are not good. Nothing runs with no stream open, and the rows are read again only when `Store::job_changes` moved: a counter of the commits that changed a row of `job`, which temporary triggers of the writer's connection keep (what the servers sent, a warning or a session do not move it). Rows carry no htmx attribute (their Pause and Resume are `data-post`, posted by one listener, and their More button opens the page's one menu, `#row-menu`), because htmx sets up every attribute again each time a list is swapped in, and the menu of a row was a dozen elements.
 
 `app.js` writes numbers with `textContent` and `<progress>.value`. It builds no markup. A status text, a colour or a width never comes from a number: the fixed part changes and the row is sent again.
+
+### Home and More
+
+`/` is Home: five parts in one order, each a heading that leads to all of it, with its count, and its rows. A part with nothing in it is its heading and 0.
+
+| Part | Lists | Leads to |
+| --- | --- | --- |
+| Downloads | the jobs that are worked on, up to 5, or the first of the queue while none is; the count is of the whole queue | `/queue` |
+| Needs attention | `attention::notices`, as System; the count in the navigation is of the same read | `/system/status` |
+| Arrived | the episodes and movies whose first file came in the last 7 days, 4 rows | `/history` |
+| Coming | the monitored episodes that air and the movies that come out in the next 7 days, 6 rows | `/series/upcoming` |
+| Wanted | a link for the episodes and one for the movies | `/series/wanted` |
+
+- **One row for all of them.** A name with when at its right, over what is known of it. A row has two lines whatever is in it. The episodes of a season that came within 12 hours, or air at one moment, are one row (`S01E01-E08`, `8 episodes`).
+- **When, as a person says it.** `<time data-week>` is `2 h ago`, `Yesterday`, `Tonight 9:00 PM`, `Tomorrow`, `Thursday`, or a date from a week on. One with no `data-ts` is a day, the same day everywhere: a movie, or an episode with no time.
+- **Live.** Its stream (`?page=home`) is sent the numbers of the jobs, and a `home` event when the queue or history changed. The page's one poller hears it, and asks every 20 seconds too, for a file that is imported or a server that fails changes nothing in the queue. It names the jobs the page shows and a digest of each part (`/?jobs=…&seen=…`), and is sent the parts that differ, out of band, or 204.
+- **Nothing moves under a finger.** A job that ended keeps its row, with Completed or Failed, until another takes it (`model::slots`).
+- **What it costs.** `Store::week` and `Store::wanted_shows` are its two reads beside those of the Queue page, and run while the hub looks at the queue. Each statement walks an index of what it lists. **Measured** in one session with 50,000 jobs in history, 200 shows of 100 episodes of which 200 arrived and 200 come, 200 movies, release build, load 3 to 6, Framework 13 in `powersave`, medians of 200 (server) and 20 (Chrome at 390 pixels, 4x CPU throttle):
+
+| Queue | Server, Home and Queue | Page loaded, Home and Queue | Size, Home and Queue |
+| --- | --- | --- | --- |
+| 20 jobs | 1.4 ms and 0.8 ms | 49 ms and 64 ms | 7.5 KB and 45 KB |
+| 300 jobs | 1.8 ms and 1.5 ms | 60 ms and 204 ms | 7.5 KB and 467 KB |
+
+The server's extra is the 400 rows it reads to count and group them. A poll that finds nothing is 1.4 ms.
+
+A phone's navigation has six places. `Nav::is_under_more` names the ones that are under its last, More (`/more`): History, Settings and System. More carries System's count, and `aria-current="true"` while the page is one of the three. A wide page's rail has them all, and no More.
+
+### The calendar feed
+
+`GET /calendar.ics?key=` is the monitored episodes of watched shows and the days in cinemas and at home of monitored movies, from 30 days back to 365 ahead, as iCalendar (RFC 5545). Upcoming has **Copy calendar link** (`templates/calendar_macros.html`, `http::calendar::link`), whose address the page does not show, as it holds the key.
+
+- An event's `UID` is made of TVmaze's or TMDB's id, so a date that moves moves its event. An episode with a time is a moment in UTC, one without and a movie are whole days. No event makes a person busy.
+- Its `URL` is the page of the show or movie, only when `[web] public_url` is set.
+- The answer has a weak `ETag` of what the events say, without when each was read, so a show's daily refresh is still a 304. A client keeps its copy and asks each time (`private, no-cache`).
+- The key opens nothing else, and no other key and no session opens the feed. A new one (Settings, Security) closes the old link and ends no session. The log blanks it as every `key=`.
 
 ### Adding an NZB from the Queue page
 
@@ -766,6 +804,8 @@ Beside those, the frame also does these without being asked. On a phone it gives
 | `tests/serve_ui_frame_browser.rs` | The frame in headless Chrome: the confirmation dialog for an `hx-confirm`, a `data-confirm` row item and a `data-confirm` form (No keeps everything, Yes acts, the yes button is red and says the verb), an error notice that stays until closed and an ok notice that goes by itself, a busy button with a slow indexer and a busy plain form, the offline banner when the server stops and "Back online." after it restarts, the 100rem page at 2000 px and the colours of the controls in light and dark, and a time as "12 min ago". It photographs each into `target/verify-evidence/ux-l1/` |
 | `tests/serve_ui_kit_browser.rs` | The kit in headless Chrome at a desktop's size and a phone's: one header line and one rule over each list, no two rules with nothing between them on any page, one height for the boxes of a row, one order and a shape for a row's acts, one filled button a page, the red edge of a failed job alone, and readouts that name their own values |
 | `tests/serve_ui_history_browser.rs` | History in headless Chrome, at a desktop's size and a phone's: rows that keep their height on the screen while jobs finish, with a menu and a Details open, and new rows at the very top; a change told during a fetch; a bulk question left open while jobs finish; the end of a retry said though the filter hides it; the password dialog; Copy with no clipboard API; the first row and the height of the rows on a phone |
+| `tests/serve_ui_home.rs`, `tests/serve_ui_home_browser.rs` | Each part of Home empty and full, its poller and its stream, a job that ends in its row with nothing under it moving, the times in words, the addresses from before Home, More, and the six places on a phone of 360 pixels. It photographs the pages into `target/verify-evidence/home/` |
+| `tests/serve_calendar.rs` | The feed: what is in it, a moved date, a poll, the key against every other door and in no log, a new key |
 | `tests/serve_ui_queue_browser.rs` | The Queue in headless Chrome: a paused job that keeps its place until it is resumed or a job is moved, a selection that moves no row, Find's words, and on a phone the first row, the height of the rows and the menus within the screen |
 | `tests/serve_ui_browser.rs` | Headless Chrome, driven by `tests/browser/drive.mjs` over the DevTools protocol (Node 22, no packages): no CSP violation or script error on any page in light and dark, the first-run page's Test keeping everything typed and then Save and start reaching the engine, the login form and Log out everywhere, hostile names from an NZB and an indexer as text in the DOM after every kind of update, the buttons with htmx's token, files picked and dropped on the Queue page (each answer as text, hostile file names, the rows arriving by the stream, the drop state, a file over the cap the page was given), live progress, the History page (hostile names and upload file names as text, a job that finishes arrives with no reload, a filter changes the list and the address in place, the buttons, and a script's output as text behind its summary), the page after a server restart and after its session ended, the page on a phone |
 | `tests/serve_ui_load.rs` (`--ignored`) | HP18 on 300 rows with a real engine downloading one job: the frame test at 4x CPU throttle, and the CPU of an idle server with one stream, of 50 streams on an idle queue of 300 jobs (the server's whole CPU asserted against the 0.2 % budget in a release build) and of 50 streams while a job downloads (reported). [The numbers](#the-numbers-of-the-ui) |
@@ -1260,6 +1300,7 @@ An add is three fsyncs: the staged file (the handler's), `nzb/` after the rename
 | `Store::pause_state()`, `pause_user(until)`, `resume_user()`, `set_disk_pause(bool)` | The global pause in `meta`, each change read and written inside the writer's transaction |
 | `Store::meta(key)`, `Store::set_meta(key, value)` | The `meta` table, by `MetaKey` (`LinkSecret`, `BootId`, `CleanExit`, `CategoriesSeeded`, `SetupTokenHash`, `CredentialsDigest`, and the rest of the plan's keys). The doc of `MetaKey` says each value's format |
 | `Store::delete_meta(key)` | Removes a `meta` key |
+| `Store::week(now, since, until)`, `calendar(from, to)` | What Home lists of the shows and movies, and what is in the calendar feed |
 | `Store::add_server_days(Vec<DayCount>)`, `server_days()`, `server_sums(Calendar)` | `server_day`: each run's share of the bytes and articles a server sent is added to its row for the UTC day (never compared with it), every row oldest day first, and the four sums of the history header in one read |
 | `Store::retain_history(HistoryRetention, now)` | The writer deletes the finished jobs the setting lets go of, archived ones included, oldest first, and gives each back as a `Removed` |
 | `Store::create_session(hash, now)`, `session(hash)`, `touch_session`, `delete_session`, `delete_sessions`, `delete_expired_sessions` | The UI's sessions, by the SHA-256 of the cookie's token |

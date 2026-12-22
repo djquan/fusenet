@@ -199,27 +199,21 @@ Pages, each like its Series twin: `/movies` (tabs Movies, Wanted, Upcoming; titl
 
 ## Home and navigation
 
-**Built.** `Nav` has every place, `Nav::shown` those that are built. `/` is the queue until `ui::home::BUILT`. `/more` is routed.
+**Built.** `Nav` has every place, `Nav::shown` those that are built. `/` has, in this order: what downloads now (up to 5, with their progress, from a stream of its own kind of the same frames as the Queue's), what needs attention (`attention::notices`), what arrived in 7 days, what airs or comes out in the next 7, and how many episodes and movies are wanted. Each is a heading with its count and links; one with nothing in it is the heading and 0.
 
-**Lane.** `/` has, in this order: what downloads now (up to 5, with their progress, from the same stream as the Queue), what needs attention (`attention::notices`), what arrived in 7 days, what airs or comes out in the next 7, and how many episodes and movies are wanted. Each is a heading with its count and links; one with nothing in it is the heading and 0.
+`Store::week(now, since, until)` reads the shows and the movies in one transaction. A file counts as arrived by `file_first`, so an upgrade is no arrival (F6). `crates/fusenet-server/README.md`, "Home and More", has the rest.
 
-```rust
-pub async fn arrived_episodes(&self, since: Timestamp) -> Result<Vec<ArrivedRow>, StoreError>;  // index episode_arrived
-pub async fn arrived_movies(&self, since: Timestamp) -> Result<Vec<ArrivedMovie>, StoreError>;  // index movie_arrived
-```
-
-The rail is Home, Queue, Search, Series, Movies, History, Settings, System. A phone shows Home, Queue, Search, Series, Movies, More; More is `/more`, a page of the other three, and carries the badge of System. A login with no page asked for lands on `/`. **Tests:** each section empty and full, the phone's six places at 360 pixels, the badge, `serve_ui_browser` on both widths. **Journey:** `serve-ui.sh` gains Home and More.
+The rail is Home, Queue, Search, Series, Movies, History, Settings, System. A phone shows Home, Queue, Search, Series, Movies, More; More is `/more`, a page of the other three, and carries the badge of System. A login with no page asked for lands on `/`, and one asked for by `/queue` goes back to the queue. **Tests:** each section empty and full, the phone's six places at 360 pixels, the badge, `serve_ui_browser` on both widths. **Journey:** `serve-ui.sh` gains Home and More.
 
 ## Calendar feed
 
-**Built.** `calendar_key` in `[web]`, generated like the others, `Keys::opens_calendar`, and `GET /calendar.ics?key=`: 401 without the key, and not found with it until the feed is there. `episode.airdate` and `episode.timed` (migration 017), which every show's next refresh fills.
-
-**Lane.**
+**Built.** `calendar_key` in `[web]`, generated like the others, `Keys::opens_calendar`, and `GET /calendar.ics?key=`: 401 without the key. `episode.airdate` and `episode.timed` (migration 017), which every show's next refresh fills.
 
 ```rust
 // calendar.rs
-pub struct Entry { pub uid: String, pub summary: String, pub when: When, pub stamp: Timestamp, pub url: Option<String> }
-pub enum When { At(Timestamp), Day(AirDate) }
+pub struct Entry { pub uid: String, pub summary: String, pub when: Airs, pub stamp: Timestamp, pub url: Option<String> }
+pub enum Airs { At(Timestamp), On(AirDate) }   // store/arrivals.rs
+pub fn tag(entries: &[Entry]) -> String;          // the ETag, without the stamps
 pub fn write(entries: &[Entry]) -> String;   // pure: RFC 5545
 pub async fn entries(app: &AppState, now: Timestamp) -> Result<Vec<Entry>, StoreError>;
 ```
@@ -228,9 +222,9 @@ pub async fn entries(app: &AppState, now: Timestamp) -> Result<Vec<Entry>, Store
 - `UID` is `tvmaze-<episode>@fusenet`, `tmdb-<movie>-cinemas@fusenet` or `tmdb-<movie>-home@fusenet`: the source's ids, so a show removed and added again has the same events, and a moved date moves its event.
 - **Time zones.** A timed episode is `DTSTART:20240115T010000Z`: the calendar shows it in the zone of whoever looks, and no `VTIMEZONE` is needed. One with no time, and a movie, is `DTSTART;VALUE=DATE:20240114`, the same day everywhere. There is no `DTEND`: fusenet does not know how long an episode is.
 - `DTSTAMP` is when the show or the movie was last refreshed. `TRANSP:TRANSPARENT`, so nobody is busy.
-- The answer is `text/calendar; charset=utf-8` and `Cache-Control: private, no-store`.
+- The answer is `text/calendar; charset=utf-8` and `Cache-Control: private, no-cache`, with a weak `ETag`: a client that polls every few minutes is answered 304 until an event changes.
 
-Upcoming of Series and of Movies has **Copy link**; Settings, Security makes a new key, which ends no session. **Tests:** folding inside a UTF-8 character, escapes, a hostile title with a line break, each edge of the range, a date that moves keeps its `UID`, no other key opens it and it opens nothing else. **Journey** `calendar.sh`: the link of the page, parsed by the script's own reader.
+Upcoming of Series and of Movies has **Copy calendar link** (`calendar_macros.html`); Settings, Security makes a new key, which ends no session. **Tests:** folding inside a UTF-8 character, escapes, a hostile title with a line break, each edge of the range, a date that moves keeps its `UID`, no other key opens it and it opens nothing else. **Journey** `calendar.sh`: the link of the page, parsed by the script's own reader.
 
 ## Daily shows and anime
 

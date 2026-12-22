@@ -16,11 +16,13 @@ pub enum Nav {
     Movies,
     Settings,
     System,
+    More,
 }
 
 impl Nav {
-    /// Every place, in the order of the rail.
-    pub const ALL: [Self; 8] = [
+    /// Every place, in the order of the rail. A phone's navigation has room for six: the last ones
+    /// are under More there, which only a phone shows.
+    pub const ALL: [Self; 9] = [
         Self::Home,
         Self::Queue,
         Self::Search,
@@ -29,12 +31,13 @@ impl Nav {
         Self::History,
         Self::Settings,
         Self::System,
+        Self::More,
     ];
 
     /// The places that are there, in the order of the rail.
     pub fn shown() -> impl Iterator<Item = Self> {
         Self::ALL.into_iter().filter(|nav| match nav {
-            Self::Home => home::BUILT,
+            Self::Home | Self::More => home::BUILT,
             Self::Movies => movies::BUILT,
             _ => true,
         })
@@ -50,7 +53,18 @@ impl Nav {
             Self::Movies => "Movies",
             Self::Settings => "Settings",
             Self::System => "System",
+            Self::More => "More",
         }
+    }
+
+    /// Whether a phone finds it under More.
+    pub const fn is_under_more(self) -> bool {
+        home::BUILT && matches!(self, Self::History | Self::Settings | Self::System)
+    }
+
+    /// Whether it is More, which only a phone shows.
+    pub fn is_more(self) -> bool {
+        self == Self::More
     }
 
     /// Where the entry goes. Settings and System have no page of their own: the router has only
@@ -65,6 +79,7 @@ impl Nav {
             Self::Movies => "/movies",
             Self::Settings => "/settings/servers",
             Self::System => "/system/status",
+            Self::More => "/more",
         }
     }
 }
@@ -75,8 +90,11 @@ pub struct NavEntry {
     pub nav: Nav,
     pub label: &'static str,
     pub href: String,
-    pub current: bool,
-    /// How many things need attention, for the entry that says so (System). Zero shows nothing.
+    /// What `aria-current` says: `page` for the place this page is in, `true` for the More of a phone
+    /// while it is one of the places under it, and nothing for any other.
+    pub current: &'static str,
+    /// How many things need attention, for the entries that say so: System, and on a phone More,
+    /// which has System under it. Zero shows nothing.
     pub badge: usize,
 }
 
@@ -98,11 +116,11 @@ pub struct Chrome {
 }
 
 impl Chrome {
-    /// This page with `count` things that need attention on the rail's System entry.
+    /// This page with `count` things that need attention on the entries that say so.
     #[must_use]
     pub fn needing_attention(mut self, count: usize) -> Self {
         for entry in &mut self.nav {
-            if entry.nav == Nav::System {
+            if matches!(entry.nav, Nav::System | Nav::More) {
                 entry.badge = count;
             }
         }
@@ -152,7 +170,13 @@ impl Chrome {
                 nav,
                 label: nav.label(),
                 href: ctx.at(nav.path()),
-                current: Some(nav) == current,
+                current: if Some(nav) == current {
+                    "page"
+                } else if nav == Nav::More && current.is_some_and(Nav::is_under_more) {
+                    "true"
+                } else {
+                    ""
+                },
                 badge: 0,
             })
             .collect();

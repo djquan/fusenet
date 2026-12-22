@@ -194,10 +194,14 @@ code {
   color: var(--ink);
 }
 
-.nav a[aria-current="page"] {
+.nav a[aria-current] {
   border-left-color: var(--signal);
   color: var(--ink);
   font-weight: 600;
+}
+
+.nav-phone {
+  display: none;
 }
 
 .nav-badge {
@@ -783,11 +787,19 @@ textarea:focus-visible {
     position: relative;
   }
 
-  .nav a[aria-current="page"] {
+  .nav a[aria-current] {
     border-top-color: var(--signal);
   }
 
-  /* Six tabs are 65px each at 390px: the count sits on a tab's corner and does not take its width. */
+  .nav .nav-phone {
+    display: block;
+  }
+
+  .nav .nav-wide {
+    display: none;
+  }
+
+  /* Six tabs are 60px each at 360px: the count sits on a tab's corner and does not take its width. */
   .nav-badge {
     position: absolute;
     top: 0.1rem;
@@ -903,6 +915,193 @@ textarea:focus-visible {
 .btn.htmx-request {
   opacity: 0.55;
   pointer-events: none;
+}
+
+/* Home: its parts, each a heading that leads to all of it and rows of one kind:
+
+     Arrived 12
+     ------------------------------------
+     Name                       Yesterday
+     S02E04  The title of the episode
+     ------------------------------------
+
+   A row is two lines whatever is in it, so that nothing under it moves when a job's numbers do. What
+   downloads and what needs attention take the page's width; what arrived and what comes stand side
+   by side on a wide page. */
+.home {
+  display: grid;
+  gap: var(--space-5) var(--space-6);
+  max-width: 72rem;
+}
+
+.home-part {
+  min-width: 0;
+}
+
+.home-head {
+  margin: 0;
+  border-bottom: 1px solid var(--rule);
+}
+
+.home-head > a {
+  display: block;
+  padding-bottom: var(--space-2);
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.home-head > a:hover {
+  color: var(--signal);
+}
+
+.home-head .count {
+  margin-left: var(--space-1);
+  color: var(--ink-soft);
+}
+
+.home-list,
+.home-links {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.home-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0 var(--space-3);
+  align-items: baseline;
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--rule);
+}
+
+.home-row > .row-name,
+.home-row > .row-facts > .home-note {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.home-row > .row-name {
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.home-row > .row-name:hover {
+  text-decoration: underline;
+}
+
+/* The whole row leads where its name does. */
+.home-row > .row-name::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.home-when {
+  color: var(--ink-soft);
+  font-size: var(--text-small);
+  white-space: nowrap;
+}
+
+.home-row > .row-facts {
+  grid-column: 1 / -1;
+  flex-wrap: nowrap;
+  min-height: 1.45em;
+  white-space: nowrap;
+}
+
+/* The fuse burns along the rule under the row. */
+.home-row > progress {
+  position: absolute;
+  inset: auto 0 -1px;
+  height: 2px;
+  background: none;
+}
+
+.home-row > progress::-webkit-progress-bar {
+  background: none;
+}
+
+.home-row > progress:is([value="0"], :not([value])) {
+  visibility: hidden;
+}
+
+.home-row--notice {
+  align-items: center;
+  padding-left: var(--space-3);
+  box-shadow: inset 3px 0 0 var(--red);
+}
+
+.home-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-5);
+  padding-top: var(--space-2);
+}
+
+@media (min-width: 60rem) {
+  .home {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  #home-downloads,
+  #home-attention {
+    grid-column: 1 / -1;
+  }
+}
+
+@media (max-width: 47.5rem) {
+  .home {
+    gap: var(--space-4);
+  }
+
+  .home-links a {
+    display: inline-flex;
+    align-items: center;
+    min-width: 2.75rem;
+    min-height: 2.75rem;
+  }
+
+  .home-links {
+    padding-top: 0;
+  }
+}
+
+/* More: the places a phone's navigation has no room for. */
+.places {
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--rule);
+  list-style: none;
+}
+
+.places a {
+  display: flex;
+  align-items: center;
+  min-height: 2.75rem;
+  border-bottom: 1px solid var(--rule);
+  color: var(--ink);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.places .nav-badge {
+  position: static;
+  min-width: 1.25rem;
+  margin-left: var(--space-2);
+  line-height: 1.25rem;
+}
+
+/* Copy calendar link: the link is there for the clipboard and is not shown. */
+.calendar-link,
+.calendar-link > dd {
+  margin: 0;
+}
+
+.list-head:has(> .calendar-link) {
+  align-items: center;
 }
 
 /* The Search page */

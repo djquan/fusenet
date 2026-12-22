@@ -169,7 +169,7 @@ fn takes_gzip(accepted: &str) -> bool {
 }
 
 /// Whether an `If-None-Match` value holds `etag`, as a list of entity tags or `*`.
-fn matches(offered: &str, etag: &str) -> bool {
+pub fn matches(offered: &str, etag: &str) -> bool {
     offered.split(',').map(str::trim).any(|candidate| {
         candidate == "*" || candidate.strip_prefix("W/").unwrap_or(candidate) == etag
     })

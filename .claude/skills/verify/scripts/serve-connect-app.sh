@@ -243,7 +243,7 @@ browser_login() { # the browser's session ends with every key that is changed, s
 }
 expect "the login page loads" b_goto "$WEB_URL/login"
 b_eval "document.querySelector('#password').value = '$password'; document.querySelector('form').requestSubmit(); true" > /dev/null
-expect "the right password lands on the Queue page" b_wait "location.pathname === '/'" 15
+expect "the right password lands on Home" b_wait "location.pathname === '/'" 15
 expect "the Apps page loads, with no app on it and the form to connect one" b_goto "$WEB_URL/settings/apps"
 expect "the form leaves the address of fusenet empty for a visit by a loopback address" \
   test "$(b_eval "document.querySelector('#anew-fusenet_url').value")" = ''

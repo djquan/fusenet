@@ -1,0 +1,16 @@
+{#- The navigation: the rail, and on a phone the tab bar, which has six places. The ones it has no
+    room for are under its More. Home's poller sends it again out of band when the count of what
+    needs attention changed. -#}
+{%- macro badge(entry) -%}
+{% if entry.badge > 0 %}<span class="nav-badge">{{ entry.badge }}</span>{% endif %}
+{%- endmacro -%}
+
+{%- macro counted(entry) -%}
+{% if entry.badge > 0 %} aria-label="{{ entry.label }}, {{ entry.badge }} need attention"{% endif %}
+{%- endmacro -%}
+
+{%- macro nav(entries, oob) -%}
+<nav class="nav" id="nav" aria-label="Main"{% if oob %} hx-swap-oob="true"{% endif %}>
+{% for entry in entries %}<a href="{{ entry.href }}"{% if entry.nav.is_under_more() %} class="nav-wide"{% else if entry.nav.is_more() %} class="nav-phone"{% endif %}{% if !entry.current.is_empty() %} aria-current="{{ entry.current }}"{% endif %}{% call counted(entry) %}{% endcall %}>{{ entry.label }}{% call badge(entry) %}{% endcall %}</a>
+{% endfor %}</nav>
+{%- endmacro -%}

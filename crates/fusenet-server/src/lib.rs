@@ -9,6 +9,7 @@ pub mod app;
 pub mod apps;
 pub mod backup;
 pub mod browse;
+pub mod calendar;
 pub mod category_dir;
 pub mod collect;
 pub mod config_edit;

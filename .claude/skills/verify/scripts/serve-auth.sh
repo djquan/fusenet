@@ -220,8 +220,8 @@ get login-page "$WEB_URL/login"
 get login-wrong -d 'password=not-the-password' "$WEB_URL/login"
 get login-right -d "password=$password" "$WEB_URL/login"
 get host-evil-after -H 'Host: evil.example.com' "$WEB_URL/"
-expect "/ with the session: 200 and is the Queue page, with its navigation" \
-  sh -c "[ \"$(status_of serve-auth-home-session)\" = 200 ] && grep -q '<title>Queue - fusenet</title>' '$RUN/evidence/serve-auth-home-session/stdout.txt' && [ \"\$(grep -c 'aria-label=\"Main\"' '$RUN/evidence/serve-auth-home-session/stdout.txt')\" = 1 ]"
+expect "/ with the session: 200 and is Home, with its navigation" \
+  sh -c "[ \"$(status_of serve-auth-home-session)\" = 200 ] && grep -q '<title>Home - fusenet</title>' '$RUN/evidence/serve-auth-home-session/stdout.txt' && [ \"\$(grep -c 'aria-label=\"Main\"' '$RUN/evidence/serve-auth-home-session/stdout.txt')\" = 1 ]"
 expect "the Queue page carries the page's CSP, with no inline script or style" \
   sh -c "grep -qi \"^content-security-policy: default-src 'self'; script-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'; object-src 'none'\" '$RUN/evidence/serve-auth-home-session/stdout.txt' && ! grep -q ' style=' '$RUN/evidence/serve-auth-home-session/stdout.txt'"
 expect "/ with no session goes to /login" test "$(header_of serve-auth-home-none location)" = /login

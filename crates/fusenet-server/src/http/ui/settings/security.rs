@@ -1,9 +1,9 @@
 //! Settings, Security: the password, the keys, who may reach the UI without a password, the
 //! proxies and names that are believed, and the sessions.
 //!
-//! A password or key change ends every session (HP15). The visitor who made the change is given
-//! a new session in the same answer, so changing the password does not send them to the login
-//! page; every other browser has to log in again.
+//! A password or key change ends every session (HP15), but for the calendar key's, which opens no
+//! page. The visitor who made the change is given a new session in the same answer, so changing the
+//! password does not send them to the login page; every other browser has to log in again.
 //!
 //! A secret that the file takes from an environment variable or a file is not the form's to
 //! change: the page says where it is, and a request that tries is refused with the same words
@@ -42,16 +42,18 @@ pub enum Key {
     Api,
     Nzb,
     Feed,
+    Calendar,
 }
 
 impl Key {
-    const ALL: [Self; 3] = [Self::Api, Self::Nzb, Self::Feed];
+    const ALL: [Self; 4] = [Self::Api, Self::Nzb, Self::Feed, Self::Calendar];
 
     fn name(self) -> &'static str {
         match self {
             Self::Api => "api",
             Self::Nzb => "nzb",
             Self::Feed => "feed",
+            Self::Calendar => "calendar",
         }
     }
 
@@ -60,6 +62,7 @@ impl Key {
             Self::Api => WebSecret::ApiKey,
             Self::Nzb => WebSecret::NzbKey,
             Self::Feed => WebSecret::FeedKey,
+            Self::Calendar => WebSecret::CalendarKey,
         }
     }
 }
@@ -200,6 +203,7 @@ fn rotation_question(key: Key) -> String {
         Key::Feed => format!(
             "Make a new feed key? Any app that holds a link with the old one stops working until it has the new link. {browsers}"
         ),
+        Key::Calendar => "Make a new calendar key? A calendar that follows the old link gets nothing more until it has the new link.".to_owned(),
     }
 }
 
@@ -312,6 +316,12 @@ async fn view(
                     "feed key",
                     snap.keys.feed_key(),
                     web.feed_key.as_ref(),
+                ),
+                Key::Calendar => (
+                    "Calendar key",
+                    "calendar key",
+                    snap.keys.calendar_key(),
+                    web.calendar_key.as_ref(),
                 ),
             };
             let note = secret_note(source, !value.is_empty()).unwrap_or_default();
@@ -597,6 +607,10 @@ async fn rotate(visit: &Visit, chrome: &Chrome, who: &Who, key: Key) -> Response
                 key = key.name(),
                 "a key was replaced from the settings page"
             );
+            // The calendar key opens no page, so no session ended with it.
+            if key == Key::Calendar {
+                return go(visit, "/settings/security?saved=1#keys");
+            }
             renewed(visit, who, "keys").await
         }
         Err(error) => {
@@ -630,6 +644,10 @@ mod tests {
         assert_eq!(parse(&["rotate", "api"]), Some(Action::Rotate(Key::Api)));
         assert_eq!(parse(&["rotate", "nzb"]), Some(Action::Rotate(Key::Nzb)));
         assert_eq!(parse(&["rotate", "feed"]), Some(Action::Rotate(Key::Feed)));
+        assert_eq!(
+            parse(&["rotate", "calendar"]),
+            Some(Action::Rotate(Key::Calendar))
+        );
         for rest in [
             &[][..],
             &["rotate"],
