@@ -77,7 +77,7 @@ mod rate;
 mod resuming;
 mod trouble;
 
-/// How often progress is published.
+/// How often progress is published, unless the job is at rest.
 const TICK: Duration = Duration::from_millis(200);
 
 /// Writer threads per job. Files are sharded across them, so one file's handle has one owner.
@@ -493,6 +493,7 @@ impl Scheduler {
     async fn pump(&mut self) -> Result<(), Stop> {
         let mut tick = tokio::time::interval(TICK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut rested = false;
         loop {
             if *self.resources.shutdown.borrow() {
                 return Err(Stop::Interrupted);
@@ -500,13 +501,18 @@ impl Scheduler {
             if self.state == JobState::Downloading && self.is_done() {
                 return Ok(());
             }
+            let at_rest = self.at_rest();
+            if at_rest && !rested {
+                self.publish();
+            }
+            rested = at_rest;
             let wake = self.next_wake();
             tokio::select! {
                 message = self.inbox.recv() => match message {
                     Some(message) => self.handle(message)?,
                     None => return Err(internal("the job's inbox closed")),
                 },
-                _ = tick.tick() => {
+                _ = tick.tick(), if !at_rest => {
                     self.publish();
                     self.check_stall()?;
                 }
@@ -534,6 +540,15 @@ impl Scheduler {
                 () = sleep_until(wake) => self.assign()?,
             }
         }
+    }
+
+    /// The job is paused and every article it had asked for is in its file, so nothing about it
+    /// changes until someone says so.
+    fn at_rest(&self) -> bool {
+        self.state == JobState::Paused
+            && self.counters.writing == 0
+            && self.counters.finalizing == 0
+            && self.slots.iter().all(|slot| slot.in_flight == 0)
     }
 
     /// Waits until the job's seat says go. A waiting job can be cancelled, suspended and
@@ -833,6 +848,8 @@ impl Scheduler {
             }
             Control::Resume(ack) => {
                 if self.state == JobState::Paused {
+                    // The last report may be hours old, and the speed is measured from it.
+                    self.publish();
                     self.direct_pause(false);
                     self.enter(JobState::Downloading)?;
                     self.last_progress = Instant::now();
