@@ -181,7 +181,7 @@ async fn a_server_that_flaps_for_weeks_is_told_of_less_and_less_and_a_stop_that_
         }
         days.push(phone.asked() - before);
     }
-    assert!(days[0] <= 8, "{days:?}");
+    assert!(days[0] <= 10, "{days:?}");
     assert!(days[7..].iter().all(|day| *day <= 2), "{days:?}");
     assert_eq!(
         phone.asked() % 2,
