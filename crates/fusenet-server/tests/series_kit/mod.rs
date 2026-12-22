@@ -18,7 +18,7 @@ use fusenet_server::store::{EpisodeFile, NewSeriesGrab, SeriesPick, Settlement, 
 use fusenet_testserver::{FakeShow, TvmazeConfig, TvmazeServer};
 use fusenet_tv::choose::ResolutionFilter;
 use fusenet_tv::tvmaze::{Episode, Show};
-use fusenet_tv::{AirDate, Quality, Resolution, Source};
+use fusenet_tv::{AirDate, Quality, Resolution, Scheme, Source};
 use rusqlite::Connection;
 
 use crate::common::TempDir;
@@ -251,6 +251,7 @@ pub fn show(
         country: None,
         tvdb: None,
         imdb: None,
+        numbering: Scheme::Seasons,
         episodes: episodes
             .iter()
             .map(|&(id, season, number, name, aired)| Episode {

@@ -4,17 +4,19 @@
 //! its season and number are the same as a stored episode's that TVmaze no longer lists (a
 //! special with no number is found by its id only). What
 //! is left of the stored ones is deleted unless it has a file, and what is left of TVmaze's is
-//! inserted, monitored when the show takes new episodes (`monitor_new`). `UNIQUE (series, season, number)` is checked as each
+//! inserted, monitored when the show takes new episodes (`monitor_new`). Of a show that is counted
+//! over its seasons, a stored one that stays for its file loses its number and is listed as a
+//! special: it would move the count of every episode after it. `UNIQUE (series, season, number)` is checked as each
 //! row is written, so an episode that TVmaze renumbers is first moved out of the way (to season
 //! -1, number -id), which no episode can be, and then written with its new place.
 
 use std::collections::{HashMap, HashSet};
 
-use fusenet_tv::AirDate;
 use fusenet_tv::tvmaze::{Episode, Show};
+use fusenet_tv::{AirDate, Scheme};
 use rusqlite::{Connection, params};
 
-use super::{StoreError, series_by_id};
+use super::{StoreError, day, series_by_id};
 use crate::domain::{SeriesId, Timestamp};
 
 /// What a refresh changed.
@@ -52,7 +54,8 @@ pub(super) fn refresh(
     };
     conn.prepare(
         "UPDATE series SET tvdb = ?2, imdb = ?3, title = ?4, year = ?5, status = ?6, \
-         network = ?7, country = ?8, refreshed = ?9 WHERE id = ?1",
+         network = ?7, country = ?8, refreshed = ?9, \
+         numbering = COALESCE(numbering, ?10) WHERE id = ?1",
     )?
     .execute(params![
         id.get(),
@@ -64,7 +67,9 @@ pub(super) fn refresh(
         show.network,
         show.country,
         now.secs(),
+        show.numbering.to_string(),
     ])?;
+    let counted = series_by_id(conn, id)?.is_some_and(|now| now.numbering == Scheme::Absolute);
 
     let stored = stored_episodes(conn, id)?;
     let plan = Plan::make(&stored, &show.episodes);
@@ -74,6 +79,12 @@ pub(super) fn refresh(
     for &at in &plan.delete {
         delete.execute([stored[at].id])?;
         counts.removed += 1;
+    }
+    if counted {
+        let mut uncount = conn.prepare("UPDATE episode SET number = NULL WHERE id = ?1")?;
+        for &at in &plan.keep {
+            uncount.execute([stored[at].id])?;
+        }
     }
     let mut park = conn.prepare("UPDATE episode SET season = -1, number = -id WHERE id = ?1")?;
     for &(at, listed) in &plan.update {
@@ -139,10 +150,7 @@ fn stored_episodes(conn: &Connection, id: SeriesId) -> Result<Vec<Stored>, Store
             title: row.get(4)?,
             aired: row.get(5)?,
             has_file: row.get(6)?,
-            airdate: row
-                .get::<_, Option<String>>(7)?
-                .as_deref()
-                .and_then(AirDate::parse_iso),
+            airdate: day(row, 7)?,
             timed: row.get(8)?,
         })
     })?;
@@ -167,6 +175,8 @@ struct Plan {
     insert: Vec<usize>,
     /// Stored episodes to delete.
     delete: Vec<usize>,
+    /// Stored episodes that TVmaze no longer lists and that stay for their files.
+    keep: Vec<usize>,
 }
 
 impl Plan {
@@ -210,17 +220,15 @@ impl Plan {
             .filter(|&listed_at| listed[listed_at].number.is_some())
             .map(|listed_at| (listed[listed_at].season, listed[listed_at].number))
             .collect();
-        let delete = left_stored
-            .into_iter()
-            .filter(|&at| {
-                let row = &stored[at];
-                !row.has_file || claimed.contains(&(row.season, row.number))
-            })
-            .collect();
+        let (delete, keep) = left_stored.into_iter().partition(|&at| {
+            let row = &stored[at];
+            !row.has_file || claimed.contains(&(row.season, row.number))
+        });
         Self {
             update,
             insert: loose_listed,
             delete,
+            keep,
         }
     }
 }

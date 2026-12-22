@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use fusenet_tv::choose::{SeasonFacts, Show, Wants};
 use fusenet_tv::title::key;
 use fusenet_tv::upgrade::{Held, Picture, Wish};
+use fusenet_tv::{Listed, Numbers, Scheme};
 
 use crate::domain::{
     EpisodeId, EpisodeState, NzoId, SeriesId, Timestamp, episode_state, has_aired,
@@ -200,7 +201,10 @@ impl Hunt {
         now: Timestamp,
         named: Named,
     ) -> Self {
-        let wants = wants(&rows.series, &views(rows, now), now, named);
+        let wants = Wants {
+            numbers: numbers(rows, rows.series.numbering),
+            ..wants(&rows.series, &views(rows, now), now, named)
+        };
         let wish = wish(&rows.series);
         let below = wants.held.iter();
         let below = below.filter(|(_, held)| wish.seeks(held, now.secs()));
@@ -379,7 +383,25 @@ pub(super) fn wants(
         episodes,
         held,
         seasons,
+        numbers: Numbers::default(),
     }
+}
+
+/// Which episodes of the show the numbers of its releases are, when they number them by `scheme`.
+pub(super) fn numbers(rows: &SeriesEpisodes, scheme: Scheme) -> Numbers {
+    let episodes = rows.episodes.iter().map(|episode| Listed {
+        season: episode.season,
+        number: Some(episode.number),
+        airdate: episode.airdate,
+        aired: episode.aired.map(Timestamp::secs),
+    });
+    let specials = rows.specials.iter().map(|special| Listed {
+        season: special.season,
+        number: None,
+        airdate: special.airdate,
+        aired: special.aired.map(Timestamp::secs),
+    });
+    Numbers::new(scheme, episodes.chain(specials))
 }
 
 /// What a release must say to be this show: the key of its title. `title::key` leaves out a year
@@ -442,6 +464,7 @@ mod tests {
             upgrade: false,
             monitored: true,
             monitor_new: true,
+            numbering: Scheme::Seasons,
             added: Timestamp::from_secs(1),
             refreshed: None,
         }

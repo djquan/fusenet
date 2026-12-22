@@ -3871,7 +3871,8 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
 }
 
 /* Upgrades: the tick beside the resolution, which any resolution has no use for, the job that brings
-   a better file beside what is here, and Replace under the file in the Details. */
+   a better file beside what is here, and Replace under the file in the Details; and the numbering of a
+   show among its facts. */
 .show-lower {
   display: inline-flex;
   align-items: center;
@@ -3882,6 +3883,27 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
 
 .show-resolution:has(option[value="any"]:checked) > .show-lower {
   display: none;
+}
+
+.show-facts > div {
+  align-items: center;
+}
+
+.show-facts {
+  align-items: center;
+}
+
+.show-numbering {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
+}
+
+.show-numbering > select {
+  width: auto;
+  min-height: var(--row-control);
+  padding-block: 0;
+  font-size: var(--text-small);
 }
 
 .state-quality:has(+ .state-next) {
@@ -4080,8 +4102,8 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
     margin-left: auto;
   }
 
-  /* The facts of a show say themselves, but for TVmaze's number. */
-  .show-facts > div:not(:last-child) > dt,
+  /* The facts of a show say themselves, but for TVmaze's number and the numbering. */
+  .show-facts > div:nth-last-child(n + 3) > dt,
   .show-resolution > label[for],
   .episodes--wanted .state--wanted {
     position: absolute;
@@ -4097,6 +4119,10 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
 
   .show-facts {
     gap: 0 var(--space-3);
+  }
+
+  .show-head {
+    margin-bottom: var(--space-3);
   }
 
   .show-resolution > select {

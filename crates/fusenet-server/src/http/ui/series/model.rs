@@ -15,6 +15,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use fusenet_tv::Resolution;
+use fusenet_tv::Scheme;
 use fusenet_tv::choose::ResolutionFilter;
 use fusenet_tv::tvmaze::ShowHit;
 use fusenet_tv::upgrade::Wish;
@@ -324,6 +325,13 @@ pub const RESOLUTIONS: [Choice<ResolutionFilter>; 6] = [
     choice("720p", "720p", ResolutionFilter::Only(Resolution::R720)),
     choice("576p", "576p", ResolutionFilter::Only(Resolution::R576)),
     choice("480p", "480p", ResolutionFilter::Only(Resolution::R480)),
+];
+
+/// How the releases of a show number its episodes, in the order the select lists them.
+pub const NUMBERINGS: [Choice<Scheme>; 3] = [
+    choice("seasons", "By season", Scheme::Seasons),
+    choice("daily", "By air date", Scheme::Daily),
+    choice("absolute", "By absolute number", Scheme::Absolute),
 ];
 
 /// Which episodes a new show monitors, in the order the select lists them. `All` is the default.
@@ -907,6 +915,7 @@ pub struct Show {
     pub resolution: ResolutionFilter,
     /// Whether a lower resolution is taken until that one is found.
     pub upgrade: bool,
+    pub numbering: Scheme,
     pub monitored: bool,
     pub had: usize,
     pub aired: usize,
@@ -947,6 +956,7 @@ impl Show {
             status: show.status,
             resolution: show.resolution,
             upgrade: show.upgrade,
+            numbering: show.numbering,
             monitored: show.monitored,
             had: seasons.iter().map(|season| season.had).sum(),
             aired: seasons.iter().map(|season| season.aired).sum(),
@@ -971,6 +981,13 @@ impl Show {
     pub fn resolutions(&self) -> impl Iterator<Item = (Choice<ResolutionFilter>, bool)> {
         RESOLUTIONS
             .map(|choice| (choice, choice.means == self.resolution))
+            .into_iter()
+    }
+
+    /// The choices of the numbering select, each with whether it is the show's.
+    pub fn numberings(&self) -> impl Iterator<Item = (Choice<Scheme>, bool)> {
+        NUMBERINGS
+            .map(|choice| (choice, choice.means == self.numbering))
             .into_iter()
     }
 
@@ -1139,6 +1156,7 @@ mod tests {
             upgrade: false,
             monitored: true,
             monitor_new: true,
+            numbering: Scheme::Seasons,
             added: Timestamp::from_secs(0),
             refreshed: None,
         }

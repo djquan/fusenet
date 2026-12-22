@@ -31,9 +31,10 @@ usage: serve-tvmaze [options]
   --catalog FILE         know the shows of this JSON file instead of the one above: an array
                          of objects with id, name, and optionally premiered, ended, status,
                          network, web_channel, country (null for none, US if left out), tvdb,
-                         updated and episodes, each with season, title, number (none for a
-                         special), airstamp (seconds since 1970, none for no date) and untimed
-                         (true for an episode TVmaze gives no time of day)
+                         updated, type, genres, days (of the week) and episodes, each with
+                         season, title, number (none for a special), airstamp (seconds since
+                         1970, none for no date), airdate (where it airs, when that is another
+                         day) and untimed (true for an episode TVmaze gives no time of day)
   --requests-file FILE   write one line for each request the server gets, as it gets it:
                          the path and query";
 
@@ -159,6 +160,17 @@ fn text<'a>(entry: &'a Value, name: &str) -> Result<Option<&'a str>, String> {
     }
 }
 
+/// The texts of the array `name` in `entry`, none when it is left out.
+fn texts<'a>(entry: &'a Value, name: &str) -> Result<Vec<&'a str>, String> {
+    let wrong = || format!("{name} needs an array of strings");
+    match entry.get(name) {
+        None => Ok(Vec::new()),
+        Some(list) => (list.as_array().ok_or_else(wrong)?.iter())
+            .map(|text| text.as_str().ok_or_else(wrong))
+            .collect(),
+    }
+}
+
 /// The number of `name` in `entry`, `None` when it is left out or null.
 fn whole<T: TryFrom<i64>>(entry: &Value, name: &str) -> Result<Option<T>, String> {
     match entry.get(name) {
@@ -196,6 +208,11 @@ fn show_from(entry: &Value) -> Result<FakeShow, String> {
     if let Some(updated) = whole(entry, "updated")? {
         show = show.updated(updated);
     }
+    if let Some(kind) = text(entry, "type")? {
+        show = show.kind(kind);
+    }
+    show = show.genres(&texts(entry, "genres")?);
+    show = show.days(&texts(entry, "days")?);
     let episodes = match entry.get("episodes") {
         None => &Vec::new(),
         Some(list) => list.as_array().ok_or("episodes needs an array")?,
@@ -213,6 +230,9 @@ fn show_from(entry: &Value) -> Result<FakeShow, String> {
             Some(number) => show.episode(season, number, title, airstamp),
             None => show.special(season, title, airstamp),
         };
+        if let Some(airdate) = text(episode, "airdate").map_err(wrong)? {
+            show = show.on(airdate);
+        }
         if episode.get("untimed").and_then(Value::as_bool) == Some(true) {
             show = show.untimed();
         }

@@ -122,6 +122,10 @@ libFuzzer's last line before its final stats. None found a crash. These too are 
 | `release_title` | 8,692,691 | 1103 | 4409 | 1773 | 0 |
 | `tvmaze_show` | 809,141 | 3295 | 12759 | 2104 | 0 |
 
+`release_title` ran again on 2026-12-21, after it was given the names of daily shows and anime, for 600 seconds from the
+names of `tests/release.rs` and `tests/numbering.rs`: 2,580,244 runs, no crash. The runs before it found two, both a read past
+the end of a name (`E00-` at its end), which `a_range_with_nothing_after_its_dash_is_read_to_the_end` holds.
+
 Short runs of the movie targets, 2026-12-21, on the same machine with builds running, one worker each, 300 seconds each,
 from corpora seeded as below. Neither found a crash:
 
@@ -130,7 +134,7 @@ from corpora seeded as below. Neither found a crash:
 | `movie_title` | 869,085 | 1452 | 5962 | 2214 | 0 |
 | `tmdb_movie` | 13,909,785 | 2645 | 8856 | 3028 | 0 |
 
-What the fuzzers did not reach, the same day's review found by hand: a Prowlarr backup whose schema computes a column
+What the fuzzers did not reach, the review of 2026-12-12 found by hand: a Prowlarr backup whose schema computes a column
 on read or has thousands of entries, values of megabytes in it, a TVmaze search that embeds episodes, and a feed or NZB
 that says it is UTF-8 with one byte that is not. Each has a regression test in its crate.
 
@@ -502,9 +506,11 @@ mkdir -p fuzz/corpus/tmdb_movie
 
 ## release_title
 
-Reads arbitrary text as a release name with `fusenet_tv::release::parse`. When it reads, the show is a part of the name,
-the revision is 1 to 3, an episode list has 1 to 50 numbers, and a second read gives the same release. The numbering is
-then written in its plain form (`Show.S02E05E06.720p`, `Show.S02.720p`, `Show.2024.01.15.720p`) and read again, and must
+Reads arbitrary text as a release name of a show of each `Scheme` with `fusenet_tv::release::parse_as`, which for a show
+numbered by seasons is `parse`. When it reads, the show is a part of the name, the revision is 1 to 9, `Numbers` says at
+most 50 episodes or none, an episode list has 1 to 50 numbers, and a second read gives the same release. The numbering is
+then written in its plain form (`Show.S02E05E06.720p`, `Show.S02.720p`, `Show.2024.01.15.720p`, `[G] Show - 05 [720p]`,
+`[G] Show S2 - 05 [720p]`) and read again, and must
 come back equal; and the name in upper case must give the same numbering, quality and revision. That checks the list,
 range and season paths of the reader against each other (the crash it found was a range that listed an episode twice,
 which the plain form lists once). Names over 1,024 bytes are `None`, so `-max_len` is a little over that.

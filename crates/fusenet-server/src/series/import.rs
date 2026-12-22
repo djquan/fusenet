@@ -24,11 +24,12 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use fusenet_tv::Quality;
-use fusenet_tv::release::{Numbering, parse};
+use fusenet_tv::release::{Numbering, Release, parse, parse_as};
+use fusenet_tv::title::key;
 use fusenet_tv::upgrade::Picture;
+use fusenet_tv::{Numbers, Quality, Scheme};
 
-use super::model::{held_file, wish};
+use super::model::{held_file, keys, numbers, wish};
 
 use crate::collect::files::{
     Listing, MAX_NAME_BYTES, Seen, Video, cut, is_folder, list_videos, look, make_sure_of,
@@ -134,6 +135,44 @@ pub(super) fn parts(rows: &SeriesEpisodes, grab: &SeriesGrab) -> Vec<Part> {
     .collect()
 }
 
+/// How the names of the videos of `grab` number their episodes: as the title of its release does,
+/// which is as the show was numbered when the release was chosen. A person may have changed that
+/// since.
+pub(super) fn naming(rows: &SeriesEpisodes, grab: &SeriesGrab) -> Naming {
+    let held: BTreeSet<(u16, u16)> = (rows.episodes.iter())
+        .filter(|episode| grab.episodes.contains(&episode.id))
+        .map(|episode| (episode.season, episode.number))
+        .collect();
+    let of_grab = |numbers: &Numbers| {
+        parse_as(&grab.title, numbers.scheme()).is_some_and(|release| match release.numbering {
+            Numbering::Season { season } => held.iter().all(|(of, _)| *of == season),
+            _ => (numbers.episodes(&release, None))
+                .is_some_and(|named| named.into_iter().collect::<BTreeSet<_>>() == held),
+        })
+    };
+    let own = rows.series.numbering;
+    let others = Scheme::ALL.into_iter().filter(|scheme| *scheme != own);
+    let numbers = [own]
+        .into_iter()
+        .chain(others)
+        .map(|scheme| numbers(rows, scheme))
+        .find(of_grab)
+        .unwrap_or_else(|| numbers(rows, own));
+    Naming {
+        titles: keys(&rows.series.title),
+        numbers,
+    }
+}
+
+/// How the names of a job's videos are read.
+#[derive(Debug, Default)]
+pub(super) struct Naming {
+    /// The keys of the show's title.
+    pub titles: Vec<String>,
+    /// Which episodes their numbers are.
+    pub numbers: Numbers,
+}
+
 /// What an import is asked to do.
 pub(super) struct Plan {
     /// The library: the folder of the series category.
@@ -146,6 +185,8 @@ pub(super) struct Plan {
     pub quality: Quality,
     /// The episodes the job holds.
     pub parts: Vec<Part>,
+    /// How the names of the videos number their episodes.
+    pub naming: Naming,
     /// The files below the library that a file which replaces another is never put at nor taken for:
     /// those the show's episodes have, and those that gave way and have not left yet.
     pub taken: BTreeSet<PathBuf>,
@@ -238,7 +279,7 @@ pub(super) fn import(plan: &Plan) -> Result<Imported, ImportError> {
     let takes = |part: &Part| stands.get(&part.id).is_some_and(Stand::takes);
     let mut imported = Imported::default();
     let mut placed: HashSet<&Path> = HashSet::new();
-    for (video, parts) in assign(&videos, &plan.parts) {
+    for (video, parts) in assign(&videos, &plan.parts, &plan.naming) {
         if !parts.iter().any(|part| takes(part)) {
             continue;
         }
@@ -339,15 +380,25 @@ fn file_video(
 /// names that the job holds, in the order of their numbers. A video whose name has no episode
 /// numbering is the one episode of a job that holds one, if it is the only video. Two videos of
 /// one episode: the larger is it.
-fn assign<'a>(videos: &'a [Video], parts: &'a [Part]) -> Vec<(&'a Video, Vec<&'a Part>)> {
+fn assign<'a>(
+    videos: &'a [Video],
+    parts: &'a [Part],
+    naming: &Naming,
+) -> Vec<(&'a Video, Vec<&'a Part>)> {
+    let covered = if naming.numbers.scheme() == Scheme::Seasons {
+        videos.iter().map(|video| by_season(video, parts)).collect()
+    } else {
+        by_numbers(videos, parts, naming)
+    };
     let mut found: Vec<(&Video, Vec<&Part>)> = videos
         .iter()
-        .filter_map(|video| {
-            let covered = match numbering(video) {
-                Some(Numbering::Episodes { season, episodes }) => covers(season, &episodes, parts),
-                _ if parts.len() == 1 && videos.len() == 1 => Some(vec![&parts[0]]),
-                _ => None,
-            }?;
+        .zip(covered)
+        .filter_map(|(video, covered)| {
+            let covered = match covered {
+                Named::As(covered) => covered,
+                Named::Nothing if parts.len() == 1 && videos.len() == 1 => vec![&parts[0]],
+                Named::Nothing | Named::Other => return None,
+            };
             Some((video, covered))
         })
         .collect();
@@ -364,10 +415,101 @@ fn assign<'a>(videos: &'a [Video], parts: &'a [Part]) -> Vec<(&'a Video, Vec<&'a
     found
 }
 
-/// What the file name of `video` numbers, if it numbers anything.
-fn numbering(video: &Video) -> Option<Numbering> {
-    let stem = video.path.file_stem()?.to_str()?;
-    parse(stem).map(|release| release.numbering)
+/// What the name of a video says it is.
+enum Named<'a> {
+    /// These episodes of the job, which are some.
+    As(Vec<&'a Part>),
+    /// Other episodes than the job's, or what may be two of them.
+    Other,
+    /// Nothing.
+    Nothing,
+}
+
+impl<'a> Named<'a> {
+    fn of(covered: Option<Vec<&'a Part>>) -> Self {
+        covered.map_or(Self::Other, Self::As)
+    }
+}
+
+fn stem(video: &Video) -> Option<&str> {
+    video.path.file_stem()?.to_str()
+}
+
+/// What a video of a show that is numbered by seasons is.
+fn by_season<'a>(video: &Video, parts: &'a [Part]) -> Named<'a> {
+    match stem(video).and_then(parse).map(|release| release.numbering) {
+        Some(Numbering::Episodes { season, episodes }) => {
+            Named::of(covers(season, &episodes, parts))
+        }
+        _ => Named::Nothing,
+    }
+}
+
+/// What each video of a daily show or an anime is.
+///
+/// The files of an anime are told by the count over the seasons. When that makes none of them an
+/// episode of the job, whose episodes are all of one season, they count in that season: the files of
+/// `Show S2 (01-12)` may be `Show - 01` to `Show - 12`. A file with another title than the rest
+/// (`Show OVA - 01`) is no episode, and neither is one of two files that have the same number and
+/// the same version, which may be of two seasons.
+fn by_numbers<'a>(videos: &[Video], parts: &'a [Part], naming: &Naming) -> Vec<Named<'a>> {
+    let numbers = &naming.numbers;
+    let read: Vec<Option<Release>> = videos
+        .iter()
+        .map(|video| parse_as(stem(video)?, numbers.scheme()))
+        .collect();
+    let counted = |release: &Release| matches!(release.numbering, Numbering::Absolute(_));
+    let titles: BTreeSet<String> = (read.iter().flatten())
+        .filter(|release| counted(release))
+        .map(|release| key(&release.show))
+        .collect();
+    let titled = |release: &Release| {
+        let title = key(&release.show);
+        titles.len() == 1 || title.is_empty() || naming.titles.contains(&title)
+    };
+    let twice = |at: usize, release: &Release| {
+        let mut others = read.iter().enumerate().filter(|(other, _)| *other != at);
+        others.any(|(_, other)| {
+            other.as_ref().is_some_and(|other| {
+                (&other.numbering, other.revision) == (&release.numbering, release.revision)
+                    && titled(other)
+            })
+        })
+    };
+    // A file goes in one season's folder, under a name that has one season.
+    let part_of = |keys: &[(u16, u16)]| {
+        let [(season, _), ..] = keys else { return None };
+        let own: Vec<u16> = keys.iter().map(|(_, number)| *number).collect();
+        let one_season = keys.iter().all(|(of, _)| of == season);
+        covers(*season, &own, parts).filter(|_| one_season)
+    };
+    let say = |in_season: Option<u16>| -> Vec<Named<'a>> {
+        let one = |(at, release): (usize, &Option<Release>)| {
+            let Some(release) = release else {
+                return Named::Nothing;
+            };
+            if counted(release) && (!titled(release) || twice(at, release)) {
+                return Named::Other;
+            }
+            let named = match (&release.numbering, in_season) {
+                (Numbering::Absolute(own), Some(season)) => {
+                    Some(own.iter().map(|&number| (season, number)).collect())
+                }
+                (Numbering::Season { .. }, _) => return Named::Nothing,
+                _ => numbers.episodes(release, None),
+            };
+            Named::of(named.and_then(|named| part_of(&named)))
+        };
+        read.iter().enumerate().map(one).collect()
+    };
+    let by_count = say(None);
+    let none = !by_count.iter().any(|named| matches!(named, Named::As(_)));
+    match parts {
+        [first, rest @ ..] if none && rest.iter().all(|part| part.season == first.season) => {
+            say(Some(first.season))
+        }
+        _ => by_count,
+    }
 }
 
 /// The episodes of `parts` in `season` that `episodes` numbers, if there are any.

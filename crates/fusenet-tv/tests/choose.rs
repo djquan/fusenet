@@ -8,7 +8,7 @@ use fusenet_tv::choose::{
 };
 use fusenet_tv::title::key;
 use fusenet_tv::upgrade::{Held, Picture, WINDOW_SECS, Wish};
-use fusenet_tv::{Quality, Resolution as R, Source as S};
+use fusenet_tv::{Numbers, Quality, Resolution as R, Source as S};
 
 const TVDB: u32 = 81189;
 const TVMAZE: u32 = 526;
@@ -1412,13 +1412,13 @@ fn a_numbered_release_is_one_of_the_show_by_episode_or_season_wanted_or_not() {
         ("Show.Name.1080p.WEB-DL", false),
     ] {
         assert_eq!(
-            is_numbered_release(&show, &offer(title)),
+            is_numbered_release(&show, &Numbers::default(), &offer(title)),
             numbered,
             "{title}"
         );
     }
     assert!(
-        !is_numbered_release(&show, &other),
+        !is_numbered_release(&show, &Numbers::default(), &other),
         "an id that differs is another show whatever the title says"
     );
 }

@@ -18,7 +18,7 @@ use std::str::FromStr;
 use fusenet_tv::choose::ResolutionFilter;
 use fusenet_tv::tvmaze::Show;
 use fusenet_tv::upgrade::Wish;
-use fusenet_tv::{AirDate, Quality};
+use fusenet_tv::{AirDate, Quality, Scheme};
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -71,6 +71,8 @@ pub struct SeriesRow {
     /// Whether an episode that TVmaze adds is monitored: the rule the show was added with
     /// (`Monitor::All` and `Monitor::Future` take new episodes, `Monitor::None` does not).
     pub monitor_new: bool,
+    /// How its releases number its episodes: TVmaze's guess, until a person says otherwise.
+    pub numbering: Scheme,
     /// When the show was added.
     pub added: Timestamp,
     /// The last good read of TVmaze.
@@ -123,6 +125,8 @@ pub struct SpecialRow {
     pub title: String,
     /// When it airs or aired. `None` while TVmaze gives no date.
     pub aired: Option<Timestamp>,
+    /// The day it airs or aired where it airs.
+    pub airdate: Option<AirDate>,
     /// The file it has, which only an episode that lost its number keeps.
     pub file: Option<EpisodeFile>,
 }
@@ -345,7 +349,8 @@ const SERIES_OF_JOBS: &str = "SELECT g.nzo_id, s.id, s.title, \
      CROSS JOIN series s ON s.id = g.series WHERE first IS NOT NULL";
 
 const SERIES_COLUMNS: &str = "id, tvmaze, tvdb, imdb, title, year, status, network, country, \
-                              folder, resolution, monitored, monitor_new, added, refreshed, upgrade";
+                              folder, resolution, monitored, monitor_new, added, refreshed, upgrade, \
+                              numbering";
 
 const EPISODE_COLUMNS: &str = concat!(
     "e.id, e.series, e.tvmaze, e.season, e.number, e.title, e.aired, e.monitored, \
@@ -380,6 +385,28 @@ impl Store {
             Ok(conn
                 .prepare("UPDATE series SET resolution = ?2, upgrade = ?3 WHERE id = ?1")?
                 .execute(params![id.get(), wish.resolution.to_string(), wish.upgrade])?
+                > 0)
+        })
+        .await
+    }
+
+    /// Numbers the show by `scheme` from now on, whatever TVmaze says later. Its episodes, their
+    /// files and the releases being fetched stay as they are. A show that is counted is read from
+    /// TVmaze again at once, since the count needs every episode TVmaze no longer lists to be out of
+    /// it (`refresh`). `false` when no such show is stored.
+    pub async fn set_series_numbering(
+        &self,
+        id: SeriesId,
+        scheme: Scheme,
+    ) -> Result<bool, StoreError> {
+        self.sql(move |conn| {
+            Ok(conn
+                .prepare(
+                    "UPDATE series SET numbering = ?2, \
+                     refreshed = CASE WHEN ?2 = 'absolute' THEN NULL ELSE refreshed END \
+                     WHERE id = ?1",
+                )?
+                .execute(params![id.get(), scheme.to_string()])?
                 > 0)
         })
         .await
@@ -451,9 +478,9 @@ impl Store {
                 let rows = statement.query_map([now.secs()], |row| {
                     Ok(SeriesCounts {
                         series: series_row(row)?,
-                        had: row.get(16)?,
-                        aired: row.get(17)?,
-                        next_air: time_opt(row, 18)?,
+                        had: row.get(17)?,
+                        aired: row.get(18)?,
+                        next_air: time_opt(row, 19)?,
                     })
                 })?;
                 Ok(rows.collect::<Result<_, _>>()?)
@@ -482,7 +509,7 @@ impl Store {
                     .query_map([id.get()], |row| episode_row(row, &silent))?
                     .collect::<Result<_, _>>()?;
                 let mut statement = tx.prepare(
-                    "SELECT id, tvmaze, season, title, aired, file, file_size, file_quality \
+                    "SELECT id, tvmaze, season, title, aired, file, file_size, file_quality, airdate \
                      FROM episode WHERE series = ?1 AND number IS NULL ORDER BY aired, id",
                 )?;
                 let specials = statement
@@ -729,8 +756,8 @@ fn add(conn: &Connection, new: &NewSeries) -> Result<SeriesAdded, StoreError> {
     let id: i64 = conn
         .prepare(
             "INSERT INTO series (tvmaze, tvdb, imdb, title, year, status, network, country, \
-             folder, resolution, monitored, monitor_new, added, refreshed) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, ?11, ?12, ?12) RETURNING id",
+             folder, resolution, monitored, monitor_new, added, refreshed, numbering) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, ?11, ?12, ?12, ?13) RETURNING id",
         )?
         .query_row(
             params![
@@ -746,6 +773,7 @@ fn add(conn: &Connection, new: &NewSeries) -> Result<SeriesAdded, StoreError> {
                 new.resolution.to_string(),
                 new.monitor != Monitor::None,
                 new.now.secs(),
+                show.numbering.to_string(),
             ],
             |row| row.get(0),
         )?;
@@ -843,6 +871,10 @@ fn series_row(row: &Row<'_>) -> rusqlite::Result<SeriesRow> {
         added: time(row, 13)?,
         refreshed: time_opt(row, 14)?,
         upgrade: row.get(15)?,
+        numbering: match row.get::<_, Option<String>>(16)? {
+            Some(text) => parse_at(16, &text)?,
+            None => Scheme::default(),
+        },
     })
 }
 
@@ -861,10 +893,7 @@ fn episode_row(row: &Row<'_>, silent: &[Unanswered]) -> rusqlite::Result<Episode
         monitored: row.get(7)?,
         file: file_at(row, 8)?,
         search: Asked::at(row, 11)?.last(series, season, id, silent),
-        airdate: row
-            .get::<_, Option<String>>(13)?
-            .as_deref()
-            .and_then(AirDate::parse_iso),
+        airdate: day(row, 13)?,
         timed: row.get(14)?,
         age: FileAge {
             revision: row.get(15)?,
@@ -894,6 +923,7 @@ fn special_row(row: &Row<'_>) -> rusqlite::Result<SpecialRow> {
         season: row.get(2)?,
         title: row.get(3)?,
         aired: time_opt(row, 4)?,
+        airdate: day(row, 8)?,
         file: file_at(row, 5)?,
     })
 }
@@ -923,6 +953,11 @@ fn file_at(row: &Row<'_>, at: usize) -> rusqlite::Result<Option<EpisodeFile>> {
             None => Quality::default(),
         },
     }))
+}
+
+fn day(row: &Row<'_>, index: usize) -> rusqlite::Result<Option<AirDate>> {
+    let text: Option<String> = row.get(index)?;
+    Ok(text.as_deref().and_then(AirDate::parse_iso))
 }
 
 fn time(row: &Row<'_>, index: usize) -> rusqlite::Result<Timestamp> {

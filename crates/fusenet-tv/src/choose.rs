@@ -6,10 +6,10 @@ use std::fmt;
 use std::str::FromStr;
 
 use crate::quality::TextError;
-use crate::release::{Numbering, Release, parse};
+use crate::release::{Numbering, Release, parse_as};
 use crate::title::Name;
 use crate::upgrade::{Held, Picture, Wish};
-use crate::{Quality, Resolution};
+use crate::{Numbers, Quality, Resolution, Scheme};
 
 /// What resolution a show is wanted in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,6 +82,8 @@ pub struct Wants {
     pub held: BTreeMap<(u16, u16), Held>,
     /// The season facts, by season number.
     pub seasons: BTreeMap<u16, SeasonFacts>,
+    /// How the show's releases number its episodes, and which episodes the numbers are.
+    pub numbers: Numbers,
 }
 
 /// A release as the third rule of [`choose`] asks of it: what its picture would bring at a moment.
@@ -116,16 +118,13 @@ impl Gain<'_> {
         (facts.aired && !gaining.is_empty() && all).then_some(gaining)
     }
 
-    /// The episodes the release gives, when every one it covers gains.
-    fn episodes(self, numbering: &Numbering) -> Option<Vec<(u16, u16)>> {
-        match numbering {
-            Numbering::Episodes { season, episodes } => {
-                let covered: Vec<(u16, u16)> = episodes.iter().map(|&n| (*season, n)).collect();
-                covered.iter().all(|key| self.has(key)).then_some(covered)
-            }
-            Numbering::Season { season } => self.pack(*season),
-            Numbering::Daily(_) => None,
+    /// The episodes the release, posted at `posted`, gives, when every one it covers gains.
+    fn episodes(self, release: &Release, posted: Option<i64>) -> Option<Vec<(u16, u16)>> {
+        if let Numbering::Season { season } = release.numbering {
+            return self.pack(season);
         }
+        let covered = self.wants.numbers.episodes(release, posted)?;
+        covered.iter().all(|key| self.has(key)).then_some(covered)
     }
 }
 
@@ -173,7 +172,8 @@ pub struct Pick {
 ///
 /// An offer is accepted when every rule holds:
 ///
-/// 1. Its title parses, and its numbering is episodes or a season, not a date.
+/// 1. Its title parses as one of a show numbered as this one is ([`parse_as`]), and its numbering
+///    is one answer: the episodes [`Numbers::episodes`] says, or a season.
 /// 2. It is this show: an id of a kind both the item and the show have (`tvdb`, `tvmaze`) is
 ///    equal, or, when they share no kind of id, the title's show has one of the show's keys. An
 ///    item whose shared ids all differ is refused whatever its title says, and an empty key is
@@ -184,7 +184,9 @@ pub struct Pick {
 ///    show's key lacks, when the word names the show's own country: `The.Office.US` is the
 ///    show `The Office` of the `US`, not the one of `GB`, and no show whose country is not
 ///    known. It is tried after the whole key, so a show whose title ends in such a word keeps
-///    it.
+///    it. A release that has nothing but an absolute number is this show by its title alone, an
+///    equal id or not: `Show Second Season - 05` has the ids of `Show`, and is not its fifth
+///    episode.
 /// 3. Every episode it covers gains by it: it is wanted, or it has a file that the offer
 ///    [beats](Wish::beats) at `now`, in unix seconds. A season pack also needs its season fully
 ///    aired and every monitored episode of it to gain.
@@ -220,17 +222,22 @@ pub fn choose(show: &Show, wants: &Wants, offers: &[Offer], now: i64) -> Vec<Pic
     picks
 }
 
-/// Whether the offer is a release of `show` numbered by episode or by season, wanted or not: what
-/// the first two rules of [`choose`] take. A release named by the day it aired is not.
-pub fn is_numbered_release(show: &Show, offer: &Offer) -> bool {
-    numbered_release(show, offer).is_some()
+/// Whether the offer is a release of `show` numbered as `numbers` says the show is, wanted or not:
+/// what the first two rules of [`choose`] take, whatever its episodes are.
+pub fn is_numbered_release(show: &Show, numbers: &Numbers, offer: &Offer) -> bool {
+    numbered_release(show, numbers, offer).is_some()
 }
 
-/// The release the offer's title reads as, when it passes the first two rules of [`choose`].
-fn numbered_release(show: &Show, offer: &Offer) -> Option<Release> {
-    let release = parse(&offer.title)?;
-    let numbered = !matches!(release.numbering, Numbering::Daily(_));
-    (numbered && is_this_show(show, offer, &release)).then_some(release)
+/// The release the offer's title reads as, when it is of the show.
+fn numbered_release(show: &Show, numbers: &Numbers, offer: &Offer) -> Option<Release> {
+    let release = parse_as(&offer.title, numbers.scheme())?;
+    let counts = match release.numbering {
+        // The reader of a show numbered by seasons reads a day too, and the show has none.
+        Numbering::Daily(_) => numbers.scheme() == Scheme::Daily,
+        Numbering::Absolute(_) => is_titled(show, &release),
+        _ => true,
+    };
+    (counts && is_this_show(show, offer, &release)).then_some(release)
 }
 
 /// An offer that passed every rule.
@@ -250,7 +257,7 @@ impl Candidate {
         wants: &Wants,
         now: i64,
     ) -> Option<Candidate> {
-        let release = numbered_release(show, offer)?;
+        let release = numbered_release(show, &wants.numbers, offer)?;
         let picture = Picture {
             quality: release.quality,
             revision: release.revision,
@@ -266,7 +273,7 @@ impl Candidate {
         };
         Some(Candidate {
             offer: index,
-            episodes: gain.episodes(&release.numbering)?,
+            episodes: gain.episodes(&release, offer.posted)?,
             picture,
             priority: offer.priority,
             posted: offer.posted,
@@ -293,6 +300,11 @@ fn is_this_show(show: &Show, offer: &Offer, release: &Release) -> bool {
     if !compared.is_empty() {
         return compared.contains(&true);
     }
+    is_titled(show, release)
+}
+
+/// Whether the title of the release is the show's.
+fn is_titled(show: &Show, release: &Release) -> bool {
     let name = Name::new(&release.show);
     if name.key.is_empty() || name.year.is_some_and(|year| show.year != Some(year)) {
         return false;

@@ -10,6 +10,8 @@ The hostile input here is a release name from an indexer and a JSON answer from 
 | --- | --- |
 | `release::parse` -> `Release` | A scene or P2P name, or a file name: the `show` as written (before the numbering), the `numbering`, the `quality` and the `revision` (1, 2 for `PROPER`, `REPACK` and `RERIP`, 3 for `REAL.PROPER`) |
 | `release::Numbering` | `Episodes { season, episodes }` for `S01E02`, `S01E02E03`, `S01E02-E04`, `S01E02-04`, `S01E01-S01E03`, `1x02`, `S01.E02`, `S01.EP02` and `Season 1 Episode 2`; `Season { season }` for `S01`, `S01.COMPLETE` and `Season 1`, never for a part of a season (`S01.Vol.1`, `S01.Part.1`, `S01.Disc.1`, `S01.Extras`); `Daily(AirDate)` for `2024.01.15` and `2024-01-15` |
+| `release::parse_as`, `Scheme` | The same for a show whose releases number its episodes by `Seasons` (what `parse` does), by `Daily` air date or by `Absolute` number. It also reads `Numbering::Absolute` (`Show - 05`, `Show - 01-12`), `Numbering::InSeason` (`Show S2 - 05`), more forms of a date (`15.01.2024`, `20240115`, `15 Jan 2024`) and a second numbering beside the first (`Release::also`) |
+| `Numbers` | Which episodes of a show those are, from the episodes TVmaze lists: `episodes(release, posted)` is one answer or `None`, never a guess between two |
 | `Quality`, `Resolution`, `Source` | `480p`, `576p`, `720p`, `1080p` (and `1080i`), `2160p` (`4K`, `UHD`); `HDTV` (and `PDTV`, `SDTV`) as `Tv`, `WEBRip`, `WEB-DL` (and `WEB`), `BluRay` (and `BDRip`, `BRRip`) and `REMUX`. Read from the words after the numbering, the first of each. Each has one text (`1080p`, `WEB-DL`, `1080p WEB-DL`, `unknown`, and `any` or a resolution for `choose::ResolutionFilter`) that `Display` writes and `FromStr` reads in any case, which is how a store keeps them |
 | `title::key` | The key two spellings of a title share: lowercase, `&` read as `and`, a Latin letter with a mark (Latin-1 Supplement and Latin Extended-A) read as the letter without it, every run of other characters dropped, a last word that is a year (1900 to 2099) dropped when a word comes before it |
 | `title::Name::new` | A title or a release's show part read for comparing: its `key`, the `year` that ended it, which the key leaves out, and the key `without_country` when its last word is `us`, `uk`, `au`, `nz` or `ca` and a word comes before it |
@@ -30,7 +32,7 @@ The hostile input here is a release name from an indexer and a JSON answer from 
 
 ## What the readers do with what they are sent
 
-- **Release names:** a name longer than `MAX_TITLE_BYTES` (1,024) or one that names more than `MAX_EPISODES` (50) distinct episodes is `None`. So is a name with no numbering (a movie, an anime name that numbers its episodes with a bare `- 05`), a pack of several seasons (`S01-S03`, `Seasons 1-3`), a part of a season (a season number followed by `Vol`, `Volume`, `Part`, `Pt`, `Disc`, `Disk`, `Extras`, `Bonus`, `Special`, `Specials` or `Featurettes`, so a pack of `S04.Part.1` is never taken for the whole of season 4), an episode labelled `EP`, `Episode` or `E` after a season that goes on as a list or a range (`S01.EP01-EP03`), and a range that runs backwards or into another season. The show is empty for a file named `S01E02.mkv`.
+- **Release names:** a name longer than `MAX_TITLE_BYTES` (1,024) or one that names more than `MAX_EPISODES` (50) distinct episodes is `None`. So is a name with no numbering (a movie, an anime name that numbers its episodes with a bare `- 05`, which `parse_as` reads for a show that is `Absolute`), a pack of several seasons (`S01-S03`, `Seasons 1-3`), a part of a season (a season number followed by `Vol`, `Volume`, `Part`, `Pt`, `Disc`, `Disk`, `Extras`, `Bonus`, `Special`, `Specials` or `Featurettes`, so a pack of `S04.Part.1` is never taken for the whole of season 4), an episode labelled `EP`, `Episode` or `E` after a season that goes on as a list or a range (`S01.EP01-EP03`), and a range that runs backwards or into another season. The show is empty for a file named `S01E02.mkv`.
 - **The numbering is the first of the strongest kind.** `S01E02` and `S01` come before `Season 1`, which comes before `1x02`, which comes before a date, so `Show.24x7.S01E01` is season 1, `The.Four.Seasons.2025.S01E01` is no pack of seasons and `9-1-1` is no date. `PROPER` and the picture are read after the numbering only, so a show called `The Proper Show` has revision 1.
 - **TVmaze answers** over `tvmaze::MAX_BYTES` (8 MiB) are refused before they are parsed, and a list of more than `MAX_EPISODES` (20,000, twice Days of Our Lives) episodes or `MAX_HITS` (1,000) hits is `ReadError::TooMany`. The list is read through a visitor that keeps the first of them and skips the rest without building them. Unknown fields are ignored. A show needs an `id` and a `name`.
 - **Specials** TVmaze gives no `number` are kept, with none, when TVmaze calls them `significant_special` (a film between seasons), and left out otherwise (a making-of, a pilot that never aired). An episode with no season, one whose season or number does not fit 0 to 65535, and one that repeats an earlier id or season and number are left out, so that no answer can break a store's unique keys.
@@ -72,6 +74,27 @@ fn main() {
     assert_eq!(parse("Show Name Season 3").unwrap().numbering, Numbering::Season { season: 3 });
     assert!(parse("Movie.Name.2019.1080p.BluRay.x264-GRP").is_none());
     assert!(parse("Show.Name.S01-S03.COMPLETE.720p").is_none());
+}
+```
+
+An anime counts over its seasons, and a name that may be two episodes is none:
+
+```rust
+use fusenet_tv::release::parse_as;
+use fusenet_tv::{Listed, Numbers, Scheme};
+
+fn main() {
+    let listed = [(1, 1), (1, 2), (2, 1), (2, 2), (2, 3)].map(|(season, number)| Listed {
+        season,
+        number: Some(number),
+        airdate: None,
+        aired: None,
+    });
+    let numbers = Numbers::new(Scheme::Absolute, listed);
+    let episodes = |name: &str| numbers.episodes(&parse_as(name, Scheme::Absolute)?, None);
+    assert_eq!(episodes("[Group] Show - 03 [1080p]"), Some(vec![(2, 1)]));
+    assert_eq!(episodes("[Group] Show S2 - 02 [1080p]"), Some(vec![(2, 2)]));
+    assert_eq!(episodes("[Group] Show S2 - 03 [1080p]"), None);
 }
 ```
 
@@ -175,6 +198,8 @@ These examples run as doctests (`cargo test -p fusenet-tv --doc`).
 
 - `tests/upgrade.rs` holds `Wish` to its rules, and shows over every pair of pictures that no two replace each other.
 - `tests/release.rs` holds `release::parse` to a table of over a hundred release names, file names and names that must give nothing, and checks that dots, spaces and underscores, upper and lower case, and every cut of every name say the same thing or nothing.
+- `tests/numbering.rs` holds `parse_as` to a table of daily names and one of anime names, and `tests/seasons_as_before.rs` a show numbered by seasons to what was read of 400,000 random names before there were either.
+- `tests/numbers.rs` holds `Numbers`, and what `choose` takes by it: the count over the seasons, holes, specials, shared days, and every name that may be two episodes.
 - `tests/title.rs` has the pairs of titles that share a key and the ones that do not.
 - `tests/tvmaze.rs` reads the answers of [`fixtures/tv/`](../../fixtures/tv/) (captured from TVmaze; `fixtures/README.md` has each command and the licence) and hand-written hostile ones: the limits, nesting, duplicates and text that is not JSON.
 - `tests/choose.rs` has each rule of the choice with a test that fails when the rule is removed, each step of the ranking, the overlap rule, and a generated run that checks what every pick must be.

@@ -302,6 +302,7 @@ impl Watch {
             storage: storage.to_owned(),
             quality: grab.quality,
             parts: import::parts(&rows, grab),
+            naming: import::naming(&rows, grab),
         };
         let imported = match tokio::task::spawn_blocking(move || import::import(&plan)).await {
             Ok(Ok(imported)) => imported,

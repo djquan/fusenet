@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde::de::IgnoredAny;
 
 use crate::json::Capped;
-use crate::{AirDate, parse_rfc3339};
+use crate::{AirDate, Scheme, parse_rfc3339};
 
 /// The largest answer read, in bytes.
 pub const MAX_BYTES: usize = 8 << 20;
@@ -73,6 +73,10 @@ pub struct Show {
     pub tvdb: Option<u32>,
     /// IMDb id, with its `tt`.
     pub imdb: Option<String>,
+    /// How its releases number its episodes, as far as TVmaze tells: an anime, which has `Anime`
+    /// among its genres, by the count; a `Talk Show`, `News` or what airs on four days a week or
+    /// more by the day; everything else by seasons.
+    pub numbering: Scheme,
     /// The episodes, in TVmaze's order, with the specials TVmaze gives no number that count
     /// (`significant_special`). TVmaze embeds no special in a show: only [`read_episodes`] reads
     /// them.
@@ -189,12 +193,21 @@ struct RawShow<Embedded = RawEmbedded> {
     url: Option<String>,
     premiered: Option<String>,
     status: Option<String>,
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    genres: Option<Vec<String>>,
+    schedule: Option<RawSchedule>,
     network: Option<RawNamed>,
     #[serde(rename = "webChannel")]
     web_channel: Option<RawNamed>,
     externals: Option<RawExternals>,
     #[serde(rename = "_embedded")]
     embedded: Option<Embedded>,
+}
+
+#[derive(Deserialize)]
+struct RawSchedule {
+    days: Option<Vec<IgnoredAny>>,
 }
 
 #[derive(Deserialize)]
@@ -242,7 +255,22 @@ struct RawEpisode {
 }
 
 impl<Embedded> RawShow<Embedded> {
+    fn numbering(&self) -> Scheme {
+        let genres = self.genres.as_deref().unwrap_or_default();
+        let days = self.schedule.as_ref().and_then(|on| on.days.as_ref());
+        if genres.iter().any(|genre| genre == "Anime") {
+            Scheme::Absolute
+        } else if matches!(self.kind.as_deref(), Some("Talk Show" | "News"))
+            || days.is_some_and(|days| days.len() >= 4)
+        {
+            Scheme::Daily
+        } else {
+            Scheme::Seasons
+        }
+    }
+
     fn into_show(self, raw_episodes: Vec<RawEpisode>) -> Show {
+        let numbering = self.numbering();
         let country = self
             .network
             .as_ref()
@@ -268,6 +296,7 @@ impl<Embedded> RawShow<Embedded> {
             country,
             tvdb,
             imdb,
+            numbering,
             episodes: episodes(raw_episodes),
         }
     }
