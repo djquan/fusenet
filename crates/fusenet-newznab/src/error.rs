@@ -172,6 +172,7 @@ impl Problem {
                 self.kind,
                 ProblemKind::MissingTitle
                     | ProblemKind::MissingDownloadUrl
+                    | ProblemKind::TooLong
                     | ProblemKind::Xml(_)
                     | ProblemKind::Truncated
             )

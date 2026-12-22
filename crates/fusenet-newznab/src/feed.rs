@@ -546,6 +546,13 @@ impl ItemBuilder {
             note(ProblemKind::MissingDownloadUrl);
             return None;
         }
+        let too_long = self.title.len() > MAX_NAME_BYTES
+            || self.guid.len() > MAX_URL_BYTES
+            || download_url.len() > MAX_URL_BYTES;
+        if too_long {
+            note(ProblemKind::TooLong);
+            return None;
+        }
         let mut item = Item {
             title: self.title,
             guid: if self.guid.is_empty() {
@@ -554,7 +561,7 @@ impl ItemBuilder {
                 self.guid
             },
             download_url,
-            comments: self.comments,
+            comments: self.comments.filter(|url| url.len() <= MAX_URL_BYTES),
             description: self.description,
             categories: self.categories,
             ..Item::default()
