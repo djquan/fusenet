@@ -3882,6 +3882,14 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
     grid-column: title / monitor;
   }
 
+  .episodes > tbody > tr > .col-aired:empty {
+    display: none;
+  }
+
+  .episodes > tbody > tr > .col-aired:empty + .col-state {
+    grid-column: title / monitor;
+  }
+
   .episodes > tbody > tr > :is(.col-aired, .col-state) {
     grid-row: 2;
     font-size: var(--text-small);
