@@ -1876,6 +1876,67 @@ async fn suspend_during_publish_completes_the_job_and_answers_ended() {
     assert_eq!(std::fs::read_dir(&target).unwrap().count(), FILES);
 }
 
+/// The output is on another disk than the work directory, so each file is copied there. The job is held
+/// after its first file, the caller stops waiting for the shutdown, and the copy of the second ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_shutdown_nobody_waits_for_any_more_ends_a_copy_and_the_next_run_finishes_it() {
+    use std::os::unix::fs::MetadataExt;
+    let source = files_source(&[("a.bin", 300_000), ("b.bin", 300_000)], 100_000);
+    let other = Scratch::on_tmpfs("copied-to");
+    let rig = Rig::plain(source).await;
+    let device = |path: &std::path::Path| std::fs::metadata(path).unwrap().dev();
+    if device(&other.root) == device(&rig.scratch.root) {
+        println!("SKIP: no second filesystem");
+        return;
+    }
+    let options = fusenet::JobOptions {
+        name: Some("job".into()),
+        post_process: PostProcess::DownloadOnly,
+        ..fusenet::JobOptions::new(other.out())
+    };
+    let listed = || {
+        let mut names: Vec<_> = std::fs::read_dir(other.out().join("job"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    };
+    let hold = Hold::new(rig.scratch.work(), Point::Publishing);
+    let handle = rig.engine.submit(rig.nzb(), options.clone()).await.unwrap();
+    until("the first file placed", || hold.reached()).await;
+
+    let stopping = tokio::time::timeout(Duration::ZERO, rig.engine.clone().shutdown());
+    assert!(stopping.await.is_err(), "the shutdown waits for the copy");
+    drop(hold);
+    let outcome = patiently(handle.wait()).await;
+    assert!(
+        matches!(outcome, Err(JobError::Interrupted { .. })),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        listed(),
+        ["a.bin"],
+        "no half copy, and the first file stays"
+    );
+
+    let fetched = rig.server.stats().total_bodies();
+    let engine = Engine::new(engine_config(&rig.server, false, rig.scratch.work(), 4)).unwrap();
+    let handle = engine.submit(rig.nzb(), options).await.unwrap();
+    let report = patiently(handle.wait()).await.unwrap();
+    assert_eq!(report.files.len(), 2);
+    assert_eq!(listed(), ["a.bin", "b.bin"]);
+    for (seed, name) in [(1, "a.bin"), (2, "b.bin")] {
+        let copied = std::fs::read(other.out().join("job").join(name)).unwrap();
+        assert_eq!(sha256(&copied), sha256(&noise(seed, 300_000)), "{name}");
+    }
+    assert_eq!(
+        rig.server.stats().total_bodies(),
+        fetched,
+        "nothing is fetched again"
+    );
+}
+
 /// Each of the four endings is forced once by order: a suspend that has its answer before the
 /// stop is sent ends the job suspended, and one sent after the stop was acknowledged finds it
 /// ended. Then the two race with random leads, and each answer must agree with the outcome.

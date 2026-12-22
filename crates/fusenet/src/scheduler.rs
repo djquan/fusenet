@@ -92,6 +92,8 @@ pub(crate) struct Resources {
     /// One permit: one job post-processes at a time.
     pub(crate) post: Arc<Semaphore>,
     pub(crate) shutdown: watch::Receiver<bool>,
+    /// No one waits for the shutdown any more.
+    pub(crate) given_up: Arc<AtomicBool>,
     pub(crate) tuning: Tuning,
     /// The speed limit, which the caller may change while the job runs.
     pub(crate) rate_limit: watch::Receiver<Option<ByteRate>>,

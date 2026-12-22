@@ -2,13 +2,13 @@
 
 use std::ffi::OsStr;
 use std::fs;
-use std::io::{self, BufRead, BufReader};
+use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::{Component, Path, PathBuf};
 
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 
-use crate::fsutil::{FOLDER, PASSAGE, is_empty, link_or_copy_unless, make_dir_at};
+use crate::fsutil::{FOLDER, PASSAGE, is_empty, link_or_copy_unless, make_dir_at, same_bytes};
 use crate::messages::WriteFailure;
 use crate::postprocess::ResultFile;
 use crate::workdir::{Published, WorkDir};
@@ -19,6 +19,9 @@ pub(crate) enum PublishError {
     Failed(WriteFailure),
     /// The caller cancelled. What had been placed is gone from the output directory again.
     Cancelled,
+    /// No one waits for the engine to stop any more. What had been placed stays, as a run that is
+    /// killed there leaves it, and the next run goes on from it.
+    GivenUp,
 }
 
 /// Puts each result at its relative path under `target`, which is created if needed, and
@@ -53,6 +56,10 @@ pub(crate) enum PublishError {
 /// files are the ones this call placed and the ones taken as placed by an earlier run. The work
 /// directory is left for the caller, who is about to delete it.
 ///
+/// `given_up` is asked where `cancelled` is, but not before a file that takes only a link. When it
+/// says yes the publish ends as if the process had died there, but for the half copy, which goes:
+/// the marker and the files that were placed stay for the next run.
+///
 /// `target` is opened once it is known to be a real directory, never through a link, and every
 /// directory below it and every file is made and placed through descriptors from there: a
 /// directory swapped for a link after it was checked, `target` included, passes nothing to where
@@ -63,7 +70,9 @@ pub(crate) fn publish_results(
     results: &[ResultFile],
     whole: bool,
     cancelled: &dyn Fn() -> bool,
+    given_up: &dyn Fn() -> bool,
 ) -> Result<Vec<(PathBuf, u64)>, PublishError> {
+    let cut = || cancelled() || given_up();
     let fail = |path: &Path| {
         let path = path.to_owned();
         move |source| PublishError::Failed(WriteFailure { path, source })
@@ -114,13 +123,13 @@ pub(crate) fn publish_results(
                 .map_err(|(dir, error)| fail(&dir)(error))?;
             let listed = recorded.contains(result.relative.as_os_str().as_encoded_bytes());
             let found = if continuing {
-                already_placed(&result.path, dir.as_fd(), name, listed, cancelled)
+                already_placed(&result.path, dir.as_fd(), name, listed, &cut)
             } else {
                 Ok(false)
             };
             found.and_then(|found| {
                 if !found {
-                    link_or_copy_unless(&result.path, dir.as_fd(), name, cancelled)?;
+                    link_or_copy_unless(&result.path, dir.as_fd(), name, &cut)?;
                     if let Err(error) = work.record_placed(&result.relative) {
                         tracing::warn!(dir = %work.root.display(), %error, "could not record a published file");
                     }
@@ -136,6 +145,9 @@ pub(crate) fn publish_results(
             Err(error) if error.kind() == io::ErrorKind::Interrupted && cancelled() => {
                 taken_back.take_back(&ours);
                 return Err(PublishError::Cancelled);
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted && given_up() => {
+                return Err(PublishError::GivenUp);
             }
             Err(error) => return Err(fail(&to)(error)),
         }
@@ -205,28 +217,6 @@ fn already_placed(
             same_bytes(fs::File::open(from)?, fs::File::from(to), cancelled)
         }
         _ => Ok(false),
-    }
-}
-
-/// Whether two files hold the same bytes, asking `cancelled` between chunks.
-fn same_bytes(one: fs::File, other: fs::File, cancelled: &dyn Fn() -> bool) -> io::Result<bool> {
-    const CHUNK: usize = 1 << 20;
-    let mut one = BufReader::with_capacity(CHUNK, one);
-    let mut other = BufReader::with_capacity(CHUNK, other);
-    loop {
-        if cancelled() {
-            return Err(io::ErrorKind::Interrupted.into());
-        }
-        let (left, right) = (one.fill_buf()?, other.fill_buf()?);
-        let length = left.len().min(right.len());
-        if length == 0 {
-            return Ok(left.len() == right.len());
-        }
-        if left[..length] != right[..length] {
-            return Ok(false);
-        }
-        one.consume(length);
-        other.consume(length);
     }
 }
 
@@ -333,7 +323,7 @@ mod tests {
                 relative: PathBuf::from(source.file_name().unwrap()),
             })
             .collect();
-        publish_results(work, target, &results, true, cancelled)
+        publish_results(work, target, &results, true, cancelled, &|| false)
             .map(|placed| placed.into_iter().map(|(path, _)| path).collect())
     }
 
@@ -408,7 +398,7 @@ mod tests {
             false
         };
         let Err(PublishError::Failed(failure)) =
-            publish_results(&work, &target, &results, true, &plant)
+            publish_results(&work, &target, &results, true, &plant, &|| false)
         else {
             panic!("the link was followed");
         };
@@ -452,7 +442,7 @@ mod tests {
             }
             false
         };
-        let outcome = publish_results(&work, &target, &results, true, &swap);
+        let outcome = publish_results(&work, &target, &results, true, &swap, &|| false);
         assert_eq!(
             fs::read_dir(&elsewhere).unwrap().count(),
             0,
@@ -602,7 +592,14 @@ mod tests {
             }
             asked.get() >= 2
         };
-        let outcome = publish_results(&work, &target, &results, true, &another_job_arrives);
+        let outcome = publish_results(
+            &work,
+            &target,
+            &results,
+            true,
+            &another_job_arrives,
+            &|| false,
+        );
         assert!(matches!(outcome, Err(PublishError::Cancelled)));
         assert_eq!(fs::read(target.join("other-job.mkv")).unwrap(), b"theirs");
         let left: Vec<_> = fs::read_dir(&target)
@@ -631,7 +628,7 @@ mod tests {
             })
             .collect();
         let target = base.join("out/release");
-        let placed = publish_results(&work, &target, &results, true, &|| false).unwrap();
+        let placed = publish_results(&work, &target, &results, true, &|| false, &|| false).unwrap();
         assert_eq!(
             placed,
             [
@@ -665,7 +662,7 @@ mod tests {
             ];
             let target = base.join("out");
             let Err(PublishError::Failed(failure)) =
-                publish_results(&work, &target, &results, true, &|| false)
+                publish_results(&work, &target, &results, true, &|| false, &|| false)
             else {
                 panic!("{hostile:?} was not refused");
             };
@@ -695,7 +692,7 @@ mod tests {
             .collect();
         let target = base.join("out");
         let Err(PublishError::Failed(failure)) =
-            publish_results(&work, &target, &results, true, &|| false)
+            publish_results(&work, &target, &results, true, &|| false, &|| false)
         else {
             panic!("the second result was not refused");
         };

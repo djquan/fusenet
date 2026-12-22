@@ -762,24 +762,6 @@ impl Actor {
         let Some(nzb) = row.nzb().cloned() else {
             return Ok(());
         };
-        let bytes = match hold::read_nzb(&self.store, &nzb.content).await {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return self.fail(&row, reconcile::nzb_lost()).await;
-            }
-            Err(error) => {
-                let stopped = Stopped {
-                    cause: Cause::Busy,
-                    strike: true,
-                    warn: true,
-                    failing: Failing {
-                        kind: FailKind::Io,
-                        message: format!("the NZB file cannot be read: {error}"),
-                    },
-                };
-                return self.stop_row(&row, stopped, row.bytes_done).await;
-            }
-        };
         let servers = self.status.usable();
         if servers.is_empty() {
             return self.stop_row(&row, refused_logins(), row.bytes_done).await;
@@ -787,12 +769,28 @@ impl Actor {
         let configs: Vec<ServerConfig> = servers.iter().map(|s| s.config.clone()).collect();
         let mut target = nzb.target;
         for _ in 0..MAX_REPICKS {
+            // Read again for another try: an NZB can be 100 MiB, and a copy to keep is held
+            // beside the one the engine parses.
+            let bytes = match hold::read_nzb(&self.store, &nzb.content).await {
+                Ok(bytes) => bytes,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    return self.fail(&row, reconcile::nzb_lost()).await;
+                }
+                Err(error) => {
+                    let stopped = Stopped {
+                        cause: Cause::Busy,
+                        strike: true,
+                        warn: true,
+                        failing: Failing {
+                            kind: FailKind::Io,
+                            message: format!("the NZB file cannot be read: {error}"),
+                        },
+                    };
+                    return self.stop_row(&row, stopped, row.bytes_done).await;
+                }
+            };
             match engine
-                .submit_to(
-                    configs.clone(),
-                    bytes.clone(),
-                    engine_options(&row, &target),
-                )
+                .submit_to(configs.clone(), bytes, engine_options(&row, &target))
                 .await
             {
                 Ok(handle) => {

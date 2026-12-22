@@ -2,14 +2,18 @@
 
 use std::fs;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use fusenet_rar::Unsupported;
 
-use super::support::{Rig, expected, failure, finished, fixture_dir, hashes, names, sha256_hex};
+use super::support::{
+    Recorder, Rig, expected, failure, finished, fixture_dir, hashes, names, sha256_hex,
+};
 use crate::error::{ExtractFailure, JobError};
 use crate::events::{JobEvent, JobWarning};
+use crate::finish::publish_results;
 use crate::options::PostProcess;
-use crate::postprocess::{Stage, Update};
+use crate::postprocess::{DirectPermits, PostProcessor, Stage, Update};
 use crate::report::{ArchiveFormat, PackedArchive};
 
 const STORED: &str = "e2e/dod4-stored-multivolume";
@@ -656,8 +660,8 @@ fn results_move_into_the_output_directory_with_their_directories_and_the_work_di
     rig.add_case(STORED);
     let done = finished(rig.run(PostProcess::Unpack).0);
     let target = rig.scratch_path("out/release");
-    let placed =
-        crate::finish::publish_results(&rig.work, &target, &done.results, true, &|| false).unwrap();
+    let go_on = || false;
+    let placed = publish_results(&rig.work, &target, &done.results, true, &go_on, &go_on).unwrap();
     assert_eq!(placed.len(), 3);
     assert_eq!(
         fs::read(target.join("sub/extra.bin")).unwrap().len(),
@@ -844,6 +848,44 @@ fn a_set_that_was_unpacked_early_is_used_beside_a_later_set_that_was_not() {
     let mut want = expected(STORED);
     want.extend(expected("rar/rar5-stored"));
     assert_eq!(hashes(&done.results), want);
+}
+
+/// A set whose unpacker is held at its first write when post-processing begins, and a set that
+/// was not begun. The first fraction that is not zero lets the unpacker go on.
+#[test]
+fn an_unpack_that_outlives_the_download_goes_on_telling_how_far_it_is() {
+    let mut rig = Rig::new("early-still-busy");
+    rig.add_case(STORED);
+    rig.add_as("rar/rar5-stored", "archive.rar", "b.rar");
+    let permits = DirectPermits::new();
+    let turn = permits.hold();
+    let direct = rig.begin_early(0, &STORED_VOLUMES, permits);
+    let pause = direct.pausing();
+    pause(true);
+    drop(turn);
+
+    let recorder = Recorder::default();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let observe = |update: Update| {
+        let moved = matches!(update, Update::Fraction(fraction) if fraction > 0.0);
+        recorder.observer()(update);
+        if moved && recorder.stages().last() == Some(&Stage::Extract) {
+            pause(false);
+        }
+        Instant::now() < deadline
+    };
+    let mut input = rig.input(PostProcess::Unpack);
+    input.direct = vec![direct];
+    let done = finished(PostProcessor::new(input).run(&observe));
+
+    assert!(done.report.direct_unpack);
+    let (_, heard) = recorder.fractions().pop().unwrap();
+    assert!(heard.is_sorted(), "{heard:?}");
+    assert!(
+        heard.iter().any(|&part| 0.0 < part && part < 0.5),
+        "{heard:?}"
+    );
+    assert_eq!(heard.last(), Some(&1.0));
 }
 
 /// The volumes of `rar/rar5-stored-multivolume`, under names that start with `stem`.

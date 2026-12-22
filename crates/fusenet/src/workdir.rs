@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::error::{DiscardError, SubmitError};
+use crate::fsutil::same_bytes;
 use crate::ids::{FileIndex, JobId};
 
 const JOURNAL: &str = "journal";
@@ -83,9 +84,10 @@ impl WorkDir {
         };
         fs::create_dir_all(&root).map_err(failed(&root))?;
         let job = root.join("job.nzb");
-        let fresh = match fs::read(&job) {
-            Ok(held) if held == nzb => false,
-            Ok(_) => {
+        let held = fs::File::open(&job).and_then(|held| same_bytes(held, nzb, &|| false));
+        let fresh = match held {
+            Ok(true) => false,
+            Ok(false) => {
                 return Err(SubmitError::WorkDirMismatch {
                     path: root,
                     reason: "it holds a different NZB".into(),

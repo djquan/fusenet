@@ -51,6 +51,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use fusenet_par2::{Kept, RepairStats};
@@ -279,6 +280,14 @@ impl Held {
 /// The files that an unpacker was told were whole volumes.
 fn delivered(direct: &DirectUnpack) -> Vec<FileIndex> {
     direct.members().iter().flatten().copied().collect()
+}
+
+/// What part `done` is of `total`, from 0 to 1.
+fn share(done: u64, total: u64) -> f32 {
+    if total == 0 {
+        return 0.0;
+    }
+    (done as f64 / total as f64).min(1.0) as f32
 }
 
 /// What is known about the post's PAR2 data.
@@ -705,7 +714,17 @@ impl PostProcessor {
         let reserved = Claims::reserving(&reserved);
         let mut claims = reserved.clone();
         let mut early = self.adopt_all(direct, &sets, &mut claims, candidates[0], observe);
-        let left = &sets[early.len()..];
+        let (used, left) = sets.split_at(early.len());
+        // The sets left are the rest of the stage, which goes on from where the ones used took it.
+        let behind = share(self.packed_bytes(used), self.packed_bytes(&sets));
+        let observe_left = |update| {
+            observe(match update {
+                Update::Fraction(of_left) => {
+                    Update::Fraction((behind + (1.0 - behind) * of_left).min(1.0))
+                }
+                other => other,
+            })
+        };
         // Unpacking after the download tries each password on every set at once, and the sets
         // used were unpacked with the first. With it the others unpack as they would beside
         // them. If it is wrong for one of them, it is wrong for the whole post, and every set
@@ -713,19 +732,21 @@ impl PostProcessor {
         let rest = match (early.is_empty(), left.is_empty()) {
             (true, _) => self.unpack_sets(&sets, &claims, &candidates, observe),
             (false, true) => Ok(extract::Unpacked::default()),
-            (false, false) => match self.unpack_sets(left, &claims, &candidates[..1], observe) {
-                Err(JobError::WrongPassword) if candidates.len() > 1 => {
-                    for (archive, done) in early.drain(..) {
-                        let _ = std::fs::remove_dir_all(done.staging);
-                        observe(Update::Event(JobEvent::DirectUnpackDiscarded {
-                            archive,
-                            reason: DirectUnpackDiscard::Password,
-                        }));
+            (false, false) => {
+                match self.unpack_sets(left, &claims, &candidates[..1], &observe_left) {
+                    Err(JobError::WrongPassword) if candidates.len() > 1 => {
+                        for (archive, done) in early.drain(..) {
+                            let _ = std::fs::remove_dir_all(done.staging);
+                            observe(Update::Event(JobEvent::DirectUnpackDiscarded {
+                                archive,
+                                reason: DirectUnpackDiscard::Password,
+                            }));
+                        }
+                        self.unpack_sets(&sets, &reserved, &candidates[1..], observe)
                     }
-                    self.unpack_sets(&sets, &reserved, &candidates[1..], observe)
+                    other => other,
                 }
-                other => other,
-            },
+            }
         };
         let mut unpacked = extract::Unpacked::default();
         let mut stagings = Vec::new();
@@ -754,6 +775,14 @@ impl PostProcessor {
         self.report.extract += started.elapsed();
         self.unpacked_volumes = volumes;
         Ok(unpacked)
+    }
+
+    /// The size of the volumes of `sets`.
+    fn packed_bytes(&self, sets: &[extract::RarSet]) -> u64 {
+        sets.iter()
+            .flat_map(|set| &set.volumes)
+            .filter_map(|&position| fs::metadata(&self.held[position].path).ok())
+            .fold(0, |sum, volume| sum.saturating_add(volume.len()))
     }
 
     /// Unpacks the sets with the first password that is not wrong.
@@ -812,10 +841,19 @@ impl PostProcessor {
             .map(|unpacking| (self.set_of(&unpacking, sets), unpacking))
             .collect();
         judged.sort_by_key(|(set, _)| set.unwrap_or(usize::MAX));
+        let packed = self.packed_bytes(sets);
+        let read: Vec<Arc<AtomicU64>> = judged
+            .iter()
+            .map(|(_, unpacking)| unpacking.read())
+            .collect();
+        let go_on = || {
+            let read = read.iter().map(|read| read.load(Ordering::Relaxed)).sum();
+            observe(Update::Fraction(share(read, packed)))
+        };
         let mut used = Vec::new();
         for (set, unpacking) in judged {
             let archive = unpacking.name().to_owned();
-            match self.adopt(unpacking, set, used.len(), claims, password, observe) {
+            match self.adopt(unpacking, set, used.len(), claims, password, &go_on) {
                 Ok(done) => used.push((archive, done)),
                 Err(reason) => {
                     observe(Update::Event(JobEvent::DirectUnpackDiscarded {
@@ -844,7 +882,7 @@ impl PostProcessor {
     }
 
     /// Uses `direct` for set `set` of the post when nothing contradicts it, and `turn` is the
-    /// first set not yet used.
+    /// first set not yet used. While its thread still unpacks, asks `go_on` whether to wait for it.
     fn adopt(
         &self,
         mut direct: DirectUnpack,
@@ -852,7 +890,7 @@ impl PostProcessor {
         turn: usize,
         claims: &mut Claims,
         password: Option<&str>,
-        observe: &Observe<'_>,
+        go_on: &dyn Fn() -> bool,
     ) -> Result<direct::Done, DirectUnpackDiscard> {
         let given = delivered(&direct);
         let contradiction = match set {
@@ -868,7 +906,7 @@ impl PostProcessor {
         });
         // The thread may have ended before it was halted, with every file made: what the post
         // says counts against it all the same.
-        let ended = direct.finish(&|| observe(Update::Fraction(0.0)));
+        let ended = direct.finish(go_on);
         let done = match (contradiction, ended) {
             (Some(reason), ended) => {
                 if let Ok(done) = ended {

@@ -839,6 +839,25 @@ fn rar5_new_entry_while_one_is_open() {
     );
 }
 
+/// The first volume holds every byte of the entry, and says it goes on in the next, which holds
+/// another file. What the entry's checksum is was to be said there, so it is never taken as right,
+/// however often it is asked for.
+#[test]
+fn rar5_entry_whose_last_part_never_comes_is_not_extracted() {
+    let data = b"0123456789";
+    let (all, _) = split5("f", data, data.len());
+    let v0 = part5(None, &[all], true);
+    let v1 = part5(Some(1), &[File5::new("g", b"x").build()], false);
+    let set = VolumeSet::new(vec![Cursor::new(v0), Cursor::new(v1)], None).unwrap();
+    let mut archive = Archive::open(set, &OpenOptions::default()).unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            corrupt(&extract_all(&mut archive, 0).unwrap_err()),
+            Some(CorruptReason::BadSplit)
+        );
+    }
+}
+
 #[test]
 fn rar5_volume_numbers_must_be_unique_and_contiguous() {
     let v = |n| part5(n, &[File5::new("f", b"x").build()], false);
