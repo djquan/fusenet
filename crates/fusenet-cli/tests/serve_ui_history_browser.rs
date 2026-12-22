@@ -11,7 +11,7 @@ use crate::support;
 
 use fusenet_testserver::Faults;
 use serde_json::{Value, json};
-use support::browser::Browser;
+use support::browser::{Browser, FACES};
 use support::sab::nzb;
 use support::stack::{Make, Stack};
 use support::ui::{Visit, set_password, stack};
@@ -44,6 +44,11 @@ async fn a_retry_with_a_wrong_password_drops_its_line_when_the_failed_row_comes_
     set_password(&stack);
     let locked = stack.add_nzb("Vault.Seven", stack.nzb.as_bytes(), "").await;
     stack.failed(&locked).await;
+    // The new job is held at its first articles until its line has been read.
+    let first = (0..stack.source.file_count()).map(|file| stack.source.message_id(file, 1));
+    stack
+        .news
+        .set_faults(support::holding(&Faults::default(), first));
     let visit = Visit::of(&stack).await;
     let url = base(&stack);
     browser.sign_in(&url, &visit.session).await;
@@ -75,6 +80,8 @@ async fn a_retry_with_a_wrong_password_drops_its_line_when_the_failed_row_comes_
         browser.eval(&row_of(&locked)).await.is_null(),
         "the failed row left the list"
     );
+
+    stack.news.set_faults(Faults::default());
 
     // The new job fails on the wrong password and its row comes back: the line that says it is
     // in the queue is no longer true, and goes with the swap that brings the row.
@@ -668,7 +675,9 @@ async fn the_folder_is_copied_where_the_browser_has_no_clipboard_api() {
     // A page at http://192.168.x.x has no `navigator.clipboard`, and this one is at 127.0.0.1.
     browser
         .eval(
-            "Object.defineProperty(navigator, 'clipboard', { value: undefined });              document.addEventListener('copy', () => { window.copied = getSelection().toString(); }); true",
+            "Object.defineProperty(navigator, 'clipboard', { value: undefined });              document.addEventListener('copy', () => { window.copied = getSelection().toString(); }); \
+             new MutationObserver((all) => { if (all.some((one) => one.target.textContent === 'Copied')) window.said = true; }) \
+               .observe(document.getElementById('history'), { childList: true, subtree: true }); true",
         )
         .await;
     browser
@@ -682,15 +691,8 @@ async fn the_folder_is_copied_where_the_browser_has_no_clipboard_api() {
         ))
         .await;
     browser.press("Enter").await;
-    browser
-        .wait_for(
-            &format!(
-                "document.querySelector('#job-{} button[data-copy]').textContent === 'Copied'",
-                ids[0]
-            ),
-            5,
-        )
-        .await;
+    // The button says so for two seconds and a half, which a slow machine may not look at.
+    browser.wait_for("window.said === true", 5).await;
     assert_eq!(
         browser.eval("window.copied").await,
         stack.folder(name).to_str().unwrap()
@@ -698,8 +700,33 @@ async fn the_folder_is_copied_where_the_browser_has_no_clipboard_api() {
     browser.assert_clean("a copied folder").await;
 }
 
-/// The tallest a phone's row may be, by the lines its name takes.
-pub const ROW_FITS: &str = "(list) => Array.from(document.querySelectorAll(list + ' > li')).map((row) => {     const name = row.querySelector('.row-name');     const lines = Math.round(name.getBoundingClientRect().height / parseFloat(getComputedStyle(name).lineHeight));     return [name.textContent, lines, row.getBoundingClientRect().height]; })     .filter(([, lines, height]) => lines > 2 || height > (lines === 1 ? 96 : 120))";
+/// The rows of a phone's list that are taller than they may be, by the lines their name takes: 96 px,
+/// or 120 px for a name of two, at the text size those were set for, so in rem.
+pub const ROW_FITS: &str = "(list) => Array.from(document.querySelectorAll(list + ' > li')).map((row) => {     const name = row.querySelector('.row-name');     const lines = Math.round(name.getBoundingClientRect().height / parseFloat(getComputedStyle(name).lineHeight));     return [name.textContent, lines, row.getBoundingClientRect().height]; })     .filter(([, lines, height]) => lines > 2 || height > (lines === 1 ? 6 : 7.5) * parseFloat(getComputedStyle(document.documentElement).fontSize))";
+
+/// The failed rows of a phone's History that say less than they must, or are not as tall as the rest:
+/// why a job failed is whole whatever it takes, and what it takes comes off the line under it, for as
+/// long as that is one line. Each headline is tried in the row of the first failed job.
+const ENTRY_GIVES: &str = "(() => { \
+    const row = document.querySelector('.entry--failed'); \
+    const headline = row.querySelector('.entry-headline'); \
+    const said = headline.textContent; \
+    const plain = row.getBoundingClientRect().height; \
+    const line = parseFloat(getComputedStyle(headline).lineHeight); \
+    const wrong = []; \
+    for (const words of [said, 'Needs a password', 'Not enough repair data', 'Work folder belongs to another job']) { \
+      headline.textContent = words; \
+      const box = headline.getBoundingClientRect(); \
+      const lines = Math.round(box.height / line); \
+      const when = row.querySelector('.row-facts time'); \
+      const shown = when.checkVisibility() && when.getBoundingClientRect().height > 0; \
+      const facts = row.querySelector('.row-facts').getBoundingClientRect(); \
+      if (headline.scrollWidth > headline.clientWidth + 1 || box.bottom > facts.bottom + 1) wrong.push([words, 'cut']); \
+      if (lines <= 2 && Math.abs(row.getBoundingClientRect().height - plain) > 0.5) wrong.push([words, 'taller']); \
+      if (shown !== (lines === 1)) wrong.push([words, 'time', lines, shown]); \
+    } \
+    headline.textContent = said; \
+    return wrong; })()";
 
 #[tokio::test]
 async fn on_a_phone_history_starts_with_its_rows_and_each_is_short() {
@@ -745,17 +772,32 @@ async fn on_a_phone_history_starts_with_its_rows_and_each_is_short() {
         .eval("document.querySelector('#history > li').getBoundingClientRect().top")
         .await;
     assert!(first.as_f64().unwrap() <= 360.0, "{first}");
+    for words in ["just now", "Sep 28, 2026, 11:32 AM"] {
+        browser
+            .eval(&format!("for (const time of document.querySelectorAll('time[data-ts]')) time.textContent = '{words}'; true"))
+            .await;
+        for face in FACES {
+            browser.face(face).await;
+            assert_eq!(
+                browser.eval(&format!("({ROW_FITS})('#history')")).await,
+                Value::Array(Vec::new()),
+                "{face}: {words}"
+            );
+            browser.assert_on_screen(face).await;
+            assert_eq!(
+                browser.eval(ENTRY_GIVES).await,
+                json!([]),
+                "{face}: {words}"
+            );
+        }
+        browser.face("own").await;
+    }
     assert_eq!(
-        browser.eval(&format!("({ROW_FITS})('#history')")).await,
-        Value::Array(Vec::new())
-    );
-    browser
-        .eval("for (const time of document.querySelectorAll('time[data-ts]')) time.textContent = 'Sep 28, 2026, 11:32 AM'; true")
-        .await;
-    assert_eq!(
-        browser.eval(&format!("({ROW_FITS})('#history')")).await,
-        Value::Array(Vec::new()),
-        "with the longer words of an older job"
+        browser
+            .eval("Array.from(document.querySelectorAll('.entry-detail')).filter((panel) => !panel.querySelector('time[data-ts]')).length")
+            .await,
+        0,
+        "when it finished, which a long reason takes the line of, is in the Details"
     );
 
     // Details is a word there too: a bare mark beside Retry read as Play.

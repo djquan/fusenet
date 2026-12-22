@@ -23,6 +23,9 @@
 //                                 page count as focused (the clipboard is refused to one that is not)
 //   viewport width height [mobile] [scale]   scale is the device pixel ratio, 1 by default
 //   scheme light|dark             prefers-color-scheme
+//   face own|wide|large           the text of the page that is open: in the machine's font, in the
+//                                 monospace one, which is wider than any font for reading, or in the
+//                                 machine's font with the browser's text set a fifth larger
 //   throttle rate                 CPU throttling, 1 for none
 //   trace                         starts a DevTools trace
 //   traceEnd seconds [skip]       ends it, and answers the numbers of `seconds` of it, from `skip`
@@ -139,6 +142,10 @@ const commands = {
   cookie: ({ name, value, url }) => send('Network.setCookie', { name, value, url }).then(() => true),
   viewport: ({ width, height, mobile, scale = 1 }) => send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: scale, mobile: Boolean(mobile) }).then(() => true),
   scheme: ({ value }) => send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value }] }).then(() => true),
+  async face({ value }) {
+    await send('Page.setFontSizes', { fontSizes: { standard: value === 'large' ? 19 : 16 } });
+    return evaluate(`document.documentElement.style.setProperty('--font', '${value === 'wide' ? 'monospace' : ''}'); true`);
+  },
   throttle: ({ rate }) => send('Emulation.setCPUThrottlingRate', { rate }).then(() => true),
   async trace() {
     const events = [];

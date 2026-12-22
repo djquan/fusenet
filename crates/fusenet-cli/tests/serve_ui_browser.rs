@@ -17,7 +17,7 @@ use fusenet_testserver::{
     Faults, IndexerConfig, IndexerFaults, IndexerServer, Release, dated_episodes,
 };
 use serde_json::{Value, json};
-use support::browser::Browser;
+use support::browser::{Browser, FACES};
 use support::fleet::{Fleet, Spec};
 use support::indexers::NEWEST;
 use support::origin::{Origin, Page};
@@ -1785,10 +1785,7 @@ async fn hostile_titles_and_comments_an_indexer_sends_are_text_on_the_search_pag
 
     // One click: the token goes with it, the answer is the row's state, and the state follows the job.
     browser
-        .eval(&format!(
-            "{}.querySelector('button[data-grab]').click(); true",
-            result_of("Fine.S01E01")
-        ))
+        .click("#results button[data-grab][aria-label='Grab Fine.S01E01']")
         .await;
     browser
         .wait_for(
@@ -3816,9 +3813,10 @@ const PHONE_ROWS: &str = r"(() => {
   return {
     first: rows[0].getBoundingClientRect().top + scrollY,
     wide: document.documentElement.scrollWidth - innerWidth,
+    rem: parseFloat(getComputedStyle(document.documentElement).fontSize),
     rows: rows.map((tr) => ({
       text: tr.innerText.replace(/\\s+/g, ' '),
-      lines: Math.round(tr.querySelector('.col-title').getBoundingClientRect().height / 21),
+      lines: Math.round(tr.querySelector('.col-title').getBoundingClientRect().height / parseFloat(getComputedStyle(tr).lineHeight)),
       height: tr.getBoundingClientRect().height,
       small: [...tr.querySelectorAll('button, summary, a, select')].map((e) => e.getBoundingClientRect())
         .filter((r) => r.height < 43.9 || r.width < 40).length,
@@ -3861,13 +3859,28 @@ async fn on_a_phone_the_list_is_the_page_and_a_row_is_dense_with_targets_a_finge
         let seen = browser.eval(PHONE_ROWS).await;
         assert!(seen["first"].as_f64().unwrap() <= 300.0, "{path}: {seen}");
         assert_eq!(seen["wide"], 0, "{path}: nothing is wider than the phone");
-        let all = seen["rows"].as_array().unwrap();
-        assert_eq!(all.len(), rows, "{path}: {seen}");
-        for row in all {
-            let most = if row["lines"] == 1 { 96.0 } else { 120.0 };
-            assert!(row["height"].as_f64().unwrap() <= most, "{path}: {row}");
-            assert_eq!(row["small"], 0, "{path}: smaller than a finger: {row}");
+        assert_eq!(
+            seen["rows"].as_array().unwrap().len(),
+            rows,
+            "{path}: {seen}"
+        );
+        for face in FACES {
+            browser.face(face).await;
+            let seen = browser.eval(PHONE_ROWS).await;
+            for row in seen["rows"].as_array().unwrap() {
+                let most = if row["lines"] == 1 { 6.0 } else { 7.5 };
+                assert!(
+                    row["height"].as_f64().unwrap() <= most * seen["rem"].as_f64().unwrap(),
+                    "{path}: {face}: {row}"
+                );
+                assert_eq!(
+                    row["small"], 0,
+                    "{path}: {face}: smaller than a finger: {row}"
+                );
+            }
+            browser.assert_on_screen(&format!("{path}: {face}")).await;
         }
+        browser.face("own").await;
     }
     assert_eq!(
         browser
@@ -3877,6 +3890,26 @@ async fn on_a_phone_the_list_is_the_page_and_a_row_is_dense_with_targets_a_finge
         "the show's and the seasons' controls too"
     );
     browser.assert_clean("Series on a phone").await;
+}
+
+/// How tall the first episode is in each of the faces, and whether its state is said whole.
+async fn first_episode(browser: &Browser) -> Vec<Value> {
+    let mut seen = Vec::new();
+    for face in FACES {
+        browser.face(face).await;
+        seen.push(
+            browser
+                .eval(
+                    "(() => { const row = document.querySelector('tr.episode'); \
+                     const [state, box] = ['.col-state > .state', '.toggle'].map((q) => row.querySelector(q).getBoundingClientRect()); \
+                     return [row.getBoundingClientRect().height, state.right <= box.left]; })()",
+                )
+                .await,
+        );
+        assert_eq!(seen.last().unwrap()[1], true, "{face}: {seen:?}");
+    }
+    browser.face("own").await;
+    seen
 }
 
 /// Rows were of two heights, a box stood in a box (D61), and no toggle stood over another.
@@ -3926,9 +3959,8 @@ async fn the_rows_of_a_season_have_one_height_and_its_controls_stand_in_columns(
 
     // On a phone a file that lands beside a long date moves no row.
     let uk = world.add(527, "any", "all").await;
-    let old = "document.querySelector('tr.episode').getBoundingClientRect().height";
     browser.goto(&format!("{url}/series/{uk}")).await;
-    let wanted = browser.eval(old).await;
+    let wanted = first_episode(&browser).await;
     world.searched(world.episode(uk, 1, 1));
     browser.goto(&format!("{url}/series/{uk}")).await;
     browser
@@ -3938,7 +3970,7 @@ async fn the_rows_of_a_season_have_one_height_and_its_controls_stand_in_columns(
         )
         .await;
     assert_eq!(
-        browser.eval(old).await,
+        first_episode(&browser).await,
         wanted,
         "nor does what a search came to"
     );
@@ -3947,7 +3979,7 @@ async fn the_rows_of_a_season_have_one_height_and_its_controls_stand_in_columns(
     browser
         .eval("document.getElementById('season-1').open = true; true")
         .await;
-    assert_eq!(browser.eval(old).await, wanted);
+    assert_eq!(first_episode(&browser).await, wanted);
     browser.goto(&format!("{url}/series/{id}")).await;
 
     // The file is one click away, under its row, and the row is what it was once it is shut.
