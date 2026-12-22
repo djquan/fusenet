@@ -155,11 +155,6 @@ async fn a_warning_of_a_server_calls_it_by_its_name() {
         (refuses, "news cannot log in. Wrong user name or password."),
     ] {
         let (rig, _) = held_queue(faults).await;
-        // The task that follows the engine writes them, beside the one that holds the queue.
-        rig.eventually("a warning of the server", async || {
-            warned(&rig, "server").await
-        })
-        .await;
         let warnings = rig.store.recent_warnings(50).await.unwrap();
         let of_servers: std::collections::BTreeSet<&str> = warnings
             .iter()

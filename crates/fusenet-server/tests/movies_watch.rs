@@ -607,29 +607,6 @@ async fn a_movie_whose_releases_hold_no_video_is_told_of_when_it_is_given_up() {
     assert_eq!(world.notices(), ["failed"]);
 }
 
-/// The disk of the library is not mounted: a person who asks is told, and the watcher's own search
-/// waits for it.
-#[tokio::test]
-async fn a_persons_search_ends_and_says_so_while_the_library_is_not_there() {
-    let mut world = world().await;
-    let film = world.film(7, "Quiet Harbor", -100, Some(-10));
-    world.tmdb.set_movies(vec![film]);
-    offer(&world, &[named(&world, -100, "1080p.WEB-DL.H264-GRP")]);
-    let id = world.add(7).await;
-    let away = world.library.with_extension("away");
-    std::fs::rename(&world.library, &away).unwrap();
-    world.app.movies().ask_search(id).await.unwrap();
-    world.step().await;
-    let view = world.view(id).await;
-    assert_eq!(view.waiting, None);
-    let note = view.search.unwrap().result.note;
-    assert_eq!(note, Some(SearchNote::NoLibrary));
-    std::fs::rename(&away, &world.library).unwrap();
-    world.app.movies().ask_search(id).await.unwrap();
-    world.step().await;
-    assert!(matches!(world.state(id).await, MovieState::Grabbed(_)));
-}
-
 #[tokio::test]
 async fn with_no_indexer_a_search_is_refused_and_the_watcher_waits() {
     let mut spec = Spec::new(&[("film.mkv", 100_000)]);

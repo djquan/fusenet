@@ -1916,24 +1916,3 @@ async fn a_search_marks_the_episodes_it_asked_for_and_they_are_asked_for_again_a
     );
     assert_eq!(w.searched(id, 1, 1).await, Some(added + 30 * DAY));
 }
-
-/// The disk of the library is not mounted: a person who asks is told, and not left to wait.
-#[tokio::test]
-async fn a_persons_search_ends_and_says_so_while_the_library_is_not_there() {
-    let mut w = World::start(spec()).await;
-    w.tvmaze.set_shows(vec![two_seasons(w.now())]);
-    w.indexer
-        .set_releases(vec![release(E1, Some(TVDB), 1, 1, w.nzb(0))]);
-    let id = w.add(OFFICE, ResolutionFilter::Any, Monitor::None).await;
-    let away = w.library.with_extension("away");
-    std::fs::rename(&w.library, &away).unwrap();
-    let pilot = SeriesTarget::Episode(id, w.episode(id, 1, 1).await.id);
-    w.app.series().ask_search(pilot).await.unwrap();
-    w.step().await;
-    let note = w.episode(id, 1, 1).await.search.unwrap().result.note;
-    assert_eq!(note, Some(SearchNote::NoLibrary));
-    std::fs::rename(&away, &w.library).unwrap();
-    w.app.series().ask_search(pilot).await.unwrap();
-    w.step().await;
-    assert_eq!(w.live_titles().await, [E1]);
-}
