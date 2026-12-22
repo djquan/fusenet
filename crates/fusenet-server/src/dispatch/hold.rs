@@ -9,7 +9,7 @@ use fusenet::{Engine, JobId, human_size};
 
 use super::{Actor, Probe, Probed, Why, held_for};
 use crate::category_dir::write_probe;
-use crate::domain::dispatch::{Cause, LEAST_ROOM, Stopped, due};
+use crate::domain::dispatch::{Cause, Failing, LEAST_ROOM, Stopped, due};
 use crate::domain::watchdog::{self, Move};
 use crate::domain::{
     Hold, HoldKind, JobRow, NzoId, PauseReason, PauseState, Phase, Progress, QueueState, Timestamp,
@@ -120,6 +120,18 @@ pub(super) async fn has_room(
     .unwrap_or(true)
 }
 
+/// Whether the disk `path` is on, or the nearest folder above it that exists, is too small for the job
+/// even with nothing else on it. One whose size cannot be read is not.
+pub(super) async fn never_fits(path: &Path, needed: u64, download_free: Option<u64>) -> bool {
+    let path = path.to_owned();
+    let size = tokio::task::spawn_blocking(move || {
+        let found = path.ancestors().find_map(|dir| fs4::statvfs(dir).ok());
+        found.map(|stats| stats.total_space())
+    });
+    let size = size.await.ok().flatten().filter(|&total| total > 0);
+    size.is_some_and(|total| watchdog::never_fits(total, needed, download_free))
+}
+
 /// What a job waits for on the disk of `path` when it was full again though it had the room the job was
 /// thought to need: more than it has now. Another try with no more room would end the same way.
 pub(super) async fn more_than_is_free(path: &Path) -> u64 {
@@ -210,7 +222,9 @@ impl Actor {
     /// Releases the holds that are due: a busy job at its next try, a disk-held job when its disk
     /// has the room, and, when the servers are held and the next probe is due, asks them, unless a
     /// job is `downloading`: its connections may be all the servers allow. A busy job that would be
-    /// refused again waits on beside a job that downloads, which it could stop for its try. With no engine there is
+    /// refused again waits on beside a job that downloads, which it could stop for its try. A
+    /// disk-held job that its disk can never hold is failed, unless its folder is not there: the
+    /// disk may not be mounted, and the one below it is not the job's. With no engine there is
     /// nothing to try a job with. Says whether it released a job, which the rule must read again.
     pub(super) async fn release_due(
         &mut self,
@@ -247,6 +261,12 @@ impl Actor {
                 }
                 Hold::Busy { .. } => due(hold, now),
                 Hold::Disk { needed, path, .. } => {
+                    if tokio::fs::try_exists(path).await.unwrap_or(false)
+                        && never_fits(path, *needed, download_free).await
+                    {
+                        self.fail(row, Failing::disk_full()).await?;
+                        continue;
+                    }
                     has_room(path, *needed, download_free, engine).await
                 }
                 Hold::Servers { .. } => false,

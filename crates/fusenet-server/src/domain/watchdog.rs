@@ -43,6 +43,12 @@ pub fn room(free: u64, needed: u64, promised: u64, download_free: Option<u64>) -
         .saturating_add(download_free.unwrap_or(0))
 }
 
+/// Whether a disk of `total` bytes has no room for a job that needs `needed` however much is freed, with
+/// what `download_free` keeps free as [`room`] counts it. No wait helps such a job.
+pub fn never_fits(total: u64, needed: u64, download_free: Option<u64>) -> bool {
+    !room(total, needed, 0, download_free)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

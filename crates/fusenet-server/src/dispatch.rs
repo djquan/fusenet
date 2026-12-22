@@ -1064,7 +1064,8 @@ impl Actor {
         self.store.record_progress(&row.nzo_id, progress).await
     }
 
-    /// A stop with a cause outside the job: a hold, or the third strike's failure.
+    /// A stop with a cause outside the job: a hold, or the failure of the third strike or of a job
+    /// that its disk can never hold.
     async fn stop_row(
         &mut self,
         row: &JobRow,
@@ -1075,7 +1076,13 @@ impl Actor {
             bytes_done: row.bytes_done,
             strikes: row.strikes,
         };
-        match settle(&stopped, before, bytes_now) {
+        let mut settled = settle(&stopped, before, bytes_now);
+        if let (Settled::Keep(progress), Cause::Disk { needed, path }) = (&settled, &stopped.cause)
+            && hold::never_fits(path, *needed, (self.rules)().download_free).await
+        {
+            settled = Settled::Fail(*progress);
+        }
+        match settled {
             Settled::Fail(progress) => {
                 self.store.record_progress(&row.nzo_id, progress).await?;
                 self.fail(row, stopped.failing).await
