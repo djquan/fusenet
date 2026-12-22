@@ -14,6 +14,7 @@ use std::time::Duration;
 use common::TempDir;
 use dispatch_kit::*;
 use fusenet::JobId;
+use fusenet::fuzzing::{Hold, Point};
 use fusenet_server::dispatch::begin_run;
 use fusenet_server::domain::Storage;
 use fusenet_server::domain::{FailKind, Outcome, Phase, PostInput, Progress, Rename};
@@ -84,6 +85,37 @@ async fn a_graceful_stop_leaves_the_active_job_active_and_the_next_start_resumes
         stage_text(&done)
     );
     assert_eq!(done.nzo_id, id);
+}
+
+/// The server gives the engine 8 seconds to stop, and a copy to another disk takes minutes. The job
+/// used to be written down as failed there, with all of it delivered.
+#[tokio::test]
+async fn a_stop_that_gives_up_on_a_job_being_published_does_not_fail_it() {
+    let rig = Rig::start(&[("a.bin", 200_000)]).await;
+    let hold = Hold::new(&rig.work, Point::Publishing);
+    let id = rig.add(1, 0).await;
+    rig.eventually("published its first file", async || hold.reached())
+        .await;
+
+    rig.dispatcher.stop().await;
+    let stopping = rig.engine.clone().shutdown();
+    assert!(
+        tokio::time::timeout(Duration::ZERO, stopping).await.is_err(),
+        "the engine waits for the publish"
+    );
+    drop(hold);
+    rig.dispatcher.stopped().await;
+
+    let (data, places, setup) = (rig.data, rig.places, rig.setup);
+    let row = rig.store.job(&id).await.unwrap().unwrap();
+    assert!(
+        !matches!(row.phase, Phase::Finished(Outcome::Failed { .. })),
+        "{row:?}"
+    );
+    rig.store.shutdown().await.unwrap();
+    let rig = Rig::reopen((data, places, setup)).await;
+    rig.completed(&id).await;
+    rig.assert_delivered(1, 0);
 }
 
 #[tokio::test]
