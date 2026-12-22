@@ -1130,7 +1130,7 @@ async fn an_indexer_that_is_held_or_whose_key_is_refused_is_listed_with_a_link_t
     let health = section(&html, "health");
     assert!(
         health.contains("<p>Fake 1: The API key was refused.</p>")
-            && health.contains("href=\"/settings/indexers\""),
+            && health.contains("href=\"/settings/indexers#indexer-1\""),
         "the error says it, so the chip is not said again: {health}"
     );
     assert!(

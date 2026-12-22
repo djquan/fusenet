@@ -8,7 +8,7 @@
 {%- endmacro -%}
 
 {%- macro indexer_row(base, csrf, r) -%}
-<li class="indexer item{% if !r.enabled %} item--off{% endif %}" id="indexer-{{ r.id }}"{% if r.fresh %} data-fresh{% endif %}{% if r.auto_test %} hx-post="{{ base }}/settings/indexers/{{ r.id }}/test" hx-trigger="load" hx-vals='{"auto":"1"}' hx-target="#indexer-{{ r.id }}" hx-swap="outerHTML"{% endif %}>
+<li class="indexer item{% if !r.enabled %} item--off{% endif %}" id="indexer-{{ r.id }}"{% if !r.mend.is_empty() %} data-mend="{{ r.mend }}"{% endif %}{% if r.fresh %} data-fresh{% endif %}{% if r.auto_test %} hx-post="{{ base }}/settings/indexers/{{ r.id }}/test" hx-trigger="load" hx-vals='{"auto":"1"}' hx-target="#indexer-{{ r.id }}" hx-swap="outerHTML"{% endif %}>
 <div class="item-id">
 <div class="item-title"><span class="item-name" data-f="name">{{ r.name }}</span><span class="chip chip--{{ r.look }}" data-f="status">{{ r.status }}</span></div>
 <span class="indexer-url" data-f="url">{{ r.url }}</span>
@@ -49,7 +49,7 @@
 {%- if r.enabled -%}
 <button class="btn btn--quiet" type="button" data-act="disable" aria-label="Turn off {{ r.name }}" hx-post="{{ base }}/settings/indexers/{{ r.id }}/disable" hx-target="#indexer-{{ r.id }}" hx-swap="outerHTML">Turn off</button>
 {%- else -%}
-<button class="btn btn--quiet" type="button" data-act="enable" aria-label="Turn on {{ r.name }}" hx-post="{{ base }}/settings/indexers/{{ r.id }}/enable" hx-target="#indexer-{{ r.id }}" hx-swap="outerHTML">Turn on</button>
+<button id="enable-{{ r.id }}" class="btn btn--quiet" type="button" data-act="enable" aria-label="Turn on {{ r.name }}" hx-post="{{ base }}/settings/indexers/{{ r.id }}/enable" hx-target="#indexer-{{ r.id }}" hx-swap="outerHTML">Turn on</button>
 {%- endif -%}
 </div>
 {%- if let Some(tested) = r.tested -%}

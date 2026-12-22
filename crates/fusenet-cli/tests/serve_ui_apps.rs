@@ -58,12 +58,9 @@ fn location(response: &Resp) -> String {
 
 /// The part of the page that is the row of the list with this id (`app-0`).
 fn section<'a>(html: &'a str, id: &str) -> &'a str {
-    let marker = format!("<li class=\"item\" id=\"{id}\">");
-    let marker_off = format!("<li class=\"item item--off\" id=\"{id}\">");
     let rest = html
-        .split(&marker)
+        .split(&format!(" id=\"{id}\">"))
         .nth(1)
-        .or_else(|| html.split(&marker_off).nth(1))
         .unwrap_or_else(|| panic!("no row {id}"));
     rest.split("</li>").next().unwrap()
 }

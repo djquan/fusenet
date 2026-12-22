@@ -107,7 +107,7 @@
     off swap the row with htmx, and post the page without it. The swap keeps the form as it is
     (`hx-preserve`), open and with what was typed. -#}
 {%- macro server_item(card, csrf, reload_action) -%}
-<li class="item{% if !card.enabled %} item--off{% endif %}" id="{{ card.anchor }}">
+<li class="item{% if !card.enabled %} item--off{% endif %}"{% if !card.mend.is_empty() %} data-mend="{{ card.mend }}"{% endif %} id="{{ card.anchor }}">
 <div class="item-id"><div class="item-title"><span class="item-name">{{ card.title }}</span><span class="chip chip--{% if card.enabled %}on{% else %}off{% endif %}">{% if card.enabled %}On{% else %}Off{% endif %}</span></div>
 <span class="item-sub">{{ card.address }}</span>
 {%- if card.tested.is_none() %}{% if let Some(health) = card.health %}<span class="item-health item-health--{{ health.look }}" data-f="health">{{ health.lead }} <time datetime="{{ health.at.iso }}" data-ts="{{ health.at.secs }}">{{ health.at.iso }}</time>{% if !health.problem.is_empty() %}: {{ health.problem }}{% endif %}</span>{% endif %}{% endif %}</div>
@@ -181,7 +181,7 @@
 {#- An app's row: its name, where it is, how it stands and what it last did, with its form behind
     Edit. Disconnect is in the form, because it removes what fusenet added to the app. -#}
 {%- macro app_item(card, csrf, reload_action) -%}
-<li class="item{% if card.off %} item--off{% endif %}" id="{{ card.anchor }}">
+<li class="item{% if card.off %} item--off{% endif %}"{% if !card.mend.is_empty() %} data-mend="{{ card.mend }}"{% endif %} id="{{ card.anchor }}">
 <div class="item-id"><div class="item-title"><span class="item-name">{{ card.title }}</span>{% if !card.kind_chip.is_empty() %}<span class="chip">{{ card.kind_chip }}</span>{% endif %}<span class="chip chip--{{ card.standing.chip }}" data-f="status">{{ card.standing.label }}</span></div>
 <span class="item-sub">{{ card.address }}</span></div>
 <div class="item-says">{% for say in card.standing.says %}<p class="standing{% if say.bad %} standing--bad{% endif %}" data-f="{{ say.kind }}">{{ say.lead }}{% if let Some(at) = say.at %} <time datetime="{{ at.iso }}" data-ts="{{ at.secs }}">{{ at.iso }}</time>{% endif %}{{ say.text }}{% if let Some(then) = say.then %} {{ then.0 }} <time datetime="{{ then.1.iso }}" data-ts="{{ then.1.secs }}">{{ then.1.iso }}</time>.{% endif %}</p>{% endfor %}</div>

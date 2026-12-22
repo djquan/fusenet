@@ -140,7 +140,12 @@ pub async fn notices(visit: &Visit) -> Vec<Notice> {
                 _ => format!("{}: {}", cfg.name, standing.error),
             };
             notices.push(
-                Notice::at(text, visit.at("/settings/indexers"), "Open Indexers").about(&cfg.name),
+                Notice::at(
+                    text,
+                    visit.at(&format!("/settings/indexers#indexer-{}", cfg.id.get())),
+                    "Open Indexers",
+                )
+                .about(&cfg.name),
             );
         }
     }

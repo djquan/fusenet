@@ -24,6 +24,7 @@ use fusenet_config::{App, AppKind, HttpUrl, MASK, SecretSource, SyncMode, ValueE
 
 use super::form::{Errors, Field, NO_ERRORS, Rejected, Saved, Stamp, secret_note, settle};
 use super::{Done, Frame, Who, done_at};
+use crate::apps::arr::ArrError;
 use crate::apps::{Effect, Outcome, Report, Runs, Task, missing_category};
 use crate::config_edit::{put, tables};
 use crate::domain::CategoryName;
@@ -659,6 +660,8 @@ pub struct Card {
     pub forget: String,
     pub standing: Standing,
     pub can_forget: bool,
+    /// The field that is wrong now, which a link to the row goes to. Empty for none.
+    pub mend: String,
 }
 
 /// Where an app reaches fusenet, as far as the address this browser used says: that address
@@ -770,7 +773,9 @@ fn card(
     fields.push(Field::check(&prefix, "sync", "Keep in step", values.sync));
     let fields = fields.into_iter().map(|f| f.with_error(errors)).collect();
     let mut standing = standing(app, runs);
+    let mut fails = runs.and_then(|runs| fails(runs, app_name));
     if let Some(why) = app.and_then(|app| missing_category(app, &visit.snap.settings.categories)) {
+        fails = Some("category");
         standing.chip = "bad";
         "Needs attention".clone_into(&mut standing.label);
         standing.says.insert(
@@ -818,7 +823,17 @@ fn card(
                     .as_ref()
                     .is_some_and(|report| !report.is_ok())
         }),
+        mend: fails.map_or_else(String::new, |name| format!("{prefix}-{name}")),
         standing,
+    }
+}
+
+/// The field a sync that got nowhere is about: the key when the app refused it, else the address.
+fn fails(runs: &Runs, app: &'static str) -> Option<&'static str> {
+    match &runs.sync.as_ref()?.outcome {
+        Outcome::Failed(why) if *why == ArrError::BadKey { app }.to_string() => Some("api_key"),
+        Outcome::Failed(_) => Some("url"),
+        Outcome::Done | Outcome::Off => None,
     }
 }
 
@@ -939,7 +954,7 @@ async fn probe(visit: &Visit, change: &Change, existing: Option<&App>) -> Result
         Err(error) => {
             let mut errors = Errors::default();
             let field = match error {
-                crate::apps::arr::ArrError::BadKey { .. } => "api_key",
+                ArrError::BadKey { .. } => "api_key",
                 _ => "url",
             };
             errors.field(field, error.to_string());
@@ -1051,6 +1066,12 @@ async fn rejected(
     .await
 }
 
+/// The page at the row of an app a button just asked: `ran` tells the script that no link named the
+/// row, so its form stays shut.
+fn ran(visit: &Visit, index: usize) -> Response<Body> {
+    super::go(visit, &format!("/settings/apps?ran=1#app-{index}"))
+}
+
 /// A sync or the app's own tests, run now, and the page where their report is.
 async fn again(
     visit: &Visit,
@@ -1064,7 +1085,7 @@ async fn again(
         return stale(visit, chrome).await;
     };
     visit.app.apps().run(&app.name, task).await;
-    super::go(visit, &format!("/settings/apps#app-{index}"))
+    ran(visit, index)
 }
 
 /// Removes every entry fusenet made in the app, then the app from the settings. An app that
@@ -1085,7 +1106,7 @@ async fn disconnect(
         return stale(visit, chrome).await;
     };
     if !report.is_ok() {
-        return super::go(visit, &format!("/settings/apps#app-{index}"));
+        return ran(visit, index);
     }
     forget(visit, chrome, index, fields, true).await
 }

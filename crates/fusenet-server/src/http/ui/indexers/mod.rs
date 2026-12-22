@@ -31,6 +31,7 @@ use crate::http::ctx::field;
 use crate::http::reply;
 use crate::indexer_edit::{self, Change, Fields, Raw};
 use crate::indexers::classify::Failure;
+use crate::indexers::health::Hold;
 use crate::indexers::presets::{self, PRESETS};
 use crate::indexers::{KeyTrial, Overview, Who};
 use crate::masked::{Address, Stored};
@@ -197,7 +198,20 @@ fn row_of(
             secret_note(source.as_ref(), key_found).unwrap_or_default(),
         ),
     };
+    let mend = match hold {
+        _ if !cfg.enabled => "enable",
+        Some(Hold::Auth) => "key",
+        Some(Hold::Backoff { .. }) => "url",
+        _ if overview.is_some_and(|o| o.queries_full.is_some()) => "searches",
+        _ if overview.is_some_and(|o| o.grabs_full.is_some()) => "grabs",
+        None if !has_caps && !last_error.is_empty() => "url",
+        _ => "",
+    };
     Row {
+        mend: match mend {
+            "" => String::new(),
+            field => format!("{field}-{}", cfg.id.get()),
+        },
         id: cfg.id.get(),
         name: cfg.name.clone(),
         url: cfg.url.as_str().to_owned(),

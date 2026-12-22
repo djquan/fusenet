@@ -379,6 +379,8 @@ pub struct Card {
     /// What the last probe or the engine found of the server, for an enabled one that has been
     /// looked at.
     pub health: Option<Health>,
+    /// The field that is wrong now, which a link to the row goes to. Empty for none.
+    pub mend: String,
 }
 
 /// How a server last answered, as its row says it: "Working, checked 2 minutes ago", or "Cannot
@@ -471,6 +473,18 @@ fn card(
         address: String::new(),
         facts: Vec::new(),
         health: None,
+        mend: String::new(),
+    }
+}
+
+/// The field of `server` that `problem` is about: the login it refuses, the connections it has too
+/// many of, or the host that does not answer.
+fn fails(problem: &Problem, server: &Server) -> &'static str {
+    match (problem.login, problem.lockout) {
+        (false, _) => "host",
+        (true, _) if server.username.is_none() => "username",
+        (true, true) => "password",
+        (true, false) => "connections",
     }
 }
 
@@ -521,7 +535,11 @@ fn existing(
     );
     card.address = address(server);
     card.facts = facts(server, days);
-    card.health = health.filter(|_| server.enabled).map(Health::of);
+    let health = health.filter(|_| server.enabled);
+    if let Some(Probe::Failed(problem)) = health.map(|checked| &checked.probe) {
+        card.mend = format!("s{index}-{}", fails(problem, server));
+    }
+    card.health = health.map(Health::of);
     card
 }
 
