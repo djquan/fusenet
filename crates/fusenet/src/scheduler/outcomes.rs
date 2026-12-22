@@ -50,7 +50,7 @@ impl Scheduler {
                     claim: vote,
                     crowded: false,
                 });
-                self.table.decoded(segment, vote)?;
+                self.table.decoded(segment, server, vote)?;
                 self.counters.writing += 1;
                 let stats = &mut self.state_mut(server).stats;
                 stats.articles_fetched += 1;
