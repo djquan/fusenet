@@ -156,6 +156,7 @@ pub(super) async fn ask_servers(
                 server.login,
                 server_status::Probe::Ok {
                     ms: u64::try_from(check.elapsed.as_millis()).unwrap_or(u64::MAX),
+                    logged_in: server.config.credentials.is_some(),
                 },
                 begun,
             ),

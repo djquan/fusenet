@@ -2238,6 +2238,71 @@ async fn check_server_logs_in_to_a_server_no_engine_uses() {
     );
 }
 
+/// With no login to send, a check asks whether the server has an article nobody posted, which one
+/// that wants a login refuses as it refuses a job's requests.
+#[tokio::test]
+async fn a_check_with_no_login_finds_the_server_that_wants_one_and_passes_the_one_that_does_not() {
+    let source = files_source(&[("a.bin", 1_000)], 100_000);
+    let start = |credentials: Option<(String, String)>, faults: Faults| {
+        TestServer::start(ServerSetup {
+            credentials,
+            faults,
+            ..ServerSetup::new(source.clone())
+        })
+    };
+    let without_login = |server: &TestServer| {
+        let mut config = plain_server(server);
+        config.credentials = None;
+        config
+    };
+    let tuning = Tuning::default();
+
+    let closed = start(Some((USER.into(), PASSWORD.into())), Faults::default())
+        .await
+        .unwrap();
+    let refused = fusenet::check_server(&without_login(&closed), &tuning)
+        .await
+        .unwrap();
+    assert!(
+        matches!(&refused.outcome, Err(ServerFailure::AuthFailed(text)) if text.contains("480")),
+        "{refused:?}"
+    );
+    assert_eq!(closed.stats().auth_attempts, 0, "no login was tried");
+    assert_eq!(closed.stats().total_bodies(), 0);
+
+    let open = start(None, Faults::default()).await.unwrap();
+    // Some servers answer 412 to any request before a GROUP, though the request names an article.
+    let by_group = start(
+        None,
+        Faults {
+            require_group: Some("alt.test".into()),
+            ..Faults::default()
+        },
+    )
+    .await
+    .unwrap();
+    for server in [&open, &by_group] {
+        let check = fusenet::check_server(&without_login(server), &tuning)
+            .await
+            .unwrap();
+        assert_eq!(check.outcome, Ok(()));
+        assert_eq!(server.stats().quits, 1, "it says goodbye");
+        assert_eq!(server.stats().total_bodies(), 0, "nothing is downloaded");
+    }
+
+    let engine = Engine::new(Config::new(
+        vec![without_login(&open), without_login(&closed)],
+        Scratch::new("check-no-login").work(),
+    ))
+    .unwrap();
+    let checks = engine.check_servers().await;
+    assert_eq!(checks[0].outcome, Ok(()));
+    assert!(
+        matches!(checks[1].outcome, Err(ServerFailure::AuthFailed(_))),
+        "{checks:?}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn server_bytes_counts_the_wire_bytes_each_server_sent_in_this_run() {
     // The primary lacks every third article of a.bin, which the backup serves, and holds b.bin's

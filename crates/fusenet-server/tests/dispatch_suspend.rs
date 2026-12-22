@@ -15,7 +15,7 @@ use std::time::Duration;
 use dispatch_kit::*;
 use fusenet_server::dispatch::{Files, Timing};
 use fusenet_server::domain::dispatch::Preemption;
-use fusenet_server::domain::{LiveStage, NzoId, Outcome, Phase, Priority};
+use fusenet_server::domain::{LiveStage, NzoId, Outcome, Phase, Priority, Timestamp};
 use fusenet_testserver::{ArticleSource, Faults};
 
 /// The articles a connection has in flight: the rig's server has 4 connections of depth 1. A job
@@ -384,6 +384,63 @@ async fn a_force_job_added_under_the_global_pause_takes_the_slot_and_the_rest_wa
     rig.assert_delivered(2, 1);
     assert_eq!(file_order(&rig), [0, 2, 0, 1]);
     assert!(rig.bodies_of(0) <= 30 + IN_FLIGHT);
+    nothing_was_written_against_the_job(&rig).await;
+}
+
+/// Two releases of one post have the same NZB, so the engine's job for the first is the second's
+/// too. Set to `Force` while the first is paused part way, the second takes the slot, goes on from
+/// what the first fetched, and leaves the first to the resume.
+#[tokio::test]
+async fn a_release_with_the_nzb_of_the_paused_job_starts_when_it_is_forced() {
+    let rig = Rig::with(Setup {
+        tuning: patient(),
+        part_size: 20_000,
+        ..Setup::new(&[("big.bin", 600_000)])
+    })
+    .await;
+    let held: HashSet<String> = (11..=30).map(|n| rig.source.message_id(0, n)).collect();
+    rig.server.set_faults(Faults {
+        hold: held.clone(),
+        ..Faults::default()
+    });
+    let first = rig.add(1, 0).await;
+    rig.eventually("ten articles are written", async || {
+        done_of(&rig, &first) == 200_000
+    })
+    .await;
+    let hour = Timestamp::from_secs(Timestamp::now().secs() + 3_600);
+    rig.dispatcher.pause_all(Some(hour)).await.unwrap();
+    let forced = rig.add(2, 0).await;
+    assert!(is_active(&rig.row(&first).await) && is_waiting(&rig.row(&forced).await));
+
+    rig.store
+        .set_priority(&forced, Priority::Force)
+        .await
+        .unwrap();
+    rig.dispatcher.wake();
+    rig.until(&forced, "started", is_active).await;
+    let row = rig.row(&first).await;
+    assert!(
+        is_waiting(&row) && !row.paused && row.bytes_done == 200_000,
+        "the Force job suspended it: {row:?}"
+    );
+    rig.server.set_faults(Faults::default());
+    rig.completed(&forced).await;
+    rig.assert_delivered(2, 0);
+    for part in 1..=10 {
+        assert_eq!(
+            rig.server
+                .stats()
+                .body_count(&rig.source.message_id(0, part)),
+            1,
+            "part {part} was fetched by the first job and kept for the second"
+        );
+    }
+    assert!(is_waiting(&rig.row(&first).await), "the pause holds it");
+
+    rig.dispatcher.resume_all().await.unwrap();
+    rig.completed(&first).await;
+    rig.assert_delivered(1, 0);
     nothing_was_written_against_the_job(&rig).await;
 }
 

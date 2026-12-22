@@ -2,8 +2,8 @@
 # Journey: `fusenet config check` logs in to every configured server and says what each
 # answered (feature: config-check). Needs a plain run, no faults:
 #   scripts/launch.sh
-# Runs it against that server, against copies of the config with a wrong password and with a
-# port nobody listens on, and against configs that cannot be used. The server that refuses
+# Runs it against that server, against copies of the config with a wrong password, with no login
+# and with a port nobody listens on, and against configs that cannot be used. The server that refuses
 # every login is config-check-auth.sh. Writes evidence/config-check/ and
 # evidence/config-check-*/ in the run directory.
 #
@@ -20,7 +20,8 @@ expect "doctor passes before driving" test $? -eq 0
 sed "s/$USER_PASSWORD/wrong-password/" "$CONFIG" > "$RUN/wrong-password.toml"
 sed 's/^port = .*/port = 1/' "$CONFIG" > "$RUN/dead-port.toml"
 printf 'work_dir = "%s"\n' "$RUN/work" > "$RUN/no-server.toml"
-chmod 600 "$RUN/wrong-password.toml" "$RUN/dead-port.toml" "$RUN/no-server.toml"
+sed '/^username = /d; /^password = /d' "$CONFIG" > "$RUN/no-login.toml"
+chmod 600 "$RUN/no-login.toml" "$RUN/wrong-password.toml" "$RUN/dead-port.toml" "$RUN/no-server.toml"
 
 stats_idle
 auth_before=$(counter auth_successes)
@@ -56,6 +57,12 @@ expect "a wrong password: exit 3" exit_is "$w" 3
 expect "a wrong password: the line names the server and says authentication failed" \
   grep -q "^server 1 127\\.0\\.0\\.1:$PORT: authentication failed" "$w/stdout.txt"
 expect "a wrong password: stderr counts 1 of 1 servers" grep -qx 'fusenet: 1 of 1 servers cannot be used' "$w/stderr.txt"
+
+"$here/capture.sh" config-check-no-login -- "$FUSENET" config check --config "$RUN/no-login.toml"
+g=$RUN/evidence/config-check-no-login
+expect "no login in the file for a server that wants one: exit 3" exit_is "$g" 3
+expect "no login in the file: the line says authentication failed, 480" \
+  grep -q "^server 1 127\\.0\\.0\\.1:$PORT: authentication failed: 480" "$g/stdout.txt"
 
 "$here/capture.sh" config-check-dead-port -- "$FUSENET" config check --config "$RUN/dead-port.toml"
 "$here/capture.sh" config-check-dead-port-json -- "$FUSENET" config check --json --config "$RUN/dead-port.toml"

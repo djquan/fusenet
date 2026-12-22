@@ -16,6 +16,7 @@
 //! | HTTP 401/403, Newznab 100         | The API key was refused.                                   |
 //! | HTTP 5xx or Newznab 900 with text | {what} answered with an error: {text}.                     |
 //! | NNTP 481/482                      | Wrong user name or password.                               |
+//! | NNTP 480, with no login given     | The server needs a user name and password.                 |
 //! | NNTP 502                          | The server refused: too many connections.                  |
 
 use std::fmt;
@@ -127,6 +128,8 @@ pub enum Phrase {
     },
     /// NNTP 481 or 482.
     WrongLogin,
+    /// NNTP 480 to a client that has no login to send.
+    LoginNeeded,
     /// NNTP 502, or another refusal for too many connections.
     TooManyConnections,
 }
@@ -197,6 +200,7 @@ impl fmt::Display for Phrase {
                 "The answer is not Newznab (HTTP {status}). Check the address and the API path."
             ),
             Self::WrongLogin => f.write_str("Wrong user name or password."),
+            Self::LoginNeeded => f.write_str("The server needs a user name and password."),
             Self::TooManyConnections => f.write_str("The server refused: too many connections."),
         }
     }
@@ -273,6 +277,10 @@ mod tests {
             "The indexer answered with an error: Internal error, the database is down."
         );
         assert_eq!(said(Phrase::WrongLogin), "Wrong user name or password.");
+        assert_eq!(
+            said(Phrase::LoginNeeded),
+            "The server needs a user name and password."
+        );
         assert_eq!(
             said(Phrase::TooManyConnections),
             "The server refused: too many connections."

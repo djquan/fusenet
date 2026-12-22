@@ -157,6 +157,44 @@ async fn a_first_run_with_no_config_and_no_server_ends_with_the_engine_running_a
     assert!(news.stats().auth_successes > before);
     assert!(!serve.status().await.get("auth").get("password_set").bool());
 
+    // With no login given, a server that wants one fails on the User name, and one that does not
+    // is connected to, with no word of a login.
+    let mut nameless = setup_form(&token, &news, "", folders, "test");
+    for (name, value) in &mut nameless {
+        if name.starts_with("server_user") || name.starts_with("server_pass") {
+            value.clear();
+        }
+    }
+    let wanted = "The server needs a user name and password.";
+    let page = serve.send(&post_setup(&nameless)).await.text();
+    assert!(
+        page.contains(&format!(
+            "<span class=\"field-error\" id=\"server_username-note\">{wanted}</span>"
+        )),
+        "{page}"
+    );
+    let piece = serve
+        .send(&post_setup(&nameless).header("HX-Request", "true"))
+        .await
+        .text();
+    assert!(
+        piece.contains(wanted) && !piece.contains("Connected"),
+        "{piece}"
+    );
+    let open = TestServer::start(ServerConfig::new(files_source(&[("a.bin", 1_000)], 1_000)))
+        .await
+        .unwrap();
+    for (name, value) in &mut nameless {
+        if *name == "server_port" {
+            *value = open.addr().port().to_string();
+        }
+    }
+    let page = serve.send(&post_setup(&nameless)).await.text();
+    assert!(
+        page.contains(">Connected (") && !page.contains("logged in"),
+        "{page}"
+    );
+
     // Save: the password, the server and the folders, and the engine with no restart.
     let saved = serve
         .send(&post_setup(&setup_form(&token, &news, "", folders, "save")))

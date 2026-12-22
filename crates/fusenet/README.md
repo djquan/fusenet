@@ -22,8 +22,8 @@ It is Unix only (Linux, macOS, the BSDs): it places a job's files through folder
 | `Engine::leftovers()`, `Engine::discard(job)` | Lists the job directories in the work directory that no job of the engine owns, and deletes one by the engine's own removal protocol. A running job is refused, and so is one another process holds |
 | `Engine::set_rate_limit(limit)`, `Engine::rate_limit()` | Changes the speed limit for the running job, within a moment, and for every job after it |
 | `Engine::set_servers(list)`, `JobHandle::servers()` | Replaces the servers `submit` gives every job after the call, checked as `Engine::new` checks them. A job of `submit_to` has its own list, so to a caller that submits only that way, as `fusenet serve` does, it is the check alone. A submitted job keeps the list it was submitted with, which `servers()` returns |
-| `Engine::check_servers()` | Connects and logs in to each server, as `fusenet config check` does |
-| `check_server(server, tuning)` | Connects and logs in to one server that need not be configured yet |
+| `Engine::check_servers()` | Connects and logs in to each server, as `fusenet config check` does. A server with no login configured is asked for an article nobody posted (`STAT`), and one that wants a login is `ServerFailure::AuthFailed` |
+| `check_server(server, tuning)` | The same check of one server that need not be configured yet |
 | `Engine::check_article(servers, message_id)` | Logs in to each of `servers`, which need not be the engine's own, and fetches one body, which it discards, so it also sees a server that lets a client in and then cannot deliver. It opens connections of its own and leaves running jobs alone |
 | `Config`, `ServerConfig`, `Tuning` | Servers, work directory, rate limit, timeouts and retries |
 | `JobOptions`, `PostProcess` | Output directory, the passwords to try in order, and how far to take the job: `DownloadOnly`, `Verify`, `Repair` or `Unpack` (the default) |

@@ -940,6 +940,7 @@ async fn test(
             let stored = kept.secret().map(|secret| secret.expose().to_owned());
             Ok((change, stored))
         });
+    let mut errors = Errors::default();
     let found = match ready {
         Err(text) => Probe::Failed(Problem {
             text,
@@ -955,6 +956,9 @@ async fn test(
                     .app
                     .server_status()
                     .tested(&visit.snap, index, &asked, &found);
+            }
+            if let Some(needed) = found.login_needed(asked.login.as_ref()) {
+                errors.field("username", needed);
             }
             found
         }
@@ -974,8 +978,8 @@ async fn test(
         Some(Edited {
             target,
             values,
-            errors: Errors::default(),
-            tested: Some(found),
+            tested: errors.is_empty().then_some(found),
+            errors,
         }),
     )
     .await
