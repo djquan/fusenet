@@ -22,6 +22,16 @@ pub struct Placing {
     pub size: u64,
 }
 
+/// What a library is of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LibraryKind {
+    /// Watched shows.
+    Series,
+    /// Watched movies.
+    Movies,
+}
+
 /// What a watcher grabs a release for.
 #[derive(Debug, Clone)]
 pub enum LibraryPick {
@@ -68,6 +78,21 @@ impl Store {
         self.inner
             .readers
             .read(move |conn| is_grab(conn, &nzo_id))
+            .await
+    }
+
+    /// Whether an episode, or a movie, has a file in the library of its kind.
+    pub async fn has_library_files(&self, kind: LibraryKind) -> Result<bool, StoreError> {
+        let table = match kind {
+            LibraryKind::Series => "episode",
+            LibraryKind::Movies => "movie",
+        };
+        self.inner
+            .readers
+            .read(move |conn| {
+                let sql = format!("SELECT EXISTS (SELECT 1 FROM {table} WHERE file IS NOT NULL)");
+                Ok(conn.prepare(&sql)?.query_row([], |row| row.get(0))?)
+            })
             .await
     }
 }

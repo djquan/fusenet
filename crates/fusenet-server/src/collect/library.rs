@@ -10,6 +10,7 @@
 //!   └── <Title (Year)>/               the same of a movie
 //! ```
 
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -17,7 +18,7 @@ use std::path::{Path, PathBuf};
 use crate::add::choice::{category, output_dir};
 use crate::download_dirs::held;
 use crate::settings::Snapshot;
-use crate::store::{MetaKey, Store, StoreError};
+use crate::store::{LibraryKind, MetaKey, Store, StoreError};
 
 /// The folder of a library that a job grabbed for it is published in.
 pub const INCOMING: &str = ".fusenet";
@@ -35,13 +36,14 @@ pub struct Library {
     full_path: bool,
     /// The settings have no category of the name, so nobody says where the library is.
     unnamed: bool,
+    kind: LibraryKind,
 }
 
 impl Library {
-    /// The folder of the category `name`: its `dir` below `complete_dir`, or its full path. One
+    /// The library of `kind`, which is the folder of the category `name`: its `dir` below `complete_dir`, or its full path. One
     /// that the settings do not have, or have no more, is where the first add makes it, and is not
     /// there: the default category's folder, where a job of such a name goes, is no library.
-    pub fn of(snapshot: &Snapshot, name: &str) -> Self {
+    pub fn of(snapshot: &Snapshot, kind: LibraryKind, name: &str) -> Self {
         let complete = &snapshot.dirs.complete;
         let (found, entry) = category(&snapshot.settings, Some(name));
         let unnamed = found.is_none() && name != found.as_str();
@@ -53,6 +55,7 @@ impl Library {
             },
             full_path: !unnamed && entry.is_some_and(|entry| entry.dir.is_absolute()),
             unnamed,
+            kind,
         }
     }
 
@@ -69,10 +72,15 @@ impl Library {
     /// Whether a release may be grabbed into the library, or a file moved. A job's publish makes the
     /// folders it goes in, so a library on a disk that is not mounted would be made on the disk below
     /// it: a full path has to be a folder that is there. One of a category the settings do not have is
-    /// not there. Neither is one that files went to ([`note`](Self::note)) and that is empty now, with
-    /// [`REPLACED`] gone too: that is a mount point. Somebody who empties a library leaves the hidden
-    /// folder or puts another in. The look is made off the async runtime: a share whose machine does
-    /// not answer holds up who asks, and nobody else.
+    /// not there. Neither is one that had files and that is empty now, with [`REPLACED`] gone too:
+    /// that is a mount point. Somebody who empties a library leaves the hidden folder or puts another
+    /// in. The look is made off the async runtime: a share whose machine does not answer holds up who
+    /// asks, and nobody else.
+    ///
+    /// It had files when it is noted ([`note`](Self::note)). One that is seen with something in it
+    /// while the store has files of its kind is noted by the look: an earlier version filed there and
+    /// noted nothing, or a show was added with the files its folder held. Before any library of the
+    /// kind is noted, the files that the store has are this one's.
     pub async fn is_there(&self, store: &Store) -> Result<bool, StoreError> {
         if self.unnamed || !self.full_path {
             return Ok(!self.unnamed);
@@ -83,14 +91,28 @@ impl Library {
             look(&root)
         };
         let found = tokio::task::spawn_blocking(look).await;
-        Ok(match found.unwrap_or(Found::Nothing) {
-            Found::Nothing => false,
-            Found::Library => true,
-            Found::Empty => !noted(store).await?.contains(&self.root),
-        })
+        let Found::Folder {
+            is_marked,
+            is_empty,
+        } = found.unwrap_or(Found::Nothing)
+        else {
+            return Ok(false);
+        };
+        let noted = noted(store).await?;
+        let is_noted = noted.values().flatten().any(|root| *root == self.root);
+        if !is_noted && !store.has_library_files(self.kind).await? {
+            return Ok(true);
+        }
+        if is_empty && !is_marked {
+            return Ok(!is_noted && noted.contains_key(&self.kind));
+        }
+        if !(is_noted && is_marked) {
+            self.note(store).await?;
+        }
+        Ok(true)
     }
 
-    /// Notes that a file went to the library, and leaves [`REPLACED`] in it, by which
+    /// Notes that the library has files, and leaves [`REPLACED`] in it, by which
     /// [`is_there`](Self::is_there) knows it when it has nothing else.
     pub async fn note(&self, store: &Store) -> Result<(), StoreError> {
         let kept = self.incoming().join(REPLACED);
@@ -99,8 +121,9 @@ impl Library {
             return Ok(());
         }
         let mut libraries = noted(store).await?;
-        if !libraries.contains(&self.root) {
-            libraries.push(self.root.clone());
+        let of_kind = libraries.entry(self.kind).or_default();
+        if !of_kind.contains(&self.root) {
+            of_kind.push(self.root.clone());
             let text = serde_json::to_vec(&libraries).unwrap_or_default();
             store.set_meta(MetaKey::Libraries, text).await?;
         }
@@ -112,9 +135,12 @@ impl Library {
 enum Found {
     /// No folder.
     Nothing,
-    /// A folder with nothing but what a publish makes in it.
-    Empty,
-    Library,
+    Folder {
+        /// Whether [`REPLACED`] is in it.
+        is_marked: bool,
+        /// Whether it has nothing but [`INCOMING`], which a publish makes.
+        is_empty: bool,
+    },
 }
 
 fn look(root: &Path) -> Found {
@@ -127,16 +153,16 @@ fn look(root: &Path) -> Found {
         Ok(false)
     };
     if !root.is_dir() {
-        Found::Nothing
-    } else if root.join(INCOMING).join(REPLACED).is_dir() || has_more().unwrap_or(true) {
-        Found::Library
-    } else {
-        Found::Empty
+        return Found::Nothing;
+    }
+    Found::Folder {
+        is_marked: root.join(INCOMING).join(REPLACED).is_dir(),
+        is_empty: !has_more().unwrap_or(true),
     }
 }
 
-/// The libraries that files went to.
-async fn noted(store: &Store) -> Result<Vec<PathBuf>, StoreError> {
+/// The libraries that had files, by what they are of.
+async fn noted(store: &Store) -> Result<HashMap<LibraryKind, Vec<PathBuf>>, StoreError> {
     let text = store.meta(MetaKey::Libraries).await?;
     Ok(text
         .and_then(|text| serde_json::from_slice(&text).ok())
@@ -160,6 +186,7 @@ mod tests {
             root: dir.path().to_owned(),
             full_path: true,
             unnamed: false,
+            kind: LibraryKind::Movies,
         };
         let data = TempDir::new("library-held-data");
         let store = Store::open(DataDirLock::acquire(data.path()).unwrap()).unwrap();

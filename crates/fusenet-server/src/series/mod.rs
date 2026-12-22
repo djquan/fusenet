@@ -61,7 +61,7 @@ use crate::domain::{
 use crate::indexers::Clock;
 use crate::outbound::BuildError;
 use crate::settings::{Live, set_series_category};
-use crate::store::{AcrossRow, ReplaceAsked, Store};
+use crate::store::{AcrossRow, LibraryKind, ReplaceAsked, Store};
 
 /// The Newznab category a show's downloads are filed under: TV.
 const TV_NEWZNAB_CATEGORY: u32 = 5000;
@@ -118,7 +118,11 @@ impl Series {
     /// The library as the settings are now: the folder of the series category.
     pub fn library(&self) -> Library {
         let snapshot = self.inner.live.snapshot();
-        Library::of(&snapshot, &snapshot.settings.series.category)
+        Library::of(
+            &snapshot,
+            LibraryKind::Series,
+            &snapshot.settings.series.category,
+        )
     }
 
     /// The time the service reads.
