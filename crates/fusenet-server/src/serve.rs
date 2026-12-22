@@ -191,7 +191,6 @@ pub async fn run(options: ServeOptions) -> Result<Stopped, ServeError> {
         Err(error) => return Err(error.into()),
     };
     let (mut file, created) = make_or_open(&env, &path, options.listen)?;
-    file.ensure_keys()?;
     let log_file = logs
         .attach_file(file.data_dir())
         .map_err(io_error("cannot open the log file"))?;
@@ -212,12 +211,15 @@ pub async fn run(options: ServeOptions) -> Result<Stopped, ServeError> {
         None => None,
     };
 
-    let store = tokio::task::spawn_blocking(move || Store::open(lock))
+    let config = path.clone();
+    let store = tokio::task::spawn_blocking(move || Store::open_with(lock, Some(&config)))
         .await
         .map_err(|error| ServeError::Io {
             what: "the store did not open",
             source: io::Error::other(error),
         })??;
+    // After the store kept the settings as they were: an older version refuses a key it does not know.
+    file.ensure_keys()?;
     let listen = options
         .listen
         .or(file.settings().web.listen)

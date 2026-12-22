@@ -231,6 +231,17 @@ journalctl -u fusenet | grep -A1 'first run'      # the address and the setup to
 
 The unit runs `fusenet serve --config /var/lib/fusenet/config.toml` as the user `fusenet`, with `StateDirectory=fusenet`, `LimitNOFILE=65536`, `ProtectSystem=strict` and the image's two malloc variables. Everything but `/var/lib/fusenet` is read-only to it, so give it its downloads folders: `sudo systemctl edit fusenet`, then `[Service]` and `ReadWritePaths=/srv/downloads`, and `chown fusenet:fusenet` the folder. A category folder outside it (a full path in Settings, Categories) goes in `ReadWritePaths=` too. `systemctl reload fusenet` reads the config file again. The unit has `Restart=on-failure`, so the SABnzbd API's `restart` (exit 75) starts the server again and `shutdown` (exit 0) leaves it stopped; keep 75 out of `SuccessExitStatus`.
 
+### Going back to an older version
+
+The first start of a new version changes the database, and may add keys to the config file that an older version refuses to read (`unknown field`). Before it does, it keeps what was there in `backups/` of the data directory (`/config` in the container, `/var/lib/fusenet` with the unit), named by the version of the database and the time in seconds: `fusenet-v13-1797919990.db`, `fusenet-v13-1797919990.config.toml`, and `fusenet-v13-1797919990.secrets.toml` when there is a `secrets.toml`. To go back:
+
+1. Stop fusenet.
+2. In the data directory, delete `fusenet.db-wal` and `fusenet.db-shm`, and copy the `.db` over `fusenet.db`.
+3. Copy the `.config.toml` over the config file and the `.secrets.toml`, if there is one, over `secrets.toml`. Without a copy of `secrets.toml`, delete a `secrets.toml` that is there now.
+4. Give the three files to the user fusenet runs as, with mode 0600, and start the older version.
+
+What happened since the upgrade is not in the copies: jobs, shows and films that were added, and settings that were changed. No file in a library is touched. Files that gave way to a better one stay in `.fusenet/replaced/` of the library, which the older version never empties.
+
 ### Behind a reverse proxy
 
 This is the default way to reach it from outside the house: the proxy holds the certificate, and `fusenet serve` speaks plain HTTP on a port that only the proxy reaches. Three settings under `[web]` tell fusenet about the proxy:
