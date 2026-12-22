@@ -1109,8 +1109,8 @@ async fn a_failed_row_says_what_went_wrong_in_a_few_words_and_keeps_the_long_mes
     );
     let message = field(&row, "message");
     assert!(
-        message.contains("segments are missing") && message.contains("partial files are in"),
-        "the whole message is in the panel: {message}"
+        message.contains("segments are missing") && !message.contains("partial files"),
+        "the whole message is in the panel, and the folder is the panel's own line to say: {message}"
     );
     assert!(
         row.find("data-f=\"headline\"").unwrap()
@@ -1793,7 +1793,7 @@ async fn a_failed_row_says_why_in_one_sentence_and_shows_the_engines_words_once(
         .get("fail_message")
         .str()
         .to_owned();
-    assert!(raw.contains("partial files are in"), "{raw}");
+    assert!(raw.contains("no PAR2 data covers the loss"), "{raw}");
     assert_eq!(
         field(&row, "reason"),
         "Articles are missing and the repair data cannot cover them."

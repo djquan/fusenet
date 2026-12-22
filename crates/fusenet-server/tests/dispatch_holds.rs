@@ -7,6 +7,7 @@
 
 use crate::dispatch_kit;
 
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use dispatch_kit::*;
@@ -410,6 +411,59 @@ async fn a_job_that_needs_more_than_the_whole_disk_is_failed_at_once() {
         (*kind, message.as_str()),
         (FailKind::DiskFull, DISK_FULL_TEXT)
     );
+}
+
+/// The output of the job is on a disk smaller than what the job needs, and its work directory on
+/// one with room for it, so the disk that refuses it is the output's. The refusal names a folder
+/// that the first job of a category makes, so what is read is the nearest folder above it: the
+/// disk below the mount point when the output's own is away. Says SKIP on a machine whose memory
+/// disk is not smaller than what its other disk has free.
+#[tokio::test]
+async fn an_output_too_small_fails_a_job_only_when_it_is_sure_to_be_the_outputs_own_disk() {
+    let other = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("holds-two-disks-{}", std::process::id()));
+    let places = Places::at(other);
+    let needed = scratch_size() + (1 << 20);
+    if fs4::available_space(places.path()).unwrap() < 2 * needed {
+        eprintln!("SKIP: the disk of the work directory is no larger than {needed} bytes");
+        return;
+    }
+    let rig = Rig::open(
+        crate::common::TempDir::new("data"),
+        places,
+        Setup::new(&FILES),
+    )
+    .await;
+    let small = Places::new();
+    let mount = small.path().join("disk");
+    std::fs::create_dir(&mount).unwrap();
+    let add = async |n: u32, complete: &Path| {
+        rig.rules.lock().unwrap().complete_dir = complete.to_owned();
+        let output = complete.join("tv");
+        let nzb = listing(needed + u64::from(n), &format!("disk{n}.test"));
+        let id = rig
+            .add_nzb(n, nzb, |job| job.target.output_dir = output)
+            .await;
+        rig.until(&id, "stopped", |row| is_held(row) || row.is_finished())
+            .await
+    };
+    let below = add(1, &mount.join("complete")).await;
+    assert!(
+        is_held(&below),
+        "a folder of the disk that is away: {below:?}"
+    );
+    let at = add(2, &mount).await;
+    assert!(
+        is_held(&at),
+        "the mount point itself, with nothing in it: {at:?}"
+    );
+
+    std::fs::write(mount.join("something"), b"of the disk").unwrap();
+    let there = add(3, &mount).await;
+    let Phase::Finished(Outcome::Failed { kind, .. }) = &there.phase else {
+        panic!("{:?}", there.phase);
+    };
+    assert_eq!(kind, &FailKind::DiskFull);
 }
 
 #[tokio::test]
