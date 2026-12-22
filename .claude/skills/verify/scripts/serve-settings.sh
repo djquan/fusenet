@@ -252,7 +252,7 @@ expect "the download holds no key or password" \
   test "$(grep -c -E "$feed|$key|$password|$new_password|pbkdf2-sha256" "$d/log-download.txt")" = 0
 expect "the orphans page says there is none" b_goto "$WEB_URL/system/orphans"
 expect "no folder is left over after the jobs of this journey" \
-  test "$(b_eval "document.querySelector('#orphans').textContent.includes('No leftover folders')")" = true
+  test "$(b_eval "document.querySelector('#orphans').textContent.includes('0 leftover folders')")" = true
 
 expect "the import page loads" b_goto "$WEB_URL/settings/import"
 b_files "#import-file" "[\"$ROOT/fixtures/import/sabnzbd/sabnzbd.ini\"]" > /dev/null

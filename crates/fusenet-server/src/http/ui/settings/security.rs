@@ -198,7 +198,7 @@ fn rotation_question(key: Key) -> String {
             "Make a new NZB key? Any app that uses the old one stops working until you paste the new key. {browsers}"
         ),
         Key::Feed => format!(
-            "Make a new Feed key? Any app that holds a link with the old one stops working until it has the new link. {browsers}"
+            "Make a new feed key? Any app that holds a link with the old one stops working until it has the new link. {browsers}"
         ),
     }
 }
@@ -206,6 +206,8 @@ fn rotation_question(key: Key) -> String {
 #[derive(Debug)]
 pub struct KeyRow {
     pub label: &'static str,
+    /// The label inside a sentence: "feed key", and "API key" as it is.
+    pub named: &'static str,
     pub value: String,
     pub note: String,
     pub rotate: String,
@@ -292,10 +294,25 @@ async fn view(
     let keys = Key::ALL
         .into_iter()
         .map(|key| {
-            let (label, value, source) = match key {
-                Key::Api => ("API key", snap.keys.api_key(), web.api_key.as_ref()),
-                Key::Nzb => ("NZB key", snap.keys.nzb_key(), web.nzb_key.as_ref()),
-                Key::Feed => ("Feed key", snap.keys.feed_key(), web.feed_key.as_ref()),
+            let (label, named, value, source) = match key {
+                Key::Api => (
+                    "API key",
+                    "API key",
+                    snap.keys.api_key(),
+                    web.api_key.as_ref(),
+                ),
+                Key::Nzb => (
+                    "NZB key",
+                    "NZB key",
+                    snap.keys.nzb_key(),
+                    web.nzb_key.as_ref(),
+                ),
+                Key::Feed => (
+                    "Feed key",
+                    "feed key",
+                    snap.keys.feed_key(),
+                    web.feed_key.as_ref(),
+                ),
             };
             let note = secret_note(source, !value.is_empty()).unwrap_or_default();
             let error = edited
@@ -306,6 +323,7 @@ async fn view(
                 .unwrap_or_default();
             KeyRow {
                 label,
+                named,
                 value: value.to_owned(),
                 can_rotate: note.is_empty(),
                 note,

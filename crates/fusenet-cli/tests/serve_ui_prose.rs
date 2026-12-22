@@ -27,7 +27,7 @@ const GOLDEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/ui_prose.txt");
 /// made of data, such as a count (the operator allowed it on 2026-12-08): 63 sentences, and the
 /// counts of the Series pages, `N series`, `N wanted`, `N upcoming`, and `N shows` on the two
 /// searches of the Add page.
-const CEILING: usize = 68;
+const CEILING: usize = 64;
 
 const HEADER: &str = "\
 # Every sentence the UI shows a reader, page by page: `<page> <kind>: <text>`, where the kind is
