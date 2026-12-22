@@ -1198,7 +1198,7 @@ async fn the_titles_no_show_may_grab_again_are_those_grabbed_since_a_time_and_ev
         let store = rig.store.clone();
         async move {
             let mut titles: Vec<String> = store
-                .series_grab_titles(at(secs))
+                .series_grab_titles(at(secs), None)
                 .await
                 .unwrap()
                 .into_iter()
@@ -1221,6 +1221,25 @@ async fn the_titles_no_show_may_grab_again_are_those_grabbed_since_a_time_and_ev
         "an old grab that is settled is let go, one that is not is kept"
     );
     assert_eq!(since(5_000).await, ["Live.S01E03.720p-C"]);
+
+    let other = rig.add(three(2, "Other"), Monitor::All).await;
+    for (show, titles) in [
+        (id, vec!["Live.S01E03.720p-C"]),
+        (other, vec!["Live.S01E03.720p-C", "Recent.S01E02.720p-B"]),
+    ] {
+        let mut left: Vec<String> = rig
+            .store
+            .series_grab_titles(at(500), Some(show))
+            .await
+            .unwrap()
+            .into_iter()
+            .collect();
+        left.sort();
+        assert_eq!(
+            left, titles,
+            "a show may have its own settled grabs again, and no other's"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

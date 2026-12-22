@@ -366,6 +366,42 @@ async fn a_job_the_user_deleted_blocks_its_release_and_wants_its_episode_again()
     assert_eq!(w.grab_end(&first.nzo_id).0.as_deref(), Some("removed"));
     assert_eq!(w.live_titles().await, [next]);
     assert!(w.library_files().is_empty(), "nothing was imported");
+
+    // The user deletes the other too, and wants the episode after all. It searches for nothing by
+    // itself, as both are blocked, and a search of the episode finds what is there.
+    let second = w.live_grabs().await.remove(0);
+    w.completed(&second.nzo_id).await;
+    w.dispatcher
+        .delete_history(
+            vec![second.nzo_id],
+            Removal::Delete,
+            fusenet_server::dispatch::Files::Delete,
+        )
+        .await
+        .unwrap();
+    for _ in 0..3 {
+        w.advance(DAY);
+        w.step().await;
+    }
+    assert!(w.live_grabs().await.is_empty());
+    assert_eq!(w.blocks(id).len(), 2);
+    let pilot = w.episode(id, 1, 1).await.id;
+    for target in [SeriesTarget::Show(id), SeriesTarget::Season(id, 1)] {
+        w.app.series().ask_search(target).await.unwrap();
+        w.step().await;
+        assert!(
+            w.live_grabs().await.is_empty(),
+            "{target:?} keeps the blocks"
+        );
+    }
+    w.app
+        .series()
+        .ask_search(SeriesTarget::Episode(id, pilot))
+        .await
+        .unwrap();
+    w.step().await;
+    assert_eq!(w.live_titles().await, [best]);
+    assert_eq!(w.downloaded().len(), 3);
 }
 
 #[tokio::test]

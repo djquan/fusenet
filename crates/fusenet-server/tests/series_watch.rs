@@ -212,6 +212,124 @@ async fn an_episode_with_a_grab_is_never_grabbed_again_whoever_asks() {
 }
 
 #[tokio::test]
+async fn a_search_of_an_episode_gets_it_though_neither_it_nor_its_show_is_monitored() {
+    let mut w = World::start(spec()).await;
+    w.tvmaze.set_shows(vec![two_seasons(w.now())]);
+    w.indexer.set_releases(vec![
+        pack(
+            "The.Office.S01.1080p.BluRay.x264-FUSE",
+            Some(TVDB),
+            1,
+            w.nzb(1),
+        ),
+        release(E1, Some(TVDB), 1, 1, w.nzb(0)),
+        release(E2, Some(TVDB), 1, 2, w.nzb(1)),
+    ]);
+    let id = w.add(OFFICE, ResolutionFilter::Any, Monitor::None).await;
+    let show = SeriesTarget::Show(id);
+    w.app.series().set_monitored(show, false).await.unwrap();
+    let pilot = w.episode(id, 1, 1).await.id;
+    w.app
+        .series()
+        .ask_search(SeriesTarget::Episode(id, pilot))
+        .await
+        .unwrap();
+
+    w.step().await;
+
+    assert_eq!(
+        w.live_titles().await,
+        [E1],
+        "the episode, and neither the pack it is in nor another episode"
+    );
+    assert_eq!(
+        w.searches(id),
+        [SearchRow::done(
+            &format!("episode {}", pilot.get()),
+            w.now(),
+            1,
+            None
+        )]
+    );
+    let detail = w.app.series().detail(id).await.unwrap().unwrap();
+    assert!(!detail.show.monitored);
+    assert!(
+        detail.episodes.iter().all(|episode| !episode.monitored),
+        "a search changes no choice of what is monitored"
+    );
+    w.advance(DAY);
+    w.step().await;
+    assert_eq!(w.downloaded().len(), 1, "and nothing else is looked for");
+}
+
+#[tokio::test]
+async fn a_search_of_a_season_gets_all_of_one_nobody_monitors_and_only_the_monitored_of_another() {
+    let mut w = World::start(spec()).await;
+    w.dispatcher.pause_all(None).await.unwrap();
+    w.tvmaze.set_shows(vec![two_seasons(w.now())]);
+    let first = "The.Office.S01.1080p.WEB.h264-FUSE";
+    w.indexer
+        .set_releases(vec![pack(first, Some(TVDB), 1, w.nzb(0))]);
+    let id = w.add(OFFICE, ResolutionFilter::Any, Monitor::None).await;
+    let ask = |w: &World, target| {
+        let series = w.app.series().clone();
+        async move { series.ask_search(target).await.unwrap() }
+    };
+    ask(&w, SeriesTarget::Show(id)).await;
+    w.step().await;
+    assert_eq!(
+        w.searches(id),
+        [SearchRow::done("show", w.now(), 0, Some("nothing wanted"))],
+        "a show is searched for what it wants, which is nothing"
+    );
+    ask(&w, SeriesTarget::Season(id, 1)).await;
+    w.step().await;
+    assert_eq!(w.live_titles().await, [first]);
+    assert_eq!(
+        w.searches(id)[1],
+        SearchRow::done("season 1", w.now(), 3, None)
+    );
+
+    // Season 1 again, in a world where one of its episodes is monitored.
+    let mut w = World::start(spec()).await;
+    w.tvmaze.set_shows(vec![two_seasons(w.now())]);
+    w.indexer.set_releases(vec![
+        pack(first, Some(TVDB), 1, w.nzb(0)),
+        release(E1, Some(TVDB), 1, 1, w.nzb(0)),
+        release(E2, Some(TVDB), 1, 2, w.nzb(1)),
+        release(E3, Some(TVDB), 1, 3, w.nzb(2)),
+    ]);
+    let id = w.add(OFFICE, ResolutionFilter::Any, Monitor::None).await;
+    for number in [1, 2] {
+        let episode = SeriesTarget::Episode(id, w.episode(id, 1, number).await.id);
+        w.app.series().set_monitored(episode, true).await.unwrap();
+    }
+    w.have(id, 1, 1).await;
+    ask(&w, SeriesTarget::Season(id, 1)).await;
+    w.step().await;
+    assert_eq!(w.live_titles().await, [E2]);
+}
+
+#[tokio::test]
+async fn a_search_of_an_episode_that_is_here_asks_the_indexers_for_nothing() {
+    let mut w = World::start(spec()).await;
+    w.tvmaze.set_shows(vec![two_seasons(w.now())]);
+    w.indexer
+        .set_releases(vec![release(E1, Some(TVDB), 1, 1, w.nzb(0))]);
+    let id = w.add(OFFICE, ResolutionFilter::Any, Monitor::None).await;
+    w.have(id, 1, 1).await;
+    let pilot = w.episode(id, 1, 1).await.id;
+    w.app
+        .series()
+        .ask_search(SeriesTarget::Episode(id, pilot))
+        .await
+        .unwrap();
+    w.step().await;
+    assert!(w.tv_searches().is_empty());
+    assert!(w.live_grabs().await.is_empty());
+}
+
+#[tokio::test]
 async fn a_show_of_any_resolution_gets_the_best_picture_and_then_the_best_source() {
     let mut w = World::start(spec()).await;
     w.tvmaze.set_shows(vec![
@@ -617,9 +735,17 @@ async fn two_shows_that_a_release_fits_never_grab_it_twice() {
         "{states:?}"
     );
 
-    // The job ends and is imported for the show that has it. The other still does not take it.
+    // The job ends and is imported for the show that has it. The other still does not take it,
+    // also when a person asks for its episode.
     let grab = w.live_grabs().await.remove(0);
     w.completed(&grab.nzo_id).await;
+    let missed = if grab.series == first { second } else { first };
+    let episode = w.episode(missed, 1, 1).await.id;
+    w.app
+        .series()
+        .ask_search(SeriesTarget::Episode(missed, episode))
+        .await
+        .unwrap();
     w.advance(15 * 60);
     w.step().await;
     assert!(w.live_grabs().await.is_empty());

@@ -93,6 +93,15 @@ impl World {
     /// The same with an indexer that holds every search of the watcher, so that a Search can be
     /// asked for and waits for the test to finish it (`finish_search`).
     pub(crate) async fn with_indexer(name: &str) -> Self {
+        Self::build_with(name, true, true, Some(Self::held_indexer().await)).await
+    }
+
+    /// The same with no series category in the file.
+    pub(crate) async fn fresh_with_indexer(name: &str) -> Self {
+        Self::build_with(name, false, true, Some(Self::held_indexer().await)).await
+    }
+
+    async fn held_indexer() -> IndexerServer {
         let indexer = IndexerServer::start(IndexerConfig::new(INDEXER_KEY, Vec::new()))
             .await
             .unwrap();
@@ -100,7 +109,7 @@ impl World {
             hold_api: true,
             ..IndexerFaults::default()
         });
-        Self::build_with(name, true, true, Some(indexer)).await
+        indexer
     }
 
     /// The same with a news server, so that a job can finish.
@@ -1628,11 +1637,14 @@ async fn a_row_says_how_its_last_grab_ended_and_where_its_file_is() {
         state_cell(&html, pilot),
         format!("Have -> /history#job-{imported} | 1080p WEB-DL")
     );
+    let row = between(&html, &format!("id=\"episode-{pilot}\""), "</tr>").unwrap();
     assert!(
-        between(&html, &format!("id=\"episode-{pilot}\""), "</tr>")
-            .unwrap()
-            .contains("<span class=\"episode-file\">Season 01/a.mkv</span>"),
+        row.contains("<span class=\"episode-file\">Season 01/a.mkv</span>"),
         "the file's path below the library"
+    );
+    assert!(
+        !row.contains(">Search</button>"),
+        "an episode that is here is not searched for: {row}"
     );
     assert_eq!(
         state_cell(&html, diversity),
@@ -1954,9 +1966,6 @@ async fn a_search_is_a_row_of_the_queue_and_its_button_waits_for_it_and_says_wha
         [],
         "a show added to watch nothing is not searched for"
     );
-    world
-        .htmx(&format!("/series/{id}/season/1/monitor"), &[])
-        .await;
     let pilot = world.episode(id, 1, 1);
 
     let season = world
@@ -2011,6 +2020,16 @@ async fn a_search_is_a_row_of_the_queue_and_its_button_waits_for_it_and_says_wha
         .await;
     assert_eq!(
         notice(&found)["notice"]["text"],
+        "S01E01 Pilot: nothing found"
+    );
+    // The episode came in before the button asked: the notice says so, and the button goes.
+    world.give_file(pilot, "1080p WEB-DL");
+    let here = world
+        .htmx_get(&format!("/series/{id}/episode/{pilot}/search?id={asked}"))
+        .await;
+    assert_eq!(here.text(), "");
+    assert_eq!(
+        notice(&here)["notice"]["text"],
         "S01E01 Pilot: nothing found"
     );
     world.htmx(&format!("/series/{id}/search"), &[]).await;

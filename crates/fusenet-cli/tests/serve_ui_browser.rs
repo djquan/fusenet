@@ -3141,7 +3141,7 @@ async fn a_show_is_added_with_nothing_set_first_and_its_episodes_are_listed_and_
     let Some(browser) = Browser::start(1280, 900, "light").await else {
         return;
     };
-    let world = World::fresh("browser-series").await;
+    let world = World::fresh_with_indexer("browser-series").await;
     let url = base(&world.stack);
     browser.sign_in(&url, &world.visit.session).await;
 
@@ -3257,8 +3257,8 @@ async fn a_show_is_added_with_nothing_set_first_and_its_episodes_are_listed_and_
         browser
             .eval("document.querySelector('#show-facts div:nth-last-child(2) dd').textContent")
             .await,
-        "2/2",
-        "the show's count follows its episode"
+        "2/3",
+        "the show's count is of what aired, monitored or not"
     );
     assert_eq!(
         browser
