@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use fusenet_tv::choose::{SeasonFacts, Show, Wants};
 use fusenet_tv::upgrade::{Held, Picture, Wish};
-use fusenet_tv::{Listed, Numbers, Scheme};
+use fusenet_tv::{AirDate, Listed, Numbers, Scheme};
 
 use super::titles::{self, Names, Titles};
 use crate::domain::{
@@ -38,6 +38,8 @@ pub struct ShowSummary {
     pub aired: u32,
     /// When the next episode airs, if one is dated after now.
     pub next_air: Option<Timestamp>,
+    /// The day of that one, when TVmaze gives it no time of day.
+    pub next_day: Option<AirDate>,
 }
 
 impl ShowSummary {
@@ -47,6 +49,7 @@ impl ShowSummary {
             had,
             aired,
             next_air,
+            next_day,
         } = counts;
         Self {
             id: series.id,
@@ -59,6 +62,7 @@ impl ShowSummary {
             had,
             aired,
             next_air,
+            next_day,
         }
     }
 }
@@ -246,6 +250,9 @@ pub struct EpisodeView {
     pub title: String,
     /// When it airs or aired, if TVmaze says.
     pub aired: Option<Timestamp>,
+    /// The day it airs where it airs, when TVmaze gives no time of day: `aired` is then a moment of
+    /// it that TVmaze made up.
+    pub only_day: Option<AirDate>,
     /// Whether it is monitored itself. The watcher looks for it when its show is watched too.
     pub monitored: bool,
     /// What it is now. See [`episode_state`].
@@ -294,6 +301,8 @@ pub struct SpecialView {
     pub title: String,
     /// When it airs or aired, if TVmaze says.
     pub aired: Option<Timestamp>,
+    /// The day it airs where it airs, when TVmaze gives no time of day.
+    pub only_day: Option<AirDate>,
     /// What it is now. See [`episode_state`].
     pub state: EpisodeState,
 }
@@ -307,6 +316,7 @@ pub(super) fn special_views(rows: &SeriesEpisodes, now: Timestamp) -> Vec<Specia
             season: special.season,
             title: special.title.clone(),
             aired: special.aired,
+            only_day: special.airdate.filter(|_| !special.timed),
             state: episode_state(
                 special.aired,
                 false,
@@ -328,6 +338,7 @@ pub(super) fn views(rows: &SeriesEpisodes, now: Timestamp) -> Vec<EpisodeView> {
             number: episode.number,
             title: episode.title.clone(),
             aired: episode.aired,
+            only_day: episode.airdate.filter(|_| !episode.timed),
             monitored: episode.monitored,
             last: rows.settled.get(&episode.id).cloned(),
             file: episode.file.as_ref().map(|file| file.path.clone()),

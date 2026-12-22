@@ -355,7 +355,7 @@ impl Store {
         target: SeriesTarget,
         now: Timestamp,
         asker: Asker,
-    ) -> Result<bool, StoreError> {
+    ) -> Result<Option<SearchId>, StoreError> {
         self.sql(move |conn| queue_search(conn, target, now, asker))
             .await
     }
@@ -640,11 +640,11 @@ pub(super) fn queue_search(
     target: SeriesTarget,
     now: Timestamp,
     asker: Asker,
-) -> Result<bool, StoreError> {
+) -> Result<Option<SearchId>, StoreError> {
     let (series, season, episode) = match target {
         SeriesTarget::Show(series) => {
             if series_by_id(conn, series)?.is_none() {
-                return Ok(false);
+                return Ok(None);
             }
             (series, None, None)
         }
@@ -653,7 +653,7 @@ pub(super) fn queue_search(
                 .prepare("SELECT EXISTS (SELECT 1 FROM episode WHERE series = ?1 AND season = ?2)")?
                 .query_row(params![series.get(), season], |row| row.get(0))?;
             if !any {
-                return Ok(false);
+                return Ok(None);
             }
             (series, Some(season), None)
         }
@@ -662,25 +662,29 @@ pub(super) fn queue_search(
                 .prepare("SELECT EXISTS (SELECT 1 FROM episode WHERE id = ?1 AND series = ?2)")?
                 .query_row(params![episode.get(), series.get()], |row| row.get(0))?;
             if !any {
-                return Ok(false);
+                return Ok(None);
             }
             (series, None, Some(episode))
         }
     };
-    conn.prepare(
-        "INSERT INTO series_search (series, season, episode, asked, note) \
+    let id = conn
+        .prepare(
+            "INSERT INTO series_search (series, season, episode, asked, note) \
          VALUES (?1, ?2, ?3, ?4, ?5) \
          ON CONFLICT (series, COALESCE(season, -1), COALESCE(episode, -1)) \
-         WHERE finished IS NULL DO UPDATE SET note = COALESCE(excluded.note, note)",
-    )?
-    .execute(params![
-        series.get(),
-        season,
-        episode.map(EpisodeId::get),
-        now.secs(),
-        waiting_note(asker),
-    ])?;
-    Ok(true)
+         WHERE finished IS NULL DO UPDATE SET note = COALESCE(excluded.note, note) RETURNING id",
+        )?
+        .query_row(
+            params![
+                series.get(),
+                season,
+                episode.map(EpisodeId::get),
+                now.secs(),
+                waiting_note(asker),
+            ],
+            |row| row.get(0),
+        )?;
+    Ok(Some(SearchId::new(id)))
 }
 
 pub(super) fn block(

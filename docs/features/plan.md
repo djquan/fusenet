@@ -229,7 +229,29 @@ The rule over all of it: a name that can be read two ways is read as neither. A 
 
 The show page has a select, Numbering, among its facts. **Tests:** `numbering.rs` (tables of 89 daily and 109 anime names), `numbers.rs`, `series_numbering.rs`, `serve_ui_series_numbering.rs`. **Journey** `numbering.sh`.
 
-Not found: an anime whose releases have another title than TVmaze's (`Sousou no Frieren` for `Frieren: Beyond Journey's End`), unless they are numbered by season and have its id. TVmaze lists other titles at `/shows/{id}/akas`, which needs a column to keep them.
+### Other titles
+
+**Built.** Most groups post an anime under its Japanese title, so `Sousou no Frieren` has to reach `Frieren: Beyond Journey's End`. `series_title` (migration 018) keeps the other titles of a show with who says each: TVmaze, or a person on the show's page. TVmaze's are `GET /shows/{id}/akas`, `[{"name", "country"}]` with `country` null for the show's own (<https://www.tvmaze.com/api>, which allows 20 calls in 10 seconds), the first 100 of them.
+
+- **Read** with the show, as its third call, when it is added and at each refresh. A show without them is added all the same, and they are asked for again 15 minutes later. A step reads three shows, 9 calls. A show from before gets them at its next refresh, and nothing is searched for because of them.
+- **A title a person takes away** stays as a removed row, so no refresh brings it back. One a person adds outlives TVmaze's list.
+- **They match** wherever the show's own title does, whatever its numbering: the feed, a search, Replace, and the files of a job.
+- **Never:** a title of a season or a part (`Overlord II`, `2nd Season`, `Yuukaku-hen`, `Star Kitchen 2`), as its releases count from 1 again, and one of another year than the show's.
+- **Only with an id that agrees:** a title that another watched show has too, its own or another, and one that is short (under 6 letters, 3 in another script) or of common words alone. This holds for two shows of one own title as well: `Twin.Peaks.S01E01` is of neither, and `Twin.Peaks.2017.S01E01` or a country that only one of them has says which.
+- **Asked by text**, which only an anime is: its own title, then at most two others, then by season, each only when the ones before did not find every episode. First a person's titles, then the ones in Latin letters of the country the show is from (Japan, China, Korea and Taiwan for an anime), then those with no country, then English ones. One in another script or of a country that translates it is matched and not asked by.
+
+| A search of one episode | Requests to an indexer before | Now |
+| --- | --- | --- |
+| By season or by date | 1, or 2 | the same |
+| Anime, found by its own title | 1 | 1 |
+| Anime, found by another title | 2, and nothing found | 2 or 3 |
+| Anime, found by none | 2 | 2 with no other title to ask by, 3 or 4 with one or two |
+
+Two others is the most a step has the asks for: four requests of five pages are its 20.
+
+What can still go wrong: TVmaze lists a title that is also the name of a show nobody here watches. One of six letters or more in common use would match that show's releases when they carry no id. The words that are known to be common are a list in `fusenet_tv::title`, and Remove on the page takes such a title away.
+
+**Tests:** `title.rs`, `choose.rs` and `tvmaze.rs` of `fusenet-tv` (with TVmaze's answers for three real shows), `series_titles.rs`, `serve_ui_series_titles.rs`. **Journey** `numbering.sh`.
 
 ## What series and movies share
 

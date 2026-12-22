@@ -128,12 +128,17 @@
 <span class="had" id="show-count"{% if oob %} hx-swap-oob="true"{% endif %}>{% call fuse(show.had, show.aired) %}{% endcall %}{{ show.count() }}</span>
 {%- endmacro -%}
 
-{#- The page's one poller. While something of the page can change by itself (an episode a job
-    fetches, a search that waits) it asks every two seconds, and its answer is nothing until
-    something did: then what differs and the poller again, out of band. Else it asks once a Search
-    was asked for. -#}
+{#- The two that ask what changed, both hidden: `series-tick` every two seconds while something of the
+    page can change by itself (an episode a job fetches, a search that waits), and `series-poll` when a
+    Search was asked for (`series-asked` says which). The answer is nothing until something changed:
+    then what differs and the two again, out of band. An answer that was on its way when Search was
+    pressed knows nothing of it, so it is given up. -#}
 {%- macro poller(base, p, oob) -%}
-<div id="series-poll"{% if oob %} hx-swap-oob="true"{% endif %} hidden{% if !p.url.is_empty() %} hx-get="{{ base }}{{ p.url }}" hx-trigger="{% if p.moving %}every 2s, {% endif %}series-asked from:body" hx-swap="none"{% endif %}></div>
+<div id="series-poll"{% if oob %} hx-swap-oob="true"{% endif %} hidden{% if !p.url.is_empty() %} hx-get="{{ base }}{{ p.url }}" hx-trigger="series-asked from:body" hx-include="#series-asked" hx-sync="this:replace" hx-swap="none"{% endif %}>{% call asked("", false) %}{% endcall %}</div><div id="series-tick"{% if oob %} hx-swap-oob="true"{% endif %} hidden{% if p.moving %} hx-get="{{ base }}{{ p.url }}" hx-trigger="every 2s" hx-include="#series-asked" hx-sync="#series-poll:drop" hx-swap="none"{% endif %}></div>
+{%- endmacro -%}
+
+{%- macro asked(searches, oob) -%}
+<input type="hidden" id="series-asked" name="asked" value="{{ searches }}"{% if oob %} hx-swap-oob="true"{% endif %}>
 {%- endmacro -%}
 
 {%- macro show_toggle(base, show, oob) -%}
@@ -147,8 +152,41 @@
 {% endfor %}</div>
 {%- endmacro -%}
 
-{%- macro show_body(base, show, csrf) -%}
-<div id="show" class="show">
+{#- The other titles of a show, folded under their count as a season is, with a box to add one. What
+    their buttons answer with is the list and the count, so the box keeps its focus. -#}
+{%- macro show_titles(base, show, titles, csrf) -%}
+<details class="show-titles" id="show-titles">
+<summary class="season-head"><h2>Other titles</h2>{% call title_count(titles.len(), false) %}{% endcall %}</summary>
+{% call title_list(base, show, titles) %}{% endcall %}
+<form class="title-add" method="post" action="{{ base }}/series/{{ show }}/title" hx-post="{{ base }}/series/{{ show }}/title" hx-target="#title-list" hx-swap="outerHTML"><input type="hidden" name="csrf" value="{{ csrf }}"><div class="field"><label for="title-new">Title</label>{% call title_box(false) %}{% endcall %}</div><button class="btn" type="submit">Add</button></form>
+</details>
+{%- endmacro -%}
+
+{%- macro title_box(oob) -%}
+<input id="title-new" type="text" name="title" autocomplete="off" required{% if oob %} hx-swap-oob="true"{% endif %}>
+{%- endmacro -%}
+
+{%- macro title_count(count, oob) -%}
+<span class="season-count" id="title-count"{% if oob %} hx-swap-oob="true"{% endif %}>{{ count }}</span>
+{%- endmacro -%}
+
+{%- macro title_list(base, show, titles) -%}
+<div id="title-list">{% if !titles.is_empty() %}<table class="series-table titles">
+<thead><tr><th scope="col" class="col-title">Title</th><th scope="col" class="col-source">Source</th><th scope="col" class="col-match">Matches</th><th scope="col" class="col-act"><span class="sr-only">Remove</span></th></tr></thead>
+<tbody>
+{% for other in titles %}<tr id="title-{{ other.id }}">
+<td class="col-title">{{ other.title }}</td>
+<td class="col-source">{{ other.source }}</td>
+<td class="col-match" data-label="Matches">{{ other.matches }}</td>
+<td class="col-act"><button class="btn btn--quiet" type="button" hx-post="{{ base }}/series/{{ show }}/title/{{ other.id }}/remove" hx-target="#title-list" hx-swap="outerHTML">Remove<span class="sr-only"> {{ other.title }}</span></button></td>
+</tr>
+{% endfor %}</tbody>
+</table>
+{% endif %}</div>
+{%- endmacro -%}
+
+{%- macro show_body(base, show, csrf, titles) -%}
+<div id="show" class="show" hx-include="#series-asked">
 <header class="show-head">
 <div class="page-head"><h1>{{ show.heading }}</h1>
 <div class="row-actions">
@@ -161,6 +199,7 @@
 </header>
 {% call poller(base, show.poller(), false) %}{% endcall %}
 {% call seasons(base, show) %}{% endcall %}
+{% call show_titles(base, show.id, titles, csrf) %}{% endcall %}
 </div>
 {%- endmacro -%}
 
@@ -213,9 +252,10 @@
 {%- endmacro -%}
 
 {#- The day of an air date, which the page's script writes in the visitor's own time: the time of the
-    day is in its title, and beside it today and tomorrow. -#}
+    day is in its title, and beside it today and tomorrow. One that TVmaze gives no time is a day, the
+    same day everywhere. -#}
 {%- macro day(at) -%}
-{%- if let Some(when) = at -%}<time datetime="{{ when.iso }}" data-ts="{{ when.secs }}" data-day>{{ when.text }}</time>{%- endif -%}
+{%- if let Some(when) = at -%}<time datetime="{{ when.iso }}"{% if when.timed %} data-ts="{{ when.secs }}"{% endif %} data-day>{{ when.text }}</time>{%- endif -%}
 {%- endmacro -%}
 
 {#- A time, which the page's script writes in the visitor's own time. -#}

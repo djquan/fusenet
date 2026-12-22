@@ -54,7 +54,9 @@ use crate::collect::Library;
 use crate::collect::files::{Seen, look};
 use crate::collect::offers::has_indexer;
 use crate::config_writer::ConfigWriter;
-use crate::domain::{Asker, EpisodeId, JobRow, NzoId, SeriesId, SeriesTarget, Timestamp, TitleId};
+use crate::domain::{
+    Asker, EpisodeId, JobRow, NzoId, SearchId, SeriesId, SeriesTarget, Timestamp, TitleId,
+};
 use crate::indexers::Clock;
 use crate::outbound::BuildError;
 use crate::settings::{Live, set_series_category};
@@ -254,22 +256,19 @@ impl Series {
     /// fetched or has not aired is not searched for. The ask is a row of the queue (`Store::queued_series_searches`), so it
     /// survives a restart, and one that waits already is not made twice. This is a person's ask
     /// ([`Asker::Person`]): it always ends, and with no indexer on it is refused with
-    /// [`SeriesError::NoIndexer`] and queues nothing.
-    pub async fn ask_search(&self, target: SeriesTarget) -> Result<(), SeriesError> {
+    /// [`SeriesError::NoIndexer`] and queues nothing. Says which row it is.
+    pub async fn ask_search(&self, target: SeriesTarget) -> Result<SearchId, SeriesError> {
         if !has_indexer(&self.inner.live.snapshot()) {
             return Err(SeriesError::NoIndexer);
         }
         let now = self.inner.clock.now();
         let store = &self.inner.store;
-        if store
+        let search = store
             .queue_series_search(target, now, Asker::Person)
-            .await?
-        {
-            self.inner.wake.notify_one();
-            Ok(())
-        } else {
-            Err(SeriesError::NotFound)
-        }
+            .await?;
+        let search = search.ok_or(SeriesError::NotFound)?;
+        self.inner.wake.notify_one();
+        Ok(search)
     }
 
     /// Sets `[series] category`, whose folder is the library, to the category the file names

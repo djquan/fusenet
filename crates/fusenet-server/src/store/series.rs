@@ -131,6 +131,8 @@ pub struct SpecialRow {
     pub aired: Option<Timestamp>,
     /// The day it airs or aired where it airs.
     pub airdate: Option<AirDate>,
+    /// Whether TVmaze gives the time of day it airs.
+    pub timed: bool,
     /// The file it has, which only an episode that lost its number keeps.
     pub file: Option<EpisodeFile>,
 }
@@ -219,6 +221,9 @@ pub struct AcrossRow {
     pub title: String,
     /// When it airs.
     pub aired: Option<Timestamp>,
+    /// The day it airs where it airs, when TVmaze gives no time of day: `aired` is then a moment of
+    /// it that TVmaze made up.
+    pub only_day: Option<AirDate>,
 }
 
 /// A page of the shows that want episodes, the one whose newest wanted episode aired last first.
@@ -261,6 +266,8 @@ pub struct SeriesCounts {
     pub aired: u32,
     /// When the next episode airs, if one is dated after now.
     pub next_air: Option<Timestamp>,
+    /// The day of that one, when TVmaze gives it no time of day.
+    pub next_day: Option<AirDate>,
 }
 
 /// A show, its episodes in order, and the live grab that holds each episode it holds: what the
@@ -340,7 +347,8 @@ const WANTED_COUNT: &str = concat!(
 /// The episodes that air after `?1` and by `?2` across shows: monitored with a number, of a
 /// watched show, the soonest first.
 const UPCOMING: &str = concat!(
-    "SELECT e.series, s.title, s.year, e.id, e.season, e.number, e.title, e.aired ",
+    "SELECT e.series, s.title, s.year, e.id, e.season, e.number, e.title, e.aired, \
+     CASE WHEN e.timed = 0 THEN e.airdate END ",
     monitored_episodes!("episode_airs"),
     "WHERE e.monitored = 1 AND e.number IS NOT NULL AND e.aired > ?1 AND e.aired <= ?2 \
      AND s.monitored = 1 ORDER BY e.aired, e.id"
@@ -477,7 +485,9 @@ impl Store {
                        (SELECT COUNT(*) FROM episode e WHERE e.series = s.id \
                          AND ((e.aired <= ?1 AND e.number IS NOT NULL) \
                            OR e.file IS NOT NULL)), \
-                       (SELECT MIN(e.aired) FROM episode e WHERE e.series = s.id AND e.aired > ?1) \
+                       (SELECT MIN(e.aired) FROM episode e WHERE e.series = s.id AND e.aired > ?1), \
+                       (SELECT CASE WHEN e.timed = 0 THEN e.airdate END FROM episode e \
+                         WHERE e.series = s.id AND e.aired > ?1 ORDER BY e.aired, e.id LIMIT 1) \
                      FROM series s ORDER BY s.title COLLATE NOCASE, s.id",
                     columns = prefixed(SERIES_COLUMNS, "s."),
                 ))?;
@@ -487,6 +497,7 @@ impl Store {
                         had: row.get(17)?,
                         aired: row.get(18)?,
                         next_air: time_opt(row, 19)?,
+                        next_day: day(row, 20)?,
                     })
                 })?;
                 Ok(rows.collect::<Result<_, _>>()?)
@@ -515,8 +526,8 @@ impl Store {
                     .query_map([id.get()], |row| episode_row(row, &silent))?
                     .collect::<Result<_, _>>()?;
                 let mut statement = tx.prepare(
-                    "SELECT id, tvmaze, season, title, aired, file, file_size, file_quality, airdate \
-                     FROM episode WHERE series = ?1 AND number IS NULL ORDER BY aired, id",
+                    "SELECT id, tvmaze, season, title, aired, file, file_size, file_quality, airdate, \
+                       timed FROM episode WHERE series = ?1 AND number IS NULL ORDER BY aired, id",
                 )?;
                 let specials = statement
                     .query_map([id.get()], special_row)?
@@ -927,6 +938,7 @@ fn across_row(row: &Row<'_>) -> rusqlite::Result<AcrossRow> {
         number: row.get(5)?,
         title: row.get(6)?,
         aired: time_opt(row, 7)?,
+        only_day: day(row, 8)?,
     })
 }
 
@@ -938,6 +950,7 @@ fn special_row(row: &Row<'_>) -> rusqlite::Result<SpecialRow> {
         title: row.get(3)?,
         aired: time_opt(row, 4)?,
         airdate: day(row, 8)?,
+        timed: row.get(9)?,
         file: file_at(row, 5)?,
     })
 }

@@ -873,9 +873,9 @@
   };
   const daysAhead = (at) => Math.round((new Date(at).setHours(12, 0, 0, 0) - new Date().setHours(12, 0, 0, 0)) / 864e5);
   const clock = (at) => at.toLocaleTimeString(undefined, { timeStyle: 'short' });
-  const day = (at) => {
+  const day = (at, timed) => {
     const ahead = daysAhead(at);
-    if (ahead === 0 || ahead === 1) return `${ahead ? 'Tomorrow' : 'Today'} ${clock(at)}`;
+    if (ahead === 0 || ahead === 1) return `${ahead ? 'Tomorrow' : 'Today'}${timed ? ` ${clock(at)}` : ''}`;
     const year = at.getFullYear() === new Date().getFullYear() ? undefined : 'numeric';
     return at.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year });
   };
@@ -884,23 +884,23 @@
     if (ahead === -1) return 'Yesterday';
     if (ahead === 0) return timed ? `${at.getHours() < 18 ? 'Today' : 'Tonight'} ${clock(at)}` : 'Today';
     if (ahead === 1) return timed ? `Tomorrow ${clock(at)}` : 'Tomorrow';
-    return Math.abs(ahead) < 7 ? at.toLocaleDateString(undefined, { weekday: 'long' }) : day(at);
+    return Math.abs(ahead) < 7 ? at.toLocaleDateString(undefined, { weekday: 'long' }) : day(at, timed);
   };
   const localize = (root) => {
     const now = Date.now();
     for (const time of root.querySelectorAll?.('time[data-ts]') ?? []) {
       const at = new Date(Number(time.dataset.ts) * 1000);
       const age = (now - at.getTime()) / 1000;
-      const text = 'day' in time.dataset ? day(at)
+      const text = 'day' in time.dataset ? day(at, true)
         : age >= 0 && age < 86400 ? ago(age)
           : 'week' in time.dataset ? week(at, true)
             : at.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
       if (time.textContent !== text) time.textContent = text;
       time.title = at.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'medium' });
     }
-    for (const time of root.querySelectorAll?.('time[data-week]:not([data-ts])') ?? []) {
+    for (const time of root.querySelectorAll?.('time:is([data-week], [data-day]):not([data-ts])') ?? []) {
       const at = new Date(`${time.getAttribute('datetime')}T12:00`);
-      const text = week(at, false);
+      const text = 'day' in time.dataset ? day(at, false) : week(at, false);
       if (time.textContent !== text) time.textContent = text;
       time.title = at.toLocaleDateString(undefined, { dateStyle: 'medium' });
     }
