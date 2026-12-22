@@ -122,6 +122,7 @@ Journey scripts, one per mapped feature, each ending in `RESULT: pass` or `RESUL
 | `scripts/serve-prowlarr-reads.sh [run]` | `launch.sh --serve --serve-news --serve-indexer` | [serve-prowlarr-reads](features/serve-prowlarr-reads.md) |
 | `scripts/serve-connect-app.sh [run]` | `FIXTURE=sonarr-import-video launch.sh --serve --serve-news --serve-indexer` (the journey starts Sonarr, Radarr and Lidarr in Docker, and three more indexers) | [serve-connect-app](features/serve-connect-app.md) |
 | `scripts/serve-import.sh [run]` | `launch.sh --serve` | [serve-import](features/serve-import.md) |
+| `scripts/movies.sh [run]` | `PAYLOAD="Film.2020.1080p.WEB-DL.H264-FUSE.mkv:300000" launch.sh --serve --serve-news --serve-tmdb` (the journey starts an indexer) | [movies](features/movies.md) |
 | `scripts/series.sh [run]` | `PAYLOAD="Show.S01E01.1080p.WEB.h264-FUSE.mkv:300000" launch.sh --serve --serve-news --serve-indexer --serve-tvmaze` | [series](features/series.md) |
 
 `scripts/all.sh [script.sh ...]` runs every row above, four at a time or `JOBS` of them (launch, doctor, journey, cleanup), and ends with a table of assertion counts; with names, only those scripts. It is the executable form of the table: change both together.
