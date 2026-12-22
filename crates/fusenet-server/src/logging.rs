@@ -297,6 +297,20 @@ mod tests {
     }
 
     #[test]
+    fn a_name_from_outside_cannot_begin_a_line_of_its_own() {
+        let dir = TempDir::new("logs-forged");
+        let logs = Logs::new(Redactor::new());
+        let path = logs.attach_file(dir.path()).unwrap();
+        let name = "Show\r\n2026-01-01T00:00:00Z  INFO forged\u{1b}[2J\u{85}é";
+        let event = format!("WARN not read show={name}\n");
+        logs.make_writer().write_all(event.as_bytes()).unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "WARN not read show=Show\\r\\n2026-01-01T00:00:00Z  INFO forged\\u{1b}[2J\\u{85}é\n"
+        );
+    }
+
+    #[test]
     fn a_large_log_is_moved_aside_when_the_server_starts() {
         let dir = TempDir::new("logs-rotate");
         let logs_dir = dir.path().join("logs");
