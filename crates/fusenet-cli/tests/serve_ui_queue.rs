@@ -1831,7 +1831,7 @@ async fn a_rename_keeps_the_password_unless_the_form_sends_one() {
 }
 
 #[tokio::test]
-async fn move_to_the_top_under_a_higher_priority_says_where_the_job_landed() {
+async fn a_move_to_the_top_or_the_bottom_says_where_the_job_landed() {
     let stack = stack("queue-move-top", true, "").await;
     let high = stack
         .add_nzb("Up.High", &nzb("uphigh", None), "&priority=1")
@@ -1851,14 +1851,36 @@ async fn move_to_the_top_under_a_higher_priority_says_where_the_job_landed() {
         "{notice}"
     );
 
-    let top = stack
+    let low = stack
+        .add_nzb("Down.Low", &nzb("downlow", None), "&priority=-1")
+        .await;
+    for (id, place, said) in [
+        (&high, "first", "Up.High is at the top."),
+        (&low, "last", "Down.Low is at the bottom."),
+        (
+            &last,
+            "last",
+            "Charlie.Last is last among Normal jobs; Low jobs stay below it.",
+        ),
+    ] {
+        let moved = stack
+            .serve
+            .send(&visit.htmx(&stack, &format!("/queue/{id}/move/{place}")))
+            .await;
+        let notice = moved.header("hx-trigger").unwrap_or_default();
+        assert!(
+            notice.contains(said) && notice.contains("\"ok\""),
+            "{said}: {notice}"
+        );
+    }
+    let one_up = stack
         .serve
-        .send(&visit.htmx(&stack, &format!("/queue/{high}/move/first")))
+        .send(&visit.htmx(&stack, &format!("/queue/{last}/move/up")))
         .await;
     assert_eq!(
-        top.header("hx-trigger"),
+        one_up.header("hx-trigger"),
         None,
-        "it is on top: nothing to say"
+        "a step of one place is seen"
     );
 }
 

@@ -249,6 +249,136 @@ async fn listed(browser: &Browser, ids: &[String]) {
         .await;
 }
 
+fn top_of(id: &str) -> String {
+    format!("{}.getBoundingClientRect().top", row_of(id))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn jobs_that_finish_move_no_row_that_is_being_read_and_come_in_when_the_reader_is_at_the_top()
+{
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = stack("history-browser-still", false, "").await;
+    let mut all = finished(&stack, 10, 24).await;
+    let _visit = open_history(&browser, &stack, "").await;
+    listed(&browser, &all).await;
+    let mut next = 40;
+    for (width, height) in [(1280, 800), PHONE] {
+        browser
+            .call(json!({"cmd": "viewport", "width": width, "height": height, "mobile": width == PHONE.0}))
+            .await;
+        // A Details that is open above the screen, one open on it, and the menu of a row on it.
+        let (above, read) = (all[all.len() - 2].clone(), all[all.len() - 14].clone());
+        for id in [&above, &read] {
+            browser
+                .eval(&format!(
+                    "{}.querySelector('details.entry-panel').open = true",
+                    row_of(id)
+                ))
+                .await;
+        }
+        browser
+            .eval(&format!(
+                "scrollBy({{ top: {} - 200, behavior: 'instant' }}); scrollY",
+                top_of(&read)
+            ))
+            .await;
+        let menu_row = all[all.len() - 15].clone();
+        browser
+            .click(&format!("#job-{menu_row} button[data-menu]"))
+            .await;
+        browser
+            .wait_for("document.getElementById('row-menu').hidden === false", 5)
+            .await;
+        let places = format!("[{}, {}]", top_of(&read), top_of(&menu_row));
+        let before: Vec<f64> = serde_json::from_value(browser.eval(&places).await).unwrap();
+        assert!((before[0] - 200.0).abs() < 1.0, "{before:?}");
+
+        for _ in 0..2 {
+            let new = finished(&stack, next, 3).await;
+            next += 3;
+            listed(&browser, &new).await;
+            all.extend(new);
+            // The place after the frames that lay out what came in.
+            browser
+                .eval("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))")
+                .await;
+            let after: Vec<f64> = serde_json::from_value(browser.eval(&places).await).unwrap();
+            for (was, is) in before.iter().zip(&after) {
+                assert!(
+                    (was - is).abs() <= 1.0,
+                    "{width}: rows at {before:?} went to {after:?}"
+                );
+            }
+            assert_eq!(
+                browser
+                    .eval(&format!(
+                        "[document.getElementById('row-menu').hidden, {}.querySelector('details.entry-panel').open, {}.querySelector('details.entry-panel').open]",
+                        row_of(&read),
+                        row_of(&above)
+                    ))
+                    .await,
+                json!([false, true, true]),
+                "what was open is open"
+            );
+        }
+        // The menu still belongs to its row, whose element is another one by now.
+        browser.press("Escape").await;
+        assert_eq!(
+            browser
+                .eval("document.activeElement.closest('li')?.id")
+                .await,
+            format!("job-{menu_row}")
+        );
+
+        browser
+            .eval("scrollTo({ top: 0, behavior: 'instant' }); scrollY")
+            .await;
+        let new = finished(&stack, next, 1).await;
+        next += 1;
+        listed(&browser, &new).await;
+        assert_eq!(
+            browser
+                .eval("[scrollY, document.querySelector('#history > li').id]")
+                .await,
+            json!([0, format!("job-{}", new[0])]),
+            "at the top the new row is seen"
+        );
+        all.extend(new);
+    }
+    browser.assert_clean("a list that holds still").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_told_while_the_list_is_being_fetched_is_fetched_after_it() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = stack("history-browser-inflight", false, "").await;
+    let first = finished(&stack, 1, 1).await;
+    let _visit = open_history(&browser, &stack, "").await;
+    listed(&browser, &first).await;
+    // The answer of the list's next fetch is kept from the page until the test lets it go.
+    browser
+        .eval(
+            "(() => { const send = XMLHttpRequest.prototype.send; window.asked = 0;              XMLHttpRequest.prototype.send = function (body) {                window.asked += 1;                if (window.asked > 1) return send.call(this, body);                const answer = this.onload;                this.onload = () => { window.letGo = () => answer.call(this); };                return send.call(this, body); }; return true; })()",
+        )
+        .await;
+    let second = finished(&stack, 2, 1).await;
+    browser
+        .wait_for("typeof window.letGo === 'function'", 20)
+        .await;
+    browser
+        .eval("window.told = 0; document.body.addEventListener('sse:history', () => { window.told += 1; }); true")
+        .await;
+    let third = finished(&stack, 3, 1).await;
+    browser.wait_for("window.told > 0", 20).await;
+    browser.eval("window.letGo(); true").await;
+    listed(&browser, &[first, second, third].concat()).await;
+    browser.assert_clean("a change during a fetch").await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_bulk_question_that_was_open_while_jobs_finished_takes_the_jobs_it_counted() {
     let Some(browser) = Browser::start(1280, 800, "light").await else {
