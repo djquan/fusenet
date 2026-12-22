@@ -1933,7 +1933,11 @@ async fn the_resolution_of_a_show_is_a_choice_on_its_page_whichever_way_it_is_se
     );
     let show = || async { world.get(&format!("/series/{id}")).await.text() };
     assert_eq!(resolution(&show().await), "720p");
-    assert_eq!(world.searches(), [], "nothing is searched for because of it");
+    assert_eq!(
+        world.searches(),
+        [],
+        "nothing is searched for because of it"
+    );
 
     let plain = world.form(&path, &[("resolution", "1080p")]).await;
     assert_eq!(plain.status, 303);

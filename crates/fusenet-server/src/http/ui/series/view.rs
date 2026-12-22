@@ -112,7 +112,8 @@ pub struct ShowPage<'a> {
     pub show: &'a Show,
 }
 
-/// The show, as the answer to its own Monitored button.
+/// The seasons of the show, with its toggle, its count and the poller out of band: the answer to
+/// its own Monitored button.
 #[derive(Template)]
 #[template(path = "series_show_fragment.html")]
 pub struct ShowFragment<'a> {
@@ -120,7 +121,7 @@ pub struct ShowFragment<'a> {
     pub show: &'a Show,
 }
 
-/// A season, with the show's facts out of band: the answer to its own Monitored button.
+/// A season, with the show's count out of band: the answer to its own Monitored button.
 #[derive(Template)]
 #[template(path = "series_season_fragment.html")]
 pub struct SeasonFragment<'a> {
@@ -129,7 +130,7 @@ pub struct SeasonFragment<'a> {
     pub season: &'a Season,
 }
 
-/// An episode's row, with its season's heading and the show's facts out of band: the answer to
+/// An episode's row, with its season's heading and the show's count out of band: the answer to
 /// its own Monitored button.
 #[derive(Template)]
 #[template(path = "series_episode_fragment.html")]
@@ -141,7 +142,7 @@ pub struct EpisodeFragment<'a> {
 }
 
 /// The answer of a show's poller once a grabbed row changed: the rows that changed, the rows
-/// that are gone, their seasons' headings, the show's facts and the poller, all out of band.
+/// that are gone, their seasons' headings, the show's count and the poller, all out of band.
 /// With no show, the poller stops.
 #[derive(Template)]
 #[template(path = "series_grabbed.html")]

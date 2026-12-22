@@ -11,7 +11,7 @@
 //!   GET  /series/{id}/grabbed?queue=&history=   the page's poller: the grabbed rows that changed
 //!   GET  /series/{id}[/season/{n}|/episode/{eid}]/search?id=   a busy Search: has its search run
 //!   POST /series/add/{tvmaze}            Series::add ──► /series/{id}
-//!   POST /series/{id}/remove | search | monitor | unmonitor
+//!   POST /series/{id}/remove | search | monitor | unmonitor | resolution
 //!   POST /series/{id}/season/{n}/search | monitor | unmonitor
 //!   POST /series/{id}/episode/{eid}/search | monitor | unmonitor
 //! ```
@@ -102,6 +102,8 @@ pub enum Action {
     Search(SeriesTarget),
     /// Monitor the target, or stop.
     Monitor(SeriesTarget, bool),
+    /// Want the show in the resolution the form names from now on.
+    Resolution(SeriesId),
 }
 
 #[derive(Clone, Copy)]
@@ -159,6 +161,7 @@ pub fn parse(path: &str) -> Option<Action> {
             .filter(|id| *id > 0)
             .map(Action::Add),
         [id, "remove"] => show_id(id).map(Action::Remove),
+        [id, "resolution"] => show_id(id).map(Action::Resolution),
         [id, verb] => Some(Verb::of(verb)?.on(SeriesTarget::Show(show_id(id)?))),
         [id, "season", season, verb] => {
             let season = u16::try_from(number(season)?).ok()?;
@@ -533,7 +536,24 @@ pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> 
         },
         Action::Search(target) => search(visit, target).await,
         Action::Monitor(target, on) => monitor(visit, target, on).await,
+        Action::Resolution(id) => resolution(visit, id, fields).await,
     }
+}
+
+/// What the resolution select of a show's page asks. The page shows the choice already, so the
+/// answer changes nothing on it and says that it was taken.
+async fn resolution(visit: &Visit, id: SeriesId, fields: &[(String, String)]) -> Response<Body> {
+    let Some(resolution) = model::resolution(field(fields, "resolution")) else {
+        return reply::text(StatusCode::BAD_REQUEST, "the form is not valid");
+    };
+    if let Err(error) = visit.app.series().set_resolution(id, resolution).await {
+        return refused(&error);
+    }
+    if !visit.htmx {
+        return reply::redirect(&visit.at(&format!("/series/{id}")));
+    }
+    let said = format!("Resolution: {}", model::resolution_label(resolution));
+    with_notice(reply::empty(StatusCode::NO_CONTENT), Kind::Ok, &said)
 }
 
 async fn add(visit: &Visit, tvmaze: u32, fields: &[(String, String)]) -> Response<Body> {
@@ -750,6 +770,7 @@ mod tests {
                 Action::Monitor(episode, false),
             ),
             ("/series/7/episode/12/search", Action::Search(episode)),
+            ("/series/7/resolution", Action::Resolution(SeriesId::new(7))),
         ] {
             assert_eq!(parse(path), Some(action), "{path}");
         }
@@ -777,6 +798,7 @@ mod tests {
             "/series/7/season/65536/search",
             "/series/7/season/2",
             "/series/7/season/2/remove",
+            "/series/7/season/2/resolution",
             "/series/7/episode/0/search",
             "/series/7/episode/12/remove",
             "/series/7/episode/12/search/now",

@@ -694,7 +694,7 @@ pub struct Show {
     pub heading: String,
     pub network: String,
     pub status: String,
-    pub resolution: String,
+    pub resolution: ResolutionFilter,
     pub monitored: bool,
     pub had: usize,
     pub aired: usize,
@@ -737,7 +737,7 @@ impl Show {
             title: show.title,
             network: show.network.unwrap_or_default(),
             status: show.status,
-            resolution: resolution_label(show.resolution),
+            resolution: show.resolution,
             monitored: show.monitored,
             had: seasons.iter().map(|season| season.had).sum(),
             aired: seasons.iter().map(|season| season.aired).sum(),
@@ -750,6 +750,13 @@ impl Show {
     /// The count the facts show: `3/10`.
     pub fn count(&self) -> String {
         format!("{}/{}", self.had, self.aired)
+    }
+
+    /// The choices of the resolution select, each with whether it is the show's.
+    pub fn resolutions(&self) -> impl Iterator<Item = (Choice<ResolutionFilter>, bool)> {
+        RESOLUTIONS
+            .map(|choice| (choice, choice.means == self.resolution))
+            .into_iter()
     }
 
     /// Where the page's poller asks, while an episode is grabbed: the grabbed rows, by where
@@ -1369,7 +1376,12 @@ mod tests {
         ]);
         let show = Show::of(detail, NOW, &HashSet::new(), &HashMap::new());
         assert_eq!(show.heading, "The Office (2005)");
-        assert_eq!(show.resolution, "1080p");
+        let chosen: Vec<&str> = show
+            .resolutions()
+            .filter(|(_, chosen)| *chosen)
+            .map(|(choice, _)| choice.value)
+            .collect();
+        assert_eq!(chosen, ["1080p"]);
         assert_eq!(show.link, "https://www.tvmaze.com/shows/526");
         assert_eq!(
             show.count(),
