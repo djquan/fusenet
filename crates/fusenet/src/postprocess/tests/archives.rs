@@ -888,6 +888,40 @@ fn an_unpack_that_outlives_the_download_goes_on_telling_how_far_it_is() {
     assert_eq!(heard.last(), Some(&1.0));
 }
 
+/// The first set is still being unpacked when the download ends, and the second was unpacked whole
+/// but is found damaged, so that it is unpacked again. What was read of it is no progress.
+#[test]
+fn a_set_that_has_to_be_unpacked_again_takes_no_progress_back() {
+    let mut rig = Rig::new("early-progress-back");
+    rig.add_case(STORED);
+    let subs = add_subs(&mut rig, "a-subs");
+    let subs: Vec<&str> = subs.iter().map(String::as_str).collect();
+    change_the_last_stored_volume(&rig);
+    let refused = rig.unpack_early(0, &STORED_VOLUMES);
+    let permits = DirectPermits::new();
+    let turn = permits.hold();
+    let busy = rig.begin_early(1, &subs, permits);
+    let pause = busy.pausing();
+    pause(true);
+    drop(turn);
+
+    let recorder = Recorder::default();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let observe = |update: Update| {
+        let told = matches!(update, Update::Fraction(_));
+        recorder.observer()(update);
+        if told && recorder.stages().last() == Some(&Stage::Extract) {
+            pause(false);
+        }
+        Instant::now() < deadline
+    };
+    let mut input = rig.input(PostProcess::Unpack);
+    input.direct = vec![refused, busy];
+    finished(PostProcessor::new(input).run(&observe));
+    let (_, heard) = recorder.fractions().pop().unwrap();
+    assert!(heard.is_sorted(), "{heard:?}");
+}
+
 /// The volumes of `rar/rar5-stored-multivolume`, under names that start with `stem`.
 fn add_subs(rig: &mut Rig, stem: &str) -> Vec<String> {
     (1..=5)
