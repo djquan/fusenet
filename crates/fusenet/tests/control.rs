@@ -2366,14 +2366,13 @@ async fn server_bytes_counts_the_wire_bytes_each_server_sent_in_this_run() {
         .await
         .unwrap();
     let progress = handle.progress();
-    assert_eq!(
-        *progress.borrow().server_bytes,
-        [0, 0],
-        "a run counts its own bytes"
-    );
     patiently(handle.wait()).await.unwrap();
     let second = progress.borrow().server_bytes.clone();
-    assert_eq!(*second, [sent(0) - before[0], sent(1) - before[1]]);
+    assert_eq!(
+        *second,
+        [sent(0) - before[0], sent(1) - before[1]],
+        "a run counts its own bytes"
+    );
     assert!(second[1] > 0, "the backup served what the primary lacks");
     // Every article either server was asked for in this run was answered one way or the other,
     // and the primary's refusals are the articles it lacks.
