@@ -232,7 +232,7 @@ async fn boxes_in_one_row_have_one_top_and_one_bottom() {
         size(&browser, viewport).await;
         for (path, least) in [
             ("/queue", 2),
-            ("/history", 4),
+            ("/history", 3),
             ("/search?q=Alpha", 3),
             ("/search", 2),
             ("/series/add", 2),

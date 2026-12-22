@@ -8,7 +8,9 @@ use crate::jobs_kit;
 
 use common::{TempDir, nzo};
 use fusenet_server::domain::{CategoryName, FailKind, JobRow, NzoId, Outcome, Phase, PhaseKind};
-use fusenet_server::store::{HISTORY_LIMIT, HistoryQuery, Removal, Store, StoreError};
+use fusenet_server::store::{
+    Counted, HISTORY_LIMIT, HistoryQuery, Removal, Store, StoreError, Taking,
+};
 use jobs_kit::{Stage, add_waiting, at, completion, failure, open, post_input, reach, read};
 use rusqlite::Connection;
 
@@ -346,6 +348,80 @@ async fn words_are_found_in_any_order_and_case_and_search_keeps_the_meaning_the_
         };
         assert_eq!(found(search).await, expected, "search={text:?}");
     }
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_bulk_act_takes_the_jobs_that_were_counted_or_none() {
+    let dir = TempDir::new("history-counted");
+    let store = open(&dir);
+    for n in 1..=3 {
+        finish(&store, n, i64::from(n) * 100, false).await;
+    }
+    let locked = add_waiting(&store, 4).await;
+    // `failure` ends at 400.
+    store
+        .fail(&locked, failure(FailKind::WrongPassword))
+        .await
+        .unwrap();
+    finish(&store, 5, 500, true).await;
+    let count = async |taking| store.count_history(query(), taking).await.unwrap();
+    let take = async |taking, counted| {
+        store
+            .counted_history(query(), taking, counted)
+            .await
+            .unwrap()
+    };
+
+    let failed = count(Taking::Failed).await;
+    let retryable = count(Taking::Retryable).await;
+    let completed = count(Taking::Completed).await;
+    assert_eq!((failed.jobs, retryable.jobs, completed.jobs), (4, 3, 1));
+    assert_eq!(
+        Counted::parse(&failed.to_string()),
+        Some(failed),
+        "the page writes it into a button and reads it back"
+    );
+    for odd in ["", "4", "4.400", "4.400.zz", "4.400.1.1", "-1.400.1"] {
+        assert_eq!(Counted::parse(odd), None, "{odd:?}");
+    }
+    let all = Some(vec![nzo(4), nzo(3), nzo(2), nzo(1)]);
+    assert_eq!(take(Taking::Failed, failed).await, all);
+    assert_eq!(
+        take(Taking::Retryable, retryable).await,
+        Some(vec![nzo(3), nzo(2), nzo(1)])
+    );
+    assert_eq!(
+        take(Taking::Completed, failed).await,
+        None,
+        "a count of others"
+    );
+
+    finish(&store, 6, 600, false).await;
+    assert_eq!(
+        take(Taking::Failed, failed).await,
+        all,
+        "a job that failed after the count is not taken, and does not stop the act"
+    );
+
+    // One that joins with a time from before the count: it was in the archive.
+    let old = finish(&store, 7, 150, false).await;
+    assert_eq!(take(Taking::Failed, failed).await, None);
+    store
+        .delete_history(std::slice::from_ref(&old), Removal::Archive)
+        .await
+        .unwrap();
+    assert_eq!(take(Taking::Failed, failed).await, all);
+
+    // As many as before, and another one: the number alone would not tell.
+    store
+        .delete_history(&[nzo(2)], Removal::Delete)
+        .await
+        .unwrap();
+    assert_eq!(take(Taking::Failed, failed).await, None);
+    store.unarchive(&old).await.unwrap();
+    assert_eq!(count(Taking::Failed).await.jobs, 5);
+    assert_eq!(take(Taking::Failed, failed).await, None);
     store.shutdown().await.unwrap();
 }
 
