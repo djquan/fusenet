@@ -4,6 +4,7 @@
 //!   <library>/                        the category's folder, as any job's is resolved
 //!   ├── .fusenet/<job name>/          where a job of the library is published, which media
 //!   │                                 servers skip for its dot
+//!   ├── .fusenet/replaced/<n>/        where a file that gave way to a better one is kept a week
 //!   ├── <Show (Year)>/Season NN/      where the import of a show renames each video to
 //!   └── <Title (Year)>/               the same of a movie
 //! ```
@@ -15,6 +16,10 @@ use crate::settings::Snapshot;
 
 /// The folder of a library that a job grabbed for it is published in.
 pub const INCOMING: &str = ".fusenet";
+
+/// The folder in [`INCOMING`] where the files that gave way to another are kept, each in a folder of
+/// its own.
+pub const REPLACED: &str = "replaced";
 
 /// Where what a watcher collects goes, as the settings are now.
 #[derive(Debug, Clone, PartialEq, Eq)]

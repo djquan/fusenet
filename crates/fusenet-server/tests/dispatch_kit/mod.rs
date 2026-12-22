@@ -59,11 +59,17 @@ pub fn source(files: &[(&str, usize)], part_size: usize) -> ArticleSource {
 
 /// The NZB of one file of the source: jobs of different content on one server.
 pub fn nzb_of(source: &ArticleSource, file: usize) -> Vec<u8> {
+    nzb_of_files(source, &[file])
+}
+
+/// The NZB of some files of the source.
+pub fn nzb_of_files(source: &ArticleSource, files: &[usize]) -> Vec<u8> {
     let text = source.nzb("news.test");
     let start = text.find(" <file ").unwrap();
     let end = text.rfind("</nzb>").unwrap();
     let blocks: Vec<&str> = text[start..end].split_inclusive(" </file>\n").collect();
-    format!("{}{}{}", &text[..start], blocks[file], &text[end..]).into_bytes()
+    let blocks: String = files.iter().map(|&file| blocks[file]).collect();
+    format!("{}{blocks}{}", &text[..start], &text[end..]).into_bytes()
 }
 
 /// The message ids of every part of every file.

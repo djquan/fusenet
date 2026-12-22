@@ -15,6 +15,7 @@ use fusenet_server::store::{LastSearch, SearchResult};
 use fusenet_testserver::{ErrorReply, FakeShow, IndexerFaults, Release, Takedown};
 use fusenet_tv::Resolution;
 use fusenet_tv::choose::ResolutionFilter;
+use fusenet_tv::upgrade::Wish;
 use futures_util::FutureExt;
 
 const TVDB: u32 = 73_244;
@@ -486,7 +487,11 @@ async fn a_changed_resolution_is_that_of_later_grabs_and_searches_for_nothing_by
     let had = w.episode(id, 1, 1).await;
     let series = w.app.series().clone();
     let wanted = ResolutionFilter::Only(Resolution::R720);
-    series.set_resolution(id, wanted).await.unwrap();
+    let wish = Wish {
+        resolution: wanted,
+        upgrade: false,
+    };
+    series.set_wish(id, wish).await.unwrap();
 
     let detail = series.detail(id).await.unwrap().unwrap();
     assert_eq!(detail.show.resolution, wanted);
@@ -507,7 +512,7 @@ async fn a_changed_resolution_is_that_of_later_grabs_and_searches_for_nothing_by
     assert_eq!(w.live_titles().await, [small]);
 
     assert!(matches!(
-        series.set_resolution(SeriesId::new(99), wanted).await,
+        series.set_wish(SeriesId::new(99), wish).await,
         Err(SeriesError::NotFound)
     ));
 }

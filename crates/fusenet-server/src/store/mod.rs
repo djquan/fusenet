@@ -35,6 +35,7 @@ mod notices;
 mod nzb;
 mod pause;
 mod readers;
+mod replaced;
 mod series;
 mod session;
 mod stats;
@@ -75,10 +76,12 @@ pub use moves::{Place, Removal, Removed};
 pub use movies::{MoviePick, NewMovieGrab};
 pub use notices::{ClaimedMessage, NoticeTopic, WaitingEvent};
 pub use nzb::StagedNzb;
+pub use replaced::{GaveWay, ReplacedFile};
 pub use series::{
-    AcrossRow, EpisodeFile, EpisodeRow, LastSearch, NewSeries, NewSeriesGrab, OnDisk, Refreshed,
-    SearchResult, SearchRow, SearchScope, SeriesAdded, SeriesCounts, SeriesEpisodes, SeriesGrab,
-    SeriesPick, SeriesRow, SeriesSearch, SettledGrab, Settlement, SpecialRow, WantedShows,
+    AcrossRow, EpisodeFile, EpisodeRow, FileAge, LastSearch, NewSeries, NewSeriesGrab, OnDisk,
+    Refreshed, ReplaceAsked, SearchResult, SearchRow, SearchScope, SeriesAdded, SeriesCounts,
+    SeriesEpisodes, SeriesGrab, SeriesPick, SeriesRow, SeriesSearch, SettledGrab, Settlement,
+    SpecialRow, WantedShows,
 };
 pub use session::{SessionRow, WarningRow};
 

@@ -188,6 +188,7 @@ pub async fn grab(rig: &Rig, series: SeriesId, episodes: &[EpisodeId], title: &s
                 pick: SeriesPick {
                     series,
                     quality: quality(),
+                    revision: 1,
                     episodes: episodes.to_vec(),
                     grabbed: rig.clock.now(),
                 },
@@ -210,6 +211,7 @@ pub async fn import(rig: &Rig, nzo_id: &NzoId, files: &[EpisodeId]) -> bool {
                     .map(|&episode| (episode, file(episode)))
                     .collect(),
                 block: None,
+                ..Settlement::default()
             },
         )
         .await

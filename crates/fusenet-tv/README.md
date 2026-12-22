@@ -18,7 +18,7 @@ The hostile input here is a release name from an indexer and a JSON answer from 
 | `tvmaze::read_episodes` -> `Vec<Episode>` | `GET /shows/{id}/episodes?specials=1`: the episodes with their air time in unix seconds, and the `significant_special`s with no number among them, the only answer that lists them. Held to the same limits as a show |
 | `choose::choose` -> `Pick` | The offers to grab, from a `choose::Show`, the `Wants` and the `Offer`s: five rules, then a ranking, then no two picks that share an episode |
 | `choose::is_numbered_release` | Whether an offer is a release of the show numbered by episode or season, wanted or not: the first two rules of `choose`. The watcher asks a search of each episode only when a cut season search held one |
-| `choose::Wants::{in_season, season_pack}` | The episodes wanted in a season, and the episodes a pack of the whole season would give, when it has fully aired and every monitored episode of it is wanted. `choose` reads the season pack rule from it, and so does the watcher when it plans a search |
+| `choose::Wants` | What the show wants now: the `episodes` that have no file, those `held` that have one a better file may replace, and the facts of each season |
 | `AirDate`, `parse_rfc3339` | A calendar date from year 1 to 9999 and its unix second; an RFC 3339 time with its offset to unix seconds, by hand |
 
 `tvmaze::Show` is what TVmaze says, and `choose::Show` is what the choice needs (title keys, ids, the year of its first episode, and the resolution wanted); the two are different types in different modules.
@@ -33,7 +33,7 @@ The hostile input here is a release name from an indexer and a JSON answer from 
 
 ## Choosing
 
-`choose::choose(show, wants, offers)` accepts an offer when its title parses to episodes or a season, it is this show, every episode it covers is wanted (a season pack also needs its season fully aired and every monitored episode of it wanted), the show's `upgrade::Wish` takes its resolution, and its title is not blocked. The accepted offers are ranked by resolution (1080p, 720p, 2160p, 576p, 480p, none stated), source (remux, Blu-ray, WEB-DL, WEBRip, TV, none stated), revision, the wanted episodes covered, the indexer's priority and the oldest post; walking that order, an offer is picked only when none of its episodes is in an earlier pick. The picture comes before the revision, as in Sonarr, so a `PROPER` 480p never beats a 1080p WEB-DL; of two releases of one picture and source, the better revision of one episode keeps a season pack that holds it from being picked.
+`choose::choose(show, wants, offers, now)` accepts an offer when its title parses to episodes or a season, it is this show, every episode it covers gains by it, which is to be wanted or to have a file the offer beats (a season pack also needs its season fully aired and every monitored episode of it to gain), the show's `upgrade::Wish` takes its resolution, and its title is not blocked. The accepted offers are ranked by resolution (1080p, 720p, 2160p, 576p, 480p, none stated), source (remux, Blu-ray, WEB-DL, WEBRip, TV, none stated), revision, the episodes that gain, the indexer's priority and the oldest post; walking that order, an offer is picked only when none of its episodes is in an earlier pick. The picture comes before the revision, as in Sonarr, so a `PROPER` 480p never beats a 1080p WEB-DL; of two releases of one picture and source, the better revision of one episode keeps a season pack that holds it from being picked.
 
 **Which show an offer is.** The item's `tvdb` or `tvmaze` id decides when both it and the show have one of a kind (an id of 0 is no id; the newznab reader leaves it out). With no id to compare, the title decides:
 
@@ -147,7 +147,7 @@ fn main() {
         offer(2, "The.Office.S01E02.1080p.WEB-DL.DD5.1.H.264-GRP"),
         offer(1, "The.Office.S01E03.1080p.WEB-DL.DD5.1.H.264-GRP"),
     ];
-    let picks = choose(&show, &wants, &offers);
+    let picks = choose(&show, &wants, &offers, 1_700_000_000);
     assert_eq!(picks.len(), 1);
     assert_eq!(picks[0].offer, 1);
     assert_eq!(picks[0].episodes, [(1, 2)]);
@@ -158,7 +158,7 @@ These examples run as doctests (`cargo test -p fusenet-tv --doc`).
 
 ## What replaces a file
 
-`upgrade::Wish` is the resolution wanted and whether a lower one is taken until it is found. `takes(resolution)` says what may be taken, `rank(picture)` in which order, and `beats(offer, held, now)` whether an offer replaces the file that is here: within 14 days of the first file a higher resolution up to the wanted one or a `PROPER` of the same quality, and at any time any release of at least the file's resolution once a person asked for another. Series and movies both ask it.
+`upgrade::Wish` is the resolution wanted and whether a lower one is taken until it is found. `takes(resolution)` says what may be taken, `rank(picture)` in which order, and `beats(offer, held, now)` whether an offer replaces the file that is here: within 14 days of the first file a higher resolution up to the wanted one or a `PROPER` of the same quality, and at any time any release of at least the file's resolution once a person asked for another. `may_give_way(held, now)` says whether anything could replace the file, and `seeks(held, now)` whether a better one is searched for and not only taken from a feed: it is below the wanted resolution, or a person asked. Series and movies both ask it.
 
 ## Tests
 

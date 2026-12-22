@@ -23,10 +23,11 @@ use std::time::Duration;
 use tokio::task::JoinHandle;
 
 use super::hunt::{Hunter, Searching};
-use super::import::{self, Part, Plan};
+use super::import::{self, Plan};
 use crate::app::AppState;
 use crate::collect::files::remove_finished;
 use crate::collect::offers::Gone;
+use crate::collect::replaced;
 use crate::collect::step::{Failing, Reach, Stopped, import_wait, secs};
 use crate::domain::{Asker, BlockReason, Outcome, Phase, SeriesTarget, Timestamp};
 use crate::store::{SeriesGrab, Settlement};
@@ -162,7 +163,7 @@ impl Watch {
 
     /// Deals with each live grab whose job has ended: imports a job that completed, unless an
     /// import of it failed and its wait is not over, and blocks the release of one that failed or
-    /// that the user took away.
+    /// that the user took away. Then the files that gave way to those of an import leave the library.
     async fn settle(&self, state: &mut State) -> Result<(), Stopped> {
         let store = self.app.store();
         let Some(grabs) = store
@@ -191,6 +192,9 @@ impl Watch {
                 Some(_) => {}
             }
         }
+        for text in replaced::retire(store, now).await? {
+            self.say(state, &text).await?;
+        }
         Ok(())
     }
 
@@ -203,8 +207,8 @@ impl Watch {
     ) -> Result<(), Stopped> {
         let now = self.app.series().clock().now();
         let settlement = Settlement {
-            files: Vec::new(),
             block: Some(reason.clone()),
+            ..Settlement::default()
         };
         let settled = self
             .app
@@ -256,7 +260,7 @@ impl Watch {
     }
 
     /// Moves the videos of the finished job into the library and settles the grab with the files
-    /// they became. An episode of the grab that had no video stays wanted, and the release is
+    /// they became. An episode that has a file by now keeps it unless the release still beats it. An episode of the grab that had no video stays wanted, and the release is
     /// blocked for it. The job's folder goes when every video in it was imported.
     async fn import(
         &self,
@@ -274,23 +278,30 @@ impl Watch {
         else {
             return Ok(());
         };
-        let parts: Vec<Part> = rows
-            .episodes
-            .iter()
-            .filter(|episode| grab.episodes.contains(&episode.id))
-            .map(|episode| Part {
-                id: episode.id,
-                season: episode.season,
-                number: episode.number,
-                title: episode.title.clone(),
-            })
-            .collect();
+        let root = series.library().root().to_owned();
+        let Some(leaving) = self
+            .app
+            .store()
+            .replaced_files()
+            .await
+            .reached("read the files that gave way")?
+        else {
+            return Ok(());
+        };
+        let leaving = leaving
+            .into_iter()
+            .filter(|old| old.moved.is_none() && old.file.library == root)
+            .map(|old| old.file.path);
         let plan = Plan {
-            library: series.library().root().to_owned(),
+            taken: (rows.episodes.iter())
+                .filter_map(|episode| Some(episode.file.as_ref()?.path.clone()))
+                .chain(leaving)
+                .collect(),
+            library: root,
             folder: rows.series.folder.clone(),
             storage: storage.to_owned(),
             quality: grab.quality,
-            parts,
+            parts: import::parts(&rows, grab),
         };
         let imported = match tokio::task::spawn_blocking(move || import::import(&plan)).await {
             Ok(Ok(imported)) => imported,
@@ -306,6 +317,7 @@ impl Watch {
             BlockReason::NoVideo(codes.join(", "))
         });
         let folder_goes = imported.folder_goes();
+        crash_point!("after_library_place");
         let now = series.clock().now();
         let settled = self
             .app
@@ -315,6 +327,8 @@ impl Watch {
                 now,
                 Settlement {
                     files: imported.files,
+                    replaced: imported.replaced,
+                    changed: imported.changed,
                     block: block.clone(),
                 },
             )
@@ -323,6 +337,7 @@ impl Watch {
         if settled != Some(true) {
             return Ok(());
         }
+        crash_point!("after_library_settle");
         match &block {
             Some(reason) => {
                 tracing::info!(release = %grab.title, %reason, "a release of a show is blocked");

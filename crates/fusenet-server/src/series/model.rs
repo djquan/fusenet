@@ -7,10 +7,12 @@ use std::path::PathBuf;
 
 use fusenet_tv::choose::{SeasonFacts, Show, Wants};
 use fusenet_tv::title::key;
-use fusenet_tv::upgrade::Wish;
+use fusenet_tv::upgrade::{Held, Picture, Wish};
 
-use crate::domain::{EpisodeId, EpisodeState, SeriesId, Timestamp, episode_state, has_aired};
-use crate::store::{LastSearch, SeriesCounts, SeriesEpisodes, SeriesRow, SettledGrab};
+use crate::domain::{
+    EpisodeId, EpisodeState, NzoId, SeriesId, Timestamp, episode_state, has_aired,
+};
+use crate::store::{EpisodeRow, LastSearch, SeriesCounts, SeriesEpisodes, SeriesRow, SettledGrab};
 
 /// One line of the list of shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,8 +117,11 @@ pub struct Hunt {
     pub folder: String,
     /// The show as the choice of a release reads it.
     pub show: Show,
-    /// What the show wants now.
+    /// What the show wants now, with the files a better one may replace.
     pub wants: Wants,
+    /// The episodes the indexers are asked for: those wanted, and those whose file is below what
+    /// is wanted or that a person asked another file for. A feed is read for all of `wants`.
+    pub sought: BTreeSet<(u16, u16)>,
     /// The row of every episode the show has, by season and number: what a pick of the choice,
     /// which names episodes by those, is recorded with.
     pub episodes: BTreeMap<(u16, u16), EpisodeId>,
@@ -128,13 +133,14 @@ pub struct Hunt {
 /// Whose rules say which episodes a look at a show is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Named {
-    /// The show's: the episodes it wants.
+    /// The show's: the episodes it wants, and those a person asked another file for.
     Wants,
     /// A person's who named a season: its aired episodes that are missing, the monitored ones of
     /// it when it has any and every one when it has none. Whether the show is watched does not
     /// matter.
     Season(u16),
-    /// A person's who named an episode: that one, if it aired and is missing.
+    /// A person's who named an episode: that one, if it aired and is missing, or another file is
+    /// asked for.
     Episode(EpisodeId),
 }
 
@@ -142,7 +148,7 @@ impl Named {
     /// Whether the rules name the episode, whatever it is now.
     fn names(self, episode: &EpisodeView, all: &[EpisodeView]) -> bool {
         match self {
-            Self::Wants => episode.monitored,
+            Self::Wants => episode.monitored || episode.replacing(),
             Self::Season(season) => {
                 let none_monitored = || {
                     all.iter()
@@ -166,18 +172,48 @@ impl Named {
 }
 
 impl Hunt {
+    /// The episodes that are sought in `season`, in order.
+    pub(super) fn sought_in(&self, season: u16) -> Vec<(u16, u16)> {
+        self.sought
+            .range((season, 0)..=(season, u16::MAX))
+            .copied()
+            .collect()
+    }
+
+    /// Whether no release could give the show anything.
+    pub(super) fn is_content(&self) -> bool {
+        self.wants.episodes.is_empty() && self.wants.held.is_empty()
+    }
+
+    /// Leaves the episodes `held` out of what is looked for.
+    pub(super) fn leave_out(&mut self, held: &HashSet<EpisodeId>) {
+        let ids = &self.episodes;
+        let stays = |key: &(u16, u16)| ids.get(key).is_none_or(|id| !held.contains(id));
+        self.wants.episodes.retain(stays);
+        self.wants.held.retain(|key, _| stays(key));
+        self.sought.retain(stays);
+    }
+
     pub(super) fn of(
         rows: &SeriesEpisodes,
         blocked: HashSet<String>,
         now: Timestamp,
         named: Named,
     ) -> Self {
+        let wants = wants(&rows.series, &views(rows, now), now, named);
+        let wish = wish(&rows.series);
+        let below = wants.held.iter();
+        let below = below.filter(|(_, held)| wish.seeks(held, now.secs()));
         Self {
             id: rows.series.id,
             title: rows.series.title.clone(),
             folder: rows.series.folder.clone(),
             show: choose_show(&rows.series),
-            wants: wants(&views(rows, now), now, named),
+            sought: (wants.episodes.iter())
+                .chain(below.map(|(key, _)| key))
+                .copied()
+                .collect(),
+            wants,
             episodes: rows
                 .episodes
                 .iter()
@@ -211,6 +247,30 @@ pub struct EpisodeView {
     pub file: Option<PathBuf>,
     /// The last search for it, of the episode, its season or its show, whoever asked.
     pub search: Option<LastSearch>,
+    /// The file it has, as the choice of a release reads it.
+    pub held: Option<Held>,
+    /// The job that fetches another file, for an episode that has one.
+    pub better: Option<NzoId>,
+}
+
+impl EpisodeView {
+    /// Whether a person asked for another file in the place of the one it has.
+    pub fn replacing(&self) -> bool {
+        self.held.is_some_and(|held| held.replace)
+    }
+}
+
+/// The file an episode has, as the choice of a release reads it.
+pub(super) fn held_file(episode: &EpisodeRow) -> Option<Held> {
+    let file = episode.file.as_ref()?;
+    Some(Held {
+        picture: Picture {
+            quality: file.quality,
+            revision: episode.age.revision,
+        },
+        first: episode.age.first.map(Timestamp::secs),
+        replace: episode.age.replace_asked.is_some(),
+    })
 }
 
 /// A special with no number, with what it is now: never wanted, so `Unaired`, `Unmonitored` or
@@ -263,6 +323,10 @@ pub(super) fn views(rows: &SeriesEpisodes, now: Timestamp) -> Vec<EpisodeView> {
             last: rows.settled.get(&episode.id).cloned(),
             file: episode.file.as_ref().map(|file| file.path.clone()),
             search: episode.search,
+            held: held_file(episode),
+            better: (rows.grabs.get(&episode.id))
+                .filter(|_| episode.file.is_some())
+                .cloned(),
             state: episode_state(
                 episode.aired,
                 rows.series.monitored && episode.monitored,
@@ -277,14 +341,32 @@ pub(super) fn views(rows: &SeriesEpisodes, now: Timestamp) -> Vec<EpisodeView> {
 /// What is looked for by the rules of `named`: its episodes, and for each season how many a pack
 /// of it must bring for the pack to be taken, and whether every episode of it has aired. A pack
 /// must bring every episode the rules name, and one is never taken for a single episode of a
-/// longer season that a person asked for.
-pub(super) fn wants(views: &[EpisodeView], now: Timestamp, named: Named) -> Wants {
+/// longer season that a person asked for. An episode that has a file is looked for while a better
+/// one may replace it, by the watcher only while the show and it are monitored, or when a person
+/// asked for another.
+pub(super) fn wants(
+    show: &SeriesRow,
+    views: &[EpisodeView],
+    now: Timestamp,
+    named: Named,
+) -> Wants {
+    let wish = wish(show);
+    let watched = named != Named::Wants || show.monitored;
+    let mut held = BTreeMap::new();
     let mut seasons: BTreeMap<u16, SeasonFacts> = BTreeMap::new();
     let mut episodes = BTreeSet::new();
     for episode in views {
         let is_named = named.names(episode, views);
         if is_named && named.looks_for(&episode.state) {
             episodes.insert((episode.season, episode.number));
+        }
+        if let Some(file) = episode.held
+            && is_named
+            && episode.better.is_none()
+            && (watched || file.replace)
+            && wish.may_give_way(&file, now.secs())
+        {
+            held.insert((episode.season, episode.number), file);
         }
         let facts = seasons.entry(episode.season).or_insert(SeasonFacts {
             monitored: 0,
@@ -293,7 +375,11 @@ pub(super) fn wants(views: &[EpisodeView], now: Timestamp, named: Named) -> Want
         facts.monitored += u32::from(is_named || matches!(named, Named::Episode(_)));
         facts.aired &= has_aired(episode.aired, now);
     }
-    Wants { episodes, seasons }
+    Wants {
+        episodes,
+        held,
+        seasons,
+    }
 }
 
 /// What a release must say to be this show: the key of its title. `title::key` leaves out a year
@@ -314,10 +400,15 @@ pub(super) fn choose_show(series: &SeriesRow) -> Show {
         tvmaze: Some(series.tvmaze),
         year: series.year,
         country: series.country.clone(),
-        wish: Wish {
-            resolution: series.resolution,
-            upgrade: series.upgrade,
-        },
+        wish: wish(series),
+    }
+}
+
+/// What the show is wanted in.
+pub(super) fn wish(series: &SeriesRow) -> Wish {
+    Wish {
+        resolution: series.resolution,
+        upgrade: series.upgrade,
     }
 }
 
@@ -331,7 +422,7 @@ mod tests {
 
     use super::*;
     use crate::domain::NzoId;
-    use crate::store::{EpisodeFile, EpisodeRow};
+    use crate::store::{EpisodeFile, FileAge};
 
     const NOW: i64 = 1_000;
 
@@ -375,6 +466,7 @@ mod tests {
             timed: true,
             monitored,
             file: None,
+            age: FileAge::default(),
             search: None,
         }
     }
@@ -453,7 +545,7 @@ mod tests {
             &[(3, "SABnzbd_nzo_aaaaaaaa")],
         );
         let now = Timestamp::from_secs(NOW);
-        let wants = wants(&views(&rows, now), now, Named::Wants);
+        let wants = wants(&rows.series, &views(&rows, now), now, Named::Wants);
         assert_eq!(
             wants.episodes.into_iter().collect::<Vec<_>>(),
             [(1, 2), (2, 1)],
@@ -503,7 +595,7 @@ mod tests {
         let now = Timestamp::from_secs(NOW);
         for watched in [true, false] {
             rows.series.monitored = watched;
-            let look = |named| wants(&views(&rows, now), now, named);
+            let look = |named| wants(&rows.series, &views(&rows, now), now, named);
             let named = |named| look(named).episodes.into_iter().collect::<Vec<_>>();
             assert_eq!(
                 named(Named::Season(1)),
@@ -548,7 +640,7 @@ mod tests {
             &[],
         );
         let now = Timestamp::from_secs(NOW);
-        assert!(!wants(&views(&rows, now), now, Named::Wants).seasons[&1].aired);
+        assert!(!wants(&rows.series, &views(&rows, now), now, Named::Wants).seasons[&1].aired);
     }
 
     #[test]

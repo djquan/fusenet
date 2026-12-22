@@ -10,6 +10,11 @@
 {%- endif -%}
 {%- endif -%}
 {%- if let Some((resolution, source)) = s.quality -%}<span class="state-quality">{{ resolution }}{% if !source.is_empty() %}<span class="state-source"> {{ source }}</span>{% endif %}</span>{%- endif -%}
+{%- if let Some(next) = s.next -%}
+{%- if let Some(job) = next.job -%}<a class="state-next chip chip--{{ next.chip }}" href="{{ base }}{{ job }}">{{ next.word }}</a>
+{%- else -%}<span class="state-next chip chip--{{ next.chip }}">{{ next.word }}</span>
+{%- endif -%}
+{%- endif -%}
 {%- for note in s.notes -%}
 {%- if let Some(href) = note.href -%}<a class="state-note" href="{{ base }}{{ href }}">{{ note.text }}</a>
 {%- else -%}<span class="state-note">{{ note.text }}{% if note.at.is_some() %} {% call when(note.at) %}{% endcall %}{% endif %}</span>
@@ -33,10 +38,10 @@
 {%- endmacro -%}
 
 {#- What an episode offers: its Search, or for one that is here its Details, which open under the
-    row, or for a special nobody can monitor a search by name. -#}
+    row and have its Replace, or for a special nobody can monitor a search by name. -#}
 {%- macro episode_act(base, e) -%}
 {%- if let Some(search) = e.search -%}{% call search_button(base, search, false) %}{% endcall %}
-{%- else if e.file.is_some() -%}<details class="episode-panel" id="details-{{ e.id }}"><summary class="btn btn--quiet">Details<span class="sr-only"> {{ e.name }}</span></summary><dl class="facts episode-detail"><div><dt>File</dt><dd>{{ e.file_breaks() }}</dd></div></dl></details>
+{%- else if e.file.is_some() -%}<details class="episode-panel" id="details-{{ e.id }}"{% if e.open %} open{% endif %}><summary class="btn btn--quiet">Details<span class="sr-only"> {{ e.name }}</span></summary><dl class="facts episode-detail"><div><dt>File</dt><dd>{{ e.file_breaks() }}</dd></div></dl>{% if let Some(replacing) = e.replacing %}<button id="replace-{{ e.id }}" class="btn btn--quiet episode-replace" type="button" hx-post="{{ base }}/series/{{ e.show }}/episode/{{ e.id }}/{% if replacing %}keep{% else %}replace{% endif %}" hx-target="closest tr" hx-swap="outerHTML">{% if replacing %}Keep{% else %}Replace{% endif %}<span class="sr-only"> {{ e.name }}</span></button>{% endif %}</details>
 {%- else if let Some(query) = e.by_name -%}<a class="btn btn--quiet" href="{{ base }}/search?{{ query }}">Search<span class="sr-only"> {{ e.title }}</span></a>
 {%- endif -%}
 {%- endmacro -%}
@@ -96,10 +101,10 @@
 </details>
 {%- endmacro -%}
 
-{#- The resolution a show is wanted in: a choice, which its form posts as it is made, and with its
-    button where no script runs. -#}
+{#- The resolution a show is wanted in, and whether a lower one will do until it is found: choices
+    which their form posts as each is made, and with its button where no script runs. -#}
 {%- macro show_resolution(base, show, csrf) -%}
-<form id="resolution-form" class="show-resolution" method="post" action="{{ base }}/series/{{ show.id }}/resolution" hx-post="{{ base }}/series/{{ show.id }}/resolution" hx-trigger="change" hx-swap="none"><input type="hidden" name="csrf" value="{{ csrf }}"><label for="show-resolution">Resolution</label><select id="show-resolution" name="resolution" autocomplete="off">{% for choice in show.resolutions() %}<option value="{{ choice.0.value }}"{% if choice.1 %} selected{% endif %}>{{ choice.0.label }}</option>{% endfor %}</select><noscript><button class="btn btn--quiet" type="submit">Save</button></noscript></form>
+<form id="resolution-form" class="show-resolution" method="post" action="{{ base }}/series/{{ show.id }}/resolution" hx-post="{{ base }}/series/{{ show.id }}/resolution" hx-trigger="change" hx-swap="none"><input type="hidden" name="csrf" value="{{ csrf }}"><label for="show-resolution">Resolution</label><select id="show-resolution" name="resolution" autocomplete="off">{% for choice in show.resolutions() %}<option value="{{ choice.0.value }}"{% if choice.1 %} selected{% endif %}>{{ choice.0.label }}</option>{% endfor %}</select><label class="show-lower"><input type="checkbox" name="upgrade" value="1" autocomplete="off"{% if show.upgrade %} checked{% endif %}> Accept lower until it is found</label><noscript><button class="btn btn--quiet" type="submit">Save</button></noscript></form>
 {%- endmacro -%}
 
 {%- macro show_facts(show) -%}

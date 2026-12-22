@@ -185,6 +185,39 @@ fn a_file_larger_than_what_is_wanted_now_is_replaced_by_the_wanted_resolution() 
     assert!(!wish.beats(web(R::R720), &have, SOON));
 }
 
+#[test]
+fn a_file_is_searched_for_while_it_is_below_what_is_wanted_or_a_person_asked() {
+    let low = held(web(R::R720));
+    let last = FIRST + WINDOW_SECS - 1;
+    let wish = up_to(R::R1080);
+    assert!(wish.seeks(&low, last));
+    assert!(!wish.seeks(&low, last + 1), "the window is over");
+    assert!(!exactly(Only(R::R1080)).seeks(&low, SOON));
+    let there = held(web(R::R1080));
+    assert!(!wish.seeks(&there, SOON), "only a PROPER could replace it");
+    assert!(wish.may_give_way(&there, SOON), "and a feed may list one");
+    let asked = Held {
+        first: None,
+        replace: true,
+        ..there
+    };
+    assert!(exactly(Any).seeks(&asked, last + 1));
+    assert!(exactly(Any).may_give_way(&asked, last + 1));
+}
+
+/// What cannot give way is beaten by nothing, so that a look for a better file costs nothing then.
+#[test]
+fn nothing_beats_a_file_that_may_not_give_way() {
+    let late = FIRST + WINDOW_SECS;
+    for a in RESOLUTIONS {
+        for b in RESOLUTIONS {
+            let have = held(web(b));
+            assert!(!up_to(R::R1080).may_give_way(&have, late));
+            assert!(!up_to(R::R1080).beats(picture(a, S::WebDl, 3), &have, late));
+        }
+    }
+}
+
 /// Each automatic replacement is a step up that no later one undoes, so a file cannot be replaced
 /// back and forth.
 #[test]

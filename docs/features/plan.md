@@ -103,15 +103,13 @@ Edges:
 
 ## Upgrades and Replace
 
-**Built.** `fusenet_tv::upgrade`: `Wish { resolution, upgrade }` with `takes`, `rank` and `beats(offer, held, now)`, the one function that says whether an offer beats a file. Migration 015: `series.upgrade` (0 for every show), `episode.file_revision`, `file_release`, `file_first`, `file_at`, `replace_asked`, `series_grab.revision` and `replaced_file`. The settling of a grab writes `file_release`, `file_first`, `file_at` and `file_revision`.
+**Built**, but for movies, which stage 2 adds. `fusenet_tv::upgrade`: `Wish { resolution, upgrade }` with `takes`, `rank`, `may_give_way`, `seeks` and `beats(offer, held, now)`, the one function that says whether an offer beats a file. Migration 015 has the columns. `collect::replaced::retire` moves and removes what gave way, for series and movies.
 
 | The file | An offer beats it when the wish takes it and |
 | --- | --- |
 | Replace was asked for | it is of the file's resolution at least, or of the wanted one |
 | Within 14 days of `file_first`, upgrades on | it is of a higher resolution, up to the wanted one, or a later revision of the same resolution and source |
 | Otherwise | never |
-
-**Lane.**
 
 ```rust
 // fusenet-tv
@@ -120,13 +118,14 @@ pub fn choose(show: &Show, wants: &Wants, offers: &[Offer], now: i64) -> Vec<Pic
 // series service
 pub async fn set_wish(&self, id: SeriesId, wish: Wish) -> Result<(), SeriesError>;   // replaces set_resolution
 pub async fn replace(&self, id: SeriesId, episode: EpisodeId) -> Result<(), SeriesError>;
+pub async fn keep(&self, id: SeriesId, episode: EpisodeId) -> Result<(), SeriesError>;
 // collect/replaced.rs, for series and movies
-pub async fn retire(store: &Store, now: Timestamp) -> Result<(), Stopped>;
+pub async fn retire(store: &Store, now: Timestamp) -> Result<Vec<String>, Stopped>;   // what could not be done
 ```
 
-1. **Look.** An episode is looked for when it is wanted, or when it has a file that something may beat. The feed serves both. The schedule adds a search a day and a week after `file_first` for an episode below the wanted resolution. Replace queues a person's search at once.
+1. **Look.** An episode is looked for when it is wanted, or when it has a file that something may beat. The feed serves both. The schedule adds a search a day and a week after `file_first` for an episode below the wanted resolution. Replace queues a person's search at once, and its episode is looked for whether it is monitored or not, with a search a day and a week after it was pressed. A search reads on past a page whose best is below the wanted resolution.
 2. **Choose.** Rule 3 of `choose` becomes: every episode the offer covers is wanted, or has a file the offer beats. A season pack needs every *monitored* episode of the season to gain by it.
-3. **Import.** The new file is placed under a free name. Each episode is judged again against the file it has at that moment: one that no longer gains keeps its file, and is neither missing nor a reason to block.
+3. **Import.** The new file is placed under a free name. Each episode is judged again against the file it has at that moment: one that no longer gains keeps its file, and is neither missing nor a reason to block. Its download stays in the job's folder.
 4. **Settle.** In one commit: the new file on its episodes, and a `replaced_file` row for each old path that no episode or movie names any more.
 5. **Retire.** For a row with `moved` NULL: the file at `path` is a regular file of `size`, so it is renamed to `<library>/.fusenet/replaced/<id>/<name>` and `moved` is set. Seven days later that folder is removed, then the row. Each part is safe to run again.
 
@@ -136,12 +135,12 @@ Edges:
 - **A file of two episodes** is retired when both have another file.
 - **A file the user replaced by hand** (another size at the recorded path): an automatic upgrade files nothing, and the row takes the file as it is on the disk with no `file_first`. If it changes between the settle and the retire, it is not touched and the `replaced_file` row goes.
 - **A file the user deleted** has nothing to retire; the new file is filed.
-- **Replace** first records the file as it is on the disk, blocks `file_release` for the show, sets `replace_asked`, and queues the search. The old file stays until another is in. Replace of an episode with a live grab is refused. The mark goes when a file arrives, or when Replace is pressed again to call it off.
+- **Replace** first records the file as it is on the disk, blocks `file_release` for the show, sets `replace_asked`, and queues the search. The old file stays until another is in. Replace of an episode with a live grab is refused. The mark goes when a file arrives, or when the person presses Keep, which is where Replace was and has an address of its own, so that a second tap on Replace is no second thought.
 - **A crash** after the place and before the settle: the next step adopts the new file by its name and never the file the row has. After the settle: the retire is owed in the table.
 - **A failed upgrade** blocks its release and queues a search only when Replace was asked for.
 - **The library's folder changed**: a `replaced_file` row holds the folder it was in.
 
-The show page: the resolution select gains the tick **Accept lower until it is found**; a row that is Have shows the job that brings a better file; its Details has **Replace**. **Tests:** the rules in `fusenet-tv`; on the watch kit each edge above, with the bytes and the size of the old file checked after; crash points between place, settle and retire. **Journey** `upgrades.sh`: 720p first, 1080p replaces it, the 720p is in `replaced/`; Replace takes another release of the same resolution and blocks the first.
+The show page: the resolution select gains the tick **Accept lower until it is found**, which any resolution hides and turns off; a row that is Have shows the job that brings a better file; its Details has **Replace**. **Tests:** the rules in `fusenet-tv`; on the watch kit each edge above, with the bytes and the size of the old file checked after; crash points between place, settle and retire. **Journey** `upgrades.sh`: 720p first, 1080p replaces it, the 720p is in `replaced/`; Replace takes another release of the same resolution and blocks the first.
 
 ## Movies
 

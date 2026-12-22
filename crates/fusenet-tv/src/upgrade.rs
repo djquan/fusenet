@@ -70,15 +70,30 @@ impl Wish {
         if held.replace {
             return new >= old || self.resolution == ResolutionFilter::Only(new);
         }
-        let open = held
-            .first
-            .is_some_and(|first| now < first.saturating_add(WINDOW_SECS));
-        if !self.upgrade || !open {
+        if !self.may_give_way(held, now) {
             return false;
         }
         let larger = matches!(self.resolution, ResolutionFilter::Only(_)) && new > old;
         let fixed = offer.quality == held.picture.quality && offer.revision > held.picture.revision;
         larger || fixed
+    }
+
+    /// Whether some release could replace the file `held` at `now`: a person asked for another, or
+    /// the wish has upgrades and the file's window is open.
+    pub fn may_give_way(self, held: &Held, now: i64) -> bool {
+        let open = held
+            .first
+            .is_some_and(|first| now < first.saturating_add(WINDOW_SECS));
+        held.replace || (self.upgrade && open)
+    }
+
+    /// Whether a better file than `held` is searched for, and not only taken when a feed lists it:
+    /// a person asked for another, or the file [may give way](Self::may_give_way) and is below the
+    /// wanted resolution.
+    pub fn seeks(self, held: &Held, now: i64) -> bool {
+        let below = matches!(self.resolution, ResolutionFilter::Only(wanted)
+            if held.picture.quality.resolution < wanted);
+        self.may_give_way(held, now) && (held.replace || below)
     }
 
     /// The order releases are taken in, the smallest first: by resolution (from the wanted one
