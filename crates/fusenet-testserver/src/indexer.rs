@@ -536,8 +536,8 @@ fn download(
 /// An XML document, damaged if the faults say so.
 fn document(faults: &IndexerFaults, content_type: &str, xml: String) -> Response<Body> {
     match faults.malformed {
-        Some(Malformed::Html) => reply(
-            200,
+        Some(page @ (Malformed::Html | Malformed::Blocked)) => reply(
+            if page == Malformed::Blocked { 403 } else { 200 },
             &[(header::CONTENT_TYPE, "text/html; charset=utf-8")],
             BLOCK_PAGE.as_bytes().to_vec(),
         ),

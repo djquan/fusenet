@@ -70,7 +70,7 @@ A search answers newest first and honours `q` (every word, any case), `cat` (a p
 | `error` | Every request: this status and error document, for example `200` with code 100, 300 or 500 |
 | `takedowns` | The download of a guid answers `404`, `410`, or `200` with error 300. The release is still listed |
 | `non_nzb` | The download of a guid answers `200` with an HTML page |
-| `malformed` | `Items`: items 1, 3, 5 and 7 of every page have no title, no link, an unreadable size and date, and a mismatched tag. `Truncated`: 60 percent of the document. `Html`: a Cloudflare block page |
+| `malformed` | `Items`: items 1, 3, 5 and 7 of every page have no title, no link, an unreadable size and date, and a mismatched tag. `Truncated`: 60 percent of the document. `Html`: a Cloudflare block page with `200`. `Blocked`: the same page with `403` |
 | `missing_sizes` | No size anywhere, and `length="0"` |
 | `api_limits` | `<newznab:apilimits>` with these numbers on every page |
 | `page_cap` | At most this many items a page whatever `limit` says: a short page while older releases remain |
