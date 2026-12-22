@@ -5,11 +5,14 @@
 
 mod support;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, ErrorKind};
+use std::sync::{Arc, Mutex};
 
 use fusenet_par2::{
-    FileDescription, FileState, RecoverySet, RepairError, RepairOptions, RepairStats, RepairStorage,
+    FileDescription, FileState, ReadAt, RecoverySet, RepairError, RepairOptions, RepairStats,
+    RepairStorage,
 };
 use support::bytes;
 use support::storage::{DirStorage, World};
@@ -216,6 +219,7 @@ fn the_result_does_not_depend_on_the_chunk_size_or_the_memory_limit() {
         let options = RepairOptions {
             chunk_size: chunk,
             memory_limit: memory,
+            ..RepairOptions::default()
         };
         let stats = repair(&w, &options).unwrap();
         assert_eq!(stats.slices_repaired, 6, "chunk {chunk}, memory {memory}");
@@ -461,4 +465,142 @@ fn a_volume_in_memory_cut_short_after_planning_is_an_io_error() {
         matches!(&err, RepairError::Io(e) if e.kind() == ErrorKind::UnexpectedEof),
         "{err:?}"
     );
+}
+
+/// A reader over a file that keeps what it is told will be read, and checks that what is read
+/// was told of and is read once.
+struct Told {
+    file: File,
+    name: String,
+    spoken: Arc<Mutex<Spoken>>,
+}
+
+#[derive(Default)]
+struct Spoken {
+    /// The stretches told of, by file and offset, with how much of each has been read since.
+    stretches: BTreeMap<(String, u64), (u64, u64)>,
+    /// Bytes told of and not read yet, and the most there ever were.
+    ahead: u64,
+    most: u64,
+}
+
+impl ReadAt for Told {
+    fn read_exact_at(&self, buf: &mut [u8], offset: u64) -> io::Result<()> {
+        let mut guard = self.spoken.lock().unwrap();
+        let spoken = &mut *guard;
+        let (start, (len, read)) = spoken
+            .stretches
+            .range_mut((self.name.clone(), 0)..=(self.name.clone(), offset))
+            .next_back()
+            .map(|((_, start), stretch)| (*start, stretch))
+            .unwrap_or_else(|| panic!("{} at {offset} was not told of", self.name));
+        assert_eq!(
+            start + *read,
+            offset,
+            "{}: read in order and once",
+            self.name
+        );
+        *read += buf.len() as u64;
+        assert!(*read <= *len, "{} at {offset} was not told of", self.name);
+        spoken.ahead -= buf.len() as u64;
+        self.file.read_exact_at(buf, offset)
+    }
+
+    fn will_read(&self, offset: u64, len: u64) {
+        let mut spoken = self.spoken.lock().unwrap();
+        let before = spoken
+            .stretches
+            .insert((self.name.clone(), offset), (len, 0));
+        assert!(
+            before.is_none(),
+            "{} at {offset} is told of once",
+            self.name
+        );
+        spoken.ahead += len;
+        spoken.most = spoken.most.max(spoken.ahead);
+    }
+
+    fn has_read(&self, offset: u64, len: u64) {
+        let mut spoken = self.spoken.lock().unwrap();
+        let (told, read) = spoken.stretches[&(self.name.clone(), offset)];
+        assert_eq!(told, len, "{} at {offset}", self.name);
+        assert!(read == len || read == 0, "{} at {offset}", self.name);
+        spoken.ahead -= len - read;
+    }
+}
+
+struct Telling(DirStorage, Arc<Mutex<Spoken>>);
+
+impl Telling {
+    fn over(&self, file: File, name: String) -> Told {
+        Told {
+            file,
+            name,
+            spoken: Arc::clone(&self.1),
+        }
+    }
+}
+
+impl RepairStorage for Telling {
+    type Reader = Told;
+    type Writer = File;
+
+    fn open_input(&mut self, file: &FileDescription) -> io::Result<Option<Told>> {
+        let opened = self.0.open_input(file)?;
+        Ok(opened.map(|opened| self.over(opened, file.name.clone())))
+    }
+
+    fn open_output(&mut self, file: &FileDescription) -> io::Result<File> {
+        self.0.open_output(file)
+    }
+
+    fn open_recovery(&mut self, source: usize) -> io::Result<Told> {
+        let opened = self.0.open_recovery(source)?;
+        Ok(self.over(opened, format!("volume {source}")))
+    }
+}
+
+/// Every byte a repair reads is told of first, once, and never more of them at a time than it may
+/// say: for the 10 slices and 2 blocks this one reads and the 2 slices it writes, 13, 6 or all of
+/// the passes of 1 KiB.
+#[test]
+fn a_repair_tells_its_readers_what_the_coming_passes_read_and_no_more_than_it_may() {
+    for (read_ahead, stretches_per_slice) in [(200_000, 4), (90_000, 7), (u64::MAX, 1)] {
+        let files = [
+            ("one.bin", bytes(20, 40_000 * 9 + 700)),
+            ("two.bin", bytes(21, 80_000)),
+        ];
+        let w = World::new(40_000, &files, &[0, 1, 2], 2);
+        flip(&w, "one.bin", 40_000 * 3 + 5);
+        flip(&w, "two.bin", 1);
+        let plan = w.set.plan_repair(&w.report()).unwrap();
+        let spoken = Arc::new(Mutex::new(Spoken::default()));
+        let mut storage = Telling(w.storage(), Arc::clone(&spoken));
+        let options = RepairOptions {
+            chunk_size: 1024,
+            read_ahead,
+            ..RepairOptions::default()
+        };
+        w.set.repair(&plan, &mut storage, &options).unwrap();
+        assert_restored(&w);
+        let spoken = spoken.lock().unwrap();
+        let unread: BTreeSet<(&str, u64)> = spoken
+            .stretches
+            .iter()
+            .filter(|(_, (told, read))| read < told)
+            .map(|((name, offset), _)| (name.as_str(), offset / 40_000))
+            .collect();
+        assert_eq!(
+            unread,
+            [("one.bin", 3), ("two.bin", 0)].into(),
+            "only the slices it writes are not read"
+        );
+        assert!(spoken.most <= read_ahead, "{} at once", spoken.most);
+        let of_one_slice = spoken
+            .stretches
+            .keys()
+            .filter(|(name, offset)| name == "one.bin" && *offset < 40_000)
+            .count();
+        assert_eq!(of_one_slice, stretches_per_slice, "{read_ahead}");
+    }
 }

@@ -100,6 +100,8 @@ pub enum Malformed {
     Truncated,
     /// A Cloudflare block page with status `200` where the XML should be.
     Html,
+    /// The same page with status `403`, as Cloudflare sends it.
+    Blocked,
 }
 
 /// Where an item's link carries the indexer's key.

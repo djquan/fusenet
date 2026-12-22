@@ -201,13 +201,39 @@ impl Grabber {
         Ok(rows.len())
     }
 
-    /// Tries until the job is a waiting one or a failed one, or is gone. A store that cannot be
-    /// written ends the task with the job left grabbing, which a restart picks up again.
+    /// Whether what the store refused with `error` is to be asked of it again, which it is once
+    /// this returns. A data directory that is full or away for a while must not leave the job
+    /// grabbing with no task behind it; a job that is gone or moved, and a store that has stopped,
+    /// end the task.
+    async fn again(&self, id: &NzoId, error: StoreError) -> bool {
+        match error {
+            StoreError::Sqlite(_) | StoreError::Io(_) | StoreError::NotCommitted(_) => {
+                tracing::warn!(%error, job = %id, "what came of an addurl job could not be kept; fusenet tries again");
+                let wait = self.inner.policy.waits.first().copied().unwrap_or(1);
+                tokio::time::sleep(Duration::from_secs(u64::from(wait.max(1)))).await;
+                true
+            }
+            StoreError::JobMoved { .. } | StoreError::NoSuchJob(_) | StoreError::Closed => false,
+            error => {
+                tracing::warn!(%error, job = %id, "an addurl job could not be kept");
+                false
+            }
+        }
+    }
+
+    /// Tries until the job is a waiting one or a failed one, or is gone.
     async fn run(&self, id: &NzoId) {
         let store = &self.inner.store;
         loop {
-            let Ok(Some(row)) = store.job(id).await else {
-                return;
+            let row = match store.job(id).await {
+                Ok(Some(row)) => row,
+                Ok(None) => return,
+                Err(error) => {
+                    if !self.again(id, error).await {
+                        return;
+                    }
+                    continue;
+                }
             };
             let Phase::Grabbing {
                 url,
@@ -249,12 +275,10 @@ impl Grabber {
                     let due = Timestamp::now()
                         .secs()
                         .saturating_add(i64::try_from(wait).unwrap_or(i64::MAX));
-                    if store
-                        .fetch_again(id, Timestamp::from_secs(due))
-                        .await
-                        .is_err()
-                    {
-                        return;
+                    while let Err(error) = store.fetch_again(id, Timestamp::from_secs(due)).await {
+                        if !self.again(id, error).await {
+                            return;
+                        }
                     }
                 }
             }
@@ -336,22 +360,31 @@ impl Grabber {
                 content,
             ),
         };
-        let Ok(staged) = self.inner.store.stage(intake.bytes).await else {
-            return;
-        };
-        let fetch = Fetch {
-            nzb: staged,
-            name: named,
-            target,
-            bytes_total: facts.bytes_total,
-            files_total: facts.files_total,
-            password,
-            dupes: snap.settings.downloads.no_dupes,
-        };
-        match self.inner.store.fetched(&row.nzo_id, fetch).await {
-            Ok(_) => self.inner.wake.wake(),
-            Err(StoreError::JobMoved { .. } | StoreError::NoSuchJob(_)) => {}
-            Err(error) => tracing::warn!(%error, "an addurl job's NZB could not be stored"),
+        let (store, bytes) = (&self.inner.store, Arc::<[u8]>::from(intake.bytes));
+        loop {
+            let kept = match store.stage(Arc::clone(&bytes)).await {
+                Ok(staged) => {
+                    let fetch = Fetch {
+                        nzb: staged,
+                        name: named.clone(),
+                        target: target.clone(),
+                        bytes_total: facts.bytes_total,
+                        files_total: facts.files_total,
+                        password: password.clone(),
+                        dupes: snap.settings.downloads.no_dupes,
+                    };
+                    store.fetched(&row.nzo_id, fetch).await
+                }
+                Err(error) => Err(error),
+            };
+            match kept {
+                Ok(_) => return self.inner.wake.wake(),
+                Err(error) => {
+                    if !self.again(&row.nzo_id, error).await {
+                        return;
+                    }
+                }
+            }
         }
     }
 
@@ -365,9 +398,10 @@ impl Grabber {
             report: Some(Report::failed(&row.source, &message, 0)),
             message,
         };
-        match self.inner.store.fail(&row.nzo_id, failure).await {
-            Ok(()) | Err(StoreError::JobMoved { .. } | StoreError::NoSuchJob(_)) => {}
-            Err(error) => tracing::warn!(%error, "an addurl job's failure could not be written"),
+        while let Err(error) = self.inner.store.fail(&row.nzo_id, failure.clone()).await {
+            if !self.again(&row.nzo_id, error).await {
+                return;
+            }
         }
     }
 }

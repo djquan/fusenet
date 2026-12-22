@@ -91,6 +91,7 @@ fn exercise_repair(set: &RecoverySet, data: &[u8]) {
             let options = RepairOptions {
                 chunk_size: 1000,
                 memory_limit: 1 << 20,
+                ..RepairOptions::default()
             };
             if let Ok(stats) = set.repair(&plan, &mut Zeros(data), &options) {
                 assert_eq!(stats.slices_repaired, plan.blocks_needed());

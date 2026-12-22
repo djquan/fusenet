@@ -8,7 +8,7 @@ use fusenet_config::Indexer;
 use fusenet_newznab::{ApiError, ApiLimits, Caps, ReadError};
 use sha2::{Digest, Sha256};
 
-use super::classify::{Failure, Limited, Verdict, Why, classify};
+use super::classify::{Failure, Limited, Verdict, Why, classify, is_firewall};
 use super::health::{Health, Hold};
 use super::limits::{Counter, Full};
 use super::{Indexers, lock};
@@ -365,7 +365,11 @@ impl Indexers {
             .headers
             .get("retry-after")
             .and_then(|value| value.to_str().ok());
-        let verdict = classify(status, wait, self.now().secs(), parsed.as_ref().map(|_| ()));
+        let verdict = if is_firewall(status, &reply.body) {
+            Verdict::Malformed
+        } else {
+            classify(status, wait, self.now().secs(), parsed.as_ref().map(|_| ()))
+        };
         match (verdict, parsed) {
             (Verdict::Ok, Ok(value)) => Ok(value),
             (verdict, parsed) => {

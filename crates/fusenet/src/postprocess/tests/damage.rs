@@ -5,12 +5,12 @@ use std::fs;
 use super::classes::{DOD2, PAYLOAD};
 use super::obfuscated::{OBFUSCATED, hex_of};
 use super::support::{
-    Recorder, Rig, bad_slices, expected, failure, finished, fixture_dir, hashes, names,
+    Recorder, Rig, bad_slices, expected, failure, finished, fixture_dir, hashes, names, sha256_hex,
 };
 use crate::error::{JobError, RepairFailure};
 use crate::events::{JobEvent, JobWarning};
 use crate::options::PostProcess;
-use crate::postprocess::{PostOutcome, Stage};
+use crate::postprocess::{PostOutcome, Stage, Update};
 use crate::report::UncoveredMissing;
 
 /// The posted sizes of dod2-repair's files and the geometry the README states for them.
@@ -70,6 +70,38 @@ fn dropped_articles_are_repaired_and_the_result_is_byte_identical() {
         "{fractions:?}"
     );
     assert_eq!(rig.left_in_files(&done), PAYLOAD);
+}
+
+/// Repair reads every file of the set and not only the damaged ones. A fraction that reaches 1
+/// before the end is the last the observer is asked, so a cancel after it went unheard.
+#[test]
+fn a_repair_says_it_is_whole_only_once_the_files_are() {
+    let mut rig = Rig::new("repair-fraction");
+    rig.add_case(DOD2);
+    drop_parts(&mut rig, "gamma.txt", GAMMA, &[2]);
+    let lost = rig.work.files.join("gamma.txt");
+    let hash_at_one = std::sync::Mutex::new(None);
+    let repairing = std::sync::atomic::AtomicBool::new(false);
+    let observe = |update: Update| {
+        match update {
+            Update::Stage(stage) => {
+                repairing.store(stage == Stage::Repair, std::sync::atomic::Ordering::Relaxed);
+            }
+            Update::Fraction(1.0) if repairing.load(std::sync::atomic::Ordering::Relaxed) => {
+                hash_at_one
+                    .lock()
+                    .unwrap()
+                    .get_or_insert_with(|| sha256_hex(&fs::read(&lost).unwrap()));
+            }
+            _ => {}
+        }
+        true
+    };
+    finished(rig.processor(PostProcess::Unpack).run(&observe));
+    assert_eq!(
+        hash_at_one.into_inner().unwrap().as_ref(),
+        expected(DOD2).get("gamma.txt")
+    );
 }
 
 #[test]
