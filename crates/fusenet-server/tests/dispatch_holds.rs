@@ -14,7 +14,9 @@ use fusenet::{Config, Credentials, Engine, JobOptions, PostProcess, ServerConfig
 use fusenet_server::dispatch::{Files, Timing};
 use fusenet_server::domain::{FailKind, Hold, Outcome, Phase, Priority, QueueState};
 use fusenet_server::server_status::{NewsServer, Probe};
-use fusenet_testserver::{DiskFiller, Faults, ServerConfig as ServerSetup, TestServer};
+use fusenet_testserver::{
+    ArticleSource, DiskFiller, Faults, ServerConfig as ServerSetup, TestServer,
+};
 
 const FILES: [(&str, usize); 3] = [("a.bin", 200_000), ("b.bin", 200_000), ("c.bin", 200_000)];
 
@@ -515,6 +517,113 @@ async fn a_busy_job_that_stays_busy_does_not_stop_the_job_that_downloads_at_ever
     rig.server.set_faults(Faults::default());
     rig.completed(&busy).await;
     rig.completed(&low).await;
+}
+
+/// A RAR5 archive whose first file, a compressed one, says it unpacks to a pebibyte.
+fn archive_no_disk_holds() -> Vec<u8> {
+    fn number(bytes: &[u8], at: &mut usize) -> u64 {
+        let mut value = 0;
+        for shift in (0..).step_by(7) {
+            let byte = bytes[*at];
+            *at += 1;
+            value |= u64::from(byte & 127) << shift;
+            if byte < 128 {
+                break;
+            }
+        }
+        value
+    }
+    fn written(mut value: u64) -> Vec<u8> {
+        let mut out = Vec::new();
+        while value > 127 {
+            out.push(value as u8 | 128);
+            value >>= 7;
+        }
+        out.push(value as u8);
+        out
+    }
+    let crc32 = |bytes: &[u8]| {
+        !bytes.iter().fold(!0u32, |crc, byte| {
+            (0..8).fold(crc ^ u32::from(*byte), |crc, _| {
+                (crc >> 1) ^ (0xEDB8_8320 * (crc & 1))
+            })
+        })
+    };
+    let archive = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/rar/rar5-compressed/archive.rar"),
+    )
+    .unwrap();
+    let (mut out, mut at, mut is_first) = (archive[..8].to_vec(), 8, true);
+    while at < archive.len() {
+        at += 4;
+        let size = number(&archive, &mut at) as usize;
+        let mut header = archive[at..at + size].to_vec();
+        at += size;
+        let mut field = 0;
+        let kind = number(&header, &mut field);
+        let flags = number(&header, &mut field);
+        if flags & 1 != 0 {
+            number(&header, &mut field);
+        }
+        let data = if flags & 2 != 0 {
+            number(&header, &mut field) as usize
+        } else {
+            0
+        };
+        if kind == 2 && std::mem::take(&mut is_first) {
+            number(&header, &mut field);
+            let from = field;
+            number(&header, &mut field);
+            header.splice(from..field, written(1 << 50));
+        }
+        let framed = [written(header.len() as u64), header].concat();
+        out.extend(crc32(&framed).to_le_bytes());
+        out.extend(framed);
+        out.extend(&archive[at..at + data]);
+        at += data;
+    }
+    out
+}
+
+/// A job whose files do not fit unpacked is held for the disk. While another job downloads it is
+/// not tried again at once until its strikes are used up: that job's end may be what makes room.
+#[tokio::test]
+async fn an_unpack_with_no_room_does_not_use_up_its_strikes_while_another_job_downloads() {
+    let source = ArticleSource::Files {
+        files: vec![
+            ("big.rar".into(), archive_no_disk_holds()),
+            ("b.bin".into(), noise(2, 200_000)),
+        ],
+        part_size: 50_000,
+    };
+    let held = source.message_id(1, 4);
+    let rig = Rig::with(Setup {
+        faults: Faults {
+            hold: [held.clone()].into(),
+            ..Faults::default()
+        },
+        tuning: patient(),
+        source: Some(source),
+        ..Setup::new(&[])
+    })
+    .await;
+    let other = rig.add(2, 1).await;
+    rig.eventually("the other job's last article is asked for", async || {
+        rig.server.stats().bodies.contains_key(&held)
+    })
+    .await;
+    let big = rig
+        .add_with(1, 0, |job| job.priority = Priority::High)
+        .await;
+    let row = rig
+        .until(&big, "held", |row| is_held(row) || row.is_finished())
+        .await;
+    assert!(is_held(&row), "{:?}", row.phase);
+    rig.until(&other, "downloading again", is_active).await;
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    let row = rig.row(&big).await;
+    assert!(!row.is_finished(), "{:?}", row.phase);
 }
 
 #[tokio::test]
