@@ -346,7 +346,22 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::testing::TempDir;
+    use crate::store::testing::{LIBRARY_NOW, TempDir, steps_of, with_library};
+
+    /// Home is read again whenever a job changes while it is open.
+    #[test]
+    fn a_week_with_nothing_in_it_costs_the_same_in_a_large_library() {
+        let now = LIBRARY_NOW;
+        let steps = [20, 200].map(|shows| {
+            let (mut conn, _dir) = with_library(shows);
+            steps_of(&mut conn, |conn| {
+                let at = Timestamp::from_secs;
+                let found = week(conn, at(now), at(now - 7 * DAY), at(now + 7 * DAY)).unwrap();
+                assert_eq!((found.arrived.len(), found.wanted_movies), (0, 0));
+            })
+        });
+        assert_eq!(steps[0], steps[1]);
+    }
 
     /// Each statement of Home that can meet a large table walks the index of what it lists.
     #[test]
