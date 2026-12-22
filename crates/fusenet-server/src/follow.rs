@@ -31,6 +31,7 @@ use tokio::sync::Notify;
 use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::dispatch::Rules;
+use crate::domain::dispatch::Places;
 use crate::domain::stats::{Calendar, DayCount};
 use crate::domain::{JobRow, Target, Timestamp};
 use crate::live::Board;
@@ -74,8 +75,13 @@ pub(crate) enum Followed {
     /// The engine finished while the job was being removed, so the step did not run. The
     /// dispatcher removes what the engine made.
     Finished,
-    /// The engine ended the job with an error, after fetching `bytes_done` bytes.
-    Ended { error: JobError, bytes_done: u64 },
+    /// The engine ended the job with an error, after fetching `bytes_done` bytes. It wrote in
+    /// `places`.
+    Ended {
+        error: JobError,
+        bytes_done: u64,
+        places: Places,
+    },
     /// The engine finished but the server step failed.
     PostFailed(PostError),
     /// The row was deleted or moved by someone else while the job ran.
@@ -231,6 +237,10 @@ pub(crate) async fn follow(job: Follow) -> Followed {
     let (mut listening, mut sampling, mut verified) = (true, true, false);
     let mut stage = (true, false);
     let mut notes = Notes::default();
+    let places = Places {
+        work: engine.work_dir().join(content.to_string()),
+        copies: handle.copies_results(),
+    };
     let wait = handle.wait();
     tokio::pin!(wait);
     // Biased, with the job's end last: the engine sends an event before it ends the job, so the
@@ -275,7 +285,13 @@ pub(crate) async fn follow(job: Follow) -> Followed {
     health.progress(&latest);
     let report = match result {
         Ok(report) => report,
-        Err(error) => return Followed::Ended { error, bytes_done },
+        Err(error) => {
+            return Followed::Ended {
+                error,
+                bytes_done,
+                places,
+            };
+        }
     };
     crash_point!("after_wait_ok");
     #[cfg(test)]

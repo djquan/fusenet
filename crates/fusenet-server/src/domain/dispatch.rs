@@ -484,14 +484,30 @@ pub enum Ended {
     Fail(Failing),
 }
 
+/// Where a run of a job writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Places {
+    /// The job's own directory in the work directory, which may be below the output's. All else it
+    /// writes is its output.
+    pub work: PathBuf,
+    /// Whether the output is a copy, and not hard links to the files in `work`.
+    pub copies: bool,
+}
+
+/// What an output of hard links waits for: its folders and names take some blocks, and a job let go
+/// for the first free one would meet a full disk again, which three times in a row fails it.
+const ROOM_FOR_LINKS: u64 = 1 << 20;
+
 /// The bytes that `row`, of which `bytes_done` are fetched, still needs on the disk of `file`: what is
-/// left to fetch, or in its output, where nothing of it is until it is published, all of it.
-pub fn unwritten(row: &JobRow, bytes_done: u64, file: &Path) -> u64 {
-    let is_output = row
-        .nzb()
-        .is_some_and(|nzb| file.starts_with(&nzb.target.output_dir));
-    let done = if is_output { 0 } else { bytes_done };
-    row.bytes_total.saturating_sub(done)
+/// left to fetch, or in an output that is a copy, where nothing of it is until it is published, all
+/// of it.
+pub fn unwritten(row: &JobRow, bytes_done: u64, places: &Places, file: &Path) -> u64 {
+    let left = row.bytes_total.saturating_sub(bytes_done);
+    match (file.starts_with(&places.work), places.copies) {
+        (true, _) => left,
+        (false, true) => row.bytes_total,
+        (false, false) => left.max(ROOM_FOR_LINKS.min(row.bytes_total)),
+    }
 }
 
 /// What an error from `wait()` does. `needed` says how many bytes the job still needs on the disk of

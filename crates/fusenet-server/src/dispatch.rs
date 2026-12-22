@@ -983,7 +983,11 @@ impl Actor {
                 };
                 self.fail_in(&row, failing, published(&row)).await
             }
-            Followed::Ended { error, bytes_done } => {
+            Followed::Ended {
+                error,
+                bytes_done,
+                places,
+            } => {
                 let Some(row) = self.store.job(&nzo).await? else {
                     return Ok(());
                 };
@@ -996,7 +1000,7 @@ impl Actor {
                 ) {
                     return Ok(());
                 }
-                match on_ended(&error, |file| unwritten(&row, bytes_done, file)) {
+                match on_ended(&error, |file| unwritten(&row, bytes_done, &places, file)) {
                     Ended::Leave => {
                         self.engine_shut = true;
                         Ok(())

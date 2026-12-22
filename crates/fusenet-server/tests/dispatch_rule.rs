@@ -19,9 +19,9 @@ use fusenet::{
 };
 use fusenet_server::domain::dispatch::downloading as downloading_row;
 use fusenet_server::domain::dispatch::{
-    Cause, DISK_FULL_TEXT, Ended, Failing, Next, Preemption, Refused, Running, STRIKES, Settled,
-    Stopped, Suspend, Wait, World, due, next, on_ended, on_refused, pause_over, paused_in_place,
-    probe_article, settle, unwritten,
+    Cause, DISK_FULL_TEXT, Ended, Failing, Next, Places, Preemption, Refused, Running, STRIKES,
+    Settled, Stopped, Suspend, Wait, World, due, next, on_ended, on_refused, pause_over,
+    paused_in_place, probe_article, settle, unwritten,
 };
 use fusenet_server::domain::{
     CategoryName, FailKind, Fetched, Hold, JobRow, NzoId, PauseState, Phase, PostInput, PostStep,
@@ -1221,6 +1221,14 @@ fn a_full_disk_holds_the_job_for_the_disk_needing_what_is_left_in_the_files_dire
     assert_eq!(stopped.failing.message, DISK_FULL_TEXT);
 }
 
+/// Where a job whose own directory is `work` writes.
+fn places(work: impl Into<PathBuf>, copies: bool) -> Places {
+    Places {
+        work: work.into(),
+        copies,
+    }
+}
+
 /// A job that was fetched whole has all of itself to write in its output, and next to nothing to
 /// fetch: a hold for what is left to fetch would end at once, and the third fail the job.
 #[test]
@@ -1228,9 +1236,10 @@ fn a_job_that_filled_the_disk_of_its_output_needs_room_there_for_all_of_it() {
     let row = active(1);
     let output = Path::new("/data/complete/tv/Job.1/film.mkv");
     let work = Path::new("/work/abc/file.bin");
-    assert_eq!(unwritten(&row, 990, output), 1_000);
-    assert_eq!(unwritten(&row, 990, work), 10);
-    assert_eq!(unwritten(&row, 1_001, work), 0);
+    let copied = places("/work/abc", true);
+    assert_eq!(unwritten(&row, 990, &copied, output), 1_000);
+    assert_eq!(unwritten(&row, 990, &copied, work), 10);
+    assert_eq!(unwritten(&row, 1_001, &copied, work), 0);
 }
 
 /// `complete_dir = "/downloads"` with `work_dir = "/downloads/incomplete"`: a job of no category has
@@ -1239,8 +1248,22 @@ fn a_job_that_filled_the_disk_of_its_output_needs_room_there_for_all_of_it() {
 fn a_job_that_filled_the_disk_of_its_work_folder_needs_what_is_left_wherever_that_folder_is() {
     let row = active(1);
     let output = row.nzb().unwrap().target.output_dir.clone();
-    let work = output.join("incomplete/abc/partial/file.bin");
-    assert_eq!(unwritten(&row, 990, &work), 10);
+    let own = output.join("incomplete/abc");
+    let work = own.join("partial/file.bin");
+    let at = |copies| unwritten(&row, 990, &places(&own, copies), &work);
+    assert_eq!((at(true), at(false)), (10, 10));
+}
+
+/// Links take some blocks for their names, and no more than the job is big.
+#[test]
+fn a_job_whose_output_is_made_of_links_needs_room_there_for_their_names() {
+    let mut row = active(1);
+    let output = Path::new("/data/complete/tv/Job.1/film.mkv");
+    let linked = places("/data/work/abc", false);
+    assert_eq!(unwritten(&row, 1_000, &linked, output), 1_000);
+    row.bytes_total = 50 << 30;
+    assert_eq!(unwritten(&row, 50 << 30, &linked, output), 1 << 20);
+    assert_eq!(unwritten(&row, 0, &linked, output), 50 << 30);
 }
 
 #[test]
