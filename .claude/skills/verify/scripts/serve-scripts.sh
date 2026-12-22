@@ -208,7 +208,7 @@ printf '%s\n' journey-password-1 | "$FUSENET" auth set-password --config "$confi
 expect "auth set-password sets the password of the running server" grep -q 'running server reloaded' "$d/set-password.txt"
 b_goto "$WEB_URL/login" > /dev/null
 b_eval "document.querySelector('#password').value = 'journey-password-1'; document.querySelector('form').requestSubmit(); true" > /dev/null
-expect "the right password lands on the Queue page" b_wait "location.pathname === '/'" 15
+expect "the right password lands on Home" b_wait "location.pathname === '/'" 15
 expect "the History page loads" b_goto "$WEB_URL/history"
 hrow() { echo "document.querySelector('#job-$1')"; }
 expect "the rows of the two script jobs are on the page" \

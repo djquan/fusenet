@@ -4,7 +4,9 @@
 
 ## Sub-features
 
-- `ui-login` the login form in a browser: a right password lands on the Queue page (`/`, title `Queue - fusenet`) with the six-entry navigation (Queue, Search, Series, History, Settings, System) and Queue marked; a wrong one says so. The login, the first-run `/setup` page and the refusal of a `Host` use the same stylesheet.
+- `ui-login` the login form in a browser: a right password lands on Home (`/`, title `Home - fusenet`) with the navigation (Home, Queue, Search, Series, History, Settings, System, and Movies once its pages are there) and Home marked; a wrong one says so. The login, the first-run `/setup` page and the refusal of a `Host` use the same stylesheet.
+- `ui-home` Home has five parts, each a heading that leads to all of it, with its count: Downloads (the jobs that are worked on, up to five, with their numbers from the stream), Needs attention (as System), Arrived (seven days), Coming (the next seven) and Wanted. A part with nothing in it is its heading and 0. It updates with no reload, and a job that ends keeps its row until another takes it, so nothing under it moves.
+- `ui-more` a phone's navigation has six places: Home, Queue, Search, Series, Movies and More, whose page has History, Settings and System. More carries System's count.
 - `ui-queue` the Queue page lists the jobs that are not finished, in the order the dispatcher runs them (the SABnzbd API's order), each with its name, status, category, priority, a native `<progress>`, the percent, the bytes done and the size, the speed and time left, and the buttons that fit its state. An empty queue says what to do.
 - `ui-escape` a job's name is text. A name such as `<img src=x onerror="window.__xss=1">` is the row's `textContent`: no `img`, no inline script, nothing ran. It holds on the page, in every fragment the stream sends and in the answer of each button.
 - `ui-live` the running job's bar, percent, speed and time left move on the page, and so does the speed readout above the list (the job says "Starting…" in place of a speed until the engine has measured two seconds of its fetching; the readout above is what the engine fetched over the last 10 s), from a stream (`GET /native/v1/events`) that sends a JSON message of numbers a second and markup only when the list changes. A job that finishes leaves the page by itself.
@@ -23,7 +25,7 @@
 
 ## How to get to it (user POV)
 
-- Open the URL `fusenet serve` printed, finish `/setup`, and the Queue page is the home page. Click a button, press Add NZB and choose files (or drop them on the page), or open Link or options and paste a link.
+- Open the URL `fusenet serve` printed, finish `/setup`, and Home opens. Open Queue, click a button, press Add NZB and choose files (or drop them on the page), or open Link or options and paste a link.
 
 ## Driving it with scripts/serve-ui.sh
 
