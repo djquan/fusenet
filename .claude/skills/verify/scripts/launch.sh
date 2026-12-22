@@ -372,5 +372,6 @@ export PUSHOVER_TOKEN=$pushover_token
 export PUSHOVER_USER=$pushover_user
 export PUSHOVER_MESSAGES="$RUN/pushover.messages"
 ENV
-ln -sfn "$RUN" "$EVIDENCE/latest"
+# ln -f removes the link and makes it again, which two launches at once trip over; a rename does not.
+ln -sn "$RUN" "$RUN/latest" && mv -fT "$RUN/latest" "$EVIDENCE/latest"
 echo "RUN=$RUN"
