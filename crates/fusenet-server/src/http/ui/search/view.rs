@@ -4,6 +4,7 @@
 
 use askama::Template;
 
+use super::sources::{Sources, Whose};
 use crate::http::ui::Chrome;
 
 /// What a row says of the job that has its release, and what it offers.
@@ -136,9 +137,9 @@ pub struct CopyRow {
 pub struct ResultRow {
     /// The best copy's `release` row, which the Grab button names.
     pub id: i64,
-    /// The other copies' rows, in the order a grab tries them, as `15,19`: empty for a release
-    /// with one source.
-    pub others: String,
+    /// The query of the row's links, which names the other copies and what is watched
+    /// ([`Sources::query`](super::sources::Sources::query)).
+    pub query: String,
     pub title: String,
     pub indexer: String,
     pub size: String,
@@ -149,6 +150,9 @@ pub struct ResultRow {
     pub category: String,
     /// The category a grab would put the job in, or the one the job that has it is in.
     pub lands: String,
+    /// The page of the watched movie or show it is a release of, below the site's own base: a grab
+    /// files it as that.
+    pub of: Option<String>,
     /// The release's page, when its indexer gave an http or https one.
     pub info: Option<String>,
     pub mark: Mark,
@@ -357,19 +361,28 @@ struct State<'a> {
     base: &'a str,
     id: i64,
     title: &'a str,
-    others: &'a str,
+    query: &'a str,
+    of: Option<String>,
     mark: &'a Mark,
     into: &'a [Into],
 }
 
-/// The state cell of the row of release `id`, whose other copies are `others` (`15,19`, or
-/// empty), with no whitespace around it, to swap in as it is.
-pub fn state(base: &str, id: i64, title: &str, others: &str, mark: &Mark, into: &[Into]) -> String {
+/// The state cell of the row of release `id`, whose links name `sources`, with no whitespace around
+/// it, to swap in as it is.
+pub fn state(
+    base: &str,
+    id: i64,
+    title: &str,
+    sources: &Sources,
+    mark: &Mark,
+    into: &[Into],
+) -> String {
     crate::http::pages::render(&State {
         base,
         id,
         title,
-        others,
+        query: &sources.query(),
+        of: sources.whose.map(Whose::path),
         mark,
         into,
     })
@@ -382,6 +395,21 @@ mod tests {
     use super::*;
 
     const HOSTILE: &str = "<img src=x onerror=\"window.x=1\">\"'&";
+
+    fn alone() -> Sources {
+        Sources {
+            best: 7,
+            others: Vec::new(),
+            whose: None,
+        }
+    }
+
+    fn several() -> Sources {
+        Sources {
+            others: vec![15, 19],
+            ..alone()
+        }
+    }
 
     fn chrome() -> Chrome {
         Chrome {
@@ -400,7 +428,7 @@ mod tests {
     fn row(title: &str, mark: Mark) -> ResultRow {
         ResultRow {
             id: 7,
-            others: String::new(),
+            query: String::new(),
             title: title.to_owned(),
             indexer: title.to_owned(),
             size: "1.4 GB".to_owned(),
@@ -408,6 +436,7 @@ mod tests {
             grabs: "12".to_owned(),
             category: title.to_owned(),
             lands: title.to_owned(),
+            of: None,
             info: Some("https://indexer.example/details/7?a=1&b=2".to_owned()),
             mark,
             sources: String::new(),
@@ -464,7 +493,7 @@ mod tests {
 
     #[test]
     fn a_release_nobody_has_offers_a_grab_that_posts_under_the_base_and_never_asks_again() {
-        let cell = state("/fusenet", 7, "A.Title", "", &Mark::none(), &[]);
+        let cell = state("/fusenet", 7, "A.Title", &alone(), &Mark::none(), &[]);
         assert!(cell.contains("data-grab"), "{cell}");
         assert!(
             cell.contains("hx-post=\"/fusenet/search/grab/7\""),
@@ -483,7 +512,7 @@ mod tests {
             "",
             7,
             "A.Title",
-            "",
+            &alone(),
             &Mark::open("Downloading", "run", "43.2%".to_owned()),
             &[],
         );
@@ -496,13 +525,13 @@ mod tests {
             "{open}"
         );
         assert!(!open.contains("data-grab"), "{open}");
-        let done = state("", 7, "A.Title", "", &Mark::completed(), &[]);
+        let done = state("", 7, "A.Title", &alone(), &Mark::completed(), &[]);
         assert!(done.contains(">Completed</span>"), "{done}");
         assert!(
             !done.contains("hx-trigger") && !done.contains("data-grab"),
             "{done}"
         );
-        let failed = state("", 7, "A.Title", "", &Mark::failed(), &[]);
+        let failed = state("", 7, "A.Title", &alone(), &Mark::failed(), &[]);
         assert!(
             failed.contains(">Failed</span>") && failed.contains("Grab again"),
             "{failed}"
@@ -543,7 +572,7 @@ mod tests {
 
     fn with_sources(mark: Mark) -> ResultRow {
         let mut row = row("A.Title", mark);
-        row.others = "15,19".to_owned();
+        row.query = "others=15,19".to_owned();
         row.sources = "3 sources".to_owned();
         row.source_names = format!("Fake 2, {HOSTILE}, Fake 1");
         row.copies = vec![copy(7, "Fake 2"), copy(15, HOSTILE), copy(19, "Fake 1")];
@@ -611,7 +640,7 @@ mod tests {
             "",
             7,
             "A.Title",
-            "15,19",
+            &several(),
             &Mark::completed().via(HOSTILE),
             &[],
         );
@@ -624,7 +653,7 @@ mod tests {
             "",
             7,
             "A.Title",
-            "15,19",
+            &several(),
             &Mark::open("Queued", "wait", String::new()),
             &[],
         );
@@ -632,7 +661,9 @@ mod tests {
             open.contains("hx-get=\"/search/state/7?others=15,19\""),
             "the poll names the copies too: {open}"
         );
-        assert!(!state("", 7, "A.Title", "", &Mark::completed(), &[]).contains("data-f=\"via\""));
+        assert!(
+            !state("", 7, "A.Title", &alone(), &Mark::completed(), &[]).contains("data-f=\"via\"")
+        );
     }
 
     #[test]

@@ -7,10 +7,52 @@
 //! is no worse than a link to any release: every row is looked up, and a number that is no row
 //! is left out. Pure, so that every way the list can be wrong has a test.
 
+use fusenet_config::Settings;
+
+use crate::domain::MovieId;
 use crate::http::body::Params;
 
 /// The most copies one result lists and one link names: more than the indexers anyone has.
 pub const MAX_COPIES: usize = 16;
+
+/// What is watched that a release is grabbed for, as a link names it: `movie-12`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Whose {
+    Movie(MovieId),
+}
+
+impl std::fmt::Display for Whose {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Movie(id) => write!(f, "movie-{id}"),
+        }
+    }
+}
+
+impl Whose {
+    /// Its page, below the site's own base.
+    pub fn path(self) -> String {
+        match self {
+            Self::Movie(id) => format!("/movies/{id}"),
+        }
+    }
+
+    /// The category whose folder it is filed in.
+    pub fn category(self, settings: &Settings) -> &str {
+        match self {
+            Self::Movie(_) => settings.movies.category.as_str(),
+        }
+    }
+
+    fn read(text: &str) -> Option<Self> {
+        let (kind, id) = text.split_once('-')?;
+        let id = release_number(id)?;
+        match kind {
+            "movie" => Some(Self::Movie(MovieId::new(id))),
+            _ => None,
+        }
+    }
+}
 
 /// The `release` rows one result stands for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,26 +61,22 @@ pub struct Sources {
     pub best: i64,
     /// The other copies, in the order a grab falls back to them.
     pub others: Vec<i64>,
+    /// What is watched that it is a release of.
+    pub whose: Option<Whose>,
 }
 
 impl Sources {
-    /// A result of one copy.
-    pub fn alone(best: i64) -> Self {
-        Self {
-            best,
-            others: Vec::new(),
-        }
-    }
-
     /// The copies a link to the result of `best` names, or a sentence that says they are wrong:
     /// `others` is a comma list of release numbers, none twice, at most [`MAX_COPIES`] - 1.
     pub fn read(best: i64, params: &Params) -> Result<Self, String> {
         let wrong = || "The link's copies are not a list of releases. Search again.".to_owned();
-        let Some(list) = params.get("others").filter(|list| !list.is_empty()) else {
-            return Ok(Self::alone(best));
+        let whose = match params.get("for") {
+            Some(text) => Some(Whose::read(text).ok_or_else(wrong)?),
+            None => None,
         };
+        let list = params.get("others").filter(|list| !list.is_empty());
         let mut others = Vec::new();
-        for text in list.split(',') {
+        for text in list.into_iter().flat_map(|list| list.split(',')) {
             let id = release_number(text).ok_or_else(wrong)?;
             if id != best && !others.contains(&id) {
                 others.push(id);
@@ -47,7 +85,11 @@ impl Sources {
         if others.len() >= MAX_COPIES {
             return Err(wrong());
         }
-        Ok(Self { best, others })
+        Ok(Self {
+            best,
+            others,
+            whose,
+        })
     }
 
     /// Every copy: the best, then the others.
@@ -57,13 +99,14 @@ impl Sources {
             .collect()
     }
 
-    /// The `others` of a link, empty for a result of one copy.
-    pub fn others_text(&self) -> String {
-        self.others
-            .iter()
-            .map(i64::to_string)
-            .collect::<Vec<_>>()
-            .join(",")
+    /// The query of a link to the result, which [`read`](Self::read) reads: `others=15,19&for=movie-3`,
+    /// and empty for a result of one copy that nothing is watched for.
+    pub fn query(&self) -> String {
+        let others: Vec<String> = self.others.iter().map(i64::to_string).collect();
+        let others = (!others.is_empty()).then(|| format!("others={}", others.join(",")));
+        let whose = self.whose.map(|whose| format!("for={whose}"));
+        let parts: Vec<String> = others.into_iter().chain(whose).collect();
+        parts.join("&")
     }
 
     /// The copies a grab tries: the one that `only` picks, which has to be one of this result's,
@@ -91,6 +134,14 @@ fn release_number(text: &str) -> Option<i64> {
 mod tests {
     use super::*;
 
+    fn alone(best: i64) -> Sources {
+        Sources {
+            best,
+            others: Vec::new(),
+            whose: None,
+        }
+    }
+
     fn read(best: i64, query: &str) -> Result<Sources, String> {
         Sources::read(best, &Params::from_query(Some(query)))
     }
@@ -102,10 +153,10 @@ mod tests {
     #[test]
     fn a_link_with_no_copies_or_an_empty_list_is_a_result_of_one() {
         for query in ["", "q=x", "others="] {
-            assert_eq!(read(7, query), Ok(Sources::alone(7)), "{query:?}");
+            assert_eq!(read(7, query), Ok(alone(7)), "{query:?}");
         }
-        assert_eq!(Sources::alone(7).others_text(), "");
-        assert_eq!(Sources::alone(7).ids(), [7]);
+        assert_eq!(alone(7).query(), "");
+        assert_eq!(alone(7).ids(), [7]);
     }
 
     #[test]
@@ -113,11 +164,21 @@ mod tests {
         let sources = read(7, "others=15,19,16").unwrap();
         assert_eq!(sources.others, [15, 19, 16]);
         assert_eq!(sources.ids(), [7, 15, 19, 16]);
-        assert_eq!(sources.others_text(), "15,19,16");
-        assert_eq!(
-            read(7, &format!("others={}", sources.others_text())),
-            Ok(sources)
-        );
+        assert_eq!(sources.query(), "others=15,19,16");
+        assert_eq!(read(7, &sources.query()), Ok(sources));
+    }
+
+    #[test]
+    fn the_movie_it_is_of_is_read_with_the_copies_and_written_back_the_same() {
+        let movie = Some(Whose::Movie(MovieId::new(3)));
+        for (query, others) in [("for=movie-3", vec![]), ("others=15&for=movie-3", vec![15])] {
+            let sources = read(7, query).unwrap();
+            assert_eq!((sources.whose, &sources.others), (movie, &others));
+            assert_eq!(sources.query(), query);
+        }
+        for query in ["for=", "for=movie", "for=movie-0", "for=film-3", "for=3"] {
+            assert!(read(7, query).is_err(), "{query}");
+        }
     }
 
     #[test]
@@ -180,10 +241,10 @@ mod tests {
             );
         }
         assert_eq!(
-            to_try(&Sources::alone(7), "only=7"),
+            to_try(&alone(7), "only=7"),
             Ok(vec![7]),
             "a result of one copy picks its own"
         );
-        assert!(to_try(&Sources::alone(7), "only=8").is_err());
+        assert!(to_try(&alone(7), "only=8").is_err());
     }
 }

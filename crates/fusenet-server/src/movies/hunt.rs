@@ -44,7 +44,7 @@ const PAGES_PER_ASK: usize = 5;
 const QUEUE_READ: u32 = 100;
 
 /// The movie as the choice of a release reads it.
-fn wanted(row: &MovieRow) -> Wanted {
+pub(super) fn wanted(row: &MovieRow) -> Wanted {
     Wanted {
         tmdb: row.tmdb,
         imdb: row.imdb.as_deref().and_then(imdb_number),

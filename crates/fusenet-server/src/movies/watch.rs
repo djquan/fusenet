@@ -167,6 +167,7 @@ impl Watch {
             let Some(row) = store.job(&grab.nzo_id).await.reached("read a job")? else {
                 continue;
             };
+            let is_picked = row.as_ref().is_some_and(|row| row.source.is_picked());
             match row.map(|row| row.phase) {
                 None => {
                     let end = MovieEnd::Blocked(BlockReason::Removed);
@@ -175,7 +176,7 @@ impl Watch {
                 Some(Phase::Finished(Outcome::Completed { .. }))
                     if grab.next_try.is_some_and(|at| at > now) => {}
                 Some(Phase::Finished(Outcome::Completed { storage, .. })) => {
-                    self.import(state, &grab, &storage).await?;
+                    self.import(state, &grab, &storage, is_picked).await?;
                 }
                 Some(Phase::Finished(Outcome::Failed { kind, .. })) => {
                     let end = MovieEnd::Blocked(BlockReason::Failed(Some(kind)));
@@ -226,12 +227,13 @@ impl Watch {
 
     /// Moves the video of the finished job into the library and settles the grab with it. A job
     /// with no video blocks the release. A movie that has a file by now keeps it unless the release
-    /// still beats it. The job's folder goes when no other video is in it.
+    /// still beats it or a person picked it on the Search page. The job's folder goes when no other video is in it.
     async fn import(
         &self,
         state: &mut State,
         grab: &MovieGrab,
         storage: &Path,
+        is_picked: bool,
     ) -> Result<(), Stopped> {
         let movie = self.app.store().movie(grab.movie).await;
         let Some(Some(movie)) = movie.reached("read a movie")? else {
@@ -245,14 +247,15 @@ impl Watch {
         let held = movie.held();
         let has = movie.file.zip(held).map(|(file, held)| {
             let picture = grab.picture;
-            Has::beside(
+            let has = Has::beside(
                 file.path,
                 file.size,
                 &held,
                 movie.wish,
                 picture,
                 grab.grabbed,
-            )
+            );
+            has.or_picked(is_picked)
         });
         let plan = Plan {
             library,

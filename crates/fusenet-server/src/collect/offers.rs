@@ -32,9 +32,12 @@ pub fn has_indexer(snapshot: &Snapshot) -> bool {
 
 /// The posts as `choose` reads them, one offer for each, in the same order. A post is blocked
 /// when `is_blocked` says so of the title of any of its copies.
-pub fn offers(posts: &[Post], is_blocked: impl Fn(&str) -> bool) -> Vec<Offer> {
+pub fn offers<'a>(
+    posts: impl IntoIterator<Item = &'a Post>,
+    is_blocked: impl Fn(&str) -> bool,
+) -> Vec<Offer> {
     posts
-        .iter()
+        .into_iter()
         .map(|post| {
             let best = post.best();
             Offer {

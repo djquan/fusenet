@@ -149,12 +149,7 @@ pub fn choose_listed(
     is_out: impl Fn(usize) -> bool,
     now: i64,
 ) -> Option<Pick> {
-    let keys: Vec<String> = movie
-        .titles
-        .iter()
-        .map(|title| key(title))
-        .filter(|key| !key.is_empty())
-        .collect();
+    let keys = movie.keys();
     listed
         .iter()
         .filter(|listed| movie.foreign || !listed.release.dubbed)
@@ -182,6 +177,43 @@ pub fn choose_listed(
             offer: listed.index,
             picture,
         })
+}
+
+/// What the name of a release says of its picture, when it can be the file of a movie: it reads as
+/// a movie's ([`parse`]) and has no [`Flaw`].
+pub fn picture_of(name: &str) -> Option<Picture> {
+    let release = parse(name).filter(|release| release.flaw.is_none())?;
+    Some(Picture {
+        quality: release.quality,
+        revision: release.revision,
+    })
+}
+
+/// For each of `offers`, which of `movies` it is a release of by the first two rules of [`choose`],
+/// whatever the movie is wanted in. `None` when it is of none of them, or could be of more than one.
+pub fn whose(movies: &[Wanted], offers: &[Offer]) -> Vec<Option<usize>> {
+    let keys: Vec<Vec<String>> = movies.iter().map(Wanted::keys).collect();
+    let mut found = vec![None; offers.len()];
+    for listed in read(offers) {
+        let mut of = (movies.iter().zip(&keys).enumerate())
+            .filter(|(_, (movie, keys))| listed.is_of(movie, keys))
+            .map(|(index, _)| index);
+        if let (Some(only), None) = (of.next(), of.next()) {
+            found[listed.index] = Some(only);
+        }
+    }
+    found
+}
+
+impl Wanted {
+    /// The [`key`] of each of its titles that has one.
+    fn keys(&self) -> Vec<String> {
+        self.titles
+            .iter()
+            .map(|title| key(title))
+            .filter(|key| !key.is_empty())
+            .collect()
+    }
 }
 
 impl Listed<'_> {
