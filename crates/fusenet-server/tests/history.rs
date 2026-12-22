@@ -612,6 +612,66 @@ async fn a_retry_makes_the_new_row_last_and_a_taken_id_leaves_the_old_row_in_his
 }
 
 #[tokio::test]
+async fn many_retries_are_one_write_in_the_order_asked_and_their_links_are_due_a_second_apart() {
+    let dir = TempDir::new("history-retry-each");
+    let store = open(&dir);
+    let nzb = reach(&store, 1, Stage::Failed).await;
+    let link = reach(&store, 2, Stage::FailedFetch).await;
+    let done = reach(&store, 3, Stage::Completed).await;
+    let other_link = reach(&store, 4, Stage::FailedFetch).await;
+    let waits = reach(&store, 5, Stage::Waiting).await;
+    let before = [read(&store, &nzb).await, read(&store, &link).await];
+
+    let taken = store
+        .retry_each(
+            vec![(nzb.clone(), nzo(11)), (link.clone(), waits.clone())],
+            at(100),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(taken, StoreError::DuplicateNzoId(id) if id == waits));
+    assert_eq!(
+        [read(&store, &nzb).await, read(&store, &link).await],
+        before,
+        "the first job is as it was too: they change places together or not at all"
+    );
+    assert_eq!(store.job(&nzo(11)).await.unwrap(), None);
+
+    let commands = store.stats().commands;
+    let made = store
+        .retry_each(
+            vec![
+                (other_link.clone(), nzo(14)),
+                (done.clone(), nzo(13)),
+                (nzo(99), nzo(19)),
+                (nzb.clone(), nzo(11)),
+                (link.clone(), nzo(12)),
+            ],
+            at(100),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        made,
+        [nzo(14), nzo(11), nzo(12)],
+        "a completed job and one that is not there are passed over"
+    );
+    assert_eq!(store.stats().commands, commands + 1);
+    assert!(store.job(&done).await.unwrap().is_some());
+    for old in [&nzb, &link, &other_link] {
+        assert_eq!(store.job(old).await.unwrap(), None, "{old}");
+    }
+    let due = async |id: NzoId| match read(&store, &id).await.phase {
+        Phase::Grabbing { next_try, .. } => next_try,
+        phase => panic!("{id} is not fetching: {phase:?}"),
+    };
+    assert_eq!([due(nzo(14)).await, due(nzo(12)).await], [at(100), at(101)]);
+    let order = ids(store.queue(0, 10).await.unwrap());
+    assert_eq!(order, [waits, nzo(14), nzo(11), nzo(12)]);
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_retry_resumes_from_what_was_fetched_unless_the_journal_is_untrusted() {
     let dir = TempDir::new("history-retry-journal");
     let store = open(&dir);
