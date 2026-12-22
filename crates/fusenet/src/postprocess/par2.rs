@@ -23,6 +23,7 @@ use crate::error::{JobError, RepairFailure};
 use crate::events::JobEvent;
 use crate::ids::FileIndex;
 use crate::names::{NameRegistry, article_file_name, generated_file_name, numbered};
+use crate::readahead::{Announced, SideBySide, at_once};
 use crate::report::SkippedFile;
 
 /// A PAR2 file and what its packets held.
@@ -97,7 +98,8 @@ fn at(path: &Path, error: io::Error) -> io::Error {
 
 /// Reads the packets of one of the job's PAR2 files. `kept` is shared by all of them.
 pub(super) fn scan_file(path: &Path, kept: &Kept) -> Result<Scan, JobError> {
-    let mut file = File::open(path).map_err(|error| JobError::from_io(path, error))?;
+    let file = File::open(path).map_err(|error| JobError::from_io(path, error))?;
+    let mut file = SideBySide::new(file);
     scan_keeping(&mut file, kept).map_err(|error| par2_error(path, "scanning a PAR2 file", error))
 }
 
@@ -400,7 +402,7 @@ fn open_member<'m, 'h>(
     file: &FileDescription,
     slice_size: u64,
     meter: &'m Meter<'m>,
-) -> io::Result<Source<'h, Counted<'m, File>>> {
+) -> io::Result<Source<'h, Counted<'m, SideBySide>>> {
     let Some(&held) = members.get(&file.id) else {
         return Ok(Source::Missing);
     };
@@ -420,7 +422,7 @@ fn open_member<'m, 'h>(
         }
         None => None,
     };
-    let reader = Counted::new(handle, meter);
+    let reader = Counted::new(SideBySide::new(handle), meter);
     match hashes {
         Some(hashes) => {
             meter.add(file.length)?;
@@ -642,7 +644,7 @@ struct Storage<'a> {
 
 /// A file repair reads, which records its path in `failed` when a read fails.
 struct Input<'a> {
-    file: Counted<'a, File>,
+    file: Counted<'a, Announced>,
     path: PathBuf,
     failed: &'a Mutex<Option<PathBuf>>,
 }
@@ -656,12 +658,20 @@ impl ReadAt for Input<'_> {
                 .get_or_insert_with(|| self.path.clone());
         })
     }
+
+    fn will_read(&self, offset: u64, len: u64) {
+        self.file.will_read(offset, len);
+    }
+
+    fn has_read(&self, offset: u64, len: u64) {
+        self.file.has_read(offset, len);
+    }
 }
 
 impl<'a> Storage<'a> {
     fn input(&self, file: File, path: &Path) -> Input<'a> {
         Input {
-            file: Counted::new(file, self.meter),
+            file: Counted::new(Announced(file), self.meter),
             path: path.to_path_buf(),
             failed: self.failed,
         }
@@ -775,7 +785,8 @@ pub(super) fn repair(
     for file in held.iter() {
         names.claim(&file.name());
     }
-    let meter = Meter::new(observe, bytes_to_read(recovery, plan));
+    let to_read = bytes_to_read(recovery, plan);
+    let meter = Meter::new(observe, to_read);
     let failed = Mutex::new(None);
     let mut storage = Storage {
         files_dir,
@@ -791,12 +802,14 @@ pub(super) fn repair(
         failed: &failed,
         meter: &meter,
     };
-    let stats = set
-        .repair(plan, &mut storage, &RepairOptions::default())
-        .map_err(|error| {
-            let failed = failed.lock().unwrap_or_else(PoisonError::into_inner).take();
-            repair_failure(error, failed.or(storage.touched.take()), &paths, set)
-        });
+    let options = RepairOptions {
+        read_ahead: at_once(to_read),
+        ..RepairOptions::default()
+    };
+    let stats = set.repair(plan, &mut storage, &options).map_err(|error| {
+        let failed = failed.lock().unwrap_or_else(PoisonError::into_inner).take();
+        repair_failure(error, failed.or(storage.touched.take()), &paths, set)
+    });
     let created = std::mem::take(&mut storage.created);
     drop(storage);
     for (id, path, name) in created {
@@ -823,7 +836,8 @@ pub(super) fn repair(
                 return Ok(false);
             };
             let file = File::open(path).map_err(|source| JobError::from_io(path, source))?;
-            match recovery.set.verify_file(id, Counted::new(file, &meter)) {
+            let file = Counted::new(SideBySide::new(file), &meter);
+            match recovery.set.verify_file(id, file) {
                 Ok(FileStatus::Complete) => Ok(true),
                 Ok(FileStatus::Damaged { .. }) => Ok(false),
                 Err(error) => Err(par2_error(path, "verifying a repaired file", error)),
@@ -905,7 +919,7 @@ mod tests {
         let open = |name: &str| {
             let path = dir.join(name);
             Input {
-                file: Counted::new(File::open(&path).unwrap(), &meter),
+                file: Counted::new(Announced(File::open(&path).unwrap()), &meter),
                 path,
                 failed: &failed,
             }

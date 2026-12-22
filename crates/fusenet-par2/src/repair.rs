@@ -90,6 +90,39 @@ pub trait ReadAt {
     ///
     /// Any I/O error, and [`io::ErrorKind::UnexpectedEof`] if the file ends first.
     fn read_exact_at(&self, buf: &mut [u8], offset: u64) -> io::Result<()>;
+
+    /// Hears that the `len` bytes from `offset` on will be read, a little at a time, over the
+    /// passes to come, so that a reader over a disk can have them fetched in one go. Called only
+    /// with [`RepairOptions::read_ahead`]. It does nothing by default.
+    fn will_read(&self, offset: u64, len: u64) {
+        let _ = (offset, len);
+    }
+
+    /// Hears that the passes are through with a stretch [`will_read`](Self::will_read) told of,
+    /// and that another of the file is told of next. What the system cached of it is in the way
+    /// of that one. It does nothing by default.
+    fn has_read(&self, offset: u64, len: u64) {
+        let _ = (offset, len);
+    }
+}
+
+/// What readers are told of a slice before the first pass of a stretch.
+#[derive(Clone, Copy)]
+struct Stretch {
+    /// Bytes before the pass's place in the slice that the last stretch read.
+    behind: u64,
+    /// Bytes from there on that this one reads.
+    ahead: u64,
+}
+
+impl Stretch {
+    /// Tells `reader` of the stretch at `at`, with `left` bytes of the slice from there on.
+    fn tell<R: ReadAt>(self, reader: &R, at: u64, left: u64) {
+        if self.behind > 0 {
+            reader.has_read(at - self.behind, self.behind);
+        }
+        reader.will_read(at, self.ahead.min(left));
+    }
 }
 
 impl ReadAt for [u8] {
@@ -144,6 +177,13 @@ pub struct RepairOptions {
     /// Upper bound on the bytes of working buffers. When rebuilding many slices at once, the
     /// pass shrinks below `chunk_size` to fit; it never goes below 4 bytes.
     pub memory_limit: usize,
+    /// Bytes the system can cache of what the coming passes read, or 0 to say nothing ahead. A
+    /// pass reads a few KiB of every slice of the set, which on a hard disk is a seek for each,
+    /// so without this a repair of a set that is not in the cache seeks as many times as there
+    /// are slices in every one of hundreds of passes. With it, the first of every so many passes
+    /// tells each reader the stretch of each slice that those passes read
+    /// ([`ReadAt::will_read`]), never more than this many bytes in all.
+    pub read_ahead: u64,
 }
 
 impl Default for RepairOptions {
@@ -151,6 +191,7 @@ impl Default for RepairOptions {
         Self {
             chunk_size: 1024 * 1024,
             memory_limit: 256 * 1024 * 1024,
+            read_ahead: 0,
         }
     }
 }
@@ -250,6 +291,8 @@ struct Job<'a> {
     m: usize,
     /// Bytes per slice handled in one pass, at most.
     chunk: usize,
+    /// Bytes per slice that readers are told of at once: a multiple of `chunk`, or 0 for none.
+    ahead: u64,
     /// Recovery volumes in use: the source and, for each block read from it, its row and offset.
     sources: Vec<(usize, Vec<(usize, u64)>)>,
     /// The exponent of each row.
@@ -309,6 +352,8 @@ impl<'a> Job<'a> {
             }
             base += file.slices.len();
         }
+        let read = survivors.iter().map(|s| s.slices.len()).sum::<usize>() + 2 * m;
+        let passes = options.read_ahead / read as u64 / chunk as u64;
 
         Ok(Self {
             set,
@@ -316,6 +361,7 @@ impl<'a> Job<'a> {
             kernel: Kernel::selected(),
             m,
             chunk,
+            ahead: if passes > 1 { passes * chunk as u64 } else { 0 },
             sources: sources.into_iter().collect(),
             exponents: plan.blocks.iter().map(|b| u64::from(b.exponent)).collect(),
             survivors,
@@ -336,6 +382,7 @@ impl<'a> Job<'a> {
         while offset < slice_size {
             let len =
                 usize::try_from(slice_size - offset).map_or(self.chunk, |l| l.min(self.chunk));
+            self.tell_of_lost(storage, offset)?;
             self.read_recovery(storage, offset, len)?;
             self.layout(len, Kernel::split);
             self.take_out_survivors(storage, offset, len)?;
@@ -348,6 +395,40 @@ impl<'a> Job<'a> {
         self.check()
     }
 
+    /// What the readers are told before the pass at `offset`, if it is the first of a stretch.
+    fn stretch_at(&self, offset: u64) -> Option<Stretch> {
+        (self.ahead > 0 && offset.is_multiple_of(self.ahead)).then_some(Stretch {
+            behind: if offset > 0 { self.ahead } else { 0 },
+            ahead: self.ahead,
+        })
+    }
+
+    /// The lost slices are not read, but a write that ends within a page has the system read the
+    /// rest of that page first, one seek for every slice it rebuilds in every pass.
+    fn tell_of_lost<S: RepairStorage>(
+        &self,
+        storage: &mut S,
+        offset: u64,
+    ) -> Result<(), RepairError> {
+        let Some(stretch) = self.stretch_at(offset) else {
+            return Ok(());
+        };
+        let slice_size = self.set.slice_size;
+        for output in self.plan.outputs.iter().filter(|o| !o.lost.is_empty()) {
+            let file = &self.set.files[output.file];
+            let Some(reader) = storage.open_input(file)? else {
+                continue;
+            };
+            for lost in &self.plan.lost[output.lost.clone()] {
+                let start = u64::from(lost.slice) * slice_size + offset;
+                if let Some(in_file) = file.length.checked_sub(start) {
+                    stretch.tell(&reader, start, in_file.min(slice_size - offset));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Row `t` becomes recovery block `t`'s bytes for this pass.
     fn read_recovery<S: RepairStorage>(
         &mut self,
@@ -355,8 +436,15 @@ impl<'a> Job<'a> {
         offset: u64,
         len: usize,
     ) -> Result<(), RepairError> {
+        let stretch = self.stretch_at(offset);
+        let left = self.set.slice_size - offset;
         for (source, blocks) in &self.sources {
             let reader = storage.open_recovery(*source)?;
+            for &(_, block_offset) in blocks {
+                if let Some(stretch) = stretch {
+                    stretch.tell(&reader, block_offset + offset, left);
+                }
+            }
             for &(row, block_offset) in blocks {
                 reader.read_exact_at(
                     &mut self.rows[row * len..(row + 1) * len],
@@ -395,6 +483,7 @@ impl<'a> Job<'a> {
             readers: Vec::new(),
             offset,
             len,
+            stretch: self.stretch_at(offset),
         };
         let [first, second] = &mut self.batches;
         let (mut current, mut next) = (first, second);
@@ -525,6 +614,8 @@ struct Feed<'a, R> {
     readers: Vec<(usize, R)>,
     offset: u64,
     len: usize,
+    /// What each reader is told of a slice before this pass reads it.
+    stretch: Option<Stretch>,
 }
 
 impl<R: ReadAt + Sync> Feed<'_, R> {
@@ -565,6 +656,10 @@ impl<R: ReadAt + Sync> Feed<'_, R> {
                     .open_input(file)?
                     .ok_or(RepairError::InputMissing(file.id))?;
                 self.readers.push((entry, reader));
+            }
+            if let (Some(stretch), Some((_, reader))) = (self.stretch, self.readers.last()) {
+                let left = (slice_size - self.offset).min(file.length - start);
+                stretch.tell(reader, start, left);
             }
             reads[batch.count] = (self.readers.len() - 1, start, real);
             batch.constants[batch.count] = constant;

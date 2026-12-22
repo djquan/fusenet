@@ -647,6 +647,19 @@ The large repair is unchanged: the missing post against `2db14ef`, 5 interleaved
 - **Small repairs.** Splitting the input slices into the kernel's layout on the pool instead of the reading thread: the read took as long and the repair 7 ms longer. A batch's sum in tiles of every row over a range of columns, when there are fewer rows than threads: 166 against 164 us a batch of 13 rows. Tiles of 3 rows by 8 KiB: 80 to 91 against 97 to 152 us, too noisy to keep. Working sets of 12, 24 and 48 MiB for the 13-slice repair: 41.5, 50.8 and 60.8 ms against 40.0 ms at 6 MiB (2 runs each).
 - **glibc settings** (`MALLOC_ARENA_MAX`, a fixed mmap threshold, no trimming) were tried from the environment only, to find where memory went. They led to the rule on pool buffers above and to the runtime's thread cap, and were not adopted.
 
+### Verify and repair from a hard disk
+
+PAR2 work normally reads what the download has just written, from the page cache. A resumed job, or a post larger than the memory, reads the disk. The 2.1 GB post here has 3,000 slices of 716,800 bytes, 300 of them lost, and the process had 1 GB of memory. The disk was a network block device that models one head (150 MB/s, 1 to 13 ms to seek, half a turn at 7,200 rpm, 32 requests to choose from). The counts do not depend on the machine's load:
+
+| | verify: seeks | GB read | repair and check: seeks | GB read |
+|---|---|---|---|---|
+| `81b2d035` | 48,084 | 2.39 | 132,913 | 5.98 |
+| with `readahead.rs` | 1,168 | 2.14 | 20,647 | 3.85 |
+
+A check hashes up to 32 slices side by side, 8 KiB of each at a time, and a repair pass reads about 14 KiB of each slice, 49 times over. Each of those reads was a seek. Now a check asks for 1 MiB ahead of each place it reads, and a repair asks for as much of every slice as half of the memory the system can cache holds, and lets go of it before it asks for the next stretch. A post that fits in that memory is asked for once: 2,377 seeks for the same repair with 4 GB. The process's own memory did not change (20 and 23 MB at peak).
+
+What that means for a post of 100 GB in 32,768 slices of 3.05 MB, at 8 ms a seek and 150 MB/s, by arithmetic and not measured: with 1,000 slices lost a pass handles 5.5 KB of each slice, so the repair took 555 passes of 32,768 seeks, 40 hours. With 16 GB to cache, it takes 13 stretches of 237 KB of each slice, 13 x 33,768 seeks and one read of the post: about 1 hour 10 minutes.
+
 ### Correctness fixes found on the way
 
 Independent reviews of the streaming change, and the kill tests under load, found these. Each fix landed with a test that fails before it, and the A/B runs after each fix showed no CPU or memory change.
