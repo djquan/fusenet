@@ -3887,6 +3887,38 @@ async fn a_show_that_is_looked_at_again_has_the_file_that_came_meanwhile() {
     browser.assert_clean("a show that is looked at again").await;
 }
 
+/// Wanted is a page of Series too: an episode that waited when the phone slept, and that came
+/// meanwhile, is not wanted when the phone wakes.
+#[tokio::test]
+async fn wanted_that_is_looked_at_again_has_the_file_that_came_meanwhile() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let world = World::fresh_with_indexer("browser-wanted-again").await;
+    let id = world.add(526, "any", "none").await;
+    world
+        .db()
+        .execute("UPDATE episode SET searched = unixepoch()", [])
+        .unwrap();
+    world
+        .htmx(&format!("/series/{id}/season/1/monitor"), &[])
+        .await;
+    let row = world.episode(id, 1, 1);
+    let url = base(&world.stack);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser.goto(&format!("{url}/series/wanted")).await;
+    let state = format!("document.querySelector('#episode-{row} .state').textContent");
+    assert_ne!(browser.eval(&state).await, "Have");
+    let job = world.paused_job("Release").await;
+    world.grab(id, row, &job);
+    world.give_file(row, "1080p WEB-DL");
+    world.settle(&job);
+    browser
+        .eval("document.dispatchEvent(new Event('visibilitychange'))")
+        .await;
+    browser.wait_for(&format!("{state} === 'Have'"), 15).await;
+}
+
 #[tokio::test]
 async fn the_folder_of_settings_series_follows_the_category_that_is_chosen() {
     let Some(browser) = Browser::start(1280, 900, "light").await else {
