@@ -992,6 +992,7 @@ async fn changes_within_a_second_are_one_message_and_a_stream_sends_at_most_one_
     let visit = Visit::of(&stack).await;
     let mut sse = stream(&stack, &visit).await;
     let _ = sse.events_for(Duration::from_millis(1500)).await;
+    let began = std::time::Instant::now();
     for _ in 0..6 {
         let _ = stack
             .call(&format!("mode=queue&name=pause&value={a}"))
@@ -1003,14 +1004,17 @@ async fn changes_within_a_second_are_one_message_and_a_stream_sends_at_most_one_
     let _ = stack
         .call(&format!("mode=queue&name=pause&value={a}"))
         .await;
+    // timing: the stream has a message for each second that the changes took, and one for the second
+    // that began before them and the one that ended after. A slow machine takes more seconds.
+    let most = 2 + usize::try_from(began.elapsed().as_secs()).unwrap();
     let events = sse.events_for(Duration::from_millis(3200)).await;
     let queue: Vec<&Event> = events
         .iter()
         .filter(|event| event.name == "queue")
         .collect();
     assert!(
-        (1..=2).contains(&queue.len()),
-        "thirteen changes are one or two frames: {events:?}"
+        (1..=most).contains(&queue.len()),
+        "thirteen changes are {most} frames at most: {events:?}"
     );
     assert!(
         queue.last().unwrap().data.contains("Paused"),
