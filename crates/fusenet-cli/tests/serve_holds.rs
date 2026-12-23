@@ -110,11 +110,11 @@ async fn the_queue_survives(name: &str, faults: impl FnOnce(&Stack) -> Faults) {
         history.get("history").get("slots").arr().is_empty(),
         "a held queue writes no failed row: {history:?}"
     );
-    assert!(
-        stack.warnings().iter().any(|(kind, _)| kind == "servers"),
-        "System says the servers are down: {:?}",
-        stack.warnings()
-    );
+    // It is written after the hold that the job shows.
+    support::eventually("System says the servers are down", || {
+        stack.warnings().iter().any(|(kind, _)| kind == "servers")
+    })
+    .await;
 
     stack.news.set_faults(Faults::default());
     for (file, (id, name)) in ids.iter().zip(NAMES).enumerate() {
