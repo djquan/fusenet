@@ -337,7 +337,7 @@ struct Known {
 }
 
 /// How many outcomes the status had noted when a probe began ([`ServerStatus::mark`]).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Mark(u64);
 
 impl Known {

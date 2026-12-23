@@ -5,6 +5,7 @@
 
 use std::time::{Duration, Instant};
 
+use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
@@ -29,6 +30,19 @@ pub struct Sse {
     pub headers: Vec<(String, String)>,
     /// The comment lines (`: ...`) seen so far, which are what keeps a connection alive.
     pub comments: Vec<String>,
+    /// The header of the last `numbers` that came.
+    header: Option<Value>,
+}
+
+/// What a `numbers` event says of the queue's header, but for the free space of the disk, which every
+/// other test that writes a file changes, and whether it says something of a row.
+fn header_of(numbers: &str) -> (Value, bool) {
+    let mut header: Value = serde_json::from_str(numbers).unwrap();
+    let fields = header.as_object_mut().unwrap();
+    fields.remove("free");
+    let rows = fields.remove("rows");
+    let has_rows = rows.is_some_and(|rows| rows.as_array().is_some_and(|rows| !rows.is_empty()));
+    (header, has_rows)
 }
 
 impl Sse {
@@ -93,6 +107,7 @@ impl Sse {
             status,
             headers,
             comments: Vec::new(),
+            header: None,
         };
         sse.decode();
         sse
@@ -184,25 +199,31 @@ impl Sse {
                 if name.is_empty() {
                     name = "message".to_owned();
                 }
-                return Some(Event {
-                    name,
-                    data: data.join("\n"),
-                });
+                let data = data.join("\n");
+                if name == "numbers" {
+                    self.header = Some(header_of(&data).0);
+                }
+                return Some(Event { name, data });
             }
         }
     }
 
-    /// Every event that arrives in `within`.
+    /// Every event that arrives in `within`, but for one that tells of nothing but another free space.
     pub async fn events_for(&mut self, within: Duration) -> Vec<Event> {
         let deadline = Instant::now() + within;
         let mut events = Vec::new();
-        while let Some(event) = self
-            .event(deadline.saturating_duration_since(Instant::now()))
-            .await
-        {
-            events.push(event);
+        loop {
+            let header = self.header.clone();
+            let left = deadline.saturating_duration_since(Instant::now());
+            let Some(event) = self.event(left).await else {
+                return events;
+            };
+            let only_free =
+                event.name == "numbers" && header == self.header && !header_of(&event.data).1;
+            if !only_free {
+                events.push(event);
+            }
         }
-        events
     }
 
     /// The first event named `name` that arrives in `within`, whatever comes before it.
