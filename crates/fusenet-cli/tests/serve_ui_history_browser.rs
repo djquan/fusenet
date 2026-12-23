@@ -597,13 +597,17 @@ async fn no_password_is_left_in_the_browser_and_back_returns_to_the_list_and_its
         "E03"
     );
 
+    browser.assert_clean("Back over the filters").await;
     browser
         .eval("document.querySelector('form[action$=\"/logout\"]').requestSubmit(); true")
         .await;
     browser.wait_for("location.pathname === '/login'", 15).await;
     let kept = browser.eval(stored).await;
     assert!(!kept.as_str().unwrap().contains("hunter-1"), "{kept}");
-    browser.assert_clean("Back over the filters").await;
+    // The page that was left may have asked for its stream a moment before, and is refused it.
+    browser
+        .assert_clean_but("the log out", &["status of 401", "[object Event]"])
+        .await;
 }
 
 /// The focus was on the body: a keyboard started again at the top of the page.

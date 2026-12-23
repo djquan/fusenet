@@ -2912,6 +2912,8 @@ async fn removing_a_show_takes_its_rows_and_leaves_its_files() {
 async fn a_show_with_a_hostile_name_is_text_on_every_page_and_in_every_answer() {
     let world = World::with_indexer("series-hostile").await;
     let id = world.add(900, "any", "all").await;
+    // The search that comes with the show, whose end would be told in the same notice.
+    world.finish_search(world.search_id(id, None, None), 0, None);
     let list = world.get("/series").await.text();
     assert!(!list.contains("<img src=x"), "{list}");
     assert!(list.contains(HOSTILE_ESCAPED), "{list}");

@@ -408,6 +408,17 @@ async fn sweep_world() -> (Stack, Scratch) {
             list == "queue" && slot.get("status").str() == "Downloading"
         })
         .await;
+    // The speed is of the last ten seconds, so for as long it falls from what the jobs before had.
+    let started = std::time::Instant::now();
+    loop {
+        let queue = stack.call("mode=queue").await;
+        let speed = queue.get("queue").get("kbpersec").str().to_owned();
+        if speed == "0.00" {
+            break;
+        }
+        assert!(started.elapsed() < support::PATIENCE, "{speed}");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
     (stack, local)
 }
 
