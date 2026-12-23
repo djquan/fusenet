@@ -83,10 +83,20 @@
   // makes up for it (`off`), or a list that grows by a job at a time creeps away.
   let off = 0;
   const hold = (moved = new Set()) => {
-    const rows = document.querySelectorAll('#history > li, #queue > li, .home-list > li[id], [data-list] ~ * tr[id]');
     if (window.scrollY <= 0) return () => {};
+    const long = document.querySelector('#queue, #history');
+    const rows = long
+      ? [...long.children].filter((row) => !row.hidden)
+      : [...document.querySelectorAll('.home-list > li[id], [data-list] ~ * tr[id]')];
+    // A list of hundreds is one column: the first row on the screen is found by halves.
+    let at = 0;
+    for (let end = long ? rows.length : 0; at < end;) {
+      const half = (at + end) >> 1;
+      if (rows[half].getBoundingClientRect().bottom > 0) end = half;
+      else at = half + 1;
+    }
     const seen = [];
-    for (const row of rows) {
+    for (const row of rows.slice(at)) {
       const { top, bottom } = row.getBoundingClientRect();
       if (top >= window.innerHeight) break;
       if (bottom > 0 && !row.hidden && !moved.has(row.id)) seen.push([row.id, top - off]);
