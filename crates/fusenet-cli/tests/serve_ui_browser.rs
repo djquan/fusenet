@@ -1124,6 +1124,15 @@ async fn a_reorder_moves_the_rows_that_changed_place_and_leaves_every_other_row_
         .await;
     settled(&browser, order).await;
     browser
+        .eval("(() => { const box = document.getElementById('queue-search'); box.value = 'Job.07'; box.dispatchEvent(new Event('input', { bubbles: true })); return true; })()")
+        .await;
+    browser
+        .wait_for(
+            "document.querySelectorAll('#queue > li:not([hidden])').length === 1",
+            10,
+        )
+        .await;
+    browser
         .assert_clean("a placement after a row the page lacks")
         .await;
 }
