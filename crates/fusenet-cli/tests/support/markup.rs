@@ -51,6 +51,7 @@ pub fn unescape(text: &str) -> String {
         .replace("&#34;", "\"")
         .replace("&#39;", "'")
         .replace("&#38;", "&")
+        .replace("&amp;", "&")
 }
 
 /// One copy of a release, in the disclosure of its row on the Search page.

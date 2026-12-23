@@ -338,6 +338,75 @@ async fn an_answer_that_comes_late_puts_back_nothing_the_stream_has_changed_sinc
     browser.assert_clean("answers that come late").await;
 }
 
+/// Answers every request `502`, as a proxy in front of fusenet does while fusenet is away, until
+/// the page has asked for its stream.
+async fn a_proxy_says_502(at: std::net::SocketAddr) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.set_reuseaddr(true).unwrap();
+    socket.bind(at).unwrap();
+    let listener = socket.listen(16).unwrap();
+    let asked = async {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut head = vec![0; 8192];
+            let n = stream.read(&mut head).await.unwrap_or(0);
+            let _ = stream
+                .write_all(
+                    b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await;
+            if String::from_utf8_lossy(&head[..n]).contains("/native/v1/events") {
+                return;
+            }
+        }
+    };
+    tokio::time::timeout(support::PATIENCE, asked)
+        .await
+        .expect("the page asks for its stream again");
+}
+
+/// The queue is again what the page was made from, and is not what the page shows: a job came and
+/// went while a phone slept, or while the server was away.
+#[tokio::test]
+async fn a_page_that_comes_back_shows_the_queue_as_it_is_and_no_job_that_left_meanwhile() {
+    for proxied in [false, true] {
+        let Some(browser) = Browser::start(1280, 800, "light").await else {
+            return;
+        };
+        let mut stack = stack("queue-browser-back", true, "").await;
+        let stays = stack.add_nzb("Stays", &nzb("stays", None), "").await;
+        open_queue(&browser, &stack, "").await;
+        order_is(&browser, &[&stays]).await;
+        let leaves = stack.add_nzb("Leaves", &nzb("leaves", None), "").await;
+        order_is(&browser, &[&stays, &leaves]).await;
+        browser
+            .click(&format!("#job-{stays} button[data-menu]"))
+            .await;
+        browser.click("#row-menu button[data-open]").await;
+        browser
+            .eval("const name = document.querySelector('#edit-form [name=name]'); name.focus(); name.value = 'Half ty'; true")
+            .await;
+        let typing = "[document.getElementById('edit-job').open, document.activeElement.name, document.activeElement.value]";
+        let before = browser.eval(typing).await;
+        assert_eq!(before, json!([true, "name", "Half ty"]));
+
+        stack.serve.stop().await;
+        if proxied {
+            a_proxy_says_502(stack.serve.addr).await;
+        }
+        hold_the_stream(&browser).await;
+        stack.serve.restart().await;
+        held(&browser, 1).await;
+        stack
+            .call(&format!("mode=queue&name=delete&value={leaves}"))
+            .await;
+        browser.call(json!({"cmd": "release"})).await;
+        order_is(&browser, &[&stays]).await;
+        assert_eq!(browser.eval(typing).await, before);
+    }
+}
+
 #[tokio::test]
 async fn a_selection_moves_no_row_and_the_bar_over_it_stays_on_the_screen() {
     let Some(browser) = Browser::start(1280, 900, "light").await else {

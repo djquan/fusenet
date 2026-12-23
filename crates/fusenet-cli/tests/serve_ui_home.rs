@@ -292,7 +292,7 @@ async fn the_stream_of_home_says_that_the_queue_changed_and_sends_none_of_its_ma
     let path = unescape(&html[from..from + html[from..].find('"').unwrap()]);
     let mut stream = Sse::open(&stack.serve, &visit.get(&path)).await;
     assert_eq!(stream.status, 200);
-    stack
+    let job = stack
         .add_nzb("Paper.Comets.S06E03", &nzb("waits", None), "")
         .await;
     let told = loop {
@@ -308,7 +308,11 @@ async fn the_stream_of_home_says_that_the_queue_changed_and_sends_none_of_its_ma
     };
     assert!(told.data.parse::<u64>().is_ok(), "{}", told.data);
 
-    // The page's digest is of a queue that is no more: a stream that comes back says so at once.
+    // The queue is again what the page was made from, and not what it shows: a stream that comes
+    // back says so at once.
+    stack
+        .call(&format!("mode=queue&name=delete&value={job}"))
+        .await;
     let mut again = Sse::open(&stack.serve, &visit.get(&path)).await;
     let first = again.event(PATIENCE).await.expect("an event");
     assert_eq!(first.name, "home");
