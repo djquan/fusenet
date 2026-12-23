@@ -761,8 +761,10 @@ async fn a_move_of_one_job_of_300_touches_its_row_and_measures_those_on_the_scre
         let nzb = nzb(&format!("many{n}"), None);
         ids.push(stack.add_nzb(&format!("Many.{n:03}"), &nzb, "").await);
     }
+    hold_the_stream(&browser).await;
     open_queue(&browser, &stack, "").await;
     note_events(&browser).await;
+    browser.call(json!({"cmd": "release"})).await;
     browser.wait_for("told.includes('numbers')", 20).await;
     browser
         .eval(
