@@ -4,6 +4,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use crate::serve_ui_browser::held;
 use crate::serve_ui_history_browser::ROW_FITS;
 use crate::support;
 
@@ -174,6 +175,167 @@ async fn a_job_that_is_paused_stays_where_it_was_until_it_is_resumed_or_moved() 
         "Alpha is at the bottom."
     );
     browser.assert_clean("a paused job").await;
+}
+
+/// Keeps the page's requests for its stream in the browser until `release`.
+async fn hold_the_stream(browser: &Browser) {
+    browser
+        .call(json!({"cmd": "hold", "pattern": "*/native/v1/events*"}))
+        .await;
+}
+
+/// The page's stream begins after the page is there, and a person acts before it does.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_that_is_paused_before_the_stream_begins_stays_where_it_was() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let (stack, [alpha, bravo, charlie, delta]) = slow_queue("queue-browser-early").await;
+    stack
+        .until(&alpha, "downloading", |list, slot| {
+            list == "queue" && slot.get("status").str() == "Downloading"
+        })
+        .await;
+    hold_the_stream(&browser).await;
+    open_queue(&browser, &stack, "").await;
+    held(&browser, 1).await;
+    order_is(&browser, &[&alpha, &bravo, &charlie, &delta]).await;
+    browser
+        .click(&format!("#job-{alpha} .row-actions > button:first-child"))
+        .await;
+    browser
+        .wait_for(&format!("{} === 'Paused'", status(&alpha)), 20)
+        .await;
+    stack
+        .until(&bravo, "downloading", |list, slot| {
+            list == "queue" && slot.get("status").str() == "Downloading"
+        })
+        .await;
+    browser.call(json!({"cmd": "release"})).await;
+    browser
+        .wait_for(&format!("{} === 'Downloading'", status(&bravo)), 20)
+        .await;
+    order_is(&browser, &[&alpha, &bravo, &charlie, &delta]).await;
+    browser.assert_clean("a job paused early").await;
+}
+
+/// A page that is behind is given the whole queue, and takes from it what differs.
+#[tokio::test]
+async fn a_page_that_is_behind_keeps_its_rows_its_place_and_its_open_menu() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = stack("queue-browser-behind", true, "").await;
+    let mut ids = Vec::new();
+    for n in 0..40 {
+        ids.push(
+            stack
+                .add_nzb(
+                    &format!("Job.{n:02}"),
+                    &nzb(&format!("behind{n}"), None),
+                    "",
+                )
+                .await,
+        );
+    }
+    hold_the_stream(&browser).await;
+    open_queue(&browser, &stack, "").await;
+    held(&browser, 1).await;
+    let row = format!("document.getElementById('job-{}')", ids[20]);
+    browser
+        .eval(&format!(
+            "document.querySelectorAll('#queue > li').forEach((row) => {{ row.dataset.kept = row.id; }}); \
+             {row}.scrollIntoView({{ block: 'center', behavior: 'instant' }}); true"
+        ))
+        .await;
+    browser
+        .click(&format!("#job-{} button[data-menu]", ids[20]))
+        .await;
+    let view = format!(
+        "[Math.round({row}.getBoundingClientRect().top), document.getElementById('row-menu').hidden, document.activeElement.closest('#row-menu') !== null]"
+    );
+    let before = browser.eval(&view).await;
+    assert_eq!(before[1], false, "the menu is open");
+
+    for (act, at) in [("delete", 1), ("pause", 2)] {
+        stack
+            .call(&format!("mode=queue&name={act}&value={}", ids[at]))
+            .await;
+    }
+    stack
+        .call(&format!(
+            "mode=queue&name=priority&value={}&value2=1",
+            ids[39]
+        ))
+        .await;
+    let joined = stack.add_nzb("Job.New", &nzb("behind-new", None), "").await;
+    browser.call(json!({"cmd": "release"})).await;
+    browser
+        .wait_for(&format!("{} === 'Paused'", status(&ids[2])), 20)
+        .await;
+    let mut wanted: Vec<&String> = vec![&ids[39], &ids[0]];
+    wanted.extend(&ids[2..39]);
+    wanted.push(&joined);
+    order_is(&browser, &wanted).await;
+    assert_eq!(browser.eval(&view).await, before, "nothing moved on screen");
+    let again = "Array.from(document.querySelectorAll('#queue > li')).filter((row) => !row.dataset.kept).map((row) => row.id.slice(4))";
+    assert_eq!(
+        browser.eval(again).await,
+        json!([ids[39], ids[2], joined]),
+        "only the rows that changed or joined are new"
+    );
+    browser.assert_clean("a page that was behind").await;
+}
+
+/// The answer to a button may be on its way for longer than the stream takes to tell of it, and of
+/// what came after.
+#[tokio::test]
+async fn an_answer_that_comes_late_puts_back_nothing_the_stream_has_changed_since() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = stack("queue-browser-late", true, "").await;
+    let id = stack.add_nzb("Late", &nzb("late", None), "").await;
+    open_queue(&browser, &stack, "").await;
+    browser
+        .eval(
+            "window.answers = 0; const send = XMLHttpRequest.prototype.send; \
+             XMLHttpRequest.prototype.send = function (body) { this.addEventListener('loadend', () => { answers += 1; }); send.call(this, body); }; true",
+        )
+        .await;
+    let paused = "document.querySelector('.state--paused') !== null";
+    for (round, (button, path, there, resume)) in [
+        (
+            format!("#job-{id} .row-actions > button:first-child"),
+            format!("*/{id}/pause"),
+            format!("{} === 'Paused'", status(&id)),
+            format!("mode=queue&name=resume&value={id}"),
+        ),
+        (
+            ".pause > .btn".to_owned(),
+            "*/queue/pause".to_owned(),
+            paused.to_owned(),
+            "mode=resume".to_owned(),
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        browser
+            .call(json!({"cmd": "hold", "pattern": path, "answers": true}))
+            .await;
+        browser.click(&button).await;
+        held(&browser, 1).await;
+        browser.wait_for(&there, 20).await;
+        stack.call(&resume).await;
+        browser.wait_for(&format!("!({there})"), 20).await;
+        browser.call(json!({"cmd": "release"})).await;
+        browser
+            .wait_for(&format!("answers === {}", round + 1), 20)
+            .await;
+        assert_eq!(browser.eval(&there).await, false, "{button}");
+    }
+    browser.assert_clean("answers that come late").await;
 }
 
 #[tokio::test]

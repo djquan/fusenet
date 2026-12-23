@@ -651,7 +651,12 @@ async fn the_stream_sends_the_whole_queue_first_then_only_what_changed() {
     for key in ["speed", "left", "size_left", "free"] {
         assert!(!numbers.get(key).str().is_empty(), "{key}: {numbers:?}");
     }
-    assert!(numbers.get("rows").arr().is_empty(), "no job runs");
+    let rows = numbers.get("rows").arr().iter();
+    assert_eq!(
+        rows.map(|row| row.arr()[0].str()).collect::<Vec<_>>(),
+        [&a, &b, &c],
+        "a page keeps the rows it has, whose numbers may be old"
+    );
 
     // Nothing changed: nothing but a keep-alive may come.
     let quiet = sse.events_for(Duration::from_millis(2500)).await;

@@ -29,8 +29,10 @@
 //   throttle rate                 CPU throttling, 1 for none
 //   network mbits ms              a connection of that many Mbit/s each way and that round trip
 //   offline on                    whether no request reaches the server, as when it is away
-//   hold pattern [first]          keeps the requests whose address matches (`*/live?*`) in the browser,
-//                                 the first so many of them or all
+//   hold pattern [first] [answers]
+//                                 keeps the requests whose address matches (`*/live?*`) in the browser,
+//                                 the first so many of them or all; with `answers`, the server has
+//                                 the request, and its answer is what is kept
 //   held                          how many it has kept so far
 //   release                       lets those it keeps go, and every later one
 //   trace                         starts a DevTools trace
@@ -172,9 +174,9 @@ const commands = {
     return true;
   },
   offline: ({ on }) => send('Network.emulateNetworkConditions', { offline: on, latency: 0, downloadThroughput: -1, uploadThroughput: -1 }).then(() => true),
-  async hold({ pattern, first = Infinity }) {
+  async hold({ pattern, first = Infinity, answers = false }) {
     keeping = { first, kept: [] };
-    await send('Fetch.enable', { patterns: [{ urlPattern: pattern }] });
+    await send('Fetch.enable', { patterns: [{ urlPattern: pattern, requestStage: answers ? 'Response' : 'Request' }] });
     return true;
   },
   held: async () => keeping.kept.length,

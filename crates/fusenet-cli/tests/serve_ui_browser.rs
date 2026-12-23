@@ -3681,7 +3681,7 @@ async fn a_reload_of_a_long_show_stays_at_the_episode_of_the_season_that_was_ope
 }
 
 /// Waits until the browser keeps `count` requests back (`hold`).
-async fn held(browser: &Browser, count: u64) {
+pub async fn held(browser: &Browser, count: u64) {
     let started = std::time::Instant::now();
     while browser.call(json!({"cmd": "held"})).await.as_u64().unwrap() < count {
         assert!(
