@@ -83,7 +83,7 @@
   // makes up for it (`off`), or a list that grows by a job at a time creeps away.
   let off = 0;
   const hold = (moved = new Set()) => {
-    const rows = document.querySelectorAll('#history > li, #queue > li, .home-list > li[id]');
+    const rows = document.querySelectorAll('#history > li, #queue > li, .home-list > li[id], [data-list] ~ * tr[id]');
     if (window.scrollY <= 0) return () => {};
     const seen = [];
     for (const row of rows) {
@@ -529,6 +529,7 @@
       readout.classList.remove('stale');
     }
     say('Back online.', 'ok');
+    lookAgain();
   };
   const lostContact = () => {
     if (!offline || !offline.hidden || leaving) return;
@@ -594,11 +595,29 @@
   });
 
   // A page of Series or Movies asks while something on it moves, and else not until a Search is
-  // asked for. One that is looked at again, as on a phone that slept, asks once what came meanwhile.
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden) return;
-    for (const asked of ['series-asked', 'movies-asked']) htmx.trigger(body, asked);
+  // asked for. One that is looked at again, as on a phone that slept, asks what came meanwhile: a
+  // show or a movie by its poller, and a list (`data-list`), of which anything may have come or gone,
+  // by loading its content again. What another request did meanwhile may not be in that content, so
+  // it is asked for once more then.
+  let others = 0;
+  let before = 0;
+  const lookAgain = () => {
+    if (!document.querySelector('[data-list]')) {
+      for (const asked of ['series-asked', 'movies-asked']) htmx.trigger(body, asked);
+      return;
+    }
+    before = others;
+    htmx.ajax('GET', location.href, { target: '#content', select: '#content', swap: 'outerHTML' }).catch(() => {});
+  };
+  for (const at of ['htmx:beforeRequest', 'htmx:afterRequest']) {
+    body.addEventListener(at, ({ detail }) => { if (detail.target?.id !== 'content') others += 1; });
+  }
+  body.addEventListener('htmx:beforeSwap', ({ detail }) => {
+    if (detail.target.id !== 'content' || before === others) return;
+    detail.shouldSwap = false;
+    lookAgain();
   });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) lookAgain(); });
 
   // Add NZB: the files of the picker, and the files dropped anywhere on the page, go to the server
   // one request each, in order. The body of a request is the file, and the server answers one
@@ -1580,11 +1599,11 @@
 
   let before = {};
   document.body.addEventListener('htmx:beforeSwap', (event) => {
-    if (event.detail.target.id !== 'seasons') return;
+    if (!['seasons', 'content'].includes(event.detail.target.id)) return;
     before = Object.fromEntries([...all()].map((season) => [season.id, season.open]));
   });
   document.body.addEventListener('htmx:afterSwap', (event) => {
-    if (event.detail.target.id === 'seasons') fold(before);
+    if (['seasons', 'content'].includes(event.detail.target.id)) fold(before);
   });
 
   // The rows of a season that the page was sent without come with the next look of the page's poller
