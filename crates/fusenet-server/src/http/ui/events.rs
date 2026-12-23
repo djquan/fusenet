@@ -1,8 +1,11 @@
 //! `GET /native/v1/events`: the Queue page's live stream, as server-sent events (HP18).
 //!
-//! A stream starts with the whole queue, whatever its page shows: a page may ask long after it was
-//! made, or come back after it was cut, and the browser asks with the address of its first stream
-//! then. After that it sends each frame the hub makes, and only what changed in it. Eight kinds of event:
+//! A stream starts with the whole queue, or only with the numbers for a page that shows it: one whose
+//! first stream this is, and whose digest `rev` is the queue's. A browser that comes back asks with
+//! the address of its first stream, however much the page has changed since, but says that it had
+//! one (`Last-Event-ID`), and `app.js` leaves the digest out of the address of a stream that it opens
+//! anew. After that a stream sends each frame the hub makes, and only what changed in it. Eight kinds
+//! of event:
 //!
 //! | `event:` | `data:` | The page does |
 //! | --- | --- | --- |
@@ -168,7 +171,11 @@ fn messages(frame: &Frame, last: u64, base: &str) -> VecDeque<Bytes> {
 /// The page a stream feeds, and what that page already has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Feed {
-    Queue,
+    /// The Queue page. `rev` is the digest of the queue its markup was made from, for a page that is
+    /// still that.
+    Queue {
+        rev: Option<u64>,
+    },
     /// The History page. `seen` is the counter its list was read at.
     History {
         seen: Option<u64>,
@@ -177,14 +184,20 @@ pub enum Feed {
 }
 
 impl Feed {
-    /// The feed a request's query asks for: `page=history` with `seen`, `page=home`, or the Queue's.
-    pub fn of(params: &Params) -> Self {
+    /// The feed a request's query asks for: `page=history` with `seen`, `page=home`, or the Queue's with
+    /// `rev`, which says nothing when the browser had a stream before (`again`).
+    pub fn of(params: &Params, again: bool) -> Self {
         match params.get("page") {
             Some("history") => Self::History {
                 seen: params.get("seen").and_then(|seen| seen.parse().ok()),
             },
             Some("home") => Self::Home,
-            _ => Self::Queue,
+            _ => Self::Queue {
+                rev: params
+                    .get("rev")
+                    .filter(|_| !again)
+                    .and_then(|rev| u64::from_str_radix(rev, 16).ok()),
+            },
         }
     }
 }
@@ -346,7 +359,8 @@ async fn next(mut client: Client) -> Option<(Result<Bytes, Infallible>, Client)>
 
 /// The stream, for a request that has been let in.
 ///
-/// A Queue client is sent the whole state, of which its page takes what differs. A History client
+/// A Queue client whose page shows the queue is sent the numbers, and any other the whole state, of
+/// which its page takes what differs. A History client
 /// says the counter `seen` its list was read at, and is told when that is not the counter now, and
 /// again each time it moves. A client of Home is told to ask what differs from what it shows.
 pub async fn stream(app: AppState, base: String, gate: Gate, feed: Feed) -> Response<Body> {
@@ -355,10 +369,15 @@ pub async fn stream(app: AppState, base: String, gate: Gate, feed: Feed) -> Resp
     let stop = hub.stopped();
     hub.refresh().await;
     let first = Arc::clone(&frames.borrow_and_update());
-    let mut pending = VecDeque::from([Bytes::from_static(b": connected\n\n")]);
+    // With an id, a browser whose stream was cut says so when it comes back.
+    let mut pending = VecDeque::from([Bytes::from_static(b"id: 1\n: connected\n\n")]);
     let reader = match feed {
-        Feed::Queue => {
-            pending.extend(messages(&first, u64::MAX, &base));
+        Feed::Queue { rev } => {
+            if rev == Some(first.state.digest()) {
+                pending.push_back(numbers_event(&first.all_numbers()));
+            } else {
+                pending.extend(messages(&first, u64::MAX, &base));
+            }
             Reader::Queue
         }
         Feed::History { seen } => {
@@ -461,24 +480,29 @@ mod tests {
 
     #[test]
     fn a_stream_feeds_the_queue_unless_its_page_says_it_is_the_history() {
-        assert_eq!(Feed::of(&params("")), Feed::Queue);
+        let of = |query: &str| Feed::of(&params(query), false);
+        assert_eq!(of(""), Feed::Queue { rev: None });
         assert_eq!(
-            Feed::of(&params("page=history&seen=12")),
+            of("rev=ff"),
+            Feed::Queue { rev: Some(255) },
+            "the digest is in hexadecimal"
+        );
+        assert_eq!(
+            Feed::of(&params("rev=ff"), true),
+            Feed::Queue { rev: None },
+            "it is of what the page was, not of what it became"
+        );
+        assert_eq!(
+            of("page=history&seen=12"),
             Feed::History { seen: Some(12) },
             "the counter is in decimal"
         );
+        assert_eq!(of("page=history"), Feed::History { seen: None });
+        assert_eq!(of("page=history&seen=-1"), Feed::History { seen: None });
+        assert_eq!(of("page=home"), Feed::Home);
         assert_eq!(
-            Feed::of(&params("page=history")),
-            Feed::History { seen: None }
-        );
-        assert_eq!(
-            Feed::of(&params("page=history&seen=-1")),
-            Feed::History { seen: None }
-        );
-        assert_eq!(Feed::of(&params("page=home")), Feed::Home);
-        assert_eq!(
-            Feed::of(&params("page=queue")),
-            Feed::Queue,
+            of("page=queue&rev=1"),
+            Feed::Queue { rev: Some(1) },
             "any other page is the queue's stream"
         );
         assert_eq!(&history_event(7)[..], b"event: history\ndata: 7\n\n");

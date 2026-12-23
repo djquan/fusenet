@@ -301,7 +301,10 @@
     else if (/\/(move|priority)\//.test(url)) unpinAll();
     const target = document.getElementById(row.id) || row;
     const next = target.nextElementSibling ?? target.previousElementSibling;
+    const before = states;
     await htmx.ajax('POST', url, { source: target, target, swap: 'outerHTML', values });
+    // The stream brings what it did.
+    if (before !== states) return;
     // A pause that was refused holds nothing.
     if (pinned.get(id) === false && !document.getElementById(row.id)?.querySelector('[data-post$="/resume"]')) unpin([id]);
     if (!target.isConnected && document.activeElement === body) {
@@ -545,6 +548,39 @@
     }, 4000);
   };
   body.addEventListener('htmx:sseOpen', heardAgain);
+
+  // The address of the Queue's stream says what the page was made from (`rev`), and the server sends
+  // a page that shows the queue no list. That is true of the first stream, until the page changes:
+  // a stream that is opened after the first says nothing, and neither does the one that is opened
+  // in place of the first when the answer to a button came before it had said a thing.
+  let stream = null;
+  htmx.createEventSource = (address) => {
+    stream = new EventSource(stream ? address.replace(/[?&]rev=\w+/, '') : address, { withCredentials: true });
+    return stream;
+  };
+  const openAnew = () => {
+    const live = document.getElementById('queue-live');
+    stream.close();
+    for (const node of [live, ...live.querySelectorAll('[sse-swap]')]) htmx.trigger(node, 'htmx:afterProcessNode');
+  };
+  // How many times the stream has told the whole state, as it does when it begins and when it was
+  // behind. What a button did is in the next state or comes after it, so an answer that was asked
+  // for before the last state tells nothing new, and may be older than it.
+  let states = 0;
+  let begins = false;
+  const askedAt = new WeakMap();
+  body.addEventListener('htmx:sseOpen', () => { begins = true; });
+  body.addEventListener('htmx:sseBeforeMessage', ({ detail: { type, data } }) => {
+    if (begins || (type === 'queue' && data.startsWith('<ol'))) states += 1;
+    begins = false;
+  });
+  body.addEventListener('htmx:beforeRequest', ({ detail: { xhr } }) => { askedAt.set(xhr, states); });
+  body.addEventListener('htmx:beforeSwap', ({ detail }) => {
+    if (!detail.target.closest('#queue, #queue-controls')) return;
+    if (states === 0) {
+      if (stream.url.includes('rev=')) openAnew();
+    } else if (askedAt.get(detail.xhr) !== states) detail.shouldSwap = false;
+  });
   body.addEventListener('htmx:afterRequest', (event) => {
     if (event.detail.xhr?.status > 0) heardAgain();
   });

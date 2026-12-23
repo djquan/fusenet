@@ -12,6 +12,8 @@ use crate::http::ui::Chrome;
 pub struct Page<'a> {
     pub chrome: &'a Chrome,
     pub state: &'a QueueState,
+    /// The digest of `state`, which the request of the page's first stream carries.
+    pub rev: String,
     /// The names of the categories a file may be added to, `*` left out: it is the choice that
     /// asks for none.
     pub categories: Vec<&'a str>,
