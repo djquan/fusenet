@@ -3907,8 +3907,8 @@ async fn wanted_that_is_looked_at_again_has_the_file_that_came_meanwhile() {
     let url = base(&world.stack);
     browser.sign_in(&url, &world.visit.session).await;
     browser.goto(&format!("{url}/series/wanted")).await;
-    let state = format!("document.querySelector('#episode-{row} .state').textContent");
-    assert_ne!(browser.eval(&state).await, "Have");
+    let wanted = format!("document.getElementById('episode-{row}') !== null");
+    assert_eq!(browser.eval(&wanted).await, true);
     let job = world.paused_job("Release").await;
     world.grab(id, row, &job);
     world.give_file(row, "1080p WEB-DL");
@@ -3916,7 +3916,135 @@ async fn wanted_that_is_looked_at_again_has_the_file_that_came_meanwhile() {
     browser
         .eval("document.dispatchEvent(new Event('visibilitychange'))")
         .await;
-    browser.wait_for(&format!("{state} === 'Have'"), 15).await;
+    browser.wait_for(&format!("!({wanted})"), 15).await;
+}
+
+/// A person presses Search while the list is on its way again. What comes is older than the press,
+/// and is asked for once more. A show that was folded stays folded.
+#[tokio::test]
+async fn a_press_while_wanted_is_loaded_again_is_not_taken_back() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let world = World::fresh_with_indexer("browser-wanted-press").await;
+    let (id, other) = (
+        world.add(526, "any", "none").await,
+        world.add(4100, "any", "none").await,
+    );
+    world
+        .db()
+        .execute(
+            "UPDATE episode SET searched = unixepoch(), monitored = (number = 1 AND season = 1)",
+            [],
+        )
+        .unwrap();
+    let url = base(&world.stack);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser.goto(&format!("{url}/series/wanted")).await;
+    let open = format!("document.getElementById('wanted-{other}').open");
+    assert_eq!(browser.eval(&open).await, true);
+    browser
+        .click(&format!("#wanted-{other} > summary h2"))
+        .await;
+    browser.wait_for(&format!("!{open}"), 5).await;
+    browser
+        .call(json!({"cmd": "hold", "pattern": "*/series/wanted", "first": 1, "answers": true}))
+        .await;
+    browser
+        .eval("document.dispatchEvent(new Event('visibilitychange'))")
+        .await;
+    held(&browser, 1).await;
+    let row = world.episode(id, 1, 1);
+    let button = format!("#episode-{row} .col-act button");
+    let says = format!("document.querySelector('{button}')?.textContent.trim()");
+    browser.click(&button).await;
+    browser
+        .wait_for(&format!("{says} === 'Searching…'"), 15)
+        .await;
+    browser
+        .eval("window.old = document.getElementById('content'); true")
+        .await;
+    browser.call(json!({"cmd": "release"})).await;
+    browser.wait_for("!old.isConnected", 15).await;
+    assert_eq!(browser.eval(&says).await, "Searching…");
+    assert_eq!(browser.eval(&open).await, false, "it stays folded");
+    browser.assert_clean("a press on Wanted").await;
+}
+
+/// The page as it is and as a new load of it would be, but for its times, which are said as they pass.
+const AS_LOADED: &str = "(async () => { \
+    const words = (page) => { const main = page.getElementById('content').cloneNode(true); \
+      main.querySelectorAll('[hidden], time').forEach((e) => e.remove()); return main.textContent.replace(/\\s+/g, ' '); }; \
+    const now = await (await fetch(location.href, { cache: 'no-store' })).text(); \
+    return words(document) === words(new DOMParser().parseFromString(now, 'text/html')); })()";
+
+/// What came and what went while nobody looked at a list, and a person who read in the middle of it.
+#[tokio::test]
+async fn a_list_that_is_looked_at_again_is_as_a_new_load_of_it_and_where_it_was_left() {
+    let Some(browser) = Browser::start(1280, 700, "light").await else {
+        return;
+    };
+    let world = World::start("browser-lists-again").await;
+    world.add(4100, "any", "none").await;
+    world
+        .db()
+        .execute_batch(
+            "UPDATE episode SET searched = unixepoch(), monitored = 1; \
+             UPDATE episode SET aired = unixepoch() + 86400 * (1 + id % 10) WHERE id % 2 = 0;",
+        )
+        .unwrap();
+    let rows = |tmdb: u32| {
+        format!(
+            "WITH RECURSIVE n(i) AS (SELECT {tmdb} UNION ALL SELECT i + 1 FROM n WHERE i < {tmdb} + 49) \
+             INSERT INTO movie (tmdb, title, year, status, folder, resolution, monitored, added, refreshed, \
+               cinemas, digital) \
+             SELECT i, 'Film ' || i, 2020, 'Released', 'Film ' || i, '1080p', 1, unixepoch(), unixepoch(), \
+               unixepoch() + 86400, unixepoch() + 86400 * 3 FROM n"
+        )
+    };
+    world.db().execute_batch(&rows(5000)).unwrap();
+    let url = base(&world.stack);
+    browser.sign_in(&url, &world.visit.session).await;
+    let mut tmdb = 6000;
+    for (path, change) in [
+        ("/series", "UPDATE series SET status = 'Ended'"),
+        (
+            "/series/wanted",
+            "UPDATE episode SET monitored = 0 WHERE id % 3 = 0",
+        ),
+        (
+            "/series/upcoming",
+            "UPDATE episode SET title = 'Turned', monitored = 0 WHERE id % 4 = 0",
+        ),
+        ("/movies", "DELETE FROM movie WHERE id IN (1, 2, 3)"),
+        (
+            "/movies/upcoming",
+            "DELETE FROM movie WHERE id IN (4, 5, 6)",
+        ),
+    ] {
+        browser.goto(&format!("{url}{path}")).await;
+        assert_eq!(browser.eval(AS_LOADED).await, true, "{path}");
+        world.db().execute_batch(change).unwrap();
+        if path.starts_with("/movies") {
+            world.db().execute_batch(&rows(tmdb)).unwrap();
+            tmdb += 100;
+        }
+        assert_eq!(browser.eval(AS_LOADED).await, false, "{path}: it changed");
+        let place = if path == "/movies" {
+            browser.eval("scrollTo({ top: 900, behavior: 'instant' }); window.read = [...document.querySelectorAll('#movies tr[id]')].find((row) => row.getBoundingClientRect().top >= 0).id; true").await;
+            "document.getElementById(window.read).getBoundingClientRect().top"
+        } else {
+            "0"
+        };
+        let before = browser.eval(place).await.as_f64().unwrap();
+        browser
+            .eval("document.dispatchEvent(new Event('visibilitychange'))")
+            .await;
+        browser.wait_for(AS_LOADED, 15).await;
+        let after = browser.eval(place).await.as_f64().unwrap();
+        assert!((before - after).abs() < 1.0, "{path}: {before} to {after}");
+    }
+    browser.assert_clean("lists that are looked at again").await;
 }
 
 /// A phone that wakes has no network for a moment. The page asks again when it hears the server.

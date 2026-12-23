@@ -608,7 +608,7 @@ pub(crate) fn notice(response: &Resp) -> serde_json::Value {
 
 /// The titles of a table of shows, in the page's order.
 fn show_titles(html: &str) -> Vec<String> {
-    html.split("<tr class=\"show-row\">")
+    html.split("<tr class=\"show-row\"")
         .skip(1)
         .map(|row| {
             let cell = between(row, "<td class=\"col-title\">", "</td>").unwrap();
