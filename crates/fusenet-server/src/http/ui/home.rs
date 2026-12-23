@@ -37,8 +37,6 @@ struct Page<'a> {
     chrome: &'a Chrome,
     parts: &'a [Part; PARTS],
     poll: String,
-    /// The digest of the queue the page was rendered from, which the stream's request carries.
-    rev: String,
 }
 
 /// The answer to the poller: what differs, and the poller again.
@@ -96,13 +94,12 @@ fn poll(parts: &[Part; PARTS]) -> String {
     format!("/?jobs={}&seen={}", jobs.join(","), seen.join("."))
 }
 
-/// The parts of the page as they are now, for one that shows `jobs`, and the digest of the queue
-/// they are of.
+/// The parts of the page as they are now, for one that shows `jobs`.
 async fn read(
     visit: &Visit,
     jobs: &[NzoId],
     notices: Vec<Notice>,
-) -> Result<([Part; PARTS], u64), SeriesError> {
+) -> Result<[Part; PARTS], SeriesError> {
     let store = visit.app.store();
     let series = visit.app.series();
     let now = series.clock().now();
@@ -134,15 +131,15 @@ async fn read(
         now,
         until,
     });
-    Ok((parts, state.digest()))
+    Ok(parts)
 }
 
 /// `/`, with what needs attention, which the frame of the page counted.
 pub async fn page(visit: &Visit, chrome: &Chrome, notices: Vec<Notice>) -> Response<Body> {
     let seen = visit.htmx.then(|| Seen::of(visit)).flatten();
     let jobs = seen.as_ref().map_or(&[][..], |seen| &seen.jobs);
-    let (parts, digest) = match read(visit, jobs, notices).await {
-        Ok(read) => read,
+    let parts = match read(visit, jobs, notices).await {
+        Ok(parts) => parts,
         Err(error) => {
             tracing::warn!(%error, "home could not be read");
             return reply::text(
@@ -158,7 +155,6 @@ pub async fn page(visit: &Visit, chrome: &Chrome, notices: Vec<Notice>) -> Respo
                 chrome,
                 poll: poll(&parts),
                 parts: &parts,
-                rev: format!("{digest:016x}"),
             }),
         );
     };

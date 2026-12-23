@@ -401,7 +401,7 @@ pub struct QueueState {
     pub header: Header,
     pub controls: Controls,
     /// How many times history had changed when the rows were read. Not a part of what the queue
-    /// shows (it is not in the digest), but a change of it is a frame, so that a stream that
+    /// shows (it is in no `rev`), but a change of it is a frame, so that a stream that
     /// follows History is told.
     pub history: u64,
 }
@@ -435,20 +435,6 @@ impl QueueState {
 
     pub fn row(&self, id: &NzoId) -> Option<&Row> {
         self.rows.iter().find(|row| &row.id == id)
-    }
-
-    /// A number that is the same for two queues that show the same markup: the same jobs in the
-    /// same order, each shown the same way, and the same controls. The numbers that move every
-    /// second are not in it. A page carries the number of the queue it was rendered from, so a
-    /// stream that connects can tell whether the list the page has is the list now.
-    pub fn digest(&self) -> u64 {
-        let mut hasher = DefaultHasher::new();
-        for row in &self.rows {
-            row.id.hash(&mut hasher);
-            row.fixed.hash(&mut hasher);
-        }
-        self.controls.hash(&mut hasher);
-        hasher.finish()
     }
 }
 
@@ -1534,36 +1520,22 @@ mod tests {
     }
 
     #[test]
-    fn the_digest_is_the_same_for_the_same_markup_and_not_for_any_other() {
-        let rows = |paused: bool| {
-            let mut rows = vec![waiting(1, 1000), waiting(2, 1000)];
-            rows[1].paused = paused;
-            rows
-        };
-        let a = state(&rows(false), &View::default(), true);
+    fn a_rev_is_the_same_for_the_same_markup_and_not_for_any_other() {
+        let first = |rows: &[JobRow], view: &View| state(rows, view, true).rows[0].rev();
+        let row = waiting(1, 1000);
+        let rev = first(std::slice::from_ref(&row), &View::default());
+        assert_eq!(rev, first(&[row.clone(), waiting(2, 7)], &View::default()));
+        let mut paused = row.clone();
+        paused.paused = true;
+        assert_ne!(rev, first(&[paused], &View::default()));
         assert_eq!(
-            a.digest(),
-            state(&rows(false), &View::default(), true).digest()
-        );
-        let moved = state(&rows(false), &running(1, 500, 50), true);
-        let still = state(&rows(false), &running(1, 600, 70), true);
-        assert_eq!(
-            moved.digest(),
-            still.digest(),
+            first(&[active(1, 1000)], &running(1, 500, 50)),
+            first(&[active(1, 1000)], &running(1, 600, 70)),
             "numbers that move are not markup"
         );
-        for other in [
-            state(&rows(true), &View::default(), true),
-            state(&rows(false), &View::default(), false),
-            state(&[waiting(1, 1000)], &View::default(), true),
-            state(
-                &[waiting(2, 1000), waiting(1, 1000)],
-                &View::default(),
-                true,
-            ),
-        ] {
-            assert_ne!(other.digest(), a.digest());
-        }
+        let controls = |engine| state(&[], &View::default(), engine).controls.rev();
+        assert_eq!(controls(true), controls(true));
+        assert_ne!(controls(true), controls(false));
     }
 
     #[test]
@@ -1572,7 +1544,6 @@ mod tests {
         let mut new = old.clone();
         new.history = 5;
         assert_ne!(old, new, "a change of history makes a frame");
-        assert_eq!(old.digest(), new.digest(), "and the markup is the same");
         assert!(
             diff(&old, &new).is_empty(),
             "so that no event is sent for it"

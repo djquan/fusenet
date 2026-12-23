@@ -167,7 +167,6 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
         render(&view::Page {
             chrome,
             state: &frame.state,
-            rev: format!("{:016x}", frame.state.digest()),
             categories,
             upload_cap: UPLOAD_CAP,
         }),
