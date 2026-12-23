@@ -393,11 +393,15 @@ async fn sweep_world() -> (Stack, Scratch) {
     }
     let raised = stack.call("mode=config&name=speedlimit&value=50").await;
     assert!(raised.get("status").bool(), "{raised:?}");
-    // From here the news server is too slow for a job to finish while the sweep runs.
-    stack.news.set_faults(Faults {
-        slow_bytes_per_sec: Some(3_000),
-        ..Faults::default()
+    // From here the news server answers for no article, so that a job goes on downloading while the
+    // sweep runs, and has the same speed and time left each time it is asked of.
+    let source = &stack.source;
+    let ids = (0..source.file_count()).flat_map(|file| {
+        (1..=source.part_count(file).unwrap()).map(move |part| source.message_id(file, part))
     });
+    stack
+        .news
+        .set_faults(support::holding(&Faults::default(), ids));
     let running = stack.add("Running.Now").await;
     stack
         .until(&running, "downloading", |list, slot| {
