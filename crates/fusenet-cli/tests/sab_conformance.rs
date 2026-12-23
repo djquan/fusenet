@@ -225,7 +225,8 @@ impl World {
         )
     }
 
-    /// Adds an NZB of its own that no server has, which waits.
+    /// Adds an NZB of its own that no server has, which waits while the queue is paused or
+    /// another job downloads.
     async fn add_waiting(&self, name: &str, extra: &str) -> String {
         let query = format!("mode=addfile&nzbname={}{extra}", urlencode(name));
         added(
@@ -352,6 +353,8 @@ async fn every_tier_1_action_matches_its_recording_or_deviates_on_purpose_throug
     let world = World::start().await;
     let mut answers = BTreeMap::new();
     for (fixture, request) in replay::selected_actions() {
+        // A job that waits does so until its request has acted on it, and a request may resume.
+        call(&world.serve, "mode=pause").await;
         // The job each recorded id stood for, made for this request to act on. A queue action
         // acts on a job that waits, and the history delete on one that failed at once.
         let history = request.target.contains("mode=history");
@@ -402,6 +405,8 @@ async fn every_tier_2_fixture_matches_its_recording_or_deviates_on_purpose_throu
     call(&world.serve, "mode=config&name=speedlimit&value=50").await;
     let mut answers = BTreeMap::new();
     for (fixture, mut request) in replay::selected_m9() {
+        // As for the actions of Tier 1.
+        call(&world.serve, "mode=pause").await;
         // The job each recorded id stood for, made for this request to act on: one that
         // waits, or for the two modes that act on history, one that failed at once.
         let history = HISTORY_SIDE.contains(&fixture.name.as_str());

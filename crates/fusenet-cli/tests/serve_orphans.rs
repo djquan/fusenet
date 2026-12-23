@@ -319,6 +319,8 @@ async fn add_orphan_makes_the_job_again_and_it_resumes_what_the_directory_holds(
         "it fetched part of the post: {first_run} of {ARTICLES}"
     );
     release(&stack);
+    // Until the queue was looked at, the job may not run.
+    status_true(&stack.call("mode=pause").await);
 
     assert_nzb_key_is_refused(&stack, &format!("mode=status&name=add_orphan&value={left}")).await;
     assert!(
@@ -346,6 +348,7 @@ async fn add_orphan_makes_the_job_again_and_it_resumes_what_the_directory_holds(
     );
     assert_eq!(slots[0].get("cat").str(), "*", "in the default category");
 
+    status_true(&stack.call("mode=resume").await);
     let done = stack.completed(&id).await;
     assert_eq!(done.get("name").str(), format!("job-{}", &left[..12]));
     let total = bodies(&stack);
