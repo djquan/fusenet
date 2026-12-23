@@ -607,23 +607,24 @@
   // A page of Series or Movies asks while something on it moves, and else not until a Search is
   // asked for. One that is looked at again, as on a phone that slept, asks what came meanwhile: a
   // show or a movie by its poller, and a list (`data-list`), of which anything may have come or gone,
-  // by loading its content again. What another request did meanwhile may not be in that content, so
-  // it is asked for once more then.
-  let others = 0;
+  // by loading its content again. What a press did meanwhile may not be in that content, so it is
+  // asked for once more then. A look of the page's poller changes nothing on the server, and the
+  // content brings a poller of its own.
+  let presses = 0;
   let before = 0;
   const lookAgain = () => {
     if (!document.querySelector('[data-list]')) {
       for (const asked of ['series-asked', 'movies-asked']) htmx.trigger(body, asked);
       return;
     }
-    before = others;
+    before = presses;
     htmx.ajax('GET', location.href, { target: '#content', select: '#content', swap: 'outerHTML' }).catch(() => {});
   };
   for (const at of ['htmx:beforeRequest', 'htmx:afterRequest']) {
-    body.addEventListener(at, ({ detail }) => { if (detail.target?.id !== 'content') others += 1; });
+    body.addEventListener(at, ({ detail }) => { if (detail.requestConfig.verb !== 'get') presses += 1; });
   }
   body.addEventListener('htmx:beforeSwap', ({ detail }) => {
-    if (detail.target.id !== 'content' || before === others) return;
+    if (detail.target.id !== 'content' || before === presses) return;
     detail.shouldSwap = false;
     lookAgain();
   });
