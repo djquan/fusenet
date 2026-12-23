@@ -35,6 +35,8 @@
 //                                 the request, and its answer is what is kept
 //   held                          how many it has kept so far
 //   release [pattern]             lets those it keeps go, and every later one, of one pattern or all
+//   refuse pattern                answers those it keeps of one pattern `502`, as a proxy does, and
+//                                 lets every later one go
 //   trace                         starts a DevTools trace
 //   traceEnd seconds [skip]       ends it, and answers the numbers of `seconds` of it, from `skip`
 //                                 seconds in (1 by default)
@@ -192,6 +194,13 @@ const commands = {
     else holds.clear();
     // One that the page gave up meanwhile is gone.
     for (const requestId of kept) await send('Fetch.continueRequest', { requestId }).catch(() => {});
+    await (holds.size > 0 ? holdThese() : send('Fetch.disable'));
+    return true;
+  },
+  async refuse({ pattern }) {
+    const { kept } = holds.get(pattern);
+    holds.delete(pattern);
+    for (const requestId of kept) await send('Fetch.fulfillRequest', { requestId, responseCode: 502 });
     await (holds.size > 0 ? holdThese() : send('Fetch.disable'));
     return true;
   },

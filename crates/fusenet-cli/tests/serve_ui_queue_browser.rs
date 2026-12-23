@@ -924,3 +924,51 @@ async fn a_pause_that_was_over_before_the_page_heard_of_it_holds_no_row() {
         .await;
     order_is(&browser, &[&ids[1], &ids[2], &ids[0]]).await;
 }
+
+/// The first request for the stream is refused, and a button is answered before the page asks again:
+/// the page has one stream then, and each job once.
+#[tokio::test]
+async fn a_page_whose_first_stream_is_refused_has_one_stream_after_a_press() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let stack = stack("queue-browser-one-stream", true, "").await;
+    let id = stack.add_nzb("One", &nzb("one", None), "").await;
+    hold_the_stream(&browser).await;
+    open_queue(&browser, &stack, "").await;
+    held(&browser, 1).await;
+    // As after an answer of 502: the source is closed, and htmx opens another in half a second.
+    browser
+        .eval(
+            "window.opened = []; const open = htmx.createEventSource; \
+             htmx.createEventSource = (address) => { const stream = open(address); opened.push(stream); return stream; }; true",
+        )
+        .await;
+    browser
+        .call(json!({"cmd": "refuse", "pattern": STREAM}))
+        .await;
+    browser
+        .click(&format!("#job-{id} .row-actions > button:first-child"))
+        .await;
+    browser
+        .wait_for(
+            "opened.some((stream) => stream.readyState === EventSource.OPEN)",
+            20,
+        )
+        .await;
+    // timing: htmx opens the other half a second after the refusal, and a slow machine that opens it
+    // later still shows one.
+    browser
+        .eval("new Promise((done) => setTimeout(done, 1500))")
+        .await;
+    let joined = stack.add_nzb("Two", &nzb("two", None), "").await;
+    browser
+        .wait_for(
+            &format!("document.getElementById('job-{joined}') !== null"),
+            20,
+        )
+        .await;
+    let open = "opened.filter((stream) => stream.readyState === EventSource.OPEN).length";
+    assert_eq!(browser.eval(open).await, 1);
+    order_is(&browser, &[&id, &joined]).await;
+}
