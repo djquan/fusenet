@@ -747,6 +747,88 @@ async fn a_page_that_is_behind_moves_the_row_that_moved_and_leaves_the_keyboard_
     browser.assert_clean("rows that stayed").await;
 }
 
+/// What a move costs is the row that moved, whether a paused job is held in its place or not: no
+/// other row is moved or made again, the list does not come whole, and of the others only those on
+/// the screen are measured, and the few that it takes to find them in the middle of the list.
+#[tokio::test]
+async fn a_move_of_one_job_of_300_touches_its_row_and_measures_those_on_the_screen() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let stack = stack("queue-browser-300", true, "").await;
+    let mut ids = Vec::new();
+    for n in 0..300 {
+        let nzb = nzb(&format!("many{n}"), None);
+        ids.push(stack.add_nzb(&format!("Many.{n:03}"), &nzb, "").await);
+    }
+    open_queue(&browser, &stack, "").await;
+    note_events(&browser).await;
+    browser.wait_for("told.includes('numbers')", 20).await;
+    browser
+        .eval(
+            "window.put = []; window.found = 0; window.measured = new Set(); window.whole = 0; \
+             new MutationObserver((all) => all.forEach((one) => one.addedNodes.forEach((row) => put.push(row.id.slice(4))))) \
+               .observe(document.getElementById('queue'), { childList: true }); \
+             const find = Document.prototype.querySelectorAll, measure = Element.prototype.getBoundingClientRect; \
+             Document.prototype.querySelectorAll = function (what) { const all = find.call(this, what); \
+               found += [...all].filter((e) => e.matches('#queue > li')).length; return all; }; \
+             Element.prototype.getBoundingClientRect = function () { if (this.matches('#queue > li')) measured.add(this.id); return measure.call(this); }; \
+             document.body.addEventListener('htmx:sseBeforeMessage', ({ detail }) => { if (detail.data.startsWith('<ol')) whole += 1; }); true",
+        )
+        .await;
+    let mut server = ids.clone();
+    for held in [false, true] {
+        if held {
+            browser
+                .click(&format!("#job-{} .row-actions > button", ids[150]))
+                .await;
+            browser
+                .wait_for(&format!("{} === 'Paused'", status(&ids[150])), 20)
+                .await;
+        }
+        for (from, to) in [(298, 1), (0, 299)] {
+            let id = server.remove(from);
+            server.insert(to, id.clone());
+            browser
+                .eval("put = []; found = 0; measured.clear(); true")
+                .await;
+            stack
+                .call(&format!("mode=switch&value={id}&value2={to}"))
+                .await;
+            browser
+                .wait_for(
+                    &format!("document.querySelectorAll('#queue > li')[{to}].id === 'job-{id}'"),
+                    20,
+                )
+                .await;
+            let seen = browser
+                .eval("[[...new Set(put)], measured.size, whole]")
+                .await;
+            let put = seen[0].as_array().unwrap();
+            // With one held, the neighbour of the held row steps over it.
+            assert!(
+                put.contains(&json!(id)) && put.len() <= if held { 2 } else { 1 },
+                "held: {held}, {from} to {to}: {seen}"
+            );
+            // Rows of 50 px on a screen of 900, once the page is scrolled to the held one.
+            let most = if held { 40 } else { 0 };
+            assert!(
+                seen[1].as_u64().unwrap() <= most && seen[2] == 0,
+                "held: {held}, {from} to {to}: {seen}"
+            );
+        }
+    }
+    // The page asks for its rows here itself, so what it looks for is read after a change that no
+    // wait of this test looks for.
+    browser.eval("found = 0; put = []; true").await;
+    stack
+        .call(&format!("mode=switch&value={}&value2=2", server[290]))
+        .await;
+    browser.wait_for("put.length > 0", 20).await;
+    assert_eq!(browser.eval("found").await, 0, "rows looked for");
+    browser.assert_clean("moves in a long queue").await;
+}
+
 /// Answers every request `502`, as a proxy in front of fusenet does while fusenet is away, until
 /// the page has asked for its stream.
 async fn a_proxy_says_502(at: std::net::SocketAddr) {
