@@ -911,7 +911,7 @@
   // History changed while its list was being fetched: the list says at which count of the changes
   // it was read, and is fetched again until that is the last one the stream told.
   let told = 0;
-  body.addEventListener('sse:history', (event) => { told = Number(event.detail.data); });
+  body.addEventListener('htmx:sseBeforeMessage', ({ detail: { type, data } }) => { if (type === 'history') told = Number(data); });
   body.addEventListener('htmx:afterSettle', () => {
     const results = document.getElementById('history-results');
     if (results && Number(results.dataset.seen) < told) {
