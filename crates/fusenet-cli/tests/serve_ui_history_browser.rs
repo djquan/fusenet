@@ -299,9 +299,10 @@ async fn jobs_that_finish_move_no_row_that_is_being_read_and_come_in_when_the_re
         let before: Vec<f64> = serde_json::from_value(browser.eval(&places).await).unwrap();
         assert!((before[0] - 200.0).abs() < 1.0, "{before:?}");
 
-        for _ in 0..2 {
-            let new = finished(&stack, next, 3).await;
-            next += 3;
+        // One at a time too: each is a swap of its own, and what each is off by must not add up.
+        for count in [3, 1, 1, 1, 1, 1] {
+            let new = finished(&stack, next, count).await;
+            next += count;
             listed(&browser, &new).await;
             all.extend(new);
             // The place after the frames that lay out what came in.
