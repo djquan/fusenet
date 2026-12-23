@@ -71,6 +71,9 @@
   // A list the page scrolled into keeps its place: of the rows on the screen, the first that is
   // still there after a change goes back to the height it had. `moved` are ids of rows that the
   // change itself moves. At the very top nothing is held, so what is new comes into view.
+  // The browser scrolls by whole pixels, so a row comes back up to half a pixel off: the next change
+  // makes up for it (`off`), or a list that grows by a job at a time creeps away.
+  let off = 0;
   const hold = (moved = new Set()) => {
     const rows = document.querySelectorAll('#history > li, #queue > li, .home-list > li[id]');
     if (window.scrollY <= 0) return () => {};
@@ -78,13 +81,16 @@
     for (const row of rows) {
       const { top, bottom } = row.getBoundingClientRect();
       if (top >= window.innerHeight) break;
-      if (bottom > 0 && !row.hidden && !moved.has(row.id)) seen.push([row.id, top]);
+      if (bottom > 0 && !row.hidden && !moved.has(row.id)) seen.push([row.id, top - off]);
     }
     return () => {
       for (const [id, top] of seen) {
         const row = document.getElementById(id);
         if (!row) continue;
-        window.scrollBy({ top: row.getBoundingClientRect().top - top, behavior: 'instant' });
+        const from = () => row.getBoundingClientRect().top - top;
+        window.scrollBy({ top: from(), behavior: 'instant' });
+        // More than that is the end of the page, which is no place to come back from.
+        off = Math.abs(from()) < 1 ? from() : 0;
         return;
       }
     };
