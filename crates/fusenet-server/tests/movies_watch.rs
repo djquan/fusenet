@@ -632,6 +632,7 @@ async fn with_no_indexer_a_search_is_refused_and_the_watcher_waits() {
 #[tokio::test]
 async fn a_key_that_is_refused_is_said_once_and_the_movies_go_on() {
     let mut world = world().await;
+    world.hold(0);
     world
         .tmdb
         .set_movies(vec![world.film(7, "Quiet Harbor", -100, Some(-10))]);
@@ -750,10 +751,7 @@ async fn a_finished_movie_is_filed_while_an_indexer_holds_a_search_up() {
     ]);
     let first = named(&world, -100, "1080p.WEB-DL.H264");
     offer(&world, std::slice::from_ref(&first));
-    world.news.set_faults(Faults {
-        hold: [world.source.message_id(0, 1)].into(),
-        ..Faults::default()
-    });
+    world.hold(0);
     let filed = world.add(7).await;
     world.step().await;
     world.job_of(filed).await;
@@ -866,6 +864,7 @@ fn list_behind(world: &World, gone: usize) -> String {
 #[tokio::test]
 async fn a_search_goes_on_behind_a_whole_page_that_is_gone_and_holds_no_other_up() {
     let mut world = world().await;
+    world.hold(0);
     world.tmdb.set_movies(vec![
         world.film(7, "Quiet Harbor", -900, Some(-800)),
         world.film(8, "Loud Harbor", -900, Some(-800)),

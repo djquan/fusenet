@@ -216,6 +216,15 @@ impl World {
         });
     }
 
+    /// Holds the first article of file `file` at the news server, so that a job of it goes on
+    /// downloading until `set_faults`.
+    pub fn hold(&self, file: usize) {
+        self.news.set_faults(Faults {
+            hold: [self.source.message_id(file, 1)].into(),
+            ..Faults::default()
+        });
+    }
+
     /// One step of the watcher.
     pub async fn step(&mut self) {
         assert!(self.watch.step().await, "the store is closed");
