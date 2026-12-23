@@ -3919,6 +3919,42 @@ async fn wanted_that_is_looked_at_again_has_the_file_that_came_meanwhile() {
     browser.wait_for(&format!("{state} === 'Have'"), 15).await;
 }
 
+/// A phone that wakes has no network for a moment. The page asks again when it hears the server.
+#[tokio::test]
+async fn a_show_that_is_looked_at_again_before_the_network_is_back_has_the_file_that_came_meanwhile()
+ {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let world = World::start("browser-series-waking").await;
+    let id = world.add(4100, "any", "none").await;
+    let row = world.episode(id, 4, 1);
+    let url = base(&world.stack);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser.goto(&format!("{url}/series/{id}")).await;
+    browser.click("#season-4-head h2").await;
+    let state = format!("document.querySelector('#episode-{row} .state')?.textContent");
+    browser
+        .wait_for(&format!("{state} && {state} !== 'Have'"), 15)
+        .await;
+    let job = world.paused_job("Release").await;
+    world.grab(id, row, &job);
+    world.give_file(row, "1080p WEB-DL");
+    world.settle(&job);
+    browser.call(json!({"cmd": "offline", "on": true})).await;
+    browser
+        .eval("document.dispatchEvent(new Event('visibilitychange'))")
+        .await;
+    browser
+        .wait_for("document.getElementById('offline').hidden === false", 15)
+        .await;
+    browser.call(json!({"cmd": "offline", "on": false})).await;
+    browser
+        .wait_for("document.getElementById('offline').hidden", 15)
+        .await;
+    browser.wait_for(&format!("{state} === 'Have'"), 15).await;
+}
+
 #[tokio::test]
 async fn the_folder_of_settings_series_follows_the_category_that_is_chosen() {
     let Some(browser) = Browser::start(1280, 900, "light").await else {
