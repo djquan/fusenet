@@ -44,6 +44,14 @@
     say('The server did not answer. Check that fusenet is running.');
     lostContact();
   });
+  // An answer speaks through the element that asked. When the stream has put another in its place
+  // meanwhile, nobody would hear it, so the page says it.
+  const relay = (event) => {
+    if (!event.target.isConnected) body.dispatchEvent(new CustomEvent(event.type, { detail: event.detail }));
+  };
+  body.addEventListener('htmx:beforeRequest', ({ detail: { elt } }) => {
+    for (const said of ['notice', 'htmx:responseError', 'htmx:sendError']) elt.addEventListener(said, relay);
+  });
   // An answer that went well and has words to say sends them in HX-Trigger.
   body.addEventListener('notice', (event) => {
     const { kind, text } = event.detail ?? {};
@@ -301,12 +309,9 @@
     else if (/\/(move|priority)\//.test(url)) unpinAll();
     const target = document.getElementById(row.id) || row;
     const next = target.nextElementSibling ?? target.previousElementSibling;
-    const before = states;
     await htmx.ajax('POST', url, { source: target, target, swap: 'outerHTML', values });
-    // The stream brings what it did.
-    if (before !== states) return;
-    // A pause that was refused holds nothing.
-    if (pinned.get(id) === false && !document.getElementById(row.id)?.querySelector('[data-post$="/resume"]')) unpin([id]);
+    // A pause that was refused holds nothing. One whose answer was passed over is told by the stream.
+    if (!passed.delete(target) && pinned.get(id) === false && !document.getElementById(row.id)?.querySelector('[data-post$="/resume"]')) unpin([id]);
     if (!target.isConnected && document.activeElement === body) {
       (document.getElementById(row.id) ?? next)?.querySelector('[data-menu]')?.focus();
     }
@@ -565,10 +570,12 @@
   };
   // How many times the stream has told the whole state, as it does when it begins and when it was
   // behind. What a button did is in the next state or comes after it, so an answer that was asked
-  // for before the last state tells nothing new, and may be older than it.
+  // for before the last state has no news of the list, and may be older than it: it is passed over,
+  // but for one that says that a job is gone, which no job comes back from.
   let states = 0;
   let begins = false;
   const askedAt = new WeakMap();
+  const passed = new WeakSet();
   body.addEventListener('htmx:sseOpen', () => { begins = true; });
   body.addEventListener('htmx:sseBeforeMessage', ({ detail: { type, data } }) => {
     if (begins || (type === 'queue' && data.startsWith('<ol'))) states += 1;
@@ -579,7 +586,10 @@
     if (!detail.target.closest('#queue, #queue-controls')) return;
     if (states === 0) {
       if (stream.url.includes('rev=')) openAnew();
-    } else if (askedAt.get(detail.xhr) !== states) detail.shouldSwap = false;
+    } else if (detail.shouldSwap && askedAt.get(detail.xhr) !== states && detail.serverResponse !== '') {
+      detail.shouldSwap = false;
+      passed.add(detail.target);
+    }
   });
   body.addEventListener('htmx:afterRequest', (event) => {
     if (event.detail.xhr?.status > 0) heardAgain();
