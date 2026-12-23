@@ -126,3 +126,16 @@ async fn a_stream_that_missed_a_frame_is_sent_the_queue_as_it_is_and_the_number_
         assert!(numbers.contains(nzo(n).as_str()), "{numbers}");
     }
 }
+
+/// A page may ask for its stream as the server is told to stop, and the stop waits for what it still
+/// answers.
+#[tokio::test]
+async fn a_stream_that_begins_as_the_server_stops_ends() {
+    let rig = Rig::start("ui-events-stop").await;
+    rig.running.app.hub().close();
+    let mut stream = rig.stream().await;
+    let ends = async { while stream.body.next().await.is_some() {} };
+    tokio::time::timeout(PATIENCE, ends)
+        .await
+        .expect("the stream ends");
+}
