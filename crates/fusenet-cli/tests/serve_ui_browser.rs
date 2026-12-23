@@ -3971,6 +3971,53 @@ async fn a_press_while_wanted_is_loaded_again_is_not_taken_back() {
     browser.assert_clean("a press on Wanted").await;
 }
 
+/// A list that takes longer to come than the two seconds between the looks of the page's poller, as a
+/// long one does on a phone, is taken in all the same, and not asked for again and again.
+#[tokio::test]
+async fn wanted_that_takes_longer_than_a_look_of_its_poller_is_taken_in() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let world = World::fresh_with_indexer("browser-wanted-slow").await;
+    let id = world.add(526, "any", "none").await;
+    world
+        .db()
+        .execute(
+            "UPDATE episode SET searched = unixepoch(), monitored = (season = 1)",
+            [],
+        )
+        .unwrap();
+    let url = base(&world.stack);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser.goto(&format!("{url}/series/wanted")).await;
+    // The indexer holds its answer, so the search goes on and the poller with it.
+    browser
+        .click(&format!(
+            "#episode-{} .col-act button",
+            world.episode(id, 1, 1)
+        ))
+        .await;
+    let moves = "document.getElementById('series-tick').getAttribute('hx-trigger')";
+    browser
+        .wait_for(&format!("{moves} === 'every 2s'"), 15)
+        .await;
+    browser
+        .eval(
+            "window.old = document.getElementById('content'); window.asked = 0; \
+             const send = XMLHttpRequest.prototype.send, open = XMLHttpRequest.prototype.open; \
+             XMLHttpRequest.prototype.open = function (how, where, ...rest) { this.list = String(where).endsWith('/series/wanted'); return open.call(this, how, where, ...rest); }; \
+             XMLHttpRequest.prototype.send = function (body) { if (!this.list) return send.call(this, body); asked += 1; setTimeout(() => send.call(this, body), 2600); }; \
+             document.dispatchEvent(new Event('visibilitychange')); true",
+        )
+        .await;
+    browser.wait_for("!old.isConnected || asked > 4", 60).await;
+    assert_eq!(
+        browser.eval("old.isConnected").await,
+        false,
+        "it is taken in"
+    );
+}
+
 /// The page as it is and as a new load of it would be, but for its times, which are said as they pass.
 const AS_LOADED: &str = "(async () => { \
     const words = (page) => { const main = page.getElementById('content').cloneNode(true); \
