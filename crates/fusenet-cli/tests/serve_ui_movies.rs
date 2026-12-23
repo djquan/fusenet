@@ -7,7 +7,7 @@ use crate::serve_ui_browser::guessed_wrong;
 use crate::support;
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use fusenet_testserver::{
     FakeMovie, HttpFaults, IndexerConfig, IndexerServer, Release, ReleaseKind, TmdbConfig,
@@ -137,6 +137,24 @@ impl World {
                 |row| Ok(row.get::<_, Option<String>>(0)?.unwrap_or_default()),
             )
             .unwrap()
+    }
+
+    /// Waits until `file` is all that the folder of a movie holds. The file it takes the place of leaves
+    /// once the new one is the movie's, so for a moment both are there.
+    async fn holds_only(&self, folder: &str, file: &str) {
+        let folder = self.library.root.join(folder);
+        let started = Instant::now();
+        loop {
+            let files: Vec<_> = std::fs::read_dir(&folder)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+            if files == [file] {
+                return;
+            }
+            assert!(started.elapsed() < PATIENCE, "{files:?}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     /// Waits until the page at `path` says of its movie what `is` takes.
@@ -614,12 +632,10 @@ async fn a_better_copy_replaces_a_movie_and_replace_and_keep_are_in_its_details(
         "there is nothing better"
     );
     let year = &day(-200)[..4];
-    let folder = world.library.root.join(format!("Quiet Harbor ({year})"));
-    let names: Vec<_> = std::fs::read_dir(folder)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .collect();
-    assert_eq!(names, [format!("Quiet Harbor ({year}) [1080p WEB-DL].mkv")]);
+    let name = format!("Quiet Harbor ({year})");
+    world
+        .holds_only(&name, &format!("{name} [1080p WEB-DL].mkv"))
+        .await;
 
     let plain = world.form("/movies/1/replace", &[]).await;
     assert_eq!(
@@ -733,12 +749,9 @@ async fn a_release_of_a_watched_movie_that_a_person_grabs_on_search_is_filed_as_
     world.htmx(&grab("2160p"), &[]).await;
     world.until("/movies/1", |page| has(page, "2160p")).await;
     let name = format!("Quiet Harbor ({})", &day(-200)[..4]);
-    let folder = world.library.root.join(&name);
-    let files: Vec<_> = std::fs::read_dir(folder)
-        .unwrap()
-        .map(|file| file.unwrap().file_name().into_string().unwrap())
-        .collect();
-    assert_eq!(files, [format!("{name} [2160p BluRay].mkv")]);
+    world
+        .holds_only(&name, &format!("{name} [2160p BluRay].mkv"))
+        .await;
 }
 
 /// Another category than the movie's own is a plain download, and so is a release that is never taken
