@@ -543,6 +543,13 @@
     if (event.detail.xhr?.status > 0) heardAgain();
   });
 
+  // A page of Series or Movies asks while something on it moves, and else not until a Search is
+  // asked for. One that is looked at again, as on a phone that slept, asks once what came meanwhile.
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    for (const asked of ['series-asked', 'movies-asked']) htmx.trigger(body, asked);
+  });
+
   // Add NZB: the files of the picker, and the files dropped anywhere on the page, go to the server
   // one request each, in order. The body of a request is the file, and the server answers one
   // sentence. A batch ends in one notice that says how many were added; the sentences of the files
@@ -1279,10 +1286,10 @@
     }
     unpin(over);
   };
-  // The list, the numbers, the ids of the jobs that left and the rows that changed place are applied here,
-  // before htmx sees the message, and htmx is told not to swap it: a message that is not markup
-  // has nothing to swap, and the swap costs more than the write. A row that is already gone is
-  // nothing to remove.
+  // The list, the numbers, the ids of the jobs that left and the rows that changed place are applied
+  // here, before htmx sees the message, and htmx is told not to swap it: a message that is not
+  // markup has nothing to swap, and the swap costs more than the write. A row that is already gone
+  // is nothing to remove.
   body.addEventListener('htmx:sseBeforeMessage', (event) => {
     const { type, data } = event.detail;
     if (type === 'queue' || type === 'gone') queueMicrotask(recheck);
