@@ -882,3 +882,45 @@ async fn a_menu_over_the_jobs_closes_as_its_choice_is_made() {
     }
     browser.assert_clean("the menus over the jobs").await;
 }
+
+/// Another client resumed the job while its page had no stream, so the page never heard it was paused:
+/// the row is held for no pause, and goes where the server has it.
+#[tokio::test]
+async fn a_pause_that_was_over_before_the_page_heard_of_it_holds_no_row() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let stack = stack("queue-browser-held-for-nothing", true, "").await;
+    let mut ids = Vec::new();
+    for n in 0..3 {
+        let nzb = nzb(&format!("held{n}"), None);
+        ids.push(stack.add_nzb(&format!("Held.{n}"), &nzb, "").await);
+    }
+    hold_the_stream(&browser).await;
+    let pause = json!({"cmd": "hold", "pattern": format!("*/{}/pause", ids[0]), "answers": true});
+    browser.call(pause).await;
+    open_queue(&browser, &stack, "").await;
+    note_events(&browser).await;
+    count_answers(&browser).await;
+    browser
+        .click(&format!(
+            "#job-{} .row-actions > button:first-child",
+            ids[0]
+        ))
+        .await;
+    held(&browser, 2).await;
+    stack
+        .call(&format!("mode=queue&name=resume&value={}", ids[0]))
+        .await;
+    browser
+        .call(json!({"cmd": "release", "pattern": STREAM}))
+        .await;
+    browser.wait_for("told.includes('numbers')", 20).await;
+    browser.call(json!({"cmd": "release"})).await;
+    browser.wait_for("answers === 1", 20).await;
+    assert_eq!(browser.eval(&status(&ids[0])).await, "Queued");
+    stack
+        .call(&format!("mode=switch&value={}&value2=2", ids[0]))
+        .await;
+    order_is(&browser, &[&ids[1], &ids[2], &ids[0]]).await;
+}
