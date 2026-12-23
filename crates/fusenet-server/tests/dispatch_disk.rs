@@ -58,7 +58,12 @@ async fn a_disk_with_less_room_than_download_free_holds_a_new_job_back_with_a_wa
         !state.has(PauseReason::User),
         "a disk pause is not the user's, which queue.paused shows"
     );
-    let text = warned_about_the_disk(&rig).await.expect("a warning row");
+    // The warning is a write of its own, after that of the pause.
+    rig.eventually("a warning row", async || {
+        warned_about_the_disk(&rig).await.is_some()
+    })
+    .await;
+    let text = warned_about_the_disk(&rig).await.unwrap();
     assert!(
         text.contains("download_free") && text.contains("paused"),
         "{text}"

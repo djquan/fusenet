@@ -2118,7 +2118,11 @@ async fn a_delete_in_the_queue_and_in_history_asks_in_the_dialog_that_names_the_
     browser
         .wait_for(&format!("{} === null", row_of(&done)), 10)
         .await;
-    assert!(!stack.folder("Whole.One.S01E01").exists());
+    // The row goes first, and its folder after it.
+    support::eventually("the folder goes too", || {
+        !stack.folder("Whole.One.S01E01").exists()
+    })
+    .await;
     browser
         .click(&format!("#job-{broken} button[data-menu]"))
         .await;
