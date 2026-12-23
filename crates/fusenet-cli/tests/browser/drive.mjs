@@ -34,7 +34,7 @@
 //                                 the first so many of them or all; with `answers`, the server has
 //                                 the request, and its answer is what is kept
 //   held                          how many it has kept so far
-//   release                       lets those it keeps go, and every later one
+//   release [pattern]             lets those it keeps go, and every later one, of one pattern or all
 //   trace                         starts a DevTools trace
 //   traceEnd seconds [skip]       ends it, and answers the numbers of `seconds` of it, from `skip`
 //                                 seconds in (1 by default)
@@ -110,10 +110,16 @@ const waitFor = async (expression, timeoutMs = 10000) => {
   throw new Error(`waitFor timed out after ${timeoutMs} ms: ${expression} (last: ${JSON.stringify(last)})`);
 };
 
-let keeping = { first: 0, kept: [] };
-chrome.on('Fetch.requestPaused', ({ requestId }) => {
-  if (keeping.kept.length < keeping.first) keeping.kept.push(requestId);
+const holds = new Map();
+const isOf = (pattern, url) => new RegExp(`^${pattern.split('*').map((part) => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('.*')}$`).test(url);
+chrome.on('Fetch.requestPaused', ({ requestId, request, responseStatusCode, responseErrorReason }) => {
+  const answered = responseStatusCode !== undefined || responseErrorReason !== undefined;
+  const hold = [...holds].find(([pattern, { answers, first, kept }]) => answers === answered && kept.length < first && isOf(pattern, request.url));
+  if (hold) hold[1].kept.push(requestId);
   else send('Fetch.continueRequest', { requestId }).catch(() => {});
+});
+const holdThese = () => send('Fetch.enable', {
+  patterns: [...holds].map(([urlPattern, { answers }]) => ({ urlPattern, requestStage: answers ? 'Response' : 'Request' })),
 });
 
 let trace = null;
@@ -175,17 +181,18 @@ const commands = {
   },
   offline: ({ on }) => send('Network.emulateNetworkConditions', { offline: on, latency: 0, downloadThroughput: -1, uploadThroughput: -1 }).then(() => true),
   async hold({ pattern, first = Infinity, answers = false }) {
-    keeping = { first, kept: [] };
-    await send('Fetch.enable', { patterns: [{ urlPattern: pattern, requestStage: answers ? 'Response' : 'Request' }] });
+    holds.set(pattern, { first, answers, kept: [] });
+    await holdThese();
     return true;
   },
-  held: async () => keeping.kept.length,
-  async release() {
-    const { kept } = keeping;
-    keeping = { first: 0, kept: [] };
+  held: async () => [...holds.values()].reduce((count, { kept }) => count + kept.length, 0),
+  async release({ pattern }) {
+    const kept = pattern ? holds.get(pattern).kept : [...holds.values()].flatMap((hold) => hold.kept);
+    if (pattern) holds.delete(pattern);
+    else holds.clear();
     // One that the page gave up meanwhile is gone.
     for (const requestId of kept) await send('Fetch.continueRequest', { requestId }).catch(() => {});
-    await send('Fetch.disable');
+    await (holds.size > 0 ? holdThese() : send('Fetch.disable'));
     return true;
   },
   async trace() {

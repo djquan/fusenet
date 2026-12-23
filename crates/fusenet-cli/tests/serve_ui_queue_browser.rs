@@ -177,10 +177,23 @@ async fn a_job_that_is_paused_stays_where_it_was_until_it_is_resumed_or_moved() 
     browser.assert_clean("a paused job").await;
 }
 
+const STREAM: &str = "*/native/v1/events*";
+
 /// Keeps the page's requests for its stream in the browser until `release`.
 async fn hold_the_stream(browser: &Browser) {
     browser
-        .call(json!({"cmd": "hold", "pattern": "*/native/v1/events*"}))
+        .call(json!({"cmd": "hold", "pattern": STREAM}))
+        .await;
+}
+
+/// Has the page count the answers to its requests in `answers`, each once htmx is done with it. A
+/// button that is no longer in the page tells nobody of its answer.
+async fn count_answers(browser: &Browser) {
+    browser
+        .eval(
+            "window.answers = 0; const send = XMLHttpRequest.prototype.send; \
+             XMLHttpRequest.prototype.send = function (body) { this.addEventListener('loadend', () => { answers += 1; }); send.call(this, body); }; true",
+        )
         .await;
 }
 
@@ -217,6 +230,164 @@ async fn a_job_that_is_paused_before_the_stream_begins_stays_where_it_was() {
         .await;
     order_is(&browser, &[&alpha, &bravo, &charlie, &delta]).await;
     browser.assert_clean("a job paused early").await;
+}
+
+/// The answer to a button changes the page before its stream has said anything, and the queue may be
+/// what the page was made from again by the time it does.
+#[tokio::test]
+async fn a_job_that_was_paused_and_resumed_before_the_stream_begins_is_not_shown_paused() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = stack("queue-browser-turned", true, "").await;
+    let id = stack.add_nzb("Turned", &nzb("turned", None), "").await;
+    hold_the_stream(&browser).await;
+    open_queue(&browser, &stack, "").await;
+    held(&browser, 1).await;
+    browser
+        .click(&format!("#job-{id} .row-actions > button:first-child"))
+        .await;
+    browser
+        .wait_for(&format!("{} === 'Paused'", status(&id)), 20)
+        .await;
+    stack
+        .call(&format!("mode=queue&name=resume&value={id}"))
+        .await;
+    browser.call(json!({"cmd": "release"})).await;
+    browser
+        .wait_for(&format!("{} === 'Queued'", status(&id)), 20)
+        .await;
+    browser
+        .assert_clean("a job that was paused and resumed")
+        .await;
+}
+
+/// Has the page note the name of each event its stream brings.
+async fn note_events(browser: &Browser) {
+    browser
+        .eval("window.told = []; document.body.addEventListener('htmx:sseBeforeMessage', (event) => told.push(event.detail.type)); true")
+        .await;
+}
+
+/// The server hears of the press after the stream began, so what it did follows by the stream.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pause_that_is_on_its_way_as_the_stream_begins_keeps_the_job_where_it_was() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let (stack, [alpha, bravo, charlie, delta]) = slow_queue("queue-browser-press").await;
+    stack
+        .until(&alpha, "downloading", |list, slot| {
+            list == "queue" && slot.get("status").str() == "Downloading"
+        })
+        .await;
+    let pause = format!("*/{alpha}/pause");
+    hold_the_stream(&browser).await;
+    browser.call(json!({"cmd": "hold", "pattern": pause})).await;
+    open_queue(&browser, &stack, "").await;
+    note_events(&browser).await;
+    browser
+        .click(&format!("#job-{alpha} .row-actions > button:first-child"))
+        .await;
+    held(&browser, 2).await;
+    browser
+        .call(json!({"cmd": "release", "pattern": STREAM}))
+        .await;
+    browser.wait_for("told.includes('numbers')", 20).await;
+    browser
+        .call(json!({"cmd": "release", "pattern": pause}))
+        .await;
+    browser
+        .wait_for(&format!("{} === 'Paused'", status(&alpha)), 20)
+        .await;
+    browser
+        .wait_for(&format!("{} === 'Downloading'", status(&bravo)), 20)
+        .await;
+    order_is(&browser, &[&alpha, &bravo, &charlie, &delta]).await;
+    browser.assert_clean("a pause on its way").await;
+}
+
+/// The server did what the press asked and another client took it back, all before the stream began,
+/// and the answer to the press comes last.
+#[tokio::test]
+async fn an_answer_that_is_older_than_the_first_word_of_the_stream_changes_nothing() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let stack = stack("queue-browser-answer", true, "").await;
+    let id = stack.add_nzb("Turned", &nzb("answer", None), "").await;
+    for (button, path, resume, is_paused) in [
+        (
+            format!("#job-{id} .row-actions > button:first-child"),
+            format!("*/{id}/pause"),
+            format!("mode=queue&name=resume&value={id}"),
+            format!("{} === 'Paused'", status(&id)),
+        ),
+        (
+            ".pause > .btn".to_owned(),
+            "*/queue/pause".to_owned(),
+            "mode=resume".to_owned(),
+            "document.querySelector('.state--paused') !== null".to_owned(),
+        ),
+    ] {
+        hold_the_stream(&browser).await;
+        browser
+            .call(json!({"cmd": "hold", "pattern": path, "answers": true}))
+            .await;
+        open_queue(&browser, &stack, "").await;
+        note_events(&browser).await;
+        count_answers(&browser).await;
+        browser.click(&button).await;
+        held(&browser, 2).await;
+        stack.call(&resume).await;
+        browser
+            .call(json!({"cmd": "release", "pattern": STREAM}))
+            .await;
+        browser.wait_for("told.includes('numbers')", 20).await;
+        browser.call(json!({"cmd": "release"})).await;
+        browser.wait_for("answers === 1", 20).await;
+        assert_eq!(browser.eval(&is_paused).await, false, "{button}");
+    }
+    browser.assert_clean("an answer on its way").await;
+}
+
+/// The first request for the stream is lost before it is answered, and the browser asks again with
+/// the same address. The page is still what it was made as, which the address says.
+#[tokio::test]
+async fn a_page_whose_first_stream_is_lost_before_it_began_shows_the_queue_as_it_is() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = stack("queue-browser-lost", true, "").await;
+    let id = stack.add_nzb("Lost", &nzb("lost", None), "").await;
+    let offline = |on: bool| json!({"cmd": "offline", "on": on});
+    for changed in [false, true] {
+        hold_the_stream(&browser).await;
+        open_queue(&browser, &stack, "").await;
+        note_events(&browser).await;
+        held(&browser, 1).await;
+        browser.call(offline(true)).await;
+        browser.call(json!({"cmd": "release"})).await;
+        browser
+            .wait_for("document.getElementById('offline').hidden === false", 20)
+            .await;
+        if changed {
+            stack
+                .call(&format!("mode=queue&name=pause&value={id}"))
+                .await;
+        }
+        browser.call(offline(false)).await;
+        browser.wait_for("told.includes('numbers')", 30).await;
+        let word = if changed { "Paused" } else { "Queued" };
+        browser
+            .wait_for(&format!("{} === '{word}'", status(&id)), 20)
+            .await;
+        assert_eq!(
+            browser.eval("told.includes('queue')").await,
+            changed,
+            "the list is sent when the page is not what the queue is"
+        );
+    }
 }
 
 /// A page that is behind is given the whole queue, and takes from it what differs.
@@ -297,12 +468,7 @@ async fn an_answer_that_comes_late_puts_back_nothing_the_stream_has_changed_sinc
     let stack = stack("queue-browser-late", true, "").await;
     let id = stack.add_nzb("Late", &nzb("late", None), "").await;
     open_queue(&browser, &stack, "").await;
-    browser
-        .eval(
-            "window.answers = 0; const send = XMLHttpRequest.prototype.send; \
-             XMLHttpRequest.prototype.send = function (body) { this.addEventListener('loadend', () => { answers += 1; }); send.call(this, body); }; true",
-        )
-        .await;
+    count_answers(&browser).await;
     let paused = "document.querySelector('.state--paused') !== null";
     for (round, (button, path, there, resume)) in [
         (
