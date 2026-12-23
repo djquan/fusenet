@@ -3,7 +3,7 @@
 {% block title %}Home - fusenet{% endblock %}
 {% block content %}
 <h1 class="sr-only">Home</h1>
-<div class="home" hx-ext="sse" sse-connect="{{ chrome.base }}/native/v1/events?page=home&amp;rev={{ rev }}">
+<div class="home" hx-ext="sse" sse-connect="{{ chrome.base }}/native/v1/events?page=home">
 <i sse-swap="numbers" hx-swap="none" hidden></i>
 {% call h::poller(poll, chrome.base, false) %}{% endcall %}
 {% for part in parts %}{% call h::part(part, chrome.base, false) %}{% endcall %}

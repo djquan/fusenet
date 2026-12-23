@@ -182,6 +182,12 @@ async fn the_queue_page_of_300_rows_has_no_main_thread_task_over_a_frame_at_4x_t
     let edit = browser
         .call(json!({"cmd": "traceEnd", "seconds": 3, "skip": 0}))
         .await;
+    // A job that may run does so once it is High, and fails, since no server has it. When it did
+    // within the second that the page hears of, nothing was reordered. A paused one stays.
+    let _ = stack
+        .call(&format!("mode=queue&name=pause&value={moved}"))
+        .await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
     browser.call(json!({"cmd": "trace"})).await;
     let _ = stack
         .call(&format!("mode=queue&name=priority&value={moved}&value2=1"))
@@ -190,6 +196,15 @@ async fn the_queue_page_of_300_rows_has_no_main_thread_task_over_a_frame_at_4x_t
     let reorder = browser
         .call(json!({"cmd": "traceEnd", "seconds": 3, "skip": 0}))
         .await;
+    let place = browser
+        .eval(&format!(
+            "Array.from(document.querySelectorAll('#queue > li')).findIndex((row) => row.id === 'job-{moved}')"
+        ))
+        .await;
+    assert!(
+        place.as_u64().is_some_and(|place| place < 2),
+        "the row moved up: {place}"
+    );
     let problems = browser.problems().await;
 
     println!("load average before the window {load:.2}, median core clock {clock:.0} MHz");

@@ -805,6 +805,7 @@ async fn two_shows_that_a_release_fits_never_grab_it_twice() {
     let first = w.add_all(1).await;
     let second = w.add_all(2).await;
 
+    w.hold(0);
     w.step().await;
     assert_eq!(w.live_titles().await, [title], "one job for one release");
     assert_eq!(w.downloaded(), [title]);
@@ -840,6 +841,7 @@ async fn two_shows_that_a_release_fits_never_grab_it_twice() {
     // The job ends and is imported for the show that has it. The other still does not take it,
     // also when a person asks for its episode.
     let grab = w.live_grabs().await.remove(0);
+    w.news.set_faults(Faults::default());
     w.completed(&grab.nzo_id).await;
     let missed = if grab.series == first { second } else { first };
     let episode = w.episode(missed, 1, 1).await.id;

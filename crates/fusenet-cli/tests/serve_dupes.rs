@@ -246,6 +246,7 @@ async fn a_failed_job_is_no_duplicate_and_neither_is_one_that_was_deleted_from_h
         .call(&format!("mode=history&name=delete&value={done}&archive=0"))
         .await;
     assert!(gone.get("status").bool());
+    pause_queue(&stack).await;
     let post = post(&stack);
     let after = added(&add(&stack, "Done.Once", &post, "").await);
     is_queued(&queued(&stack, &after).await, "Queued", &[]);

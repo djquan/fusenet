@@ -1147,6 +1147,8 @@ async fn a_retry_answers_with_a_line_that_says_where_the_job_went_and_takes_a_pa
     );
 
     let word = failed_in(&stack, "Retry.Word", "retryword", "tv").await;
+    // The job would fail again at once.
+    stack.call("mode=pause").await;
     let answer = stack
         .serve
         .send(
@@ -1156,14 +1158,6 @@ async fn a_retry_answers_with_a_line_that_says_where_the_job_went_and_takes_a_pa
         )
         .await;
     assert_eq!(answer.status, 200, "{}", answer.text());
-    let queue = stack.call("mode=queue").await;
-    let with_password = queue
-        .get("queue")
-        .get("slots")
-        .arr()
-        .iter()
-        .chain(api_slots(&stack, "").await.iter())
-        .any(|slot| slot.get("password").str() == "hunter2");
     let rows = stack
         .call("mode=queue")
         .await
@@ -1178,12 +1172,10 @@ async fn a_retry_answers_with_a_line_that_says_where_the_job_went_and_takes_a_pa
             )
         })
         .collect::<Vec<_>>();
-    assert!(
-        with_password
-            || rows
-                .iter()
-                .any(|(name, word)| name == "Retry.Word" && word == "hunter2"),
-        "the retried job has the password: {rows:?}"
+    assert_eq!(
+        rows,
+        [("Retry.Word".to_owned(), "hunter2".to_owned())],
+        "the retried job has the password"
     );
 
     let page = stack.serve.send(&visit.get("/history")).await.text();

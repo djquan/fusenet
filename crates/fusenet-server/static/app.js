@@ -44,6 +44,14 @@
     say('The server did not answer. Check that fusenet is running.');
     lostContact();
   });
+  // An answer speaks through the element that asked. When the stream has put another in its place
+  // meanwhile, nobody would hear it, so the page says it.
+  const relay = (event) => {
+    if (!event.target.isConnected) body.dispatchEvent(new CustomEvent(event.type, { detail: event.detail }));
+  };
+  body.addEventListener('htmx:beforeRequest', ({ detail: { elt } }) => {
+    for (const said of ['notice', 'htmx:responseError', 'htmx:sendError']) elt.addEventListener(said, relay);
+  });
   // An answer that went well and has words to say sends them in HX-Trigger.
   body.addEventListener('notice', (event) => {
     const { kind, text } = event.detail ?? {};
@@ -71,20 +79,36 @@
   // A list the page scrolled into keeps its place: of the rows on the screen, the first that is
   // still there after a change goes back to the height it had. `moved` are ids of rows that the
   // change itself moves. At the very top nothing is held, so what is new comes into view.
+  // The browser scrolls by whole pixels, so a row comes back up to half a pixel off: the next change
+  // makes up for it (`off`), or a list that grows by a job at a time creeps away.
+  let off = 0;
   const hold = (moved = new Set()) => {
-    const rows = document.querySelectorAll('#history > li, #queue > li, .home-list > li[id]');
     if (window.scrollY <= 0) return () => {};
+    const long = document.querySelector('#queue, #history');
+    const rows = long
+      ? [...long.children].filter((row) => !row.hidden)
+      : [...document.querySelectorAll('.home-list > li[id], [data-list] ~ * tr[id]')];
+    // A list of hundreds is one column: the first row on the screen is found by halves.
+    let at = 0;
+    for (let end = long ? rows.length : 0; at < end;) {
+      const half = (at + end) >> 1;
+      if (rows[half].getBoundingClientRect().bottom > 0) end = half;
+      else at = half + 1;
+    }
     const seen = [];
-    for (const row of rows) {
+    for (const row of rows.slice(at)) {
       const { top, bottom } = row.getBoundingClientRect();
       if (top >= window.innerHeight) break;
-      if (bottom > 0 && !row.hidden && !moved.has(row.id)) seen.push([row.id, top]);
+      if (bottom > 0 && !row.hidden && !moved.has(row.id)) seen.push([row.id, top - off]);
     }
     return () => {
       for (const [id, top] of seen) {
         const row = document.getElementById(id);
         if (!row) continue;
-        window.scrollBy({ top: row.getBoundingClientRect().top - top, behavior: 'instant' });
+        const from = () => row.getBoundingClientRect().top - top;
+        window.scrollBy({ top: from(), behavior: 'instant' });
+        // More than that is the end of the page, which is no place to come back from.
+        off = Math.abs(from()) < 1 ? from() : 0;
         return;
       }
     };
@@ -260,7 +284,7 @@
   });
 
   // The jobs of the Queue that were paused on this page, which keep their place in the list, each
-  // with whether its row has said so yet.
+  // with the frame that has the pause in it: `Infinity` until the server has answered.
   const pinned = new Map();
 
   // The action of a row: its buttons post from here, and not from an hx-post each: a queue has
@@ -295,9 +319,8 @@
     else if (/\/(move|priority)\//.test(url)) unpinAll();
     const target = document.getElementById(row.id) || row;
     const next = target.nextElementSibling ?? target.previousElementSibling;
-    await htmx.ajax('POST', url, { source: target, target, swap: 'outerHTML', values });
-    // A pause that was refused holds nothing.
-    if (pinned.get(id) === false && !document.getElementById(row.id)?.querySelector('[data-post$="/resume"]')) unpin([id]);
+    // The row is as new as the answer by now, by the answer or by the stream.
+    await htmx.ajax('POST', url, { source: target, target, swap: 'outerHTML', values }).finally(() => answered([id], 0));
     if (!target.isConnected && document.activeElement === body) {
       (document.getElementById(row.id) ?? next)?.querySelector('[data-menu]')?.focus();
     }
@@ -516,6 +539,7 @@
       readout.classList.remove('stale');
     }
     say('Back online.', 'ok');
+    lookAgain();
   };
   const lostContact = () => {
     if (!offline || !offline.hidden || leaving) return;
@@ -539,9 +563,72 @@
     }, 4000);
   };
   body.addEventListener('htmx:sseOpen', heardAgain);
+
+  // The address of the Queue's stream says what the page was made from (`rev`), and the server sends
+  // a page that shows the queue no list. That is true of the first stream, until the page changes:
+  // a stream that is opened after the first says nothing, and neither does the one that is opened
+  // in place of the first when the answer to a button came before it had said a thing.
+  let stream = null;
+  htmx.createEventSource = (address) => {
+    stream = new EventSource(stream ? address.replace(/[?&]rev=\w+/, '') : address, { withCredentials: true });
+    return stream;
+  };
+  const openAnew = () => {
+    const live = document.getElementById('queue-live');
+    stream.close();
+    for (const node of [live, ...live.querySelectorAll('[sse-swap]')]) htmx.trigger(node, 'htmx:afterProcessNode');
+  };
+  // Each look of the server at the queue that differs from the one before is a frame with a number.
+  // The stream's events carry the number of theirs, and so does the answer to a button (`X-Frame`).
+  // `heard` is the last the stream told, and `null` until it has told one. An answer of that frame
+  // or an older one has no news of the list, and changes nothing in it. While there is no stream,
+  // every answer is news: the numbers begin again with the server, and the next stream tells it all.
+  let heard = null;
+  const frames = new WeakMap();
+  const frameOf = (xhr) => Number(xhr.getResponseHeader('X-Frame'));
+  body.addEventListener('htmx:sseBeforeMessage', ({ detail }) => { heard = Number(detail.lastEventId); });
+  body.addEventListener('htmx:sseError', () => {
+    if (heard === null) return;
+    heard = 0;
+    for (const [id, frame] of pinned) if (frame !== Infinity) pinned.set(id, 0);
+  });
+  body.addEventListener('htmx:beforeSwap', ({ detail }) => {
+    if (!detail.target.closest('#queue, #queue-controls')) return;
+    const frame = frameOf(detail.xhr);
+    frames.set(detail.target, frame);
+    if (heard !== null) detail.shouldSwap &&= frame === 0 || frame > heard;
+    // htmx itself asks again after an answer that closed the stream.
+    else if (stream.url.includes('rev=') && stream.readyState !== EventSource.CLOSED) openAnew();
+  });
   body.addEventListener('htmx:afterRequest', (event) => {
     if (event.detail.xhr?.status > 0) heardAgain();
   });
+
+  // A page of Series or Movies asks while something on it moves, and else not until a Search is
+  // asked for. One that is looked at again, as on a phone that slept, asks what came meanwhile: a
+  // show or a movie by its poller, and a list (`data-list`), of which anything may have come or gone,
+  // by loading its content again. What a press did meanwhile may not be in that content, so it is
+  // asked for once more then. A look of the page's poller changes nothing on the server, and the
+  // content brings a poller of its own.
+  let presses = 0;
+  let before = 0;
+  const lookAgain = () => {
+    if (!document.querySelector('[data-list]')) {
+      for (const asked of ['series-asked', 'movies-asked']) htmx.trigger(body, asked);
+      return;
+    }
+    before = presses;
+    htmx.ajax('GET', location.href, { target: '#content', select: '#content', swap: 'outerHTML' }).catch(() => {});
+  };
+  for (const at of ['htmx:beforeRequest', 'htmx:afterRequest']) {
+    body.addEventListener(at, ({ detail }) => { if (detail.requestConfig.verb !== 'get') presses += 1; });
+  }
+  body.addEventListener('htmx:beforeSwap', ({ detail }) => {
+    if (detail.target.id !== 'content' || before === presses) return;
+    detail.shouldSwap = false;
+    lookAgain();
+  });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) lookAgain(); });
 
   // Add NZB: the files of the picker, and the files dropped anywhere on the page, go to the server
   // one request each, in order. The body of a request is the file, and the server answers one
@@ -845,7 +932,8 @@
       else if (what === 'priority') unpinAll();
       const values = { ids: ids.join(',') };
       if ('value' in button.dataset) values.value = button.dataset.value;
-      htmx.ajax('POST', `${base}/queue/bulk/${what}`, { source: bar, target: queueList, swap: 'none', values });
+      htmx.ajax('POST', `${base}/queue/bulk/${what}`, { source: bar, target: queueList, swap: 'none', values })
+        .finally(() => answered(ids, frames.get(queueList) ?? 0));
     });
     refresh();
   }
@@ -853,7 +941,7 @@
   // History changed while its list was being fetched: the list says at which count of the changes
   // it was read, and is fetched again until that is the last one the stream told.
   let told = 0;
-  body.addEventListener('sse:history', (event) => { told = Number(event.detail.data); });
+  body.addEventListener('htmx:sseBeforeMessage', ({ detail: { type, data } }) => { if (type === 'history') told = Number(data); });
   body.addEventListener('htmx:afterSettle', () => {
     const results = document.getElementById('history-results');
     if (results && Number(results.dataset.seen) < told) {
@@ -1161,18 +1249,8 @@
   // Rows that changed place: each goes after the row the server names (first when there is none).
   // The row itself is moved, not made again, so a priority change in a queue of 300 costs one
   // move. A row the page does not have, because its own Delete took it away, is skipped; a row to
-  // follow that it does not have means the page's order is not the server's, and the list is
-  // fetched again, once at a time.
-  let fetching = false;
-  const fetchList = async () => {
-    if (fetching) return;
-    fetching = true;
-    try {
-      await htmx.ajax('GET', location.href, { target: '#queue', select: '#queue', swap: 'outerHTML' });
-    } finally {
-      fetching = false;
-    }
-  };
+  // follow that it does not have means the page's order is not the server's, and the stream is
+  // opened anew, which tells the whole list.
   // The rows in the server's order, while a paused row is held out of it.
   let order = null;
   const rowIds = (list) => Array.from(list.children, (row) => row.id.slice(4));
@@ -1182,16 +1260,37 @@
     const known = new Set(order);
     order = [...order.filter((id) => document.getElementById(`job-${id}`)), ...here.filter((id) => !known.has(id))];
   };
-  // Puts the rows in `order`, but for the held ones, which stay where they are in the list.
+  // Puts the rows in `order`, but for the held ones, which stay where they are in the list. A row
+  // that is in the way of the next goes to the end first, so that when the first goes last, no other
+  // moves: a press on a button that is moved is lost.
   const arrange = (list) => {
     const here = rowIds(list);
     const wanted = order.filter((id) => !pinned.has(id));
     here.forEach((id, at) => { if (pinned.has(id)) wanted.splice(at, 0, id); });
     wanted.forEach((id, at) => {
       const row = document.getElementById(`job-${id}`);
-      if (list.children[at] !== row) list.insertBefore(row, list.children[at] ?? null);
+      const there = list.children[at];
+      if (there === row) return;
+      if (there?.nextElementSibling === row) list.append(there);
+      else list.insertBefore(row, there ?? null);
     });
     if (pinned.size === 0) order = null;
+  };
+  // Makes the list the one the server sent whole, whatever the page missed. A row that is the same
+  // stays the element it was, and a held one stays where it is.
+  const merge = (sent) => {
+    const list = document.getElementById('queue');
+    const rows = [...sent.children];
+    keep(list);
+    order = rows.map((row) => row.id.slice(4));
+    const queued = new Set(order);
+    for (const id of rowIds(list)) if (!queued.has(id)) document.getElementById(`job-${id}`).remove();
+    for (const row of rows) {
+      const old = document.getElementById(row.id);
+      if (!old) list.append(row);
+      else if (old.dataset.rev !== row.dataset.rev) old.replaceWith(row);
+    }
+    arrange(list);
   };
   const place = (steps) => {
     const list = document.getElementById('queue');
@@ -1205,9 +1304,7 @@
         const from = order.indexOf(id);
         if (from < 0) continue;
         if (after !== null && !order.includes(after)) {
-          pinned.clear();
-          order = null;
-          fetchList();
+          openAnew();
           return;
         }
         order.splice(from, 1);
@@ -1220,7 +1317,7 @@
         if (!row) continue;
         const anchor = after === null ? null : document.getElementById(`job-${after}`);
         if (after !== null && !anchor) {
-          fetchList();
+          openAnew();
           return;
         }
         list.insertBefore(row, anchor ? anchor.nextSibling : list.firstChild);
@@ -1237,7 +1334,7 @@
   const pin = (ids) => {
     const list = document.getElementById('queue');
     if (order === null) order = rowIds(list);
-    for (const id of ids) pinned.set(id, false);
+    for (const id of ids) pinned.set(id, Infinity);
   };
   const unpin = (ids) => {
     const held = ids.filter((id) => pinned.delete(id));
@@ -1249,30 +1346,32 @@
     settle();
   };
   const unpinAll = () => unpin([...pinned.keys()]);
-  // A pin holds from the click, before the server says the job is paused, and ends when the job
-  // was paused and is not any more.
+  // A pin holds from the click, and ends when the job is not paused in the frame that has the pause
+  // in it, or a later one: the pause was refused, or somebody ended it.
   const recheck = () => {
-    const over = [];
-    for (const [id, paused] of pinned) {
+    unpin([...pinned.keys()].filter((id) => {
       const row = document.getElementById(`job-${id}`);
-      const now = row?.querySelector('[data-post$="/resume"]') != null;
-      if (now) pinned.set(id, true);
-      else if (paused || !row) over.push(id);
-    }
-    unpin(over);
+      return !row || (pinned.get(id) <= (heard ?? 0) && !row.querySelector('[data-post$="/resume"]'));
+    }));
   };
-  // The numbers, the ids of the jobs that left and the rows that changed place are applied here,
-  // before htmx sees the message, and htmx is told not to swap it: a message that is not markup
-  // has nothing to swap, and the swap costs more than the write. A row that is already gone is
-  // nothing to remove.
+  const answered = (ids, frame) => {
+    for (const id of ids) if (pinned.has(id)) pinned.set(id, frame);
+    recheck();
+  };
+  // The list, the numbers, the ids of the jobs that left and the rows that changed place are applied
+  // here, before htmx sees the message, and htmx is told not to swap it: a message that is not
+  // markup has nothing to swap, and the swap costs more than the write. A row that is already gone
+  // is nothing to remove.
   body.addEventListener('htmx:sseBeforeMessage', (event) => {
     const { type, data } = event.detail;
-    // The whole list, as after a lost connection, is in the server's order.
+    queueMicrotask(recheck);
     if (type === 'queue' && data.startsWith('<ol')) {
-      pinned.clear();
-      order = null;
+      event.preventDefault();
+      merge(new DOMParser().parseFromString(data, 'text/html').getElementById('queue'));
+      return;
     }
-    if (type === 'queue' || type === 'gone') queueMicrotask(recheck);
+    const same = type === 'controls' && /data-rev="(\w+)"/.exec(data)?.[1] === document.getElementById('queue-controls').dataset.rev;
+    if (same) event.preventDefault();
     if (type !== 'numbers' && type !== 'gone' && type !== 'place' && type !== 'notice') return;
     event.preventDefault();
     try {
@@ -1511,11 +1610,11 @@
 
   let before = {};
   document.body.addEventListener('htmx:beforeSwap', (event) => {
-    if (event.detail.target.id !== 'seasons') return;
+    if (!['seasons', 'content'].includes(event.detail.target.id)) return;
     before = Object.fromEntries([...all()].map((season) => [season.id, season.open]));
   });
   document.body.addEventListener('htmx:afterSwap', (event) => {
-    if (event.detail.target.id === 'seasons') fold(before);
+    if (['seasons', 'content'].includes(event.detail.target.id)) fold(before);
   });
 
   // The rows of a season that the page was sent without come with the next look of the page's poller

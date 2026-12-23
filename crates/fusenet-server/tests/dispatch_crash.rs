@@ -189,6 +189,10 @@ async fn crash_child() {
         }
         other => panic!("{other}"),
     }
+    // The run may be a step short of its crash point when the row says what it came to.
+    if std::env::var_os("FUSENET_CRASH_AT").is_some() {
+        tokio::time::sleep(PATIENCE).await;
+    }
     println!("done");
     std::process::exit(0);
 }

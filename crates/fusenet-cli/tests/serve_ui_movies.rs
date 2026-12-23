@@ -1073,3 +1073,30 @@ async fn on_a_phone_the_rows_off_the_screen_are_not_laid_out_and_back_returns_to
     assert!(moved.abs() < 4.0, "{left} became {back}");
     browser.assert_clean("a list of hundreds of movies").await;
 }
+
+/// A page on which nothing moves asks for nothing. One that is looked at again, as on a phone that
+/// slept, asks what came meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_list_that_is_looked_at_again_has_the_movie_that_came_meanwhile() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let world = World::start("browser-movies-again", Some(TMDB_KEY)).await;
+    let film = "INSERT INTO movie (tmdb, title, year, status, folder, resolution, monitored, added, \
+                  refreshed, cinemas, digital) \
+                VALUES (5000, 'Film', 2020, 'In Production', 'Film', '1080p', 1, unixepoch(), \
+                  unixepoch(), unixepoch('now', '+700 days'), unixepoch('now', '+800 days'))";
+    world.db().execute_batch(film).unwrap();
+    let url = format!("http://{}", world.stack.serve.addr);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser.goto(&format!("{url}/movies")).await;
+    let have = "document.querySelector('#movies .state--have') !== null";
+    assert_eq!(browser.eval(have).await, false);
+    let came = "UPDATE movie SET file = 'Film/a.mkv', file_size = 1, file_quality = '1080p WEB-DL'";
+    world.db().execute_batch(came).unwrap();
+    browser
+        .eval("document.dispatchEvent(new Event('visibilitychange'))")
+        .await;
+    browser.wait_for(have, 15).await;
+    browser.assert_clean("a list that is looked at again").await;
+}

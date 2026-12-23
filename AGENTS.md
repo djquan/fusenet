@@ -92,6 +92,7 @@ A new kernel follows the same pattern: the allow on the kernel module only, runt
 | One file of `fusenet-server` or `fusenet-cli` | `cargo test -p fusenet-server --test server dispatch_suspend::` |
 | The crash points, as CI runs them | `cargo test -p fusenet --features crash-points --test crash`, `cargo test -p fusenet-server --features crash-points --test server -- crash_points:: dispatch_crash::` and `cargo test -p fusenet-cli --features crash-points --test cli -- serve_holds:: serve_suspend:: serve_servers:: dod::` |
 | CI as the runner sees it | `scripts/ci-local/run.sh [fmt\|clippy\|bench\|test\|fuzz]` |
+| The tests on a fusenet that is slow on purpose, which says the ones that assume a fast machine (another `--seed`, other delays) | `scripts/ci-local/sluggish.py [--seed N] [FILTER...]` |
 | The check for timed assertions in tests | `scripts/check-test-timing.sh` |
 | Rewrite `THIRD-PARTY-NOTICES` after `Cargo.lock` changes (the clippy job fails when it is stale) | `python3 -I scripts/third-party-notices.py` |
 

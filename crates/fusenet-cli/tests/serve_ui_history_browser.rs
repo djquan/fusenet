@@ -299,9 +299,10 @@ async fn jobs_that_finish_move_no_row_that_is_being_read_and_come_in_when_the_re
         let before: Vec<f64> = serde_json::from_value(browser.eval(&places).await).unwrap();
         assert!((before[0] - 200.0).abs() < 1.0, "{before:?}");
 
-        for _ in 0..2 {
-            let new = finished(&stack, next, 3).await;
-            next += 3;
+        // One at a time too: each is a swap of its own, and what each is off by must not add up.
+        for count in [3, 1, 1, 1, 1, 1] {
+            let new = finished(&stack, next, count).await;
+            next += count;
             listed(&browser, &new).await;
             all.extend(new);
             // The place after the frames that lay out what came in.
@@ -596,13 +597,17 @@ async fn no_password_is_left_in_the_browser_and_back_returns_to_the_list_and_its
         "E03"
     );
 
+    browser.assert_clean("Back over the filters").await;
     browser
         .eval("document.querySelector('form[action$=\"/logout\"]').requestSubmit(); true")
         .await;
     browser.wait_for("location.pathname === '/login'", 15).await;
     let kept = browser.eval(stored).await;
     assert!(!kept.as_str().unwrap().contains("hunter-1"), "{kept}");
-    browser.assert_clean("Back over the filters").await;
+    // The page that was left may have asked for its stream a moment before, and is refused it.
+    browser
+        .assert_clean_but("the log out", &["status of 401", "[object Event]"])
+        .await;
 }
 
 /// The focus was on the body: a keyboard started again at the top of the page.
@@ -818,4 +823,28 @@ async fn on_a_phone_history_starts_with_its_rows_and_each_is_short() {
         json!([PHONE.0, false])
     );
     browser.assert_clean("History on a phone").await;
+}
+
+/// A job ends in the moment that htmx takes to settle the list a filter brought, which is made long
+/// here. Neither the list that left nor the one that came hears of it, and the page asks all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_that_ends_while_a_filtered_list_settles_is_on_the_page() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = stack("history-browser-settling", false, "").await;
+    let first = finished(&stack, 10, 1).await;
+    let _visit = open_history(&browser, &stack, "").await;
+    listed(&browser, &first).await;
+    browser
+        .eval(
+            "htmx.config.defaultSettleDelay = 6000; window.swapped = false; \
+             document.body.addEventListener('htmx:afterSwap', () => { swapped = true; }); \
+             const find = document.getElementById('history-search'); find.value = '.'; \
+             find.dispatchEvent(new Event('input', { bubbles: true })); true",
+        )
+        .await;
+    browser.wait_for("swapped", 15).await;
+    let second = finished(&stack, 20, 1).await;
+    listed(&browser, &second).await;
 }

@@ -1,14 +1,18 @@
 //! `GET /native/v1/events`: the Queue page's live stream, as server-sent events (HP18).
 //!
-//! A stream starts with the whole queue (or, for a page that has the list it would send, only the
-//! numbers), then sends each frame the hub makes, and only what changed in it. Eight kinds of event:
+//! A stream starts with the whole queue, or only with the numbers for a page that shows it: one whose
+//! first stream this is, and whose digest `rev` is the queue's. A browser that comes back asks with
+//! the address of its first stream, however much the page has changed since, but says that it had
+//! one (`Last-Event-ID`), and `app.js` leaves the digest out of the address of a stream that it opens
+//! anew. After that a stream sends each frame the hub makes, and only what changed in it. Eight kinds
+//! of event:
 //!
 //! | `event:` | `data:` | The page does |
 //! | --- | --- | --- |
-//! | `queue` | markup with `hx-swap-oob`: the whole list, or the rows to replace and append | htmx swaps it in |
+//! | `queue` | markup with `hx-swap-oob`: the whole list, or the rows to replace and append | `app.js` takes the rows that differ from the list, htmx swaps the others in |
 //! | `gone` | JSON: the ids of the jobs that left | `app.js` removes their rows |
 //! | `place` | JSON: `[[id, after], ...]`, rows that changed place, each after the row `after` (`null`: first) | `app.js` moves each row, in order |
-//! | `controls` | the pause button and the notices, to replace `#queue-controls` | htmx swaps it in |
+//! | `controls` | the pause button and the notices, to replace `#queue-controls` | htmx swaps it in, unless they are the same |
 //! | `numbers` | JSON: the speed, the time and sizes left, the free space, and the rows whose numbers moved | `app.js` writes each with `textContent` |
 //! | `notice` | JSON: `{"kind": "error", "text": ...}`, a link that could not be fetched | `app.js` shows the notice |
 //! | `history` | text: the number of times history has changed | the History page fetches its list again |
@@ -17,8 +21,8 @@
 //! All but the last two are the Queue page's. A stream of the History page (`?page=history&seen=N`, the
 //! counter its list was read at) is sent `history` events and nothing else: one at once when `N`
 //! is not the counter now (or there is none), and one each time the counter moves. A stream of Home
-//! (`?page=home&rev=…`, as the Queue's) is sent `numbers`, and `home` when the jobs, the pause or
-//! history changed: it shows a few jobs of the queue, and the server says which.
+//! (`?page=home`) is sent `numbers`, and `home` at once and when the jobs, the pause or history
+//! changed: it shows a few jobs of the queue, and the server says which.
 //!
 //! The markup is rendered here, for the base this client's requests carry, from the frame's
 //! state. The numbers are encoded once for every client. A client that is not at the frame the
@@ -131,7 +135,9 @@ fn place_event(structure: &Structure) -> Option<Bytes> {
     Some(event("place", &serde_json::json!(steps).to_string()))
 }
 
-/// What a client that is at frame `last` is sent for `frame`.
+/// What a client that is at frame `last` is sent for `frame`. Each event has the frame's number for
+/// its id: the page knows by it which answers are older, and a browser whose stream was cut says it
+/// when it comes back.
 fn messages(frame: &Frame, last: u64, base: &str) -> VecDeque<Bytes> {
     let mut out = VecDeque::new();
     if frame.prev == last {
@@ -155,39 +161,53 @@ fn messages(frame: &Frame, last: u64, base: &str) -> VecDeque<Bytes> {
             "controls",
             &view::controls(base, &frame.state.controls, true),
         ));
-        out.push_back(numbers_event(&frame.header_numbers()));
+        out.push_back(numbers_event(&frame.all_numbers()));
     }
     for text in &frame.failed_links {
         let notice = serde_json::json!({"kind": "error", "text": text});
         out.push_back(event("notice", &notice.to_string()));
     }
-    out
+    numbered(frame, out)
+}
+
+fn numbered(frame: &Frame, events: impl IntoIterator<Item = Bytes>) -> VecDeque<Bytes> {
+    let id = Bytes::from(format!("id: {}\n", frame.seq));
+    events
+        .into_iter()
+        .flat_map(|event| [id.clone(), event])
+        .collect()
 }
 
 /// The page a stream feeds, and what that page already has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Feed {
-    /// The Queue page. `rev` is the digest of the queue its markup was rendered from.
-    Queue { rev: Option<u64> },
+    /// The Queue page. `rev` is the digest of the queue its markup was made from, for a page that is
+    /// still that.
+    Queue {
+        rev: Option<u64>,
+    },
     /// The History page. `seen` is the counter its list was read at.
-    History { seen: Option<u64> },
-    /// Home. `rev` is the digest of the queue its markup was rendered from.
-    Home { rev: Option<u64> },
+    History {
+        seen: Option<u64>,
+    },
+    Home,
 }
 
 impl Feed {
-    /// The feed a request's query asks for: `page=history` with `seen`, `page=home` with `rev`, or
-    /// the Queue's with `rev`.
-    pub fn of(params: &Params) -> Self {
-        let rev = params
-            .get("rev")
-            .and_then(|rev| u64::from_str_radix(rev, 16).ok());
+    /// The feed a request's query asks for: `page=history` with `seen`, `page=home`, or the Queue's with
+    /// `rev`, which says nothing when the browser had a stream before (`again`).
+    pub fn of(params: &Params, again: bool) -> Self {
         match params.get("page") {
             Some("history") => Self::History {
                 seen: params.get("seen").and_then(|seen| seen.parse().ok()),
             },
-            Some("home") => Self::Home { rev },
-            _ => Self::Queue { rev },
+            Some("home") => Self::Home,
+            _ => Self::Queue {
+                rev: params
+                    .get("rev")
+                    .filter(|_| !again)
+                    .and_then(|rev| u64::from_str_radix(rev, 16).ok()),
+            },
         }
     }
 }
@@ -341,18 +361,18 @@ async fn next(mut client: Client) -> Option<(Result<Bytes, Infallible>, Client)>
                     return None;
                 }
             }
-            _ = client.stop.changed() => return None,
+            // Also in a stream that began after the server was told to stop.
+            _ = async { client.stop.wait_for(|stopping| *stopping).await.is_ok() } => return None,
         }
     }
 }
 
 /// The stream, for a request that has been let in.
 ///
-/// A Queue client says the digest `rev` of the queue its page was rendered from. When it is still
-/// the queue's, the client has the list and the controls, and is sent only the numbers; otherwise
-/// it is sent the whole state. A History client says the counter `seen` its list was read at, and
-/// is told when that is not the counter now, and again each time it moves. A client of Home says the
-/// digest its page was rendered from, and is told when it is not the queue's now.
+/// A Queue client whose page shows the queue is sent the numbers, and any other the whole state, of
+/// which its page takes what differs. A History client
+/// says the counter `seen` its list was read at, and is told when that is not the counter now, and
+/// again each time it moves. A client of Home is told to ask what differs from what it shows.
 pub async fn stream(app: AppState, base: String, gate: Gate, feed: Feed) -> Response<Body> {
     let hub = app.hub();
     let mut frames = hub.subscribe();
@@ -363,7 +383,7 @@ pub async fn stream(app: AppState, base: String, gate: Gate, feed: Feed) -> Resp
     let reader = match feed {
         Feed::Queue { rev } => {
             if rev == Some(first.state.digest()) {
-                pending.push_back(numbers_event(&first.all_numbers()));
+                pending.extend(numbered(&first, [numbers_event(&first.all_numbers())]));
             } else {
                 pending.extend(messages(&first, u64::MAX, &base));
             }
@@ -377,10 +397,8 @@ pub async fn stream(app: AppState, base: String, gate: Gate, feed: Feed) -> Resp
                 told: first.state.history,
             }
         }
-        Feed::Home { rev } => {
-            if rev != Some(first.state.digest()) {
-                pending.push_back(home_event(&first));
-            }
+        Feed::Home => {
+            pending.push_back(home_event(&first));
             Reader::Home {
                 history: first.state.history,
             }
@@ -471,31 +489,28 @@ mod tests {
 
     #[test]
     fn a_stream_feeds_the_queue_unless_its_page_says_it_is_the_history() {
-        assert_eq!(Feed::of(&params("")), Feed::Queue { rev: None });
+        let of = |query: &str| Feed::of(&params(query), false);
+        assert_eq!(of(""), Feed::Queue { rev: None });
         assert_eq!(
-            Feed::of(&params("rev=ff")),
+            of("rev=ff"),
             Feed::Queue { rev: Some(255) },
             "the digest is in hexadecimal"
         );
         assert_eq!(
-            Feed::of(&params("page=history&seen=12")),
+            Feed::of(&params("rev=ff"), true),
+            Feed::Queue { rev: None },
+            "it is of what the page was, not of what it became"
+        );
+        assert_eq!(
+            of("page=history&seen=12"),
             Feed::History { seen: Some(12) },
             "the counter is in decimal"
         );
+        assert_eq!(of("page=history"), Feed::History { seen: None });
+        assert_eq!(of("page=history&seen=-1"), Feed::History { seen: None });
+        assert_eq!(of("page=home"), Feed::Home);
         assert_eq!(
-            Feed::of(&params("page=history")),
-            Feed::History { seen: None }
-        );
-        assert_eq!(
-            Feed::of(&params("page=history&seen=-1")),
-            Feed::History { seen: None }
-        );
-        assert_eq!(
-            Feed::of(&params("page=home&rev=ff")),
-            Feed::Home { rev: Some(255) }
-        );
-        assert_eq!(
-            Feed::of(&params("page=queue&rev=1")),
+            of("page=queue&rev=1"),
             Feed::Queue { rev: Some(1) },
             "any other page is the queue's stream"
         );

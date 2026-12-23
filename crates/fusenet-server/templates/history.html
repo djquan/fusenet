@@ -4,6 +4,7 @@
 {% macro totals(sizes) %}<div><dt>Today</dt><dd>{{ sizes[0] }}</dd></div><div><dt>This week</dt><dd>{{ sizes[1] }}</dd></div><div><dt>This month</dt><dd>{{ sizes[2] }}</dd></div>{% endmacro %}
 {% block content %}
 <div id="history-live" hx-ext="sse" sse-connect="{{ chrome.base }}/native/v1/events?page=history&amp;seen={{ counter }}">
+<i sse-swap="history" hx-swap="none" hidden></i>
 <div class="page-head">
 <h1>History</h1>
 <dl id="history-sizes" class="facts-line">{% if let Some(sizes) = self.shown_sizes() %}{% call totals(sizes) %}{% endcall %}{% endif %}</dl>

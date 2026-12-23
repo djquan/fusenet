@@ -371,7 +371,7 @@ async fn sweep_world() -> (Stack, Scratch) {
         nzb("Local.Add", None),
     )
     .unwrap();
-    let stack = Stack::start(
+    let mut stack = Stack::start(
         "xml-sweep",
         Make {
             files: vec![
@@ -391,13 +391,20 @@ async fn sweep_world() -> (Stack, Scratch) {
         let done = stack.add(name).await;
         stack.completed(&done).await;
     }
+    // The speed is of the last ten seconds, and a start knows nothing of what was fetched before.
+    stack.serve.stop().await;
+    stack.serve.restart().await;
     let raised = stack.call("mode=config&name=speedlimit&value=50").await;
     assert!(raised.get("status").bool(), "{raised:?}");
-    // From here the news server is too slow for a job to finish while the sweep runs.
-    stack.news.set_faults(Faults {
-        slow_bytes_per_sec: Some(3_000),
-        ..Faults::default()
+    // From here the news server answers for no article, so that a job goes on downloading while the
+    // sweep runs, and has the same speed and time left each time it is asked of.
+    let source = &stack.source;
+    let ids = (0..source.file_count()).flat_map(|file| {
+        (1..=source.part_count(file).unwrap()).map(move |part| source.message_id(file, part))
     });
+    stack
+        .news
+        .set_faults(support::holding(&Faults::default(), ids));
     let running = stack.add("Running.Now").await;
     stack
         .until(&running, "downloading", |list, slot| {
@@ -629,6 +636,8 @@ async fn every_request_the_replays_send_answers_in_xml_what_it_answers_in_json()
         for (round, output) in ["json", "xml", "json"].into_iter().enumerate() {
             if mutates {
                 stack.call("mode=queue&name=purge").await;
+                // A job that is asked of may not run, and fail, before the ask.
+                stack.call("mode=pause").await;
                 acts_on = jobs_for(&stack, &local, request, round).await;
             }
             acts_on.counter = Some(

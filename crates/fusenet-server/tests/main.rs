@@ -148,6 +148,7 @@ mod stop_request;
 mod store;
 mod store_crash;
 mod tls;
+mod ui_events;
 mod watch;
 
 #[test]
