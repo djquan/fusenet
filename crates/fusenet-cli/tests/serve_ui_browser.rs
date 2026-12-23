@@ -3854,6 +3854,35 @@ async fn a_look_that_was_on_its_way_when_a_season_was_opened_leaves_no_row_behin
     }
 }
 
+/// A page on which nothing moves asks for nothing. One that is looked at again, as on a phone that
+/// slept, asks what came meanwhile.
+#[tokio::test]
+async fn a_show_that_is_looked_at_again_has_the_file_that_came_meanwhile() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let world = World::start("browser-series-again").await;
+    let id = world.add(4100, "any", "none").await;
+    let row = world.episode(id, 4, 1);
+    let url = base(&world.stack);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser.goto(&format!("{url}/series/{id}")).await;
+    browser.click("#season-4-head h2").await;
+    let state = format!("document.querySelector('#episode-{row} .state')?.textContent");
+    browser
+        .wait_for(&format!("{state} && {state} !== 'Have'"), 15)
+        .await;
+    let job = world.paused_job("Release").await;
+    world.grab(id, row, &job);
+    world.give_file(row, "1080p WEB-DL");
+    world.settle(&job);
+    browser
+        .eval("document.dispatchEvent(new Event('visibilitychange'))")
+        .await;
+    browser.wait_for(&format!("{state} === 'Have'"), 15).await;
+    browser.assert_clean("a show that is looked at again").await;
+}
+
 #[tokio::test]
 async fn the_folder_of_settings_series_follows_the_category_that_is_chosen() {
     let Some(browser) = Browser::start(1280, 900, "light").await else {
