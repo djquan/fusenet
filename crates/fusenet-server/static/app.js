@@ -1193,6 +1193,22 @@
     });
     if (pinned.size === 0) order = null;
   };
+  // Makes the list the one the server sent whole, whatever the page missed. A row that is the same
+  // stays the element it was, and a held one stays where it is.
+  const merge = (sent) => {
+    const list = document.getElementById('queue');
+    const rows = [...sent.children];
+    keep(list);
+    order = rows.map((row) => row.id.slice(4));
+    const queued = new Set(order);
+    for (const id of rowIds(list)) if (!queued.has(id)) document.getElementById(`job-${id}`).remove();
+    for (const row of rows) {
+      const old = document.getElementById(row.id);
+      if (!old) list.append(row);
+      else if (old.dataset.rev !== row.dataset.rev) old.replaceWith(row);
+    }
+    arrange(list);
+  };
   const place = (steps) => {
     const list = document.getElementById('queue');
     if (!list) return;
@@ -1261,18 +1277,20 @@
     }
     unpin(over);
   };
-  // The numbers, the ids of the jobs that left and the rows that changed place are applied here,
+  // The list, the numbers, the ids of the jobs that left and the rows that changed place are applied here,
   // before htmx sees the message, and htmx is told not to swap it: a message that is not markup
   // has nothing to swap, and the swap costs more than the write. A row that is already gone is
   // nothing to remove.
   body.addEventListener('htmx:sseBeforeMessage', (event) => {
     const { type, data } = event.detail;
-    // The whole list, as after a lost connection, is in the server's order.
-    if (type === 'queue' && data.startsWith('<ol')) {
-      pinned.clear();
-      order = null;
-    }
     if (type === 'queue' || type === 'gone') queueMicrotask(recheck);
+    if (type === 'queue' && data.startsWith('<ol')) {
+      event.preventDefault();
+      merge(new DOMParser().parseFromString(data, 'text/html').getElementById('queue'));
+      return;
+    }
+    const same = type === 'controls' && /data-rev="(\w+)"/.exec(data)?.[1] === document.getElementById('queue-controls').dataset.rev;
+    if (same) event.preventDefault();
     if (type !== 'numbers' && type !== 'gone' && type !== 'place' && type !== 'notice') return;
     event.preventDefault();
     try {

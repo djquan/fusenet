@@ -79,7 +79,19 @@ pub struct Row {
     pub live: Live,
 }
 
+/// A number that is the same for two pieces with the same markup, but for the numbers that move
+/// every second. The page keeps the piece it has when it is sent one with the same number.
+fn rev_of(shown: &impl Hash) -> String {
+    let mut hasher = DefaultHasher::new();
+    shown.hash(&mut hasher);
+    format!("{:x}", hasher.finish())
+}
+
 impl Row {
+    pub fn rev(&self) -> String {
+        rev_of(&self.fixed)
+    }
+
     /// Which colour the row's wire burns in.
     pub fn look(&self) -> &'static str {
         match self.fixed.status {
@@ -355,6 +367,10 @@ pub struct Controls {
 }
 
 impl Controls {
+    pub fn rev(&self) -> String {
+        rev_of(self)
+    }
+
     pub fn limit_text(&self) -> String {
         self.limit.map(limit_rate).unwrap_or_default()
     }

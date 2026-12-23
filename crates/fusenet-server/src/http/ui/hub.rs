@@ -15,7 +15,8 @@
 //! One frame is built for all the streams: its state is what a client that has just connected is
 //! sent, its delta is what a client that has the frame before it is sent, and its numbers are
 //! encoded once. A stream that falls behind sees only the newest frame, finds that it is not the
-//! one after the frame it has, and is sent the whole state: nothing is queued per client.
+//! one after the frame it has, and is sent the whole state, of which the page takes what differs:
+//! nothing is queued per client.
 //!
 //! The history counter rides along: it is read when the rows are, and a change of it is a frame, so
 //! that a stream of the History page is told (`QueueState::history`, `events::Feed`). So do the
@@ -139,14 +140,8 @@ fn numbers(state: &QueueState, rows: &[usize]) -> Bytes {
 }
 
 impl Frame {
-    /// The numbers of the whole header and no rows, for the first message of a stream: the rows
-    /// came with the list.
-    pub fn header_numbers(&self) -> Bytes {
-        numbers(&self.state, &[])
-    }
-
-    /// The header's numbers and every row's, for a stream whose page already has the list: the
-    /// numbers are all that can differ.
+    /// The header's numbers and every row's, for a page that is sent the whole state: the numbers
+    /// of a row it keeps may be old.
     pub fn all_numbers(&self) -> Bytes {
         let rows: Vec<usize> = (0..self.state.rows.len()).collect();
         numbers(&self.state, &rows)

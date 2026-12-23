@@ -5,10 +5,10 @@
 //!
 //! | `event:` | `data:` | The page does |
 //! | --- | --- | --- |
-//! | `queue` | markup with `hx-swap-oob`: the whole list, or the rows to replace and append | htmx swaps it in |
+//! | `queue` | markup with `hx-swap-oob`: the whole list, or the rows to replace and append | `app.js` takes the rows that differ from the list, htmx swaps the others in |
 //! | `gone` | JSON: the ids of the jobs that left | `app.js` removes their rows |
 //! | `place` | JSON: `[[id, after], ...]`, rows that changed place, each after the row `after` (`null`: first) | `app.js` moves each row, in order |
-//! | `controls` | the pause button and the notices, to replace `#queue-controls` | htmx swaps it in |
+//! | `controls` | the pause button and the notices, to replace `#queue-controls` | htmx swaps it in, unless they are the same |
 //! | `numbers` | JSON: the speed, the time and sizes left, the free space, and the rows whose numbers moved | `app.js` writes each with `textContent` |
 //! | `notice` | JSON: `{"kind": "error", "text": ...}`, a link that could not be fetched | `app.js` shows the notice |
 //! | `history` | text: the number of times history has changed | the History page fetches its list again |
@@ -155,7 +155,7 @@ fn messages(frame: &Frame, last: u64, base: &str) -> VecDeque<Bytes> {
             "controls",
             &view::controls(base, &frame.state.controls, true),
         ));
-        out.push_back(numbers_event(&frame.header_numbers()));
+        out.push_back(numbers_event(&frame.all_numbers()));
     }
     for text in &frame.failed_links {
         let notice = serde_json::json!({"kind": "error", "text": text});

@@ -20,7 +20,7 @@
 {%- endmacro -%}
 
 {%- macro job(row, base, oob) -%}
-<li class="job job--{{ row.look() }}" id="job-{{ row.id }}" data-cat="{{ row.fixed.category }}"{% if oob %} hx-swap-oob="true"{% endif %}>
+<li class="job job--{{ row.look() }}" id="job-{{ row.id }}" data-cat="{{ row.fixed.category }}" data-rev="{{ row.rev() }}"{% if oob %} hx-swap-oob="true"{% endif %}>
 <input class="pick" type="checkbox" aria-label="Select {{ row.fixed.name }}" data-pick>
 <div class="job-id">
 <span class="row-name" title="{{ row.fixed.name }}" data-f="name">{{ row.name_breaks() }}</span>
@@ -45,7 +45,7 @@
 {%- endmacro -%}
 
 {%- macro controls(c, base, oob) -%}
-<div id="queue-controls" class="controls"{% if oob %} hx-swap-oob="true"{% endif %}>
+<div id="queue-controls" class="controls" data-rev="{{ c.rev() }}"{% if oob %} hx-swap-oob="true"{% endif %}>
 <div class="controls-row">
 <div class="pause">
 {%- if c.paused -%}
