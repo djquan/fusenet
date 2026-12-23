@@ -232,8 +232,11 @@ async fn the_table_spans_the_pages_width_and_a_click_on_a_header_sorts_and_again
         "ascending"
     );
 
-    // A reload is the same page.
-    browser.eval("location.reload(); true").await;
+    // A reload is the same page. The one that is left has all that is waited for, until it is gone.
+    browser
+        .eval("window.__left = true; location.reload(); true")
+        .await;
+    browser.wait_for("window.__left === undefined", 30).await;
     sorted_by(&browser, "grabs", "asc").await;
     assert_eq!(
         titles(&browser).await,
