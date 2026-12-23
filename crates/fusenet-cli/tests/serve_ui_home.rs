@@ -148,7 +148,8 @@ async fn each_part_lists_what_it_is_of_and_leads_to_it() {
     let today = now() / DAY * DAY;
     movie(1, HOSTILE, today - 30 * DAY, Some(now() - 60));
     movie(2, "Glass Orchard", today + 2 * DAY, None);
-    movie(3, "Copper Valley", today - DAY, None);
+    // Yesterday is over in New York six hours after it is in UTC, and still to come until then.
+    movie(3, "Copper Valley", today - 2 * DAY, None);
     let waiting = stack
         .add_nzb("Paper.Comets.S06E03", &nzb("waits", None), "")
         .await;
