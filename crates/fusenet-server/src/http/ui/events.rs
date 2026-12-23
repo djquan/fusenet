@@ -135,7 +135,9 @@ fn place_event(structure: &Structure) -> Option<Bytes> {
     Some(event("place", &serde_json::json!(steps).to_string()))
 }
 
-/// What a client that is at frame `last` is sent for `frame`.
+/// What a client that is at frame `last` is sent for `frame`. Each event has the frame's number for
+/// its id: the page knows by it which answers are older, and a browser whose stream was cut says it
+/// when it comes back.
 fn messages(frame: &Frame, last: u64, base: &str) -> VecDeque<Bytes> {
     let mut out = VecDeque::new();
     if frame.prev == last {
@@ -165,7 +167,15 @@ fn messages(frame: &Frame, last: u64, base: &str) -> VecDeque<Bytes> {
         let notice = serde_json::json!({"kind": "error", "text": text});
         out.push_back(event("notice", &notice.to_string()));
     }
-    out
+    numbered(frame, out)
+}
+
+fn numbered(frame: &Frame, events: impl IntoIterator<Item = Bytes>) -> VecDeque<Bytes> {
+    let id = Bytes::from(format!("id: {}\n", frame.seq));
+    events
+        .into_iter()
+        .flat_map(|event| [id.clone(), event])
+        .collect()
 }
 
 /// The page a stream feeds, and what that page already has.
@@ -369,12 +379,11 @@ pub async fn stream(app: AppState, base: String, gate: Gate, feed: Feed) -> Resp
     let stop = hub.stopped();
     hub.refresh().await;
     let first = Arc::clone(&frames.borrow_and_update());
-    // With an id, a browser whose stream was cut says so when it comes back.
-    let mut pending = VecDeque::from([Bytes::from_static(b"id: 1\n: connected\n\n")]);
+    let mut pending = VecDeque::from([Bytes::from_static(b": connected\n\n")]);
     let reader = match feed {
         Feed::Queue { rev } => {
             if rev == Some(first.state.digest()) {
-                pending.push_back(numbers_event(&first.all_numbers()));
+                pending.extend(numbered(&first, [numbers_event(&first.all_numbers())]));
             } else {
                 pending.extend(messages(&first, u64::MAX, &base));
             }

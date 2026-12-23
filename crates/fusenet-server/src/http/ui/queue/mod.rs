@@ -17,7 +17,7 @@ pub mod model;
 pub mod view;
 
 use axum::body::Body;
-use axum::http::{HeaderMap, Response, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, Response, StatusCode};
 
 use fusenet::ByteRate;
 use fusenet::nzb::ParseError;
@@ -200,12 +200,23 @@ fn is_gone(error: &DispatchError) -> bool {
     )
 }
 
+/// Says which frame an answer is of (`X-Frame`), which the page compares with what its stream told.
+fn of_frame(mut response: Response<Body>, seq: u64) -> Response<Body> {
+    response
+        .headers_mut()
+        .insert("x-frame", HeaderValue::from(seq));
+    response
+}
+
 /// The row of `id` as it is now, or nothing and a notice when it has left the queue: an htmx swap
 /// of nothing takes the old row away.
 async fn row_now(visit: &Visit, id: &NzoId) -> Response<Body> {
     let frame = visit.app.hub().refresh().await;
     match frame.state.row(id) {
-        Some(row) => reply::html(StatusCode::OK, view::row(&visit.base, row, false)),
+        Some(row) => of_frame(
+            reply::html(StatusCode::OK, view::row(&visit.base, row, false)),
+            frame.seq,
+        ),
         None => gone(),
     }
 }
@@ -256,9 +267,12 @@ fn landed(state: &model::QueueState, id: &NzoId, place: Place) -> Option<String>
 /// The pause button and the notices as they are now.
 async fn controls_now(visit: &Visit) -> Response<Body> {
     let frame = visit.app.hub().refresh().await;
-    reply::html(
-        StatusCode::OK,
-        view::controls(&visit.base, &frame.state.controls, false),
+    of_frame(
+        reply::html(
+            StatusCode::OK,
+            view::controls(&visit.base, &frame.state.controls, false),
+        ),
+        frame.seq,
     )
 }
 
@@ -480,7 +494,10 @@ async fn bulk(visit: &Visit, what: Bulk, fields: &[(String, String)]) -> Respons
             },
         ),
         Ok(verb) => with_notice(
-            reply::html(StatusCode::OK, String::new()),
+            of_frame(
+                reply::html(StatusCode::OK, String::new()),
+                visit.app.hub().refresh().await.seq,
+            ),
             Kind::Ok,
             &format!("{verb} {}.", jobs(done)),
         ),
