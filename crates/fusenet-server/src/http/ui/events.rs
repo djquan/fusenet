@@ -338,7 +338,8 @@ async fn next(mut client: Client) -> Option<(Result<Bytes, Infallible>, Client)>
                     return None;
                 }
             }
-            _ = client.stop.changed() => return None,
+            // Also in a stream that began after the server was told to stop.
+            _ = async { client.stop.wait_for(|stopping| *stopping).await.is_ok() } => return None,
         }
     }
 }

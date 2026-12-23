@@ -302,7 +302,7 @@ impl Hub {
         self.shared.frames.subscribe()
     }
 
-    /// Resolves, with the value `true`, when the server is stopping: a stream ends then.
+    /// Holds `true` once the server is stopping: a stream ends then.
     pub fn stopped(&self) -> watch::Receiver<bool> {
         self.shared.stop.subscribe()
     }
