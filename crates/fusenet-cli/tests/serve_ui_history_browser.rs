@@ -824,3 +824,27 @@ async fn on_a_phone_history_starts_with_its_rows_and_each_is_short() {
     );
     browser.assert_clean("History on a phone").await;
 }
+
+/// A job ends in the moment that htmx takes to settle the list a filter brought, which is made long
+/// here. Neither the list that left nor the one that came hears of it, and the page asks all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_that_ends_while_a_filtered_list_settles_is_on_the_page() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = stack("history-browser-settling", false, "").await;
+    let first = finished(&stack, 10, 1).await;
+    let _visit = open_history(&browser, &stack, "").await;
+    listed(&browser, &first).await;
+    browser
+        .eval(
+            "htmx.config.defaultSettleDelay = 6000; window.swapped = false; \
+             document.body.addEventListener('htmx:afterSwap', () => { swapped = true; }); \
+             const find = document.getElementById('history-search'); find.value = '.'; \
+             find.dispatchEvent(new Event('input', { bubbles: true })); true",
+        )
+        .await;
+    browser.wait_for("swapped", 15).await;
+    let second = finished(&stack, 20, 1).await;
+    listed(&browser, &second).await;
+}
