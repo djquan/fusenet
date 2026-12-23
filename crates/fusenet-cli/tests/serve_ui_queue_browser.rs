@@ -351,6 +351,101 @@ async fn an_answer_that_is_older_than_the_first_word_of_the_stream_changes_nothi
     browser.assert_clean("an answer on its way").await;
 }
 
+/// An answer that is older than what the stream told changes no row, and says to the person all it
+/// has to say: that the press was refused, that the job had left, and where the keyboard is.
+#[tokio::test]
+async fn an_answer_that_comes_late_is_still_told_to_the_person() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let stack = stack("queue-browser-told", true, "").await;
+    let mut ids = Vec::new();
+    for n in 0..4 {
+        let name = format!("Told.{n}");
+        let nzb = nzb(&format!("told{n}"), None);
+        ids.push(stack.add_nzb(&name, &nzb, "").await);
+    }
+    let says = |words: &str| {
+        format!(
+            "!document.getElementById('notice').hidden && document.getElementById('notice-text').textContent.includes('{words}')"
+        )
+    };
+    // The page as a press left it, with the request on its way and the stream not begun.
+    let press = async |id: &str, with: &str| {
+        let pause = format!("*/{id}/pause");
+        hold_the_stream(&browser).await;
+        browser.call(json!({"cmd": "hold", "pattern": pause})).await;
+        open_queue(&browser, &stack, "").await;
+        note_events(&browser).await;
+        browser.eval(&format!("{with}; true")).await;
+        browser
+            .click(&format!("#job-{id} .row-actions > button:first-child"))
+            .await;
+        held(&browser, 2).await;
+    };
+    let begin = async || {
+        browser
+            .call(json!({"cmd": "release", "pattern": STREAM}))
+            .await;
+        browser.wait_for("told.includes('numbers')", 20).await;
+        browser.call(json!({"cmd": "release"})).await;
+    };
+
+    // Refused, with the row as it was, and with one the stream has made again.
+    for changed in [false, true] {
+        press(&ids[0], "document.body.setAttribute('hx-headers', '{}')").await;
+        if changed {
+            let raise = format!("mode=queue&name=priority&value={}&value2=1", ids[0]);
+            stack.call(&raise).await;
+        }
+        begin().await;
+        browser
+            .wait_for("!document.getElementById('notice').hidden && document.getElementById('notice').dataset.kind === 'error'", 10)
+            .await;
+        assert_eq!(browser.eval(&status(&ids[0])).await, "Queued", "{changed}");
+        browser.problems().await;
+    }
+
+    // Another client deleted the job before the press reached the server.
+    press(&ids[1], "0").await;
+    stack
+        .call(&format!("mode=queue&name=delete&value={}", ids[1]))
+        .await;
+    begin().await;
+    browser.wait_for(&says("already left the queue"), 10).await;
+    order_is(&browser, &[&ids[0], &ids[2], &ids[3]]).await;
+
+    // Deleted here, by the keyboard, which goes on at the row that took its place, whether the
+    // stream began before the server heard of it or after.
+    for (gone, answers, left) in [
+        (&ids[2], true, vec![&ids[0], &ids[3]]),
+        (&ids[0], false, vec![&ids[3]]),
+    ] {
+        let delete = format!("*/{gone}/delete");
+        hold_the_stream(&browser).await;
+        browser
+            .call(json!({"cmd": "hold", "pattern": delete, "answers": answers}))
+            .await;
+        open_queue(&browser, &stack, "").await;
+        note_events(&browser).await;
+        browser
+            .click(&format!("#job-{gone} button[data-menu]"))
+            .await;
+        browser.click("#row-menu button[data-act='delete']").await;
+        browser.confirm().await;
+        held(&browser, 2).await;
+        begin().await;
+        order_is(&browser, &left).await;
+        browser
+            .wait_for(
+                "document.activeElement.getAttribute('aria-label') === 'More actions for Told.3'",
+                10,
+            )
+            .await;
+    }
+    browser.assert_clean("answers that come late").await;
+}
+
 /// The first request for the stream is lost before it is answered, and the browser asks again with
 /// the same address. The page is still what it was made as, which the address says.
 #[tokio::test]
