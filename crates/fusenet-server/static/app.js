@@ -1168,7 +1168,11 @@
     if (fetching) return;
     fetching = true;
     try {
-      await htmx.ajax('GET', location.href, { target: '#queue', select: '#queue', swap: 'outerHTML' });
+      const page = await (await fetch(location.href, { cache: 'no-store' })).text();
+      const list = new DOMParser().parseFromString(page, 'text/html').getElementById('queue');
+      if (list) merge(list);
+    } catch {
+      // The server is away. The stream begins with the whole list when it is back.
     } finally {
       fetching = false;
     }
@@ -1221,8 +1225,6 @@
         const from = order.indexOf(id);
         if (from < 0) continue;
         if (after !== null && !order.includes(after)) {
-          pinned.clear();
-          order = null;
           fetchList();
           return;
         }
