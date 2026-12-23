@@ -972,3 +972,64 @@ async fn a_page_whose_first_stream_is_refused_has_one_stream_after_a_press() {
     assert_eq!(browser.eval(open).await, 1);
     order_is(&browser, &[&id, &joined]).await;
 }
+
+/// The list the page asked for is older than what the stream told since: a job that left is not back,
+/// and one that is paused says so.
+#[tokio::test]
+async fn a_list_that_comes_late_takes_nothing_back_that_the_stream_told() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let stack = stack("queue-browser-old-list", true, "").await;
+    let mut ids = Vec::new();
+    for n in 0..4 {
+        let nzb = nzb(&format!("old{n}"), None);
+        ids.push(stack.add_nzb(&format!("Old.{n}"), &nzb, "").await);
+    }
+    open_queue(&browser, &stack, "").await;
+    browser
+        .click(&format!("#job-{} button[data-menu]", ids[2]))
+        .await;
+    browser.click("#row-menu button[data-act='delete']").await;
+    browser.confirm().await;
+    order_is(&browser, &[&ids[0], &ids[1], &ids[3]]).await;
+    // A stream that is behind the page's own Delete names a row after the one that went, and the
+    // page asks for its list, by whichever way.
+    browser
+        .call(json!({"cmd": "hold", "pattern": "*/queue", "answers": true}))
+        .await;
+    let steps = json!([[ids[0], ids[2]]]).to_string();
+    browser
+        .eval(&format!(
+            "window.asked = false; const get = window.fetch, open = htmx.createEventSource; \
+             window.fetch = (...all) => {{ asked = true; return get(...all); }}; \
+             htmx.createEventSource = (address) => {{ asked = true; return open(address); }}; \
+             document.querySelector('[sse-swap=place]').dispatchEvent(new CustomEvent('htmx:sseBeforeMessage', {{ bubbles: true, cancelable: true, detail: {{ type: 'place', data: {steps:?} }} }})); true"
+        ))
+        .await;
+    browser.wait_for("asked", 10).await;
+    stack
+        .call(&format!("mode=queue&name=pause&value={}", ids[1]))
+        .await;
+    stack
+        .call(&format!("mode=queue&name=delete&value={}", ids[3]))
+        .await;
+    browser
+        .wait_for(
+            &format!("document.getElementById('job-{}') === null", ids[3]),
+            20,
+        )
+        .await;
+    browser
+        .wait_for(&format!("{} === 'Paused'", status(&ids[1])), 20)
+        .await;
+    browser.call(json!({"cmd": "release"})).await;
+    // The page is asked once it has had the time to take the list in, which it does as it comes.
+    browser
+        .eval(
+            "new Promise((done) => { new MutationObserver(() => done(true)).observe(document.getElementById('queue'), { childList: true }); setTimeout(done, 3000); })",
+        )
+        .await;
+    assert_eq!(browser.eval(&status(&ids[1])).await, "Paused");
+    order_is(&browser, &[&ids[0], &ids[1]]).await;
+}
