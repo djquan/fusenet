@@ -102,6 +102,10 @@ async fn child_measures_the_body_rule() {
     let file_part = format!(
         "--{B}\r\nContent-Disposition: form-data; name=\"name\"; filename=\"a.nzb\"\r\n\r\n"
     );
+    // The code that runs is memory too, as the pages of this binary that it is read from, and more
+    // of them with each test that is added. A small file has them read before the measure.
+    let small = run(BodyLimits::default(), &target, MIB, &file_part, &end).await;
+    assert_eq!(small.status, Some(200));
     let Uploaded { status, started } =
         run(BodyLimits::default(), &target, total, &file_part, &end).await;
     assert_eq!(status, Some(200));
