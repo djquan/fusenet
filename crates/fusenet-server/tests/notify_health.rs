@@ -78,7 +78,14 @@ async fn a_server_that_stops_for_a_minute_is_no_message() {
     let mut phone = working().await;
     news(&phone, false).await;
     a_job_finds_out(&phone).await;
+    let status = phone.world.app.server_status().clone();
+    let before = status.mark();
     look(&mut phone).await;
+    // A look asks a server nothing while the question of the look before is still on its way.
+    eventually("the server is found to be down again", || {
+        status.mark() != before
+    })
+    .await;
     news(&phone, true).await;
     look(&mut phone).await;
     // The watcher itself had the server asked again: no job runs, and the check of every failing
