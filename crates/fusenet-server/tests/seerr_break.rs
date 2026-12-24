@@ -5,7 +5,7 @@
 use crate::series_kit;
 
 use fusenet_server::domain::{Monitor, SeasonsAsked, SeriesId, SeriesTarget};
-use fusenet_server::series::Request;
+use fusenet_server::series::{Request, SeriesError};
 use fusenet_testserver::FakeShow;
 use series_kit::{DAY, OFFICE, Rig, episode, how, office};
 
@@ -292,4 +292,36 @@ async fn a_season_a_person_turned_off_is_asked_for_no_more() {
     read_again(&rig, id, first()).await;
     read_again(&rig, id, first().episode(2, 1, "The Dundies", None)).await;
     assert!(!episode(&rig, id, 2, 1).await.monitored);
+}
+
+fn one_episode(now: i64, id: u32, name: &str) -> FakeShow {
+    FakeShow::new(id, name, Some("2005-03-24")).episode(1, 1, "Pilot", Some(now - 30 * DAY))
+}
+
+/// TVmaze says no number of the show any more: it is asked who has it, and when it cannot be, nothing
+/// is changed.
+#[tokio::test]
+async fn a_number_tvmaze_forgot_is_not_used_while_tvmaze_is_down() {
+    let rig = Rig::start(Vec::new()).await;
+    let now = rig.now();
+    rig.tvmaze
+        .set_shows(vec![one_episode(now, OFFICE, "Forgotten").tvdb(TVDB)]);
+    let old = rig.series.add(OFFICE, how(Monitor::None)).await.unwrap();
+    rig.tvmaze
+        .set_shows(vec![one_episode(now, OFFICE, "Forgotten")]);
+    rig.series.refresh(old).await.unwrap();
+    rig.tvmaze.set_faults(fusenet_testserver::HttpFaults {
+        error: true,
+        ..Default::default()
+    });
+    let said = rig.series.by_tvdb(TVDB).await.unwrap_err();
+    assert!(matches!(said, SeriesError::Tvmaze(_)), "{said}");
+    assert!(!episode(&rig, old, 1, 1).await.monitored);
+    rig.tvmaze
+        .set_faults(fusenet_testserver::HttpFaults::default());
+    assert_eq!(
+        ask_for(&rig, TVDB, &[1], false).await,
+        old,
+        "nobody else has it"
+    );
 }
