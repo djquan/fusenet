@@ -5,8 +5,9 @@
 //! special with no number is found by its id only). What
 //! is left of the stored ones is deleted unless it has a file or is being fetched, and what is left of
 //! TVmaze's is
-//! inserted, monitored when the show takes new episodes (`monitor_new`), or, for one that was asked
-//! for by its seasons (`by_season`), when its season is. Of a show that is counted
+//! inserted: one of a season that was asked for (`series_asked`) is monitored when the last one before it
+//! is, and any other when the show takes new episodes (`monitor_new`, and `by_season` for those of a later
+//! season alone). Of a show that is counted
 //! over its seasons, a stored one that stays loses its number and is listed as a
 //! special: it would move the count of every episode after it. `UNIQUE (series, season, number)` is checked as each
 //! row is written, so an episode that TVmaze renumbers is first moved out of the way (to season
@@ -22,7 +23,7 @@ use fusenet_tv::{AirDate, Scheme};
 use rusqlite::{Connection, params};
 
 use super::grabs::fetched_sql;
-use super::{SeriesRow, StoreError, day, series_by_id, titles};
+use super::{SeriesRow, StoreError, day, seasons, series_by_id, titles};
 use crate::domain::{SeriesId, Timestamp};
 
 /// What a refresh changed.
@@ -51,19 +52,30 @@ struct Stored {
     monitored: bool,
 }
 
-/// Whether an episode of `season` that TVmaze adds to the show is monitored, when `stored` is what
-/// the show had.
-fn takes(series: &SeriesRow, stored: &[Stored], season: u16) -> bool {
-    if !series.by_season {
-        return series.monitor_new;
+/// Which episodes that TVmaze adds to a show are monitored, by what the show had.
+struct Takes<'a> {
+    series: &'a SeriesRow,
+    stored: &'a [Stored],
+    /// The seasons that were asked for.
+    asked: HashSet<u16>,
+}
+
+impl Takes<'_> {
+    /// Whether `season` starts after every one the show had, and such a season is wanted.
+    fn is_later(&self, season: u16) -> bool {
+        let mut listed = self.stored.iter().filter(|row| row.number.is_some());
+        self.series.by_season && self.series.monitor_new && listed.all(|row| row.season < season)
     }
-    let listed = || stored.iter().filter(|row| row.number.is_some());
-    let last = listed()
-        .filter(|row| row.season == season)
-        .max_by_key(|row| row.number);
-    match last {
-        Some(last) => last.monitored,
-        None => series.monitor_new && listed().all(|row| row.season < season),
+
+    fn takes(&self, season: u16) -> bool {
+        if self.asked.contains(&season) {
+            let listed = self.stored.iter().filter(|row| row.number.is_some());
+            let last = listed
+                .filter(|row| row.season == season)
+                .max_by_key(|row| row.number);
+            return last.is_none_or(|last| last.monitored);
+        }
+        self.is_later(season) || (self.series.monitor_new && !self.series.by_season)
     }
 }
 
@@ -77,13 +89,17 @@ pub(super) fn refresh(
         return Ok(None);
     };
     let stored = stored_episodes(conn, id)?;
+    if let Some(tvdb) = show.tvdb {
+        seasons::take_tvdb(conn, id, tvdb)?;
+    }
     if show.episodes.is_empty() && !stored.is_empty() {
         conn.prepare("UPDATE series SET refreshed = ?2 WHERE id = ?1")?
             .execute([id.get(), now.secs()])?;
         return Ok(Some(Refreshed::default()));
     }
     conn.prepare(
-        "UPDATE series SET tvdb = COALESCE(?2, tvdb), imdb = ?3, title = ?4, year = ?5, status = ?6, \
+        "UPDATE series SET tvdb = COALESCE(?2, tvdb), \
+         tvdb_kept = (?2 IS NULL AND tvdb IS NOT NULL), imdb = ?3, title = ?4, year = ?5, status = ?6, \
          network = ?7, country = ?8, refreshed = ?9, \
          numbering = COALESCE(numbering, ?10) WHERE id = ?1",
     )?
@@ -149,6 +165,11 @@ pub(super) fn refresh(
         "INSERT INTO episode (series, tvmaze, season, number, title, aired, monitored, \
          airdate, timed) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
     )?;
+    let takes = Takes {
+        series: &series,
+        stored: &stored,
+        asked: seasons::asked_of(conn, id)?,
+    };
     for &new in &plan.insert {
         let new = &show.episodes[new];
         insert.execute(params![
@@ -158,12 +179,16 @@ pub(super) fn refresh(
             new.number,
             new.name,
             new.aired,
-            takes(&series, &stored, new.season),
+            takes.takes(new.season),
             new.airdate.map(|day| day.to_string()),
             new.timed,
         ])?;
         counts.added += 1;
     }
+    // A later season that is wanted is asked for from its first episode on.
+    let later = plan.insert.iter().map(|&new| &show.episodes[new]);
+    let later = later.filter(|new| new.number.is_some() && takes.is_later(new.season));
+    seasons::note(conn, id, later.map(|new| new.season))?;
     Ok(Some(counts))
 }
 

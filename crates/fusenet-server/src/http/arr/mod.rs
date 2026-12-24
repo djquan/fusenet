@@ -145,6 +145,7 @@ impl From<SeriesError> for Refusal {
             }
             SeriesError::NoSuchSeason(_) => Self::Field("Seasons", error.to_string()),
             SeriesError::Already(_)
+            | SeriesError::TwoShows(..)
             | SeriesError::NotATitle
             | SeriesError::NoCategory
             | SeriesError::NoIndexer
@@ -378,12 +379,13 @@ fn check_folder(app: &AppState, arr: Arr, asked: Option<&str>) -> Result<(), Ref
         Some(path) if Path::new(path) != library.root() => Err(Refusal::Field(
             "RootFolderPath",
             format!(
-                "fusenet keeps its {} in {}, not in {path}. Choose that root folder.",
+                "fusenet keeps its {} in {}, not in {}. Choose that root folder.",
                 match arr {
                     Arr::Sonarr => "shows",
                     Arr::Radarr => "movies",
                 },
-                library.root().display()
+                library.root().display(),
+                cut(path)
             ),
         )),
         _ => Ok(()),
@@ -417,8 +419,21 @@ fn commanded(name: &str) -> Response<Body> {
     )
 }
 
+/// What a client sent, short enough for a sentence and a line of the log.
+fn cut(text: &str) -> String {
+    const LONGEST: usize = 200;
+    let mut cut: String = text.chars().take(LONGEST).collect();
+    if cut.len() < text.len() {
+        cut.push_str("...");
+    }
+    cut
+}
+
 fn unknown_command(name: &str) -> Refusal {
-    Refusal::Field("Name", format!("fusenet does not know the command {name}."))
+    Refusal::Field(
+        "Name",
+        format!("fusenet does not know the command {}.", cut(name)),
+    )
 }
 
 fn read<T: DeserializeOwned>(body: Value) -> Result<T, Refusal> {

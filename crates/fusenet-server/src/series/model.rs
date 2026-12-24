@@ -491,6 +491,7 @@ mod tests {
             monitored: true,
             monitor_new: true,
             by_season: false,
+            tvdb_kept: false,
             numbering: Scheme::Seasons,
             added: Timestamp::from_secs(1),
             refreshed: None,

@@ -613,7 +613,8 @@ async fn a_release_that_cannot_be_had_says_why_adds_no_job_and_keeps_its_button(
 const UNDO_AFTER_VERSION_5: &[(&str, &str)] = &[
     (
         "022_seasons_asked.sql",
-        "ALTER TABLE series DROP COLUMN by_season;",
+        "DROP TABLE series_asked; ALTER TABLE series DROP COLUMN by_season; \
+         ALTER TABLE series DROP COLUMN tvdb_kept;",
     ),
     (
         "021_reads.sql",

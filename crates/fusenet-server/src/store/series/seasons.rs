@@ -1,8 +1,8 @@
 //! A show by its seasons, as an app that asks for seasons reads and writes it.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 
 use super::grabs::queue_whole_show_search;
 use super::{SERIES_COLUMNS, SeriesRow, Store, StoreError, series_by_id, series_row};
@@ -22,6 +22,8 @@ pub struct SeasonCounts {
     pub expected: u32,
     /// Whether an episode of it is monitored.
     pub monitored: bool,
+    /// Whether it was asked for, and not only monitored by a person.
+    pub asked: bool,
     /// The bytes of its files.
     pub bytes: u64,
 }
@@ -50,29 +52,30 @@ pub enum SeasonsTaken {
 /// as one that has a file, and the bytes of the file count once.
 fn counts_sql(of: &str) -> String {
     format!(
-        "SELECT series, season, sum(episodes), sum(had), sum(expected), max(monitored), sum(bytes) \
+        "SELECT series, season, sum(episodes), sum(had), sum(expected), max(monitored), sum(bytes), \
+           EXISTS (SELECT 1 FROM series_asked a WHERE a.series = f.series AND a.season = f.season) \
          FROM (SELECT series, season, count(*) AS episodes, count(file) AS had, \
                  sum(file IS NOT NULL OR (monitored = 1 AND aired IS NOT NULL AND aired <= ?1)) \
                    AS expected, \
                  max(monitored) AS monitored, coalesce(max(file_size), 0) AS bytes \
                FROM episode WHERE number IS NOT NULL {of} \
-               GROUP BY series, season, coalesce(file, id)) \
+               GROUP BY series, season, coalesce(file, id)) f \
          GROUP BY series, season ORDER BY series, season"
     )
 }
 
 impl Store {
-    /// The show that TheTVDB knows as `tvdb`: the first that was added, if two say they are.
-    pub async fn series_by_tvdb(&self, tvdb: u32) -> Result<Option<SeriesRow>, StoreError> {
+    /// The shows that have the TheTVDB id `tvdb`: one, but for what a version stored that let two have it.
+    pub async fn series_by_tvdb(&self, tvdb: u32) -> Result<Vec<SeriesRow>, StoreError> {
         self.inner
             .readers
             .read(move |conn| {
                 Ok(conn
                     .prepare(&format!(
-                        "SELECT {SERIES_COLUMNS} FROM series WHERE tvdb = ?1 ORDER BY id LIMIT 1"
+                        "SELECT {SERIES_COLUMNS} FROM series WHERE tvdb = ?1 ORDER BY id"
                     ))?
-                    .query_row([tvdb], series_row)
-                    .optional()?)
+                    .query_map([tvdb], series_row)?
+                    .collect::<Result<_, _>>()?)
             })
             .await
     }
@@ -103,6 +106,7 @@ impl Store {
                         expected: row.get(4)?,
                         monitored: row.get(5)?,
                         bytes: u64::try_from(row.get::<_, i64>(6)?).unwrap_or_default(),
+                        asked: row.get(7)?,
                     });
                 }
                 let mut statement = tx.prepare(&format!(
@@ -122,11 +126,12 @@ impl Store {
             .await
     }
 
-    /// Monitors the seasons `asked` names of the show `id`, in one commit, and has their new episodes
-    /// follow them. What the show was monitored for stays, so two that ask at once both get theirs.
-    /// A show that was not watched is watched for the seasons asked for and no other: what was
-    /// monitored of it when a person stopped it stays unasked for. A search of the show is queued
-    /// when `asked` says so and an episode became monitored.
+    /// Monitors the seasons `asked` names of the show `id`, in one commit, and notes that they were asked
+    /// for, so that their new episodes follow them. What the show was monitored for stays, so two that
+    /// ask at once both get theirs. A show that was not watched is watched for the seasons asked for and
+    /// no other: what was monitored of it when a person stopped it is not asked for, and neither are the
+    /// seasons that start later unless `asked` says so. A search of the show is queued when `asked` says
+    /// so and an episode became monitored.
     pub async fn ask_seasons(
         &self,
         id: SeriesId,
@@ -176,18 +181,51 @@ fn ask(
         for season in has.difference(&asked.seasons) {
             update.execute(params![id.get(), season, false])?;
         }
+        conn.prepare("DELETE FROM series_asked WHERE series = ?1")?
+            .execute([id.get()])?;
+        conn.prepare(
+            "UPDATE series SET monitored = 1, by_season = 1, monitor_new = ?2 WHERE id = ?1",
+        )?
+        .execute(params![id.get(), asked.new_seasons])?;
     }
+    note(conn, id, asked.seasons.iter().copied())?;
     let mut changed = usize::from(!show.monitored);
     for season in &asked.seasons {
         changed += update.execute(params![id.get(), season, true])?;
     }
-    conn.prepare(
-        "UPDATE series SET monitored = 1, by_season = by_season OR monitor_new = 0 OR monitored = 0 \
-         WHERE id = ?1",
-    )?
-    .execute([id.get()])?;
     if asked.search && changed > 0 {
         queue_whole_show_search(conn, id, now)?;
     }
     Ok(SeasonsTaken::Taken)
+}
+
+/// Notes that the seasons of the show were asked for.
+pub(super) fn note(
+    conn: &Connection,
+    id: SeriesId,
+    seasons: impl Iterator<Item = u16>,
+) -> Result<(), StoreError> {
+    let mut insert =
+        conn.prepare("INSERT OR IGNORE INTO series_asked (series, season) VALUES (?1, ?2)")?;
+    for season in seasons {
+        insert.execute(params![id.get(), season])?;
+    }
+    Ok(())
+}
+
+/// The seasons of the show that were asked for.
+pub(super) fn asked_of(conn: &Connection, id: SeriesId) -> Result<HashSet<u16>, StoreError> {
+    let mut statement = conn.prepare("SELECT season FROM series_asked WHERE series = ?1")?;
+    let seasons = statement.query_map([id.get()], |row| row.get(0))?;
+    Ok(seasons.collect::<Result<_, _>>()?)
+}
+
+/// Gives the show `id` the TheTVDB id `tvdb`, as TVmaze does, and takes it from every other: an id is of
+/// one show.
+pub(super) fn take_tvdb(conn: &Connection, id: SeriesId, tvdb: u32) -> Result<(), StoreError> {
+    conn.prepare("UPDATE series SET tvdb = NULL, tvdb_kept = 0 WHERE tvdb = ?1 AND id <> ?2")?
+        .execute(params![tvdb, id.get()])?;
+    conn.prepare("UPDATE series SET tvdb = ?1, tvdb_kept = 0 WHERE id = ?2")?
+        .execute(params![tvdb, id.get()])?;
+    Ok(())
 }

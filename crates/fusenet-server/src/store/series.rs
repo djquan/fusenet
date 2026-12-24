@@ -75,9 +75,12 @@ pub struct SeriesRow {
     /// Whether an episode that TVmaze adds is monitored: the rule the show was added with
     /// (`Monitor::All` and `Monitor::Future` take new episodes, `Monitor::None` does not).
     pub monitor_new: bool,
-    /// Whether an episode that TVmaze adds goes as its season does, and `monitor_new` is for a
-    /// season that starts later: the show was asked for by its seasons (`Monitor::Seasons`).
+    /// Whether `monitor_new` is for a season that starts later and not for every episode: the show was
+    /// asked for by its seasons (`Monitor::Seasons`). The episodes TVmaze adds to those go as their
+    /// season does, whatever this is.
     pub by_season: bool,
+    /// Whether TVmaze says no TheTVDB id of the show any more, and `tvdb` is the last it said.
+    pub tvdb_kept: bool,
     /// How its releases number its episodes: TVmaze's guess, until a person says otherwise.
     pub numbering: Scheme,
     /// When the show was added.
@@ -373,7 +376,7 @@ const SERIES_OF_JOBS: &str = "SELECT g.nzo_id, s.id, s.title, \
 
 const SERIES_COLUMNS: &str = "id, tvmaze, tvdb, imdb, title, year, status, network, country, \
                               folder, resolution, monitored, monitor_new, added, refreshed, upgrade, \
-                              numbering, by_season";
+                              numbering, by_season, tvdb_kept";
 
 const EPISODE_COLUMNS: &str = concat!(
     "e.id, e.series, e.tvmaze, e.season, e.number, e.title, e.aired, e.monitored, \
@@ -451,7 +454,8 @@ impl Store {
     }
 
     /// Monitors or stops monitoring what `target` names: a show (whether it is watched, which
-    /// leaves each episode's own flag as it is), every episode of a season, or an episode. `false`
+    /// leaves each episode's own flag as it is), every episode of a season, or an episode. A season that
+    /// is stopped is asked for no more. `false`
     /// when nothing is named: no such show, no episode in that season, no such episode.
     pub async fn set_series_monitored(
         &self,
@@ -521,10 +525,10 @@ impl Store {
                 let rows = statement.query_map([now.secs()], |row| {
                     Ok(SeriesCounts {
                         series: series_row(row)?,
-                        had: row.get(18)?,
-                        aired: row.get(19)?,
-                        next_air: time_opt(row, 20)?,
-                        next_day: day(row, 21)?,
+                        had: row.get(19)?,
+                        aired: row.get(20)?,
+                        next_air: time_opt(row, 21)?,
+                        next_day: day(row, 22)?,
                     })
                 })?;
                 Ok(rows.collect::<Result<_, _>>()?)
@@ -899,6 +903,12 @@ fn add(conn: &Connection, new: &NewSeries) -> Result<SeriesAdded, StoreError> {
         ])?;
     }
     let id = SeriesId::new(id);
+    if let Some(tvdb) = show.tvdb {
+        seasons::take_tvdb(conn, id, tvdb)?;
+    }
+    if let Monitor::Seasons(asked) = &new.monitor {
+        seasons::note(conn, id, asked.seasons.iter().copied())?;
+    }
     titles::take(
         conn,
         id,
@@ -924,6 +934,10 @@ fn free_folder(conn: &Connection, wanted: &str, tvmaze: u32) -> Result<String, S
 }
 
 fn set_monitored(conn: &Connection, target: SeriesTarget, on: bool) -> Result<bool, StoreError> {
+    if let (SeriesTarget::Season(id, season), false) = (target, on) {
+        conn.prepare("DELETE FROM series_asked WHERE series = ?1 AND season = ?2")?
+            .execute(params![id.get(), season])?;
+    }
     let changed = match target {
         SeriesTarget::Show(id) => conn
             .prepare("UPDATE series SET monitored = ?2 WHERE id = ?1")?
@@ -970,6 +984,7 @@ fn series_row(row: &Row<'_>) -> rusqlite::Result<SeriesRow> {
             None => Scheme::default(),
         },
         by_season: row.get(17)?,
+        tvdb_kept: row.get(18)?,
     })
 }
 

@@ -5,7 +5,7 @@ use fusenet_tv::Scheme;
 use fusenet_tv::tvmaze::Show;
 use fusenet_tv::upgrade::Wish;
 
-use super::{Series, SeriesError};
+use super::{Series, SeriesError, TvmazeError};
 use crate::domain::{AddHow, EpisodeId, Monitor, SeasonsAsked, SeriesId};
 use crate::store::{SeasonsTaken, SeriesSeasons};
 
@@ -32,18 +32,30 @@ pub struct Request {
 }
 
 impl Series {
-    /// The show TheTVDB knows as `tvdb`. A watched one is found without a call. TVmaze is asked for
-    /// any other, by the number and never by a name.
+    /// The show TheTVDB knows as `tvdb`. A watched one is found without a call, unless TVmaze stopped
+    /// giving it the number: the number may be another show's by now. TVmaze is asked for any other, by
+    /// the number and never by a name. Refused with [`SeriesError::TwoShows`] when two have it.
     pub async fn by_tvdb(&self, tvdb: u32) -> Result<Found, SeriesError> {
         let store = &self.inner.store;
-        if let Some(show) = store.series_by_tvdb(tvdb).await? {
+        let have = store.series_by_tvdb(tvdb).await?;
+        if let [one, other, ..] = have.as_slice() {
+            let (one, other) = (one.title.clone(), other.title.clone());
+            return Err(SeriesError::TwoShows(one, other));
+        }
+        let have = have.first();
+        if let Some(show) = have.filter(|show| !show.tvdb_kept) {
             return Ok(Found::Watched(show.id));
         }
-        let show = self.inner.tvmaze.show_by_tvdb(tvdb).await?;
+        let show = match (self.inner.tvmaze.show_by_tvdb(tvdb).await, have) {
+            (Ok(show), _) => show,
+            // Nobody else has it.
+            (Err(TvmazeError::NotFound), Some(show)) => return Ok(Found::Watched(show.id)),
+            (Err(error), _) => return Err(error.into()),
+        };
         let Some(watched) = store.series_by_tvmaze(show.id).await? else {
             return Ok(Found::Unwatched(Box::new(show)));
         };
-        // It was stored before TVmaze knew its number.
+        // It was stored before TVmaze knew its number, or while TVmaze had forgotten it.
         store
             .refresh_series(watched.id, show, self.inner.clock.now())
             .await?;

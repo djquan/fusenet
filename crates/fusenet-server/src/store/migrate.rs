@@ -216,6 +216,7 @@ mod tests {
                 "release",
                 "replaced_file",
                 "series",
+                "series_asked",
                 "series_block",
                 "series_grab",
                 "series_grab_episode",

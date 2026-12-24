@@ -37,6 +37,8 @@ Press **Test** once the key and the URL Base are filled in. The profile and the 
 - A show is found by its TheTVDB id on TVmaze, never by its name.
 - The seasons that are asked for are monitored and searched for, and no other. A later request adds its seasons. Asking twice changes nothing.
 - A new episode of a requested season is monitored when TVmaze lists it.
+- The quality profile is for a title that is new to fusenet. A show or a movie that fusenet knows keeps the resolution it was given there, also one that somebody had stopped.
+- A show that somebody had stopped comes back for the seasons asked for alone, without the ones that start later.
 - "Remove from Sonarr" or "from Radarr" stops the watching. **No file is deleted.** The log says so.
 
 ## When a request fails
@@ -49,6 +51,7 @@ Seerr marks the request as failed and writes the reason in its log, under `respo
 | `fusenet keeps its shows in ..., not in ....` | The library moved. Choose the root folder again in Seerr's server settings |
 | `TVmaze has no show with this TheTVDB id.` | TVmaze does not list the show under that id. Add it by name on fusenet's Series page |
 | `TVmaze lists none of the seasons asked for: it has seasons 2019 to 2024.` | TVmaze numbers the seasons in another way than TheTVDB, by year for many daily shows. Add the show on fusenet's Series page |
+| `Two shows here have this TheTVDB id: ... and ....` | Remove the wrong one on its page in Series |
 | `The library ... is not there.` | The disk is not mounted |
 
 ## What is not as with Sonarr and Radarr
@@ -59,3 +62,7 @@ Seerr marks the request as failed and writes the reason in its log, under `respo
 - Series Type `Standard` leaves the numbering to TVmaze, which knows a talk show from a drama. `Anime` and `Daily` are taken as they are.
 - With Enable Automatic Search off, fusenet still looks for what is monitored, on its own schedule.
 - Tags are accepted and not kept, so Tag Requests has no effect.
+
+## Upgrading
+
+`/sonarr` and `/radarr` are fusenet's own paths now. A `url_base` in `config.toml` that starts with one of them, such as `url_base = "/sonarr"`, is refused, and `fusenet serve` does not start. Choose another, such as `/fusenet`, before the upgrade, and change it in your reverse proxy and in the apps that use it.

@@ -119,15 +119,12 @@ async fn add(app: &AppState, sent: MovieSent) -> Answer {
     one(app, id, status).await
 }
 
+/// The movie that a lookup gave Seerr, monitored again. What it is wanted in stays, as a person may have
+/// chosen it: the profile of the server in Seerr is for a movie that is new here.
 async fn update(app: &AppState, id: Option<i64>, sent: MovieSent) -> Answer {
     let id = MovieId::new(id.or(sent.id).unwrap_or_default());
     let movie = view(app, id).await?.movie;
     check_folder(app, Arr::Radarr, sent.root_folder_path.as_deref())?;
-    let was = profile::of(movie.wish);
-    if let Some(profile) = sent.quality_profile_id.filter(|id| *id != was) {
-        let wish = profile::wish(Some(profile)).ok_or_else(|| unknown_profile(Some(profile)))?;
-        app.movies().set_wish(id, wish).await?;
-    }
     if let Some(on) = sent.monitored.filter(|on| *on != movie.monitored) {
         app.movies().set_monitored(id, on).await?;
     }

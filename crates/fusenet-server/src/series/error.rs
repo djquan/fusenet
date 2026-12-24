@@ -33,6 +33,9 @@ pub enum SeriesError {
     /// A show was asked for by its seasons, and it has none of them. These are the ones TVmaze lists.
     #[error("TVmaze lists none of the seasons asked for: {}", listed(.0))]
     NoSuchSeason(Vec<u16>),
+    /// Two shows have the TheTVDB id a show was asked for by, so neither is meant for sure.
+    #[error("Two shows here have this TheTVDB id: {0} and {1}. Remove one of them.")]
+    TwoShows(String, String),
     /// The library is not there: its disk is not mounted.
     #[error("The library {} is not there.", .0.display())]
     LibraryAway(PathBuf),

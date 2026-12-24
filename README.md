@@ -241,6 +241,8 @@ The first start of a new version changes the database, and may add keys to the c
 3. Copy the `.config.toml` over the config file and the `.secrets.toml`, if there is one, over `secrets.toml`. Without a copy of `secrets.toml`, delete a `secrets.toml` that is there now.
 4. Give the three files to the user fusenet runs as, with mode 0600, and start the older version.
 
+A `url_base` that starts with `/sonarr` or `/radarr` is refused since both are fusenet's own paths: [change it before the upgrade](docs/seerr.md#upgrading).
+
 What happened since the upgrade is not in the copies: jobs, shows and films that were added, and settings that were changed. No file in a library is touched. Files that gave way to a better one stay in `.fusenet/replaced/` of the library, which the older version never empties.
 
 ### Behind a reverse proxy

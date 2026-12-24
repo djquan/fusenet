@@ -19,7 +19,7 @@ use crate::domain::{EpisodeId, SeasonsAsked, SeriesId, SeriesTarget};
 use crate::http::body::Params;
 use crate::http::date::{UNSET, iso8601};
 use crate::http::reply;
-use crate::series::{EpisodeView, Found, Request};
+use crate::series::{EpisodeView, Found, Request, SeriesError};
 use crate::store::{SeasonCounts, SeriesSeasons};
 
 /// A season as Seerr sends it. The rest of one is what it was given.
@@ -110,14 +110,16 @@ async fn list(app: &AppState, params: &Params) -> Answer {
         Some(only) => show.series.tvdb == Some(only),
         None => show.series.tvdb.is_some(),
     });
-    let shows: Value = shows.map(|show| watched(show, library.root())).collect();
+    let shows: Value = shows
+        .map(|show| watched(show, library.root(), is_monitored))
+        .collect();
     Ok(reply::json(StatusCode::OK, &shows))
 }
 
 async fn resource(app: &AppState, id: SeriesId) -> Result<Value, Refusal> {
     let show = app.series().seasons(id).await?;
     let show = show.ok_or_else(|| Refusal::Gone(format!("Series with ID {id} does not exist")))?;
-    Ok(watched(&show, app.series().library().root()))
+    Ok(watched(&show, app.series().library().root(), is_monitored))
 }
 
 async fn one(app: &AppState, id: SeriesId, status: StatusCode) -> Answer {
@@ -129,7 +131,11 @@ async fn one(app: &AppState, id: SeriesId, status: StatusCode) -> Answer {
 async fn lookup(app: &AppState, term: &str) -> Answer {
     let found = if let Some(tvdb) = id_of(term, "tvdb") {
         json!([match app.series().by_tvdb(tvdb).await? {
-            Found::Watched(id) => resource(app, id).await?,
+            Found::Watched(id) => {
+                let shows = app.series();
+                let show = shows.seasons(id).await?.ok_or(SeriesError::NotFound)?;
+                watched(&show, shows.library().root(), is_asked)
+            }
             Found::Unwatched(show) => unwatched(&show),
         }])
     } else {
@@ -162,30 +168,27 @@ async fn add(app: &AppState, sent: SeriesSent) -> Answer {
     one(app, id, status).await
 }
 
-/// The series Seerr was given, with the seasons that were asked for since turned on. It was read a
-/// moment ago, and another request may have been taken in between, so a season that is off in it stops
-/// nothing.
+/// The series that a lookup gave Seerr, with the seasons that are asked for turned on. It was read a
+/// moment ago, and another request or a person may have changed the show in between, so a season that is
+/// off in it stops nothing, and what the show is wanted in stays.
 async fn update(app: &AppState, id: Option<i64>, sent: SeriesSent) -> Answer {
     let id = SeriesId::new(id.or(sent.id).unwrap_or_default());
     let shows = app.series();
     let show = shows.seasons(id).await?;
     let show = show.ok_or_else(|| Refusal::Gone(format!("Series with ID {id} does not exist")))?;
     check_folder(app, Arr::Sonarr, sent.root_folder_path.as_deref())?;
-    let was = profile::of(crate::series::wish(&show.series));
-    if let Some(profile) = sent.quality_profile_id.filter(|id| *id != was) {
-        let wish = profile::wish(Some(profile)).ok_or_else(|| unknown_profile(Some(profile)))?;
-        shows.set_wish(id, wish).await?;
-    }
     if sent.monitored == Some(false) {
         shows.set_monitored(SeriesTarget::Show(id), false).await?;
         return one(app, id, StatusCode::ACCEPTED).await;
     }
     let mut asked = sent.asked();
-    let is_on = |season: u16| {
-        let mut on = show.seasons.iter().filter(|have| is_monitored(&show, have));
-        on.any(|have| have.season == season)
+    // `monitorNewItems` is what the lookup said, and not what Seerr is set to.
+    asked.new_seasons = false;
+    let is_known = |season: u16| {
+        let mut seasons = show.seasons.iter().filter(|have| is_asked(&show, have));
+        seasons.any(|have| have.season == season)
     };
-    asked.seasons.retain(|season| !is_on(*season));
+    asked.seasons.retain(|season| !is_known(*season));
     if !show.series.monitored || !asked.seasons.is_empty() {
         shows.ask_seasons(id, asked).await?;
     }
@@ -254,6 +257,13 @@ fn is_monitored(show: &SeriesSeasons, season: &SeasonCounts) -> bool {
     show.series.monitored && season.monitored
 }
 
+/// What a lookup calls monitored: the seasons that were asked for. Seerr turns those of a request on in
+/// the answer and sends it back, so one that only a person had turned on is known from one that is asked
+/// for now.
+fn is_asked(show: &SeriesSeasons, season: &SeasonCounts) -> bool {
+    is_monitored(show, season) && season.asked
+}
+
 fn percent(had: u32, of: u32) -> f64 {
     if of == 0 {
         0.0
@@ -262,7 +272,12 @@ fn percent(had: u32, of: u32) -> f64 {
     }
 }
 
-fn watched(show: &SeriesSeasons, library: &Path) -> Value {
+/// `is_on` says which seasons are given as monitored.
+fn watched(
+    show: &SeriesSeasons,
+    library: &Path,
+    is_on: fn(&SeriesSeasons, &SeasonCounts) -> bool,
+) -> Value {
     let SeriesSeasons { series, seasons } = show;
     let sum = |of: fn(&SeasonCounts) -> u32| seasons.iter().map(of).sum::<u32>();
     let (had, expected) = (sum(|season| season.had), sum(|season| season.expected));
@@ -271,7 +286,7 @@ fn watched(show: &SeriesSeasons, library: &Path) -> Value {
         .map(|season| {
             json!({
                 "seasonNumber": season.season,
-                "monitored": is_monitored(show, season),
+                "monitored": is_on(show, season),
                 "statistics": {
                     "episodeFileCount": season.had,
                     "episodeCount": season.expected,
