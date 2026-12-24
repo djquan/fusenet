@@ -148,6 +148,19 @@ impl Rig {
         }
     }
 
+    /// How often the dispatcher was woken, once no link is being fetched: a fetch stores its job first
+    /// and wakes after it.
+    async fn wakes_when_fetched(&self) -> usize {
+        let fetched = async {
+            while self.adder.grabber().running() > 0 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        let fetched = tokio::time::timeout(Duration::from_secs(20), fetched).await;
+        assert!(fetched.is_ok(), "a link is still being fetched");
+        self.wakes()
+    }
+
     /// The `nzb` directory's published files and what waits in `nzb/tmp`.
     fn nzb_files(&self) -> (usize, usize) {
         let count = |dir: PathBuf, suffix: &str| {
@@ -595,7 +608,7 @@ mod links {
         assert_eq!(seen.len(), 1);
         assert_eq!(seen[0].target, "/get/release.nzb?id=7&apikey=S3CRET");
         assert_eq!(seen[0].header("referer"), None);
-        assert_eq!(rig.wakes(), 1);
+        assert_eq!(rig.wakes_when_fetched().await, 1);
         assert_eq!(rig.nzb_files(), (1, 0));
     }
 
@@ -786,7 +799,7 @@ mod links {
             .await;
         rig.until(&id, PhaseKind::Waiting).await;
         assert_eq!(origin.seen().len(), 3);
-        assert_eq!(rig.wakes(), 1);
+        assert_eq!(rig.wakes_when_fetched().await, 1);
     }
 
     /// The data directory cannot take the NZB as it arrives, as when its disk is full for a
@@ -820,7 +833,7 @@ mod links {
         std::fs::rename(&away, &staging).unwrap();
         rig.until(&id, PhaseKind::Waiting).await;
         assert_eq!(origin.seen().len(), 1);
-        assert_eq!(rig.wakes(), 1);
+        assert_eq!(rig.wakes_when_fetched().await, 1);
     }
 
     #[tokio::test]

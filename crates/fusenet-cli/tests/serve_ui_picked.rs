@@ -151,15 +151,19 @@ impl World {
         files
     }
 
-    async fn until(&self, files: &[&str]) {
+    /// Waits until `grabs` releases of shows are filed and stored as such, which is a moment after
+    /// their files are there.
+    async fn settled(&self, grabs: i64) {
+        let file = self.stack.serve.config.with_file_name("fusenet.db");
         let looks = async {
-            while self.season() != files {
+            let count = "SELECT count(*) FROM series_grab WHERE settled IS NOT NULL";
+            let db = rusqlite::Connection::open(file).unwrap();
+            while db.query_row(count, [], |row| row.get::<_, i64>(0)).unwrap() < grabs {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
         };
-        if tokio::time::timeout(PATIENCE, looks).await.is_err() {
-            assert_eq!(self.season(), files, "the files never came");
-        }
+        let looks = tokio::time::timeout(PATIENCE, looks).await;
+        assert!(looks.is_ok(), "not {grabs} settled: {:?}", self.season());
     }
 }
 
@@ -189,16 +193,19 @@ async fn a_release_of_a_watched_show_that_a_person_grabs_on_search_is_filed_as_i
     let second = "Quiet Office (2021) - S01E02 - Second [1080p WEB-DL].mkv";
     let answer = world.post(&row("LOW").2, &[]).await.text();
     assert!(answer.contains(goes), "{answer}");
-    world.until(&[low]).await;
+    world.settled(1).await;
+    assert_eq!(world.season(), [low]);
     let history = world.page("/history").await;
     assert!(
         history.contains("title=\"Quiet Office\">series"),
         "{history}"
     );
     world.post(&row("ALL").2, &[]).await;
-    world.until(&[low, second]).await;
+    world.settled(2).await;
+    assert_eq!(world.season(), [low, second]);
     world.post(&row("BIG").2, &[]).await;
-    world.until(&[high, second]).await;
+    world.settled(3).await;
+    assert_eq!(world.season(), [high, second]);
 }
 
 /// The page of a show and of its episode names the file the episode has, and links to a job only when
@@ -231,28 +238,15 @@ async fn the_page_of_a_show_names_the_file_it_has_and_links_only_to_the_job_that
             .find(|row| row.contains("Pilot"));
         row.unwrap().replace("<wbr>", "")
     };
-    let settled = |grabs: i64| {
-        let file = world.stack.serve.config.with_file_name("fusenet.db");
-        async move {
-            let looks = async {
-                let count = "SELECT count(*) FROM series_grab WHERE settled IS NOT NULL";
-                let db = rusqlite::Connection::open(file).unwrap();
-                while db.query_row(count, [], |row| row.get::<_, i64>(0)).unwrap() < grabs {
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                }
-            };
-            tokio::time::timeout(PATIENCE, looks).await.unwrap();
-        }
-    };
 
     world.post(grab("GONE"), &[]).await;
-    settled(1).await;
+    world.settled(1).await;
     let has = row().await;
     assert!(has.contains(mine) && has.contains(">Have<"), "{has}");
     assert!(!has.contains("/history#job-"), "no job brought it: {has}");
 
     world.post(grab("GOOD"), &[]).await;
-    settled(2).await;
+    world.settled(2).await;
     let has = row().await;
     assert!(has.contains(beside) && !has.contains(mine), "{has}");
     assert_eq!(has.matches("/history#job-").count(), 1, "{has}");
