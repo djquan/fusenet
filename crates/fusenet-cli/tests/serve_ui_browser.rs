@@ -3262,7 +3262,7 @@ async fn a_show_is_added_with_nothing_set_first_and_its_episodes_are_listed_and_
     browser.assert_clean("after Add").await;
     assert_eq!(
         browser
-            .eval("Array.from(document.querySelectorAll('#show-facts dd:not(:has(select)), #numbering-form')).map((e) => e.querySelector('select')?.selectedOptions[0].label ?? e.textContent).join('|')")
+            .eval("Array.from(document.querySelectorAll('#show-facts dd, #numbering-form')).map((e) => e.querySelector('select')?.selectedOptions[0].label ?? e.textContent).join('|')")
             .await,
         "NBC|Ended|0/3|526|By season"
     );

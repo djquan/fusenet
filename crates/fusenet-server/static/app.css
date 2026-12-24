@@ -4307,22 +4307,41 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   }
 }
 
+/* Title and facts, then preferences and actions. Keep Remove on the far
+   side of the group and clear of the first season's Search. */
 .show-head {
-  margin-bottom: var(--space-5);
+  margin-bottom: var(--space-4);
+  padding-bottom: var(--space-4);
+  border-bottom: 1px solid var(--rule);
 }
 
-.show-head > .page-head > h1 {
+.show-head h1 {
   overflow-wrap: anywhere;
+  margin-bottom: var(--space-1);
 }
 
-.show-head > .page-head > .row-actions {
-  margin-left: auto;
-}
-
-.show-resolution {
+.show-tools,
+.show-options,
+.show-head .row-actions,
+.show-resolution,
+.show-numbering {
   display: flex;
-  align-items: center;
+  flex-wrap: wrap;
   gap: var(--space-2);
+  align-items: center;
+}
+
+.show-tools {
+  justify-content: space-between;
+  margin-top: var(--space-3);
+}
+
+.show-options {
+  column-gap: var(--space-4);
+}
+
+.show-resolution,
+.show-numbering {
   color: var(--ink-soft);
   font-size: var(--text-small);
 }
@@ -4563,7 +4582,7 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
 
 /* Upgrades: the tick beside the resolution, which any resolution has no use for, the job that brings
    a better file beside what is here, and Replace under the file in the Details; and the numbering of a
-   show among its facts. */
+   show beside its resolution. */
 .show-lower {
   display: inline-flex;
   align-items: center;
@@ -4584,12 +4603,6 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   align-items: center;
 }
 
-.show-numbering {
-  display: flex;
-  gap: var(--space-2);
-  align-items: center;
-}
-
 .show-numbering > select {
   width: auto;
   min-height: var(--row-control);
@@ -4605,39 +4618,33 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   display: inline-block;
 }
 
-@media (max-width: 47.5rem) {
-  /* What it is comes first, then what can be done with it: from the left, with Remove apart. */
-  .show-head {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-1);
-  }
-
-  .show-head > .page-head {
-    display: contents;
-  }
-
-  .show-head > .page-head > .row-actions {
-    order: 1;
+@media (width <= 72rem) {
+  .show-head .row-actions {
+    flex-grow: 1;
     justify-content: flex-start;
-    margin-left: 0;
   }
 
-  .show-head > .page-head > .row-actions > .btn--danger {
+  .show-head .btn--danger {
     margin-left: auto;
   }
+}
 
-  .show-head .show-resolution {
-    flex: 1 1 100%;
+@media (max-width: 47.5rem) {
+  .show-head {
+    margin-bottom: var(--space-2);
+    padding-bottom: var(--space-2);
   }
 
-  .show-head > .page-head > .row-actions,
-  .show-resolution {
-    flex-wrap: wrap;
+  .show-head .row-actions {
+    flex-basis: 100%;
   }
 
-  .show-head > .page-head > .row-actions > .toggle {
+  .show-head .row-actions > .toggle {
     padding-inline: 0;
+  }
+
+  .show-options {
+    column-gap: var(--space-2);
   }
 
   .show-lower {
@@ -4942,8 +4949,8 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
     margin-left: auto;
   }
 
-  /* The facts of a show say themselves, but for TVmaze's number and the numbering. */
-  .show-facts > div:nth-last-child(n + 3) > dt,
+  /* Only the TVmaze number needs its label in the line of facts. */
+  .show-facts > div:not(:last-child) > dt,
   .show-resolution > label[for],
   .episodes--wanted .state--wanted {
     position: absolute;
@@ -4955,10 +4962,6 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
 
   .show-facts {
     gap: 0 var(--space-3);
-  }
-
-  .show-head {
-    margin-bottom: 0;
   }
 
   .show-resolution > select {
@@ -4980,10 +4983,6 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   /* The tick is said by the box: its word gives way to the name of the season. */
   .show .season-head > :is(h2, .season-count) {
     flex: none;
-  }
-
-  .show-head > .page-head > .row-actions {
-    max-width: 100%;
   }
 
   .show-head .row-actions > .btn {
