@@ -131,6 +131,7 @@ run serve-tier3-process.sh PAYLOAD="big.bin:3000000" -- --serve --serve-news --s
 run serve-scripts.sh -- --serve --serve-news
 run serve-prowlarr-reads.sh -- --serve --serve-news --serve-indexer
 run serve-connect-app.sh FIXTURE=sonarr-import-video -- --serve --serve-news --serve-indexer
+run serve-seerr.sh PAYLOAD="film.mkv:3000000 one.mkv:200000 two.mkv:210000 three.mkv:220000 four.mkv:230000" -- --serve --serve-news --serve-indexer --serve-tvmaze --serve-tmdb
 run serve-import.sh -- --serve
 run movie-upgrades.sh PAYLOAD="a.720p.mkv:200000 b.1080p.mkv:300000 c.1080p.mkv:310000" -- --serve --serve-news --serve-tmdb --serve-pushover
 run movies.sh PAYLOAD="Film.2020.1080p.WEB-DL.H264-FUSE.mkv:300000" -- --serve --serve-news --serve-tmdb

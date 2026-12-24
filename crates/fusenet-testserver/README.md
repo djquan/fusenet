@@ -174,7 +174,7 @@ async fn main() -> std::io::Result<()> {
 
 ## The fake TMDB
 
-`TmdbServer` answers version 3 of TMDB's API for one `api_key`: `GET /3/search/movie?query=` (`year`, `primary_release_year`, `page`, 20 hits a page, the most popular first), `GET /3/movie/{id}` (with `?append_to_response=release_dates`), `GET /3/movie/{id}/release_dates` and `GET /3/authentication`. `FakeMovie::new(id, title, release_date)` is a movie; chain `original_title`, `imdb`, `status`, `runtime`, `popularity` and `release(country, ReleaseKind, day)`. A wrong key is `401` with status code 7, an unknown movie `404` with 34, too many requests `429` with 25, as TMDB has them. A test sets `[movies] metadata_url` to `url()`.
+`TmdbServer` answers version 3 of TMDB's API for one `api_key`: `GET /3/search/movie?query=` (`year`, `primary_release_year`, `page`, 20 hits a page, the most popular first), `GET /3/movie/{id}`, `GET /3/movie/{id}/release_dates`, `GET /3/tv/{id}`, `GET /3/find/{id}?external_source=tvdb_id` (a show by its TheTVDB id) and `GET /3/authentication`. A movie and a show take `append_to_response` with the parts that Seerr asks for; `release_dates` and `external_ids` say something, and `credits`, `videos` and the rest are empty. `FakeMovie::new(id, title, release_date)` is a movie; chain `original_title`, `imdb`, `status`, `runtime`, `popularity` and `release(country, ReleaseKind, day)`. `TmdbConfig::shows` adds shows: `TmdbShow::new(id, name, first_air_date)` with `tvdb`, `status` and `season(number, first_day, episodes)`. A wrong key is `401` with status code 7, an unknown movie `404` with 34, too many requests `429` with 25, as TMDB has them. A test sets `[movies] metadata_url` to `url()`.
 
 ## The fake Pushover
 
@@ -208,7 +208,7 @@ Run it with an unknown flag to list the options.
 
 ## Standalone TVmaze
 
-`examples/serve-tmdb.rs` (`--catalog FILE --api-key KEY`) runs a `TmdbServer`, and `examples/serve-pushover.rs` (`--app-token T --user-key U --messages-file FILE`, a line of JSON for each message it takes) a `PushoverServer`.
+`examples/serve-tmdb.rs` (`--catalog FILE --api-key KEY`, and `--shows FILE` and `--requests-file FILE`) runs a `TmdbServer`, and `examples/serve-pushover.rs` (`--app-token T --user-key U --messages-file FILE`, a line of JSON for each message it takes) a `PushoverServer`.
 
 `examples/serve-tvmaze.rs` runs a `TvmazeServer` on its own so a journey can point `[series] metadata_url` of `fusenet serve` at it. It knows one show (`--show`, `--id`, `--tvdb` with 0 for none, `--premiered`) with `--aired` episodes of season 1 from the premiere on and `--upcoming` more that air from 30 days from now, or the shows of a JSON file (`--catalog FILE`, with their episodes, specials and air times), prints `listening <addr>`, and serves until it is killed. `--requests-file FILE` gets the path and query of each request, within 100 ms. Run it with an unknown flag to list the options.
 
