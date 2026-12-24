@@ -4518,6 +4518,18 @@ async fn on_a_phone_the_list_is_the_page_and_a_row_is_dense_with_targets_a_finge
         ).await;
         assert_eq!(readable, json!([true, true]), "split window, {face}");
     }
+    browser.goto(&format!("{url}/series/wanted")).await;
+    for face in FACES {
+        browser.face(face).await;
+        let aligned = browser.eval(
+            r"(() => {
+              const buttons = [...document.querySelectorAll('#wanted .season-head .btn, #wanted .episode .btn')];
+              const widths = buttons.map(e => e.getBoundingClientRect().width);
+              return widths.length > 1 && Math.max(...widths) - Math.min(...widths) < 1;
+            })()",
+        ).await;
+        assert_eq!(aligned, true, "Wanted keeps a full Search column, {face}");
+    }
     browser.assert_clean("Series on a phone").await;
 }
 
