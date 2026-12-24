@@ -455,3 +455,31 @@ async fn renumbered_episodes_keep_what_was_asked_and_their_season_brings_its_new
         assert_eq!(is, expected);
     }
 }
+
+/// By hand too, a whole season that is turned on is wanted, and single episodes say nothing of theirs.
+#[tokio::test]
+async fn a_season_a_person_turns_on_brings_its_new_episodes_and_a_picked_episode_does_not() {
+    let rig = Rig::start(Vec::new()).await;
+    let now = rig.now();
+    rig.tvmaze.set_shows(vec![office(now)]);
+    let id = rig.series.add(OFFICE, how(Monitor::None)).await.unwrap();
+    let picked = episode(&rig, id, 1, 3).await.id;
+    for (target, on) in [
+        (SeriesTarget::Episode(id, picked), true),
+        (SeriesTarget::Season(id, 2), true),
+    ] {
+        rig.series.set_monitored(target, on).await.unwrap();
+    }
+    let last = episode(&rig, id, 2, 2).await.id;
+    rig.series
+        .set_monitored(SeriesTarget::Episode(id, last), false)
+        .await
+        .unwrap();
+    let more = office(now)
+        .episode(1, 4, "The Alliance", Some(now - DAY))
+        .episode(2, 3, "Grief Counseling", Some(now + 20 * DAY));
+    read_again(&rig, id, more).await;
+    assert!(!episode(&rig, id, 1, 4).await.monitored);
+    assert!(episode(&rig, id, 2, 3).await.monitored);
+    assert!(!episode(&rig, id, 2, 2).await.monitored, "he turned it off");
+}
