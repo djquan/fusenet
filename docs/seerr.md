@@ -30,7 +30,7 @@ If fusenet has a `url_base`, it comes first: `/fusenet/sonarr`.
 
 Press **Test** once the key and the URL Base are filled in. The profile and the root folder can be chosen after that.
 
-**Keep the Sonarr and the Radarr you have in Seerr.** Add fusenet beside them and make it the default. Once every server of a kind was scanned, Seerr resets the pending titles that none of them lists.
+**Keep the Sonarr and the Radarr you have in Seerr.** Add fusenet beside them and make it the default. Seerr drops what no server lists. If you take the old one out, a title with no file goes back to unknown and its request is declined, and one whose files Plex does not have is marked as deleted. A title that is in Plex stays available.
 
 ## What a request does
 
@@ -53,7 +53,7 @@ Seerr marks the request as failed and writes the reason in its log, under `respo
 
 ## What is not as with Sonarr and Radarr
 
-- Seerr counts by TVmaze's seasons. When only some of the seasons of a request are ones that TVmaze lists, those are fetched, and Seerr declines the request for the others at its next scan.
+- Seerr counts by TVmaze's seasons. When only some of the seasons of a request are ones that TVmaze lists, those are fetched. The request stays open in Seerr until TVmaze lists the others, or until you decline it. Neither log says so.
 - A season is available once each episode TVmaze lists of it is there. TVmaze may list the episodes of a season that airs a few at a time.
 - Specials that TVmaze gives no number are not fetched, so a request for the specials alone fails.
 - Series Type `Standard` leaves the numbering to TVmaze, which knows a talk show from a drama. `Anime` and `Daily` are taken as they are.
