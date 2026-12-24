@@ -58,6 +58,7 @@ Seerr marks the request as failed and writes the reason in its log, under `respo
 
 - Seerr counts by TVmaze's seasons. When only some of the seasons of a request are ones that TVmaze lists, those are fetched. The request stays open in Seerr until TVmaze lists the others, or until you decline it. Neither log says so.
 - A season is available once each episode TVmaze lists of it is there. TVmaze may list the episodes of a season that airs a few at a time.
+- TVmaze may give two shows the same TheTVDB id. A request then goes to the one that fusenet read last.
 - Specials that TVmaze gives no number are not fetched, so a request for the specials alone fails.
 - Series Type `Standard` leaves the numbering to TVmaze, which knows a talk show from a drama. `Anime` and `Daily` are taken as they are.
 - With Enable Automatic Search off, fusenet still looks for what is monitored, on its own schedule.

@@ -300,7 +300,7 @@ pub async fn handle(mut ctx: Ctx, arr: Arr) -> Response<Body> {
     answer.unwrap_or_else(|refusal| {
         // Seerr asks for what is gone every day, by the numbers it kept.
         if !(matches!(refusal, Refusal::Gone(_)) && matches!(endpoint, Endpoint::Title(_))) {
-            let (api, reason) = (arr.name(), refusal.sentence());
+            let (api, reason, path) = (arr.name(), refusal.sentence(), cut(&path));
             tracing::warn!("a request through {api}'s API was refused: {reason} ({method} {path})");
         }
         refusal.into_response()
@@ -419,11 +419,13 @@ fn commanded(name: &str) -> Response<Body> {
     )
 }
 
-/// What a client sent, short enough for a sentence and a line of the log.
+/// What a client sent, short enough for a sentence and on one line of the log.
 fn cut(text: &str) -> String {
     const LONGEST: usize = 200;
     let mut cut: String = text.chars().take(LONGEST).collect();
-    if cut.len() < text.len() {
+    let is_whole = cut.len() == text.len();
+    cut = cut.replace(char::is_control, " ");
+    if !is_whole {
         cut.push_str("...");
     }
     cut
@@ -440,7 +442,7 @@ fn read<T: DeserializeOwned>(body: Value) -> Result<T, Refusal> {
     serde_json::from_value(body).map_err(|error| {
         Refusal::Failed(
             StatusCode::BAD_REQUEST,
-            format!("The body cannot be read: {error}."),
+            format!("The body cannot be read: {}.", cut(&error.to_string())),
         )
     })
 }

@@ -1453,7 +1453,8 @@ async fn a_season_that_only_a_person_had_on_is_told_from_one_that_is_asked_for()
         ..sonarr.ask()
     };
     let show = sonarr.add_series(HARBOR, &[1], &quiet).await.unwrap();
-    // As an add with "None" and the toggles of seasons 3 and 4 leave it.
+    // As a version before migration 022 left the toggles of seasons 3 and 4, and as single episodes
+    // that are picked leave them now.
     world.run(
         "DELETE FROM series_asked; UPDATE series SET by_season = 0, monitor_new = 0; \
          UPDATE episode SET monitored = season IN (3, 4)",

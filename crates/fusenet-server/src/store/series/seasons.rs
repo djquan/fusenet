@@ -22,7 +22,7 @@ pub struct SeasonCounts {
     pub expected: u32,
     /// Whether an episode of it is monitored.
     pub monitored: bool,
-    /// Whether it was asked for, and not only monitored by a person.
+    /// Whether the season is wanted as a whole, and not only episodes of it.
     pub asked: bool,
     /// The bytes of its files.
     pub bytes: u64,
@@ -127,7 +127,7 @@ impl Store {
     }
 
     /// Monitors the seasons `asked` names of the show `id`, in one commit, and notes that they were asked
-    /// for, so that their new episodes follow them. What the show was monitored for stays, so two that
+    /// for, so that their new episodes are monitored. What the show was monitored for stays, so two that
     /// ask at once both get theirs. A show that was not watched is watched for the seasons asked for and
     /// no other: what was monitored of it when a person stopped it is not asked for, and neither are the
     /// seasons that start later unless `asked` says so. A search of the show is queued when `asked` says
@@ -139,6 +139,11 @@ impl Store {
         now: Timestamp,
     ) -> Result<SeasonsTaken, StoreError> {
         self.sql(move |conn| ask(conn, id, &asked, now)).await
+    }
+
+    /// Notes that TVmaze says no TheTVDB id of the show any more.
+    pub async fn keep_series_tvdb(&self, id: SeriesId) -> Result<(), StoreError> {
+        self.sql(move |conn| keep_tvdb(conn, id)).await
     }
 
     /// Monitors the episodes `ids`, or stops. One that is not stored is passed over.
@@ -199,7 +204,8 @@ fn ask(
     Ok(SeasonsTaken::Taken)
 }
 
-/// Notes that the seasons of the show were asked for.
+/// Notes that the seasons of the show are wanted, by an app or a person: their new episodes are
+/// monitored.
 pub(super) fn note(
     conn: &Connection,
     id: SeriesId,
@@ -213,7 +219,7 @@ pub(super) fn note(
     Ok(())
 }
 
-/// The seasons of the show that were asked for.
+/// The seasons of the show that are wanted.
 pub(super) fn asked_of(conn: &Connection, id: SeriesId) -> Result<HashSet<u16>, StoreError> {
     let mut statement = conn.prepare("SELECT season FROM series_asked WHERE series = ?1")?;
     let seasons = statement.query_map([id.get()], |row| row.get(0))?;
@@ -227,5 +233,12 @@ pub(super) fn take_tvdb(conn: &Connection, id: SeriesId, tvdb: u32) -> Result<()
         .execute(params![tvdb, id.get()])?;
     conn.prepare("UPDATE series SET tvdb = ?1, tvdb_kept = 0 WHERE id = ?2")?
         .execute(params![tvdb, id.get()])?;
+    Ok(())
+}
+
+/// Notes that TVmaze says no TheTVDB id of the show any more. The last it said stays.
+pub(super) fn keep_tvdb(conn: &Connection, id: SeriesId) -> Result<(), StoreError> {
+    conn.prepare("UPDATE series SET tvdb_kept = 1 WHERE id = ?1 AND tvdb IS NOT NULL")?
+        .execute([id.get()])?;
     Ok(())
 }

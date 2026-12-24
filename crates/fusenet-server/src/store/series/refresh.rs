@@ -5,16 +5,16 @@
 //! special with no number is found by its id only). What
 //! is left of the stored ones is deleted unless it has a file or is being fetched, and what is left of
 //! TVmaze's is
-//! inserted: one of a season that was asked for (`series_asked`) is monitored when the last one before it
-//! is, and any other when the show takes new episodes (`monitor_new`, and `by_season` for those of a later
-//! season alone). Of a show that is counted
+//! inserted, monitored when its season is wanted (`series_asked`) or the show takes new episodes
+//! (`monitor_new`, and `by_season` for those of a later season alone). Of a show that is counted
 //! over its seasons, a stored one that stays loses its number and is listed as a
 //! special: it would move the count of every episode after it. `UNIQUE (series, season, number)` is checked as each
 //! row is written, so an episode that TVmaze renumbers is first moved out of the way (to season
 //! -1, number -id), which no episode can be, and then written with its new place.
 //!
 //! An answer with no episode at all for a show that has some changes nothing: TVmaze is wrong for a
-//! while, and to believe it would lose what each episode is monitored for.
+//! while, and to believe it would lose what each episode is monitored for. Its TheTVDB id is noted as one
+//! that TVmaze says no more all the same, since TVmaze may have given it to another show.
 
 use std::collections::{HashMap, HashSet};
 
@@ -49,14 +49,13 @@ struct Stored {
     stays: bool,
     airdate: Option<AirDate>,
     timed: bool,
-    monitored: bool,
 }
 
 /// Which episodes that TVmaze adds to a show are monitored, by what the show had.
 struct Takes<'a> {
     series: &'a SeriesRow,
     stored: &'a [Stored],
-    /// The seasons that were asked for.
+    /// The seasons that are wanted.
     asked: HashSet<u16>,
 }
 
@@ -68,14 +67,9 @@ impl Takes<'_> {
     }
 
     fn takes(&self, season: u16) -> bool {
-        if self.asked.contains(&season) {
-            let listed = self.stored.iter().filter(|row| row.number.is_some());
-            let last = listed
-                .filter(|row| row.season == season)
-                .max_by_key(|row| row.number);
-            return last.is_none_or(|last| last.monitored);
-        }
-        self.is_later(season) || (self.series.monitor_new && !self.series.by_season)
+        self.asked.contains(&season)
+            || self.is_later(season)
+            || (self.series.monitor_new && !self.series.by_season)
     }
 }
 
@@ -89,8 +83,9 @@ pub(super) fn refresh(
         return Ok(None);
     };
     let stored = stored_episodes(conn, id)?;
-    if let Some(tvdb) = show.tvdb {
-        seasons::take_tvdb(conn, id, tvdb)?;
+    match show.tvdb {
+        Some(tvdb) => seasons::take_tvdb(conn, id, tvdb)?,
+        None => seasons::keep_tvdb(conn, id)?,
     }
     if show.episodes.is_empty() && !stored.is_empty() {
         conn.prepare("UPDATE series SET refreshed = ?2 WHERE id = ?1")?
@@ -98,14 +93,12 @@ pub(super) fn refresh(
         return Ok(Some(Refreshed::default()));
     }
     conn.prepare(
-        "UPDATE series SET tvdb = COALESCE(?2, tvdb), \
-         tvdb_kept = (?2 IS NULL AND tvdb IS NOT NULL), imdb = ?3, title = ?4, year = ?5, status = ?6, \
-         network = ?7, country = ?8, refreshed = ?9, \
-         numbering = COALESCE(numbering, ?10) WHERE id = ?1",
+        "UPDATE series SET imdb = ?2, title = ?3, year = ?4, status = ?5, \
+         network = ?6, country = ?7, refreshed = ?8, \
+         numbering = COALESCE(numbering, ?9) WHERE id = ?1",
     )?
     .execute(params![
         id.get(),
-        show.tvdb,
         show.imdb,
         show.name,
         show.premiered.map(|date| date.year()),
@@ -141,6 +134,12 @@ pub(super) fn refresh(
             park.execute([old.id])?;
         }
     }
+    let takes = Takes {
+        series: &series,
+        stored: &stored,
+        asked: seasons::asked_of(conn, id)?,
+    };
+    let mut monitor = conn.prepare("UPDATE episode SET monitored = 1 WHERE id = ?1")?;
     let mut update = conn.prepare(
         "UPDATE episode SET tvmaze = ?2, season = ?3, number = ?4, title = ?5, aired = ?6, \
          airdate = ?7, timed = ?8 WHERE id = ?1",
@@ -160,16 +159,15 @@ pub(super) fn refresh(
             ])?;
             counts.changed += 1;
         }
+        // To a season that is wanted it is as new, if the one it was in is not.
+        if takes.asked.contains(&new.season) && !takes.asked.contains(&old.season) {
+            monitor.execute([old.id])?;
+        }
     }
     let mut insert = conn.prepare(
         "INSERT INTO episode (series, tvmaze, season, number, title, aired, monitored, \
          airdate, timed) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
     )?;
-    let takes = Takes {
-        series: &series,
-        stored: &stored,
-        asked: seasons::asked_of(conn, id)?,
-    };
     for &new in &plan.insert {
         let new = &show.episodes[new];
         insert.execute(params![
@@ -185,7 +183,7 @@ pub(super) fn refresh(
         ])?;
         counts.added += 1;
     }
-    // A later season that is wanted is asked for from its first episode on.
+    // A later season that is taken is wanted from its first episode on.
     let later = plan.insert.iter().map(|&new| &show.episodes[new]);
     let later = later.filter(|new| new.number.is_some() && takes.is_later(new.season));
     seasons::note(conn, id, later.map(|new| new.season))?;
@@ -195,7 +193,7 @@ pub(super) fn refresh(
 fn stored_episodes(conn: &Connection, id: SeriesId) -> Result<Vec<Stored>, StoreError> {
     let mut statement = conn.prepare(&format!(
         "SELECT id, tvmaze, season, number, title, aired, file IS NOT NULL OR {}, \
-         airdate, timed, monitored FROM episode \
+         airdate, timed FROM episode \
          WHERE series = ?1 ORDER BY id",
         fetched_sql("episode.id")
     ))?;
@@ -210,7 +208,6 @@ fn stored_episodes(conn: &Connection, id: SeriesId) -> Result<Vec<Stored>, Store
             stays: row.get(6)?,
             airdate: day(row, 7)?,
             timed: row.get(8)?,
-            monitored: row.get(9)?,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -307,7 +304,6 @@ mod tests {
             stays: false,
             airdate: None,
             timed: true,
-            monitored: true,
         }
     }
 

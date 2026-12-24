@@ -1,7 +1,8 @@
 -- A show that an app asked for by its seasons (Seerr, through Sonarr's API).
 
--- The seasons that were asked for. An episode that TVmaze adds to one goes as the season does. One
--- that TVmaze lists no more stays asked for.
+-- The seasons that are wanted as a whole: an app asked for one, or a person turned it on. An episode
+-- that TVmaze adds to one is monitored. One that TVmaze lists no more stays here. A show from before
+-- has none, and takes new episodes as it did.
 CREATE TABLE series_asked (
   series  INTEGER NOT NULL REFERENCES series(id) ON DELETE CASCADE,
   season  INTEGER NOT NULL,

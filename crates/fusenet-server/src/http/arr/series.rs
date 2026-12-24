@@ -257,9 +257,9 @@ fn is_monitored(show: &SeriesSeasons, season: &SeasonCounts) -> bool {
     show.series.monitored && season.monitored
 }
 
-/// What a lookup calls monitored: the seasons that were asked for. Seerr turns those of a request on in
-/// the answer and sends it back, so one that only a person had turned on is known from one that is asked
-/// for now.
+/// What a lookup calls monitored: the seasons that are wanted as a whole. Seerr turns those of a request
+/// on in the answer and sends it back, so one of which a person picked single episodes is known from one
+/// that is asked for now.
 fn is_asked(show: &SeriesSeasons, season: &SeasonCounts) -> bool {
     is_monitored(show, season) && season.asked
 }

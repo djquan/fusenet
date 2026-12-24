@@ -76,8 +76,8 @@ pub struct SeriesRow {
     /// (`Monitor::All` and `Monitor::Future` take new episodes, `Monitor::None` does not).
     pub monitor_new: bool,
     /// Whether `monitor_new` is for a season that starts later and not for every episode: the show was
-    /// asked for by its seasons (`Monitor::Seasons`). The episodes TVmaze adds to those go as their
-    /// season does, whatever this is.
+    /// asked for by its seasons (`Monitor::Seasons`). The episodes TVmaze adds to a season
+    /// that is wanted (`series_asked`) are monitored whatever this is.
     pub by_season: bool,
     /// Whether TVmaze says no TheTVDB id of the show any more, and `tvdb` is the last it said.
     pub tvdb_kept: bool,
@@ -454,8 +454,8 @@ impl Store {
     }
 
     /// Monitors or stops monitoring what `target` names: a show (whether it is watched, which
-    /// leaves each episode's own flag as it is), every episode of a season, or an episode. A season that
-    /// is stopped is asked for no more. `false`
+    /// leaves each episode's own flag as it is), every episode of a season, or an episode. A season is
+    /// wanted from then on, with the episodes TVmaze adds to it, or no more. `false`
     /// when nothing is named: no such show, no episode in that season, no such episode.
     pub async fn set_series_monitored(
         &self,
@@ -934,10 +934,6 @@ fn free_folder(conn: &Connection, wanted: &str, tvmaze: u32) -> Result<String, S
 }
 
 fn set_monitored(conn: &Connection, target: SeriesTarget, on: bool) -> Result<bool, StoreError> {
-    if let (SeriesTarget::Season(id, season), false) = (target, on) {
-        conn.prepare("DELETE FROM series_asked WHERE series = ?1 AND season = ?2")?
-            .execute(params![id.get(), season])?;
-    }
     let changed = match target {
         SeriesTarget::Show(id) => conn
             .prepare("UPDATE series SET monitored = ?2 WHERE id = ?1")?
@@ -949,6 +945,14 @@ fn set_monitored(conn: &Connection, target: SeriesTarget, on: bool) -> Result<bo
             .prepare("UPDATE episode SET monitored = ?3 WHERE id = ?1 AND series = ?2")?
             .execute(params![id.get(), series.get(), on])?,
     };
+    if let SeriesTarget::Season(id, season) = target {
+        if !on {
+            conn.prepare("DELETE FROM series_asked WHERE series = ?1 AND season = ?2")?
+                .execute(params![id.get(), season])?;
+        } else if changed > 0 {
+            seasons::note(conn, id, [season].into_iter())?;
+        }
+    }
     Ok(changed > 0)
 }
 

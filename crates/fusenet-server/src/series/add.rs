@@ -196,7 +196,15 @@ impl Series {
             lock(&self.inner.untitled).remove(&id);
             return Err(SeriesError::NotFound);
         };
-        let show = self.inner.tvmaze.show(row.tvmaze).await?;
+        let show = match self.inner.tvmaze.show(row.tvmaze).await {
+            Ok(show) => show,
+            Err(error) => {
+                if matches!(error, TvmazeError::NotFound) {
+                    self.inner.store.keep_series_tvdb(id).await?;
+                }
+                return Err(error.into());
+            }
+        };
         self.note_titles(id, &show, now);
         let refreshed = self
             .inner
