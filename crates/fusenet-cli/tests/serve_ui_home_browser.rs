@@ -109,8 +109,12 @@ async fn home_search_sends_only_the_words_and_only_on_submit() {
             .await,
         1
     );
-    browser.click("main input[type=search]").await;
-    browser.eval("document.activeElement.value = 'Comets'; document.activeElement.dispatchEvent(new Event('input', {bubbles:true})); true").await;
+    browser
+        .eval(
+            "(() => { const q = document.querySelector('main input[type=search]'); \
+             q.focus(); q.value = 'Comets'; q.dispatchEvent(new Event('input', {bubbles:true})); return true; })()",
+        )
+        .await;
     for face in support::browser::FACES {
         browser.face(face).await;
         for width in [320, 924, 416] {
@@ -118,10 +122,11 @@ async fn home_search_sends_only_the_words_and_only_on_submit() {
             let fits = browser.eval(
                 r"(() => {
                   const form = document.querySelector('main [role=search]');
-                  const box = form.querySelector('input').getBoundingClientRect();
+                  const q = form.querySelector('input');
+                  const box = q.getBoundingClientRect();
                   const button = form.querySelector('button').getBoundingClientRect();
                   const downloads = document.getElementById('home-downloads').getBoundingClientRect();
-                  return document.activeElement.value === 'Comets' && !form.querySelector('select, details') &&
+                  return document.activeElement === q && q.value === 'Comets' && !form.querySelector('select, details') &&
                     box.top === button.top && box.bottom <= downloads.top &&
                     box.left === downloads.left && button.right === downloads.right;
                 })()",
