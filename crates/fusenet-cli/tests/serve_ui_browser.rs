@@ -50,7 +50,7 @@ const QUEUE_DOM: &str = "JSON.stringify({
   names: Array.from(document.querySelectorAll('#queue [data-f=name]')).map((e) => e.textContent),
   ids: Array.from(document.querySelectorAll('#queue > li')).map((e) => e.id),
   images: document.querySelectorAll('img').length,
-  svgs: document.querySelectorAll('svg').length,
+  svgs: document.querySelectorAll('svg:not(#nav > a > svg.nav-icon)').length,
   scripts: Array.from(document.scripts).filter((s) => !s.src).length,
   handlers: Array.from(document.querySelectorAll('*')).filter((e) => e.hasAttribute('onerror') || e.hasAttribute('onload')).length,
   foreign: Array.from(document.querySelectorAll('#queue *')).map((e) => e.tagName).filter((t) => !['LI', 'DIV', 'SPAN', 'PROGRESS', 'B', 'DETAILS', 'SUMMARY', 'BUTTON', 'P', 'INPUT', 'WBR'].includes(t)),
@@ -153,9 +153,9 @@ async fn every_page_loads_with_no_csp_violation_and_no_script_error_in_light_and
             }
         }
         let want = if scheme == "light" {
-            "rgb(237, 240, 241)"
+            "rgb(255, 255, 255)"
         } else {
-            "rgb(17, 23, 27)"
+            "rgb(16, 22, 30)"
         };
         assert!(
             backgrounds.iter().all(|bg| bg == want),
@@ -583,7 +583,7 @@ const HISTORY_DOM: &str = "JSON.stringify({
   sources: Array.from(document.querySelectorAll('#history [data-f=source]')).map((e) => e.textContent),
   ids: Array.from(document.querySelectorAll('#history > li')).map((e) => e.id.slice(4)),
   images: document.querySelectorAll('img').length,
-  svgs: document.querySelectorAll('svg').length,
+  svgs: document.querySelectorAll('svg:not(#nav > a > svg.nav-icon)').length,
   scripts: Array.from(document.scripts).filter((s) => !s.src).length,
   handlers: Array.from(document.querySelectorAll('*')).filter((e) => e.hasAttribute('onerror') || e.hasAttribute('onload')).length,
   foreign: Array.from(document.querySelectorAll('#history *')).map((e) => e.tagName).filter((t) => !['LI', 'DIV', 'SPAN', 'CODE', 'TIME', 'BUTTON', 'P', 'B', 'DETAILS', 'SUMMARY', 'PRE', 'DL', 'DT', 'DD', 'OL', 'WBR'].includes(t)),
@@ -1373,7 +1373,7 @@ async fn the_page_fits_a_phone_and_keeps_the_navigation_in_reach_of_a_thumb() {
         "the tabs sit at the bottom edge: {layout}"
     );
     assert_eq!(
-        layout["bg"], "rgb(17, 23, 27)",
+        layout["bg"], "rgb(16, 22, 30)",
         "dark by the browser's preference: {layout}"
     );
     browser.assert_clean("the queue on a phone").await;
@@ -1603,7 +1603,7 @@ const SEARCH_DOM: &str = "JSON.stringify({
   titles: Array.from(document.querySelectorAll('#results .row-name')).map((e) => e.textContent),
   rows: document.querySelectorAll('#results tr.release').length,
   images: document.querySelectorAll('img').length,
-  svgs: document.querySelectorAll('svg').length,
+  svgs: document.querySelectorAll('svg:not(#nav > a > svg.nav-icon)').length,
   scripts: Array.from(document.scripts).filter((s) => !s.src).length,
   handlers: Array.from(document.querySelectorAll('*')).filter((e) => e.hasAttribute('onerror') || e.hasAttribute('onload') || e.hasAttribute('onmouseover')).length,
   jslinks: Array.from(document.querySelectorAll('a')).filter((a) => a.href.toLowerCase().startsWith('javascript:')).length,
@@ -3262,7 +3262,7 @@ async fn a_show_is_added_with_nothing_set_first_and_its_episodes_are_listed_and_
     browser.assert_clean("after Add").await;
     assert_eq!(
         browser
-            .eval("Array.from(document.querySelectorAll('#show-facts dd')).map((e) => e.querySelector('select')?.selectedOptions[0].label ?? e.textContent).join('|')")
+            .eval("Array.from(document.querySelectorAll('#show-facts dd, #numbering-form')).map((e) => e.querySelector('select')?.selectedOptions[0].label ?? e.textContent).join('|')")
             .await,
         "NBC|Ended|0/3|526|By season"
     );
@@ -4480,6 +4480,22 @@ async fn on_a_phone_the_list_is_the_page_and_a_row_is_dense_with_targets_a_finge
         }
         browser.face("own").await;
     }
+    for face in FACES {
+        browser.face(face).await;
+        let apart = browser
+            .eval(
+                r"(() => {
+                  const box = (s) => document.querySelector(s).getBoundingClientRect();
+                  const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+                  return (box('.season-actions .btn').top - box('.show-head .btn--danger').bottom) / rem;
+                })()",
+            )
+            .await;
+        assert!(
+            apart.as_f64().unwrap() >= 0.75,
+            "{face}: Remove and the season's Search are {apart}rem apart"
+        );
+    }
     assert_eq!(
         browser
             .eval("Array.from(document.querySelectorAll('.show-head button, .show-head select, .season-head button')).filter((b) => b.getBoundingClientRect().height < 44).length")
@@ -4487,6 +4503,33 @@ async fn on_a_phone_the_list_is_the_page_and_a_row_is_dense_with_targets_a_finge
         0,
         "the show's and the seasons' controls too"
     );
+    browser
+        .call(json!({"cmd":"viewport","width":320,"height":690,"mobile":true}))
+        .await;
+    for face in FACES {
+        browser.face(face).await;
+        let readable = browser.eval(
+            r"(() => {
+              const episode = document.querySelector('.episode .state-quality').closest('tr');
+              const date = episode.querySelector('.col-aired');
+              const quality = episode.querySelector('.state-quality');
+              return [date.scrollWidth <= date.clientWidth + 1, quality.scrollWidth <= quality.clientWidth + 1];
+            })()",
+        ).await;
+        assert_eq!(readable, json!([true, true]), "split window, {face}");
+    }
+    browser.goto(&format!("{url}/series/wanted")).await;
+    for face in FACES {
+        browser.face(face).await;
+        let aligned = browser.eval(
+            r"(() => {
+              const buttons = [...document.querySelectorAll('#wanted .season-head .btn, #wanted .episode .btn')];
+              const widths = buttons.map(e => e.getBoundingClientRect().width);
+              return widths.length > 1 && Math.max(...widths) - Math.min(...widths) < 1;
+            })()",
+        ).await;
+        assert_eq!(aligned, true, "Wanted keeps a full Search column, {face}");
+    }
     browser.assert_clean("Series on a phone").await;
 }
 

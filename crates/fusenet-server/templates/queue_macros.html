@@ -49,12 +49,12 @@
 <div class="controls-row">
 <div class="pause">
 {%- if c.paused -%}
-<button class="btn" type="button" hx-post="{{ base }}/queue/resume" hx-target="#queue-controls" hx-swap="outerHTML">Resume</button>
+<button class="btn" type="button" hx-post="{{ base }}/queue/resume" hx-target="#queue-controls" hx-swap="outerHTML">Resume<span class="wide"> queue</span></button>
 {%- else -%}
-<button class="btn" type="button" hx-post="{{ base }}/queue/pause" hx-target="#queue-controls" hx-swap="outerHTML">Pause</button>
+<button class="btn" type="button" hx-post="{{ base }}/queue/pause" hx-target="#queue-controls" hx-swap="outerHTML">Pause<span class="wide"> queue</span></button>
 {%- endif -%}
 <details class="menu">
-<summary class="btn btn--quiet"><span class="wide">Pause for</span></summary>
+<summary class="btn btn--quiet"><span class="sr-only">Pause for</span></summary>
 <div class="menu-items">
 <button class="btn btn--quiet" type="button" hx-post="{{ base }}/queue/pause/5" hx-target="#queue-controls" hx-swap="outerHTML">5 minutes</button>
 <button class="btn btn--quiet" type="button" hx-post="{{ base }}/queue/pause/15" hx-target="#queue-controls" hx-swap="outerHTML">15 minutes</button>

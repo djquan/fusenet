@@ -979,6 +979,17 @@ async fn on_a_phone_the_words_of_a_movie_stand_apart_and_its_controls_start_at_t
             )
             .await;
         assert_eq!(gaps, json!([true, true]), "{face}: the days");
+        browser
+            .call(json!({"cmd":"viewport","width":320,"height":690,"mobile":true}))
+            .await;
+        assert_eq!(
+            browser.eval("[...document.querySelectorAll('.movie .col-state')].every(e => e.scrollWidth <= e.clientWidth + 1)").await,
+            true,
+            "{face}: the reason a movie is missing stays clear of Search"
+        );
+        browser
+            .call(json!({"cmd":"viewport","width":360,"height":780,"mobile":true}))
+            .await;
         for path in ["/movies", film.as_str()] {
             browser.goto(&format!("{url}{path}")).await;
             browser.face(face).await;

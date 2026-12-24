@@ -723,3 +723,45 @@ async fn on_a_desktop_a_release_a_job_has_is_as_tall_as_the_rest_and_its_line_is
     assert_eq!(seen["lands"], "tv", "Goes in says where the job is");
     browser.assert_clean("the heights of the rows").await;
 }
+
+#[tokio::test]
+async fn changing_screen_keeps_the_release_being_read_in_place() {
+    let Some(browser) = Browser::start(1600, 900, "light").await else {
+        return;
+    };
+    let fleet = Fleet::start(
+        "search-fold",
+        vec![Spec::new(1, "Northlight", 1001).dates(40, now() - 3600, 86_400)],
+    )
+    .await;
+    set_password(&fleet.stack);
+    let visit = Visit::of(&fleet.stack).await;
+    let url = base(&fleet);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/search?q=Northlight")).await;
+    browser.wait_for("document.querySelectorAll('#results tr.release').length === 40 && !document.querySelector('.htmx-settling')", 30).await;
+    for face in FACES {
+        browser.face(face).await;
+        browser
+            .eval("document.querySelectorAll('#results tr.release')[19].scrollIntoView(); true")
+            .await;
+        browser
+            .wait_for("history.state?.top === scrollY && scrollY > 0", 10)
+            .await;
+        for (width, height) in [(416, 657), (924, 698), (704, 932), (1600, 900)] {
+            browser
+                .call(json!({"cmd": "viewport", "width": width, "height": height, "mobile": true}))
+                .await;
+            let at = browser.eval(
+                "new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => { \
+                 const row = document.querySelectorAll('#results tr.release')[19]; \
+                 done(row.getBoundingClientRect().top / parseFloat(getComputedStyle(document.documentElement).fontSize)); })))"
+            ).await;
+            assert!(
+                at.as_f64().unwrap().abs() < 0.25,
+                "{face}, {width}×{height}: row starts at {at} rem"
+            );
+        }
+    }
+    browser.assert_clean("changing screen in Search").await;
+}

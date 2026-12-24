@@ -1479,3 +1479,79 @@ async fn a_settings_form_that_was_typed_in_asks_before_the_page_is_left_and_not_
     assert_eq!(browser.eval(asks).await, false);
     browser.assert_clean("leaving a form").await;
 }
+
+/// Exercise a change of screen on the same document, without navigating or reloading.
+async fn fold(browser: &Browser, width: u32, height: u32) {
+    browser
+        .call(json!({"cmd": "viewport", "width": width, "height": height, "mobile": true, "scale": 2}))
+        .await;
+    browser
+        .eval("new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))")
+        .await;
+}
+
+#[tokio::test]
+async fn folding_keeps_the_selected_settings_tab_in_view() {
+    let Some(browser) = Browser::start(980, 740, "light").await else {
+        return;
+    };
+    let (_fleet, visit, url) = fleet("frame-fold-tabs").await;
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/settings/import")).await;
+    for face in support::browser::FACES {
+        browser.face(face).await;
+        for (width, height) in [(980, 740), (416, 657), (704, 932), (924, 698), (360, 740)] {
+            fold(&browser, width, height).await;
+            let visible = browser.eval(
+                "(() => { const tab = document.querySelector('.tabs a[aria-current]'); \
+                 const row = tab.parentElement.getBoundingClientRect(), r = tab.getBoundingClientRect(); \
+                 return r.left >= row.left - 1 && r.right <= row.right + 1 && r.right <= innerWidth; })()",
+            ).await;
+            assert_eq!(visible, true, "Import on {width}×{height}, {face}");
+        }
+    }
+    browser.assert_clean("folding Settings").await;
+}
+
+#[tokio::test]
+async fn folding_keeps_the_queue_actions_and_an_open_menu_on_screen() {
+    let Some(browser) = Browser::start(416, 657, "dark").await else {
+        return;
+    };
+    let (fleet, visit, url) = fleet("frame-fold-queue").await;
+    fleet
+        .stack
+        .add_nzb(
+            "A.Release.With.A.Long.Name.S01E01.2160p.WEB-DL.DDP5.1.H.264-GROUP",
+            &nzb("fold", None),
+            "",
+        )
+        .await;
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/queue")).await;
+    for face in support::browser::FACES {
+        browser.face(face).await;
+        for (width, height) in [(416, 657), (704, 932), (768, 1018), (924, 698), (1040, 780)] {
+            fold(&browser, width, height).await;
+            let inside = browser.eval(
+                "(() => { const row = document.querySelector('.job'), r = row.getBoundingClientRect(); \
+                 const more = row.querySelector('[data-menu]').getBoundingClientRect(); \
+                 return more.width > 0 && more.right <= r.right + 1 && more.right <= innerWidth; })()",
+            ).await;
+            assert_eq!(inside, true, "More on {width}×{height}, {face}");
+        }
+        browser.click(".job [data-menu]").await;
+        for (width, height) in [(416, 657), (720, 396), (924, 698)] {
+            fold(&browser, width, height).await;
+            let fits = browser.eval(
+                "(() => { const menu = document.querySelector('#row-menu'); \
+                 const r = menu.getBoundingClientRect(); \
+                 return menu.contains(document.activeElement) && r.left >= 0 && r.right <= innerWidth \
+                    && r.top >= 0 && r.bottom <= innerHeight; })()",
+            ).await;
+            assert_eq!(fits, true, "Open menu on {width}×{height}, {face}");
+        }
+        browser.press("Escape").await;
+    }
+    browser.assert_clean("folding Queue").await;
+}

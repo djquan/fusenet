@@ -19,7 +19,7 @@
 <div class="field field--short tv-only"><label for="search-ep">Episode</label>
 <input id="search-ep" type="text" name="ep" value="{{ form.episode }}" inputmode="numeric"></div>
 <div class="field"><label for="search-indexer">Indexer</label>
-<select id="search-indexer" name="indexer">{% for choice in form.indexers %}<option value="{{ choice.value }}"{% if choice.selected %} selected{% endif %}>{{ choice.label }}</option>{% endfor %}</select></div>
+<select id="search-indexer" name="indexer">{% for choice in form.indexers %}<option value="{{ choice.value }}"{% if choice.selected %} selected{% endif %} data-name="{{ choice.name }}">{{ choice.name }}{% if let Some(state) = choice.state %} ({{ state }}){% endif %}</option>{% endfor %}</select></div>
 </div>
 </details>
 <button class="btn btn--primary" type="submit" data-busy="Searching…">Search</button>

@@ -1047,6 +1047,30 @@ async fn find_takes_words_in_any_order_and_a_phone_starts_with_its_jobs() {
         }
         browser.face("own").await;
     }
+    browser
+        .call(json!({"cmd":"viewport","width":320,"height":690,"mobile":true}))
+        .await;
+    for face in FACES {
+        browser.face(face).await;
+        let fits = browser
+            .eval(
+                r"(() => {
+                  const row = document.querySelector('#queue > li');
+                  const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+                  return [document.getElementById('queue-cat').offsetWidth >= 7 * rem,
+                    row.scrollWidth <= row.clientWidth + 1];
+                })()",
+            )
+            .await;
+        assert_eq!(fits, json!([true, true]), "split window, {face}");
+        assert_eq!(
+            browser.eval(cut).await,
+            json!([false, false, false]),
+            "{face}"
+        );
+    }
+    browser.face("own").await;
+    phone(&browser).await;
     for menu in [".add-link", ".pause details", ".speed-menu"] {
         browser.click(&format!("{menu} > summary")).await;
         let fits = browser
@@ -1308,4 +1332,102 @@ async fn a_list_that_comes_late_takes_nothing_back_that_the_stream_told() {
         .await;
     assert_eq!(browser.eval(&status(&ids[1])).await, "Paused");
     order_is(&browser, &[&ids[0], &ids[1]]).await;
+}
+
+#[tokio::test]
+async fn the_first_and_last_choice_stay_reachable_when_the_keyboard_takes_half_the_screen() {
+    let Some(browser) = Browser::start(416, 657, "light").await else {
+        return;
+    };
+    let stack = stack("queue-small-height", true, "").await;
+    stack
+        .add_nzb("Quiet.Quay.S01E01", &nzb("small", None), "")
+        .await;
+    open_queue(&browser, &stack, "").await;
+    for face in FACES {
+        browser.face(face).await;
+        for selector in [".add-link", ".speed-menu", ".pause .menu", "#bulk .menu"] {
+            phone(&browser).await;
+            if selector.starts_with("#bulk") {
+                browser.click("#pick-all").await;
+            }
+            browser.click(&format!("{selector} > summary")).await;
+            for (width, height) in [(416, 344), (720, 396), (924, 430), (416, 657)] {
+                browser.call(json!({"cmd": "viewport", "width": width, "height": height, "mobile": true})).await;
+                let fits = browser.eval(
+                    "(() => { const box = document.querySelector('details.menu[open] > .menu-items'); \
+                     const r = box.getBoundingClientRect(), nav = document.querySelector('.nav'); \
+                     const floor = getComputedStyle(nav).position === 'fixed' ? nav.getBoundingClientRect().top : innerHeight; \
+                     const picks = box.querySelectorAll('button, input:not([type=hidden])'); \
+                     return r.top >= 0 && r.bottom <= floor && r.left >= 0 && r.right <= innerWidth && \
+                       [picks[0], picks[picks.length - 1]].every(e => { \
+                         box.scrollTop = e === picks[0] ? 0 : box.scrollHeight; \
+                         const b = e.getBoundingClientRect(); \
+                         return e.contains(document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2)); }); })()",
+                ).await;
+                assert_eq!(fits, true, "{selector} at {width}×{height}, {face}");
+            }
+            browser.press("Escape").await;
+            if selector.starts_with("#bulk") {
+                browser.click("#bulk [data-bulk=clear]").await;
+            }
+        }
+    }
+    browser.assert_clean("menus on a short screen").await;
+}
+
+#[tokio::test]
+async fn the_queue_names_its_own_pause_and_groups_it_with_the_list_tools() {
+    let Some(browser) = Browser::start(1280, 800, "dark").await else {
+        return;
+    };
+    let stack = stack("queue-toolbar", false, "").await;
+    open_queue(&browser, &stack, "").await;
+    let pause = ".pause > button";
+    for (verb, paused) in [("Pause queue", false), ("Resume queue", true)] {
+        browser
+            .wait_for(
+                &format!("!!document.querySelector('#queue-controls .state--paused') === {paused}"),
+                15,
+            )
+            .await;
+        assert_eq!(
+            browser
+                .eval("document.querySelector('.pause > button').textContent.trim()")
+                .await,
+            verb
+        );
+        for (w, h) in [(1280, 800), (924, 698), (416, 657)] {
+            browser
+                .call(json!({"cmd":"viewport","width":w,"height":h,"mobile":true}))
+                .await;
+            for face in FACES {
+                browser.face(face).await;
+                let where_at = browser.eval(
+                    "(() => { const r = q => document.querySelector(q).getBoundingClientRect(); \
+                     const pause = r('.pause > button'), find = r('#queue-search'); \
+                     return [Math.abs(find.top - pause.top) < 1 && Math.abs(find.bottom - pause.bottom) < 1, \
+                       pause.bottom <= find.top]; })()",
+                ).await;
+                if w == 416 {
+                    assert_eq!(where_at[1], true, "{verb}, {face} {w}");
+                } else if w == 1280 || face == "own" {
+                    assert_eq!(where_at[0], true, "{verb}, {face} {w}");
+                }
+                assert_eq!(
+                    browser.eval(ABOVE_THE_LIST).await,
+                    json!([]),
+                    "{verb}, {face} {w}"
+                );
+            }
+        }
+        browser.click(pause).await;
+    }
+    browser
+        .wait_for(
+            "!document.querySelector('#queue-controls .state--paused')",
+            15,
+        )
+        .await;
+    browser.assert_clean("queue controls across screens").await;
 }

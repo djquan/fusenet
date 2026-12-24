@@ -4,6 +4,10 @@
 {% block content %}
 <h1 class="sr-only">Home</h1>
 <div class="home" hx-ext="sse" sse-connect="{{ chrome.base }}/native/v1/events?page=home">
+<form class="home-search" role="search" method="get" action="{{ chrome.base }}/search">
+<div class="field--find"><input type="search" name="q" aria-label="Search releases" enterkeyhint="search" autocomplete="off"></div>
+<button class="btn btn--primary" type="submit">Search</button>
+</form>
 <i sse-swap="numbers" hx-swap="none" hidden></i>
 {% call h::poller(poll, chrome.base, false) %}{% endcall %}
 {% for part in parts %}{% call h::part(part, chrome.base, false) %}{% endcall %}

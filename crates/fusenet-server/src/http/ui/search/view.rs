@@ -178,7 +178,8 @@ impl ResultRow {
 #[derive(Debug, Clone)]
 pub struct Choice {
     pub value: String,
-    pub label: String,
+    pub name: String,
+    pub state: Option<&'static str>,
     pub selected: bool,
 }
 

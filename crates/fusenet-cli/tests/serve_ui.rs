@@ -81,7 +81,13 @@ fn nav(page: &str) -> Vec<(String, String, bool)> {
             .and_then(|r| r.split('"').next())
             .unwrap()
             .to_owned();
-        let label = rest[1..].split("</a>").next().unwrap().trim().to_owned();
+        let inner = rest[1..].split("</a>").next().unwrap();
+        let (label, icon) = inner.split_once("<svg ").expect("each place has an icon");
+        assert!(
+            icon.starts_with("aria-hidden=\"true\""),
+            "the label names the link"
+        );
+        let label = label.trim().to_owned();
         entries.push((href, label, tag.contains("aria-current=\"page\"")));
     }
     entries

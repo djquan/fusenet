@@ -13,7 +13,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use fusenet_testserver::Faults;
 use serde_json::json;
 use support::browser::Browser;
+use support::fleet::{Fleet, Spec};
 use support::sab::nzb;
+use support::ui::{Visit, set_password};
 
 const DAY: i64 = 86_400;
 const PHONE: (u32, u32, bool) = (360, 740, true);
@@ -88,6 +90,56 @@ async fn full(name: &str) -> World {
             .await;
     }
     world
+}
+
+#[tokio::test]
+async fn home_search_sends_only_the_words_and_only_on_submit() {
+    let Some(browser) = Browser::start(416, 657, "dark").await else {
+        return;
+    };
+    let fleet = Fleet::start("home-search", vec![Spec::new(1, "Comets", 1001)]).await;
+    set_password(&fleet.stack);
+    let visit = Visit::of(&fleet.stack).await;
+    let url = format!("http://{}", fleet.stack.serve.addr);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/")).await;
+    assert_eq!(
+        browser
+            .eval("document.querySelectorAll('main [role=search] input[type=search]').length")
+            .await,
+        1
+    );
+    browser
+        .eval(
+            "(() => { const q = document.querySelector('main input[type=search]'); \
+             q.focus(); q.value = 'Comets'; q.dispatchEvent(new Event('input', {bubbles:true})); return true; })()",
+        )
+        .await;
+    for face in support::browser::FACES {
+        browser.face(face).await;
+        for width in [320, 924, 416] {
+            size(&browser, (width, 740, true)).await;
+            let fits = browser.eval(
+                r"(() => {
+                  const form = document.querySelector('main [role=search]');
+                  const q = form.querySelector('input');
+                  const box = q.getBoundingClientRect();
+                  const button = form.querySelector('button').getBoundingClientRect();
+                  const downloads = document.getElementById('home-downloads').getBoundingClientRect();
+                  return document.activeElement === q && q.value === 'Comets' && !form.querySelector('select, details') &&
+                    box.top === button.top && box.bottom <= downloads.top &&
+                    box.left === downloads.left && button.right === downloads.right;
+                })()",
+            ).await;
+            assert_eq!(fits, true, "{face} at {width}");
+        }
+    }
+    assert!(fleet.searches(1).is_empty());
+    browser.press("Enter").await;
+    browser.wait_for("location.pathname === '/search' && document.querySelector('#results .release') !== null", 30).await;
+    assert_eq!(browser.eval("location.search").await, "?q=Comets");
+    assert_eq!(fleet.searches(1).len(), 1);
+    browser.assert_clean("search from Home").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -368,4 +420,98 @@ async fn upcoming_copies_the_link_of_the_calendar_and_does_not_show_it() {
         .await;
     assert_eq!(world.stack.serve.get(&path).await.status, 401);
     browser.assert_clean("the calendar's link").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_cover_screen_can_sort_both_libraries() {
+    let Some(browser) = Browser::start(416, 657, "dark").await else {
+        return;
+    };
+    let world = full("cover-library-sort").await;
+    let url = base(&world);
+    browser.sign_in(&url, &world.visit.session).await;
+    size(&browser, (416, 657, true)).await;
+    for path in ["/series", "/movies"] {
+        browser.goto(&format!("{url}{path}")).await;
+        for face in support::browser::FACES {
+            browser.face(face).await;
+            let targets = browser.eval(
+                "[...document.querySelectorAll('thead a')].filter(link => { \
+                 const r = link.getBoundingClientRect(); \
+                 return r.height >= 44 && document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest('a') === link; \
+                 }).length",
+            ).await;
+            assert_eq!(targets, 4, "{path} {face}");
+        }
+        let sort = "thead .col-title a";
+        let next = browser
+            .eval("document.querySelector('thead .col-title a').href")
+            .await;
+        browser.click(sort).await;
+        browser
+            .wait_for(&format!("location.href === {next}"), 15)
+            .await;
+    }
+    browser
+        .assert_clean("sorting the libraries on the cover")
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn home_uses_the_inner_screen_for_both_lists_and_keeps_each_heading_tappable() {
+    let Some(browser) = Browser::start(416, 657, "light").await else {
+        return;
+    };
+    let world = full("home-inner").await;
+    let url = base(&world);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser.goto(&format!("{url}/")).await;
+    for face in support::browser::FACES {
+        browser.face(face).await;
+        for (w, h, together) in [(924, 698, true), (416, 657, false), (976, 737, true)] {
+            size(&browser, (w, h, true)).await;
+            let seen = browser.eval(
+                "(() => { const rect = id => document.getElementById(id).getBoundingClientRect(); \
+                 const a = rect('home-arrived'), b = rect('home-coming'); \
+                 const targets = [...document.querySelectorAll('.home-head > a')]; \
+                 return [a.right <= b.left && a.top === b.top, targets.every(a => a.offsetHeight >= 44)]; })()"
+            ).await;
+            assert_eq!(seen, json!([together, true]), "{face} at {w}×{h}");
+            browser
+                .assert_on_screen(&format!("Home, {face} at {w}×{h}"))
+                .await;
+        }
+    }
+    browser.assert_clean("folding Home").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_library_row_opens_its_title_and_leaves_its_buttons_alone() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let world = full("home-library-row").await;
+    let url = base(&world);
+    browser.sign_in(&url, &world.visit.session).await;
+    for path in ["/series", "/movies"] {
+        browser.goto(&format!("{url}{path}")).await;
+        for face in support::browser::FACES {
+            browser.face(face).await;
+            for viewport in [PHONE, (924, 698, true), DESKTOP] {
+                size(&browser, viewport).await;
+                let reached = browser.eval(
+                    "(() => { const row = document.querySelector('.show-row, .movie:has(button)'); \
+                     const title = row.querySelector('.col-title a'); \
+                     row.scrollIntoView({block:'center'}); \
+                     const r = row.getBoundingClientRect(); \
+                     const link = document.elementFromPoint(r.x + r.width / 2, r.bottom - 5)?.closest('a'); \
+                     const controls = [...row.querySelectorAll('button, .col-state a')]; \
+                     return [link === title, controls.every(e => { const b = e.getBoundingClientRect(); \
+                       return e.contains(document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2)); })]; })()",
+                ).await;
+                assert_eq!(reached, json!([true, true]), "{path} {face} {viewport:?}");
+            }
+        }
+    }
+    browser.assert_clean("library row links").await;
 }

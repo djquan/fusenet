@@ -15,11 +15,11 @@
 
 :root {
   color-scheme: light dark;
-  --bg: #edf0f1;
-  --panel: #f7f9f9;
-  --ink: #1b2730;
-  --ink-soft: #52616b;
-  --rule: #d0d8dc;
+  --bg: #ffffff;
+  --panel: #f5f7f9;
+  --ink: #182432;
+  --ink-soft: #536478;
+  --rule: #dee5eb;
   --edge: #7a8a94;
   --signal: #08707c;
   --on-signal: #ffffff;
@@ -29,7 +29,10 @@
   --on-red: #ffffff;
   --violet: #5b4fc7;
   --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  --rail: 11.5rem;
+  --rail: 12rem;
+  --selected: color-mix(in srgb, var(--signal) 11%, var(--bg));
+  --hover: color-mix(in srgb, var(--ink) 5%, transparent);
+  --gutter: clamp(1.5rem, 2.5vw, 2.5rem);
   /* The one scale of the spaces between things, and the five sizes of type. */
   --space-1: 0.25rem;
   --space-2: 0.5rem;
@@ -40,21 +43,20 @@
   --text-small: 0.8125rem;
   --text-body: 0.9375rem;
   --text-head: 1.125rem;
-  --text-title: 1.375rem;
-  --text-speed: 2.1rem;
+  --text-title: 1.5rem;
 
   /* How tall a box or a button is, and one that belongs to a row. */
-  --control: 2.25rem;
+  --control: 2.375rem;
   --row-control: 2rem;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #11171b;
-    --panel: #172025;
-    --ink: #e2e9ec;
-    --ink-soft: #9db0ba;
-    --rule: #26333b;
+    --bg: #10161e;
+    --panel: #18212b;
+    --ink: #e8edf4;
+    --ink-soft: #a2b1c4;
+    --rule: #293440;
     --edge: #617480;
     --signal: #47c2d1;
     --on-signal: #08262b;
@@ -95,7 +97,7 @@ h3 {
   margin: 0 0 var(--space-2);
   font-weight: 650;
   line-height: 1.2;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.025em;
 }
 
 h1 {
@@ -112,6 +114,7 @@ p {
 
 a {
   color: var(--signal);
+  text-underline-offset: 0.18em;
 }
 
 code {
@@ -149,31 +152,26 @@ code {
   top: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
+  gap: var(--space-5);
   height: 100vh;
   height: 100dvh;
-  padding: var(--space-5) var(--space-3);
+  overflow-y: auto;
+  padding: var(--gutter) var(--space-3) var(--space-4);
   border-right: 1px solid var(--rule);
+  background: var(--panel);
 }
 
-.brand {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: 0 var(--space-2);
+.brand,
+.gate-mark {
   color: var(--ink);
-  font-size: var(--text-head);
-  font-weight: 650;
-  letter-spacing: -0.02em;
+  font-weight: 750;
+  letter-spacing: -0.045em;
   text-decoration: none;
 }
 
-.brand::before {
-  content: "";
-  width: 1rem;
-  height: 2px;
-  background: linear-gradient(90deg, var(--rule), var(--signal));
-  box-shadow: 0 0 6px var(--signal);
+.brand {
+  padding-inline: var(--space-3);
+  font-size: 1.3125rem;
 }
 
 .nav {
@@ -182,32 +180,53 @@ code {
   gap: var(--space-1);
 }
 
-.nav a {
-  padding: var(--space-2) var(--space-2);
-  border-left: 2px solid transparent;
-  border-radius: 0 3px 3px 0;
+.nav a,
+.places a {
+  display: flex;
+  position: relative;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 2.75rem;
+  padding-inline: var(--space-3);
+  border-radius: 0.5rem;
   color: var(--ink-soft);
+  font-weight: 500;
   text-decoration: none;
 }
 
-.nav a:hover {
+.nav a:hover,
+.places a:hover,
+.logout .btn--quiet:hover {
   color: var(--ink);
+  background: var(--hover);
 }
 
 .nav a[aria-current] {
-  border-left-color: var(--signal);
-  color: var(--ink);
-  font-weight: 600;
+  background: var(--selected);
+  color: var(--signal);
+  font-weight: 650;
 }
 
-.nav-phone {
+.nav-icon {
+  flex: none;
+  order: -1;
+  width: 1.25rem;
+  height: 1.25rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
+}
+
+.nav .nav-phone {
   display: none;
 }
 
 .nav-badge {
   display: inline-block;
   min-width: 1.25rem;
-  margin-left: var(--space-2);
+  margin-left: auto;
   padding: 0 var(--space-1);
   border-radius: 0.65rem;
   background: var(--red);
@@ -225,7 +244,7 @@ code {
 .page {
   width: 100%;
   max-width: 100rem;
-  padding: var(--space-5) var(--space-5) var(--space-6);
+  padding: var(--gutter) var(--gutter) var(--space-6);
 }
 
 .page:focus {
@@ -265,7 +284,7 @@ code {
   min-height: var(--control);
   padding: 0 var(--space-3);
   border: 1px solid var(--edge);
-  border-radius: 4px;
+  border-radius: 0.45rem;
   background: transparent;
   color: var(--ink);
   font: inherit;
@@ -300,6 +319,7 @@ code {
   min-height: var(--row-control);
   border-color: var(--rule);
   font-size: var(--text-small);
+  font-weight: 500;
   background: var(--panel);
   color: var(--ink-soft);
 }
@@ -318,7 +338,7 @@ code {
 }
 
 .logout .btn--quiet {
-  padding-inline: var(--space-2);
+  padding-inline: var(--space-3);
 }
 
 .menu-items .btn--quiet:is(:hover, :focus-visible) {
@@ -382,8 +402,8 @@ textarea {
   min-height: var(--control);
   padding: 0 var(--space-2);
   border: 1px solid var(--edge);
-  border-radius: 4px;
-  background: var(--panel);
+  border-radius: 0.45rem;
+  background: var(--bg);
   color: var(--ink);
   font: inherit;
 }
@@ -651,7 +671,7 @@ textarea:focus-visible {
 
 .gate {
   max-width: 24rem;
-  margin: 14vh auto var(--space-6);
+  margin: clamp(2rem, 16dvh, 10rem) auto var(--space-6);
   padding: 0 var(--space-5);
 }
 
@@ -665,20 +685,14 @@ textarea:focus-visible {
 }
 
 .gate-mark {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
   margin-bottom: var(--space-5);
-  font-size: var(--text-title);
-  letter-spacing: -0.03em;
+  font-size: 1.75rem;
 }
 
-.gate-mark::after {
-  content: "";
-  width: 3.5rem;
-  height: 2px;
-  background: linear-gradient(90deg, var(--rule), var(--signal));
-  box-shadow: 0 0 8px var(--signal);
+.gate:not(.gate--wide) .btn--primary {
+  width: 100%;
+  min-height: 2.75rem;
+  margin-top: var(--space-1);
 }
 
 /* What the script tells the visitor: a notice (red until it is closed, teal for five seconds), the
@@ -780,7 +794,70 @@ textarea:focus-visible {
   justify-content: flex-end;
 }
 
+/* A narrow rail keeps the whole navigation on the inner screen of a foldable.
+   Its links scroll independently in a short landscape window. */
+@media (width <= 72rem) {
+  :root {
+    --rail: 5.75rem;
+    --gutter: 1.25rem;
+    --control: 2.75rem;
+    --row-control: 2.75rem;
+  }
+
+  .rail {
+    align-items: center;
+    gap: var(--space-3);
+    padding: var(--space-4) var(--space-1);
+  }
+
+  .brand {
+    padding: 0;
+    font-size: 1rem;
+  }
+
+  .nav {
+    width: 100%;
+    gap: 0;
+  }
+
+  .nav a {
+    flex-direction: column;
+    justify-content: center;
+    gap: 0.15rem;
+    padding: 0.45rem 0;
+    font-size: var(--text-small);
+  }
+
+  .nav .nav-badge {
+    position: absolute;
+    top: 0.125rem;
+    right: max(0.125rem, 50% - 1.5rem);
+    min-width: 1rem;
+    padding: 0 0.2rem;
+    font-size: 0.6875rem;
+    line-height: 1rem;
+  }
+
+  .logout .btn--quiet {
+    padding-inline: var(--space-2);
+    font-size: var(--text-small);
+  }
+
+  .tabs a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 2.75rem;
+  }
+}
+
 @media (max-width: 47.5rem) {
+  :root {
+    --gutter: 1rem;
+    --text-title: 1.375rem;
+    --tab-bar: calc(3.75rem + env(safe-area-inset-bottom));
+    scroll-padding-bottom: calc(var(--tab-bar) + var(--space-2));
+  }
+
   .shell {
     display: block;
   }
@@ -788,25 +865,26 @@ textarea:focus-visible {
   .rail {
     position: static;
     flex-direction: row;
-    align-items: center;
     justify-content: space-between;
     height: auto;
-    padding: 0 var(--space-4);
+    overflow: visible;
+    padding: env(safe-area-inset-top) var(--gutter) 0;
     border-right: 0;
     border-bottom: 1px solid var(--rule);
   }
 
   .brand {
-    padding: 0;
+    font-size: var(--text-head);
   }
 
   .nav {
     position: fixed;
-    inset: auto 0 0 0;
+    inset: auto 0 0;
     z-index: 5;
     flex-direction: row;
-    gap: 0;
-    padding-bottom: env(safe-area-inset-bottom);
+    height: var(--tab-bar);
+    padding-block: var(--space-1) calc(var(--space-1) + env(safe-area-inset-bottom));
+    padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
     border-top: 1px solid var(--rule);
     background: var(--panel);
   }
@@ -814,50 +892,42 @@ textarea:focus-visible {
   .nav a {
     flex: 1 1 0;
     min-width: 0;
-    min-height: 2.75rem;
-    padding: var(--space-3) 0;
-    border-left: 0;
-    border-top: 2px solid transparent;
-    border-radius: 0;
+    padding: 0;
     font-size: min(var(--text-small), 3.4vw);
-    text-align: center;
-    position: relative;
+    outline-offset: -2px;
   }
 
   .nav a[aria-current] {
-    border-top-color: var(--signal);
+    background: transparent;
+  }
+
+  .nav a[aria-current]::before {
+    content: "";
+    position: absolute;
+    inset: calc(-1 * var(--space-1) - 1px) 20% auto;
+    height: 3px;
+    border-radius: 0 0 3px 3px;
+    background: var(--signal);
   }
 
   .nav .nav-phone {
-    display: block;
+    display: flex;
   }
 
   .nav .nav-wide {
     display: none;
   }
 
-  /* Six tabs are 60px each at 360px: the count sits on a tab's corner and does not take its width. */
-  .nav-badge {
-    position: absolute;
-    top: 0.1rem;
-    right: 0.4rem;
-    min-width: 1rem;
-    margin: 0;
-    padding: 0 var(--space-1);
-    font-size: var(--text-small);
-    line-height: 1rem;
-  }
-
   .logout {
-    margin-top: 0;
+    margin: 0 calc(-1 * var(--space-2)) 0 0;
   }
 
   .page {
-    padding: var(--space-3) var(--space-4) 5.5rem;
+    padding: var(--space-3) var(--gutter) calc(var(--tab-bar) + var(--space-5));
   }
 
   .notice-live {
-    bottom: 4.5rem;
+    bottom: calc(var(--tab-bar) + var(--space-2));
   }
 
   .offline {
@@ -874,8 +944,7 @@ textarea:focus-visible {
   }
 
   table a,
-  .pager a,
-  .tabs a {
+  .pager a {
     display: inline-flex;
     align-items: center;
     min-height: 2.75rem;
@@ -890,8 +959,9 @@ textarea:focus-visible {
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .btn {
-    transition: border-color 0.12s, color 0.12s;
+  .btn,
+  .nav a {
+    transition: background-color 0.12s, border-color 0.12s, color 0.12s;
   }
 }
 
@@ -916,38 +986,38 @@ textarea:focus-visible {
     clip-path: inset(50%);
     white-space: nowrap;
   }
+}
 
-  /* A box to find in shows a lens where its label would be. */
-  .field--find {
-    position: relative;
-  }
+/* A box to find in shows a lens where its label would be. */
+.field--find {
+  position: relative;
+}
 
-  .field--find::before,
-  .field--find::after {
-    content: "";
-    position: absolute;
-    top: calc(50% - 0.45rem);
-    left: 0.7rem;
-    width: 0.7rem;
-    height: 0.7rem;
-    border: 1.5px solid var(--ink-soft);
-    border-radius: 50%;
-    pointer-events: none;
-  }
+.field--find::before,
+.field--find::after {
+  content: "";
+  position: absolute;
+  top: calc(100% - var(--control) / 2 - 0.45rem);
+  left: 0.7rem;
+  width: 0.7rem;
+  height: 0.7rem;
+  border: 1.5px solid var(--ink-soft);
+  border-radius: 50%;
+  pointer-events: none;
+}
 
-  .field--find::after {
-    top: calc(50% + 0.2rem);
-    left: 1.25rem;
-    width: 0.4rem;
-    height: 0;
-    border-width: 0 0 1.5px;
-    border-radius: 0;
-    transform: rotate(45deg);
-  }
+.field--find::after {
+  top: calc(100% - var(--control) / 2 + 0.2rem);
+  left: 1.25rem;
+  width: 0.4rem;
+  height: 0;
+  border-width: 0 0 1.5px;
+  border-radius: 0;
+  transform: rotate(45deg);
+}
 
-  .field--find > input[type="search"] {
-    padding-left: 2.1rem;
-  }
+.field--find > input[type="search"] {
+  padding-left: 2.1rem;
 }
 
 .btn.htmx-request {
@@ -968,8 +1038,15 @@ textarea:focus-visible {
    by side on a wide page. */
 .home {
   display: grid;
-  gap: var(--space-5) var(--space-6);
+  gap: var(--space-5) var(--gutter);
   max-width: 72rem;
+}
+
+.home-search {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-2);
 }
 
 .home-part {
@@ -978,23 +1055,59 @@ textarea:focus-visible {
 
 .home-head {
   margin: 0;
-  border-bottom: 1px solid var(--rule);
 }
 
 .home-head > a {
-  display: block;
-  padding-bottom: var(--space-2);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 2.75rem;
   color: var(--ink);
   text-decoration: none;
 }
 
-.home-head > a:hover {
+.home-head > a::after,
+.places a::after {
+  content: "";
+  width: 0.45rem;
+  height: 0.45rem;
+  margin-inline: auto var(--space-1);
+  border-top: 1.5px solid;
+  border-right: 1.5px solid;
+  transform: rotate(45deg);
+  color: var(--ink-soft);
+}
+
+.home-head > a:hover,
+.home-head > a:hover::after {
   color: var(--signal);
 }
 
 .home-head .count {
-  margin-left: var(--space-1);
+  min-width: 1.5rem;
+  padding: 0 var(--space-2);
+  border-radius: 1rem;
+  background: var(--panel);
   color: var(--ink-soft);
+  font-size: var(--text-small);
+  font-weight: 600;
+  line-height: 1.4rem;
+  letter-spacing: normal;
+  text-align: center;
+}
+
+#home-downloads .home-head {
+  font-size: var(--text-title);
+}
+
+#home-downloads:has(.job--run) .count {
+  background: var(--selected);
+  color: var(--signal);
+}
+
+#home-attention:has(.home-row) .count {
+  background: color-mix(in srgb, var(--red) 10%, transparent);
+  color: var(--red);
 }
 
 .home-list,
@@ -1008,10 +1121,14 @@ textarea:focus-visible {
   position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  gap: 0 var(--space-3);
+  gap: 0.125rem var(--space-3);
   align-items: baseline;
-  padding: var(--space-2) 0;
+  padding: 0.625rem 0;
   border-bottom: 1px solid var(--rule);
+}
+
+.home-row:last-child {
+  border-bottom-color: transparent;
 }
 
 .home-row > .row-name,
@@ -1027,7 +1144,7 @@ textarea:focus-visible {
 }
 
 .home-row > .row-name:hover {
-  text-decoration: underline;
+  color: var(--signal);
 }
 
 /* The whole row leads where its name does. */
@@ -1050,16 +1167,12 @@ textarea:focus-visible {
   white-space: nowrap;
 }
 
-/* The fuse burns along the rule under the row. */
+/* A progress bar takes the place of the rule. Tapping it still opens the job. */
 .home-row > progress {
   position: absolute;
   inset: auto 0 -1px;
-  height: 2px;
-  background: none;
-}
-
-.home-row > progress::-webkit-progress-bar {
-  background: none;
+  height: 0.25rem;
+  pointer-events: none;
 }
 
 .home-row > progress:is([value="0"], :not([value])) {
@@ -1068,18 +1181,36 @@ textarea:focus-visible {
 
 .home-row--notice {
   align-items: center;
-  padding-left: var(--space-3);
-  box-shadow: inset 3px 0 0 var(--red);
+  padding: var(--space-2) var(--space-3);
+  border: 0;
+  border-radius: 0.5rem;
+  background: color-mix(in srgb, var(--red) 7%, transparent);
+  overflow-wrap: anywhere;
+}
+
+.home-row--notice + .home-row--notice {
+  margin-top: var(--space-1);
+}
+
+.home-row--notice .btn {
+  background: var(--bg);
+  color: var(--ink);
 }
 
 .home-links {
   display: flex;
   flex-wrap: wrap;
-  gap: 0 var(--space-5);
-  padding-top: var(--space-2);
+  gap: var(--space-3);
 }
 
-@media (min-width: 60rem) {
+.home-links a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  font-weight: 500;
+}
+
+@media (width >= 43rem) {
   .home {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -1092,44 +1223,39 @@ textarea:focus-visible {
 
 @media (max-width: 47.5rem) {
   .home {
-    gap: var(--space-4);
+    gap: var(--space-3) var(--space-5);
   }
 
-  .home-links a {
-    display: inline-flex;
-    align-items: center;
-    min-width: 2.75rem;
-    min-height: 2.75rem;
+  .home-row {
+    padding-block: var(--space-2);
   }
+}
 
-  .home-links {
-    padding-top: 0;
+@media (width < 22rem) {
+  .home-row--notice {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: start;
+    gap: var(--space-2);
   }
 }
 
 /* More: the places a phone's navigation has no room for. */
 .places {
-  margin: 0;
+  margin: var(--space-4) 0 0;
   padding: 0;
-  border-top: 1px solid var(--rule);
   list-style: none;
 }
 
-.places a {
-  display: flex;
-  align-items: center;
-  min-height: 2.75rem;
-  border-bottom: 1px solid var(--rule);
-  color: var(--ink);
-  font-weight: 600;
-  text-decoration: none;
+.places a:has(.nav-badge)::after {
+  margin-left: 0;
 }
 
-.places .nav-badge {
-  position: static;
-  min-width: 1.25rem;
-  margin-left: var(--space-2);
-  line-height: 1.25rem;
+.places a {
+  min-height: 3.5rem;
+  padding-inline: var(--space-2);
+  border-bottom: 1px solid var(--rule);
+  border-radius: 0;
+  color: var(--ink);
 }
 
 /* Copy calendar link: the link is there for the clipboard and is not shown. */
@@ -1352,7 +1478,7 @@ textarea:focus-visible {
   font-weight: 500;
 }
 
-/* A link in a row goes to what the row is about, so it reads as the row's words, underlined. */
+/* Secondary links within a row keep their underline. */
 .series-table > tbody :is(.col-title, .col-show, .col-link) > a,
 a[data-f="category"],
 [data-f="lands"] > a,
@@ -1654,6 +1780,8 @@ a.chip {
   .search-filters {
     order: 3;
     flex: 1 1 100%;
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 
   .search-filters > summary {
@@ -1663,9 +1791,29 @@ a.chip {
   }
 
   .search-options {
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
+  /* Season and episode make a pair. Keep the indexer on a full line when
+     they are present, even if Category needs a line of its own too. */
+  .search-options:has(option[data-tv]:checked) > .field:not(.tv-only) {
+    grid-column: 1 / -1;
+  }
+
+  @media (width >= 21rem) {
+    .search-options:has(option[data-tv]:checked) {
+      grid-template-columns: minmax(0, 2fr) repeat(2, minmax(0, 1fr));
+    }
+
+    .search-options:has(option[data-tv]:checked) > .field:first-child {
+      grid-column: 1;
+    }
+  }
+}
+
+/* Leave the action visible at the right until there is room for all eight columns. */
+@media (width <= 76rem) {
   .releases,
   .releases > thead,
   .releases > tbody {
@@ -1682,7 +1830,7 @@ a.chip {
   }
 
   .releases > thead tr::before {
-    flex: 0 1 auto;
+    flex: none;
     line-height: 1.2;
     content: "Sort by";
     color: var(--ink-soft);
@@ -1693,6 +1841,12 @@ a.chip {
     flex: none;
     padding: 0;
     border: 0;
+  }
+
+  .releases > thead a {
+    display: inline-flex;
+    min-height: 2.75rem;
+    align-items: center;
   }
 
   .releases > thead .col-title {
@@ -1859,11 +2013,39 @@ a.chip {
   }
 }
 
+@media (47.5rem < width <= 76rem) {
+  .search-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .search-filters {
+    grid-area: 2 / 1 / 3 / -1;
+  }
+
+  .search-options .field:not(.field--short) {
+    flex-grow: 1;
+  }
+
+  .releases > tbody > tr {
+    --act: 1 / act / 5;
+    padding-block: var(--space-3);
+  }
+
+  .release .row-name {
+    grid-column: facts / act;
+  }
+
+  .release-facts {
+    display: flex;
+  }
+}
+
 /* The Queue page */
 
 .readouts {
   display: grid;
-  grid-template-columns: 1.7fr 1fr 1fr 1fr;
+  grid-template-columns: 1.25fr 1fr 1fr 1fr;
   margin: 0 0 var(--space-4);
   border-block: 1px solid var(--rule);
 }
@@ -1893,28 +2075,101 @@ a.chip {
   font-weight: 400;
 }
 
-.readout--speed dd {
-  font-size: var(--text-speed);
-  font-weight: 300;
+#queue-readouts {
+  padding: var(--space-3) 0;
+  margin-bottom: var(--space-4);
+  border: 0;
+  border-radius: 0.625rem;
+  background: var(--panel);
+}
+
+#queue-readouts .readout {
+  padding: var(--space-1) var(--space-4);
+}
+
+#queue-readouts dd {
+  font-weight: 550;
+  font-size: 1.25rem;
   letter-spacing: -0.02em;
-  line-height: 1.15;
+}
+
+#queue-readouts .readout--speed dd {
+  color: var(--signal);
+}
+
+.add-actions .btn {
+  min-height: var(--control);
+}
+
+/* Pause and Speed share the line with Find. Server and disk alerts take
+   a separate line even though they arrive with the controls. */
+#queue-bar {
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+
+#queue-bar > .count {
+  margin-right: 0;
 }
 
 .controls {
-  margin-bottom: var(--space-4);
+  display: contents;
+}
+
+.controls-row,
+.pause {
+  display: flex;
+  align-items: center;
 }
 
 .controls-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
+  min-width: 0;
   gap: var(--space-2);
 }
 
 .pause {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
+  flex: none;
+  align-items: stretch;
+}
+
+.pause > .btn {
+  gap: 0.25em;
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.pause summary {
+  height: 100%;
+  border-left: 0;
+  border-color: var(--edge);
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+
+.pause summary::after {
+  content: "";
+  width: 0.45rem;
+  height: 0.45rem;
+  margin-top: -0.15rem;
+  border-right: 1.5px solid;
+  border-bottom: 1.5px solid;
+  transform: rotate(45deg);
+}
+
+.controls .alert {
+  order: 1;
+  flex: 1 1 100%;
+  max-width: none;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+#queue-bar > .list-tools {
+  margin-left: auto;
+}
+
+#queue-bar .field--find {
+  min-width: 0;
 }
 
 .state {
@@ -1924,6 +2179,16 @@ a.chip {
 
 .speed-menu .menu-items {
   min-width: 13rem;
+}
+
+.speed-menu button[aria-current] {
+  color: var(--signal);
+  font-weight: 600;
+}
+
+.speed-menu button[aria-current]::after {
+  content: "✓" / "";
+  margin-left: auto;
 }
 
 .speed-custom {
@@ -2018,8 +2283,12 @@ a.chip {
 }
 
 .menu-items.row-menu {
-  max-height: calc(100vh - 1rem);
+  max-height: calc(100dvh - 1rem);
+  min-width: min(14rem, 100vw - 1rem);
+  max-width: calc(100vw - 1rem);
+  overflow-wrap: anywhere;
   overflow-y: auto;
+  overscroll-behavior: contain;
   position: fixed;
   right: auto;
   z-index: 8;
@@ -2130,10 +2399,6 @@ a.chip {
   color: var(--ink-soft);
 }
 
-.controls .alert {
-  overflow-wrap: anywhere;
-}
-
 .jobs,
 .entries,
 .items,
@@ -2157,7 +2422,7 @@ a.chip {
 .bulkbar {
   position: fixed;
   bottom: var(--space-3);
-  left: calc(var(--rail) + var(--space-5));
+  left: calc(var(--rail) + var(--gutter));
   z-index: 5;
   display: flex;
   flex-wrap: wrap;
@@ -2174,12 +2439,22 @@ a.chip {
   padding-bottom: 6rem;
 }
 
+/* The bar can wrap. Size the menu against the whole bar so a long list of
+   categories can scroll without putting its first choices above the screen. */
+.bulkbar > .menu {
+  position: static;
+}
+
 .bulkbar .menu-items {
   top: auto;
-  bottom: calc(100% + 0.25rem);
-  right: auto;
-  left: 0;
-  min-width: 9rem;
+  bottom: calc(100% + var(--space-1));
+  left: auto;
+  right: 0;
+  min-width: min(14rem, 100%);
+  max-width: 100%;
+  max-height: calc(100dvh - var(--tab-bar, 0px) - 100% - 2rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .bulk-count {
@@ -2210,7 +2485,7 @@ a.chip {
 .job {
   --wire: var(--ink-soft);
   display: grid;
-  grid-template-columns: 1.5rem minmax(12rem, 1fr) 8rem 8.5rem 5rem 9rem;
+  grid-template-columns: 1.5rem minmax(0, 1fr) 8rem 8.5rem 5rem 9rem;
   grid-template-areas: "pick id wire size rate actions";
   gap: var(--space-1) var(--space-4);
   align-items: baseline;
@@ -2271,6 +2546,7 @@ a.chip {
 
 .job-wire progress {
   align-self: center;
+  height: 0.3125rem;
 }
 
 /* A job that has nothing yet has no fuse to look at. */
@@ -2337,8 +2613,9 @@ progress::-moz-progress-bar {
   background: var(--wire, var(--edge));
 }
 
-.job--run .job-wire progress::-webkit-progress-value {
-  box-shadow: 0 0 5px var(--signal);
+/* Selection is visible across a long release name, even at the far end of the row. */
+.job:has(.pick:checked) {
+  background: var(--selected);
 }
 
 .of {
@@ -2362,7 +2639,7 @@ progress::-moz-progress-bar {
   min-width: 14rem;
   padding: var(--space-2);
   border: 1px solid var(--rule);
-  border-radius: 4px;
+  border-radius: 0.625rem;
   background: var(--panel);
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.18);
 }
@@ -2371,6 +2648,10 @@ progress::-moz-progress-bar {
   right: auto;
   left: 0;
   min-width: 9rem;
+}
+
+.menu[open] > summary.btn {
+  border-color: var(--signal);
 }
 
 .menu-items .btn {
@@ -2383,6 +2664,67 @@ progress::-moz-progress-bar {
   margin: var(--space-2) var(--space-2) var(--space-1);
   color: var(--ink-soft);
   font-size: var(--text-small);
+}
+
+/* The lens and the category option identify the filters. */
+#queue-bar .field > label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+@media (47.5rem < width <= 72rem) {
+  #queue-readouts .wide {
+    display: none;
+  }
+
+  #queue-bar > .list-tools {
+    flex: 1 1 14rem;
+    flex-wrap: nowrap;
+    justify-content: flex-end;
+    min-width: 0;
+  }
+
+  #queue-bar input[type="search"] {
+    width: 10rem;
+    max-width: 100%;
+  }
+
+  #queue-bar select {
+    max-width: 10rem;
+  }
+}
+
+/* At tablet widths the full row does not fit beside the rail. Keep the actions in reach and
+   put the numbers under the name, with the remaining width for the progress bar. */
+@media (47.5rem < width <= 72rem) {
+  .job {
+    grid-template-columns: 1.5rem minmax(0, 1fr) auto auto auto;
+    grid-template-areas:
+      "pick id   id   id   actions"
+      ".    wire size rate actions";
+    column-gap: var(--space-3);
+  }
+
+  .job > .row-actions {
+    align-self: center;
+    margin-block: 0;
+  }
+
+  .job-num--rate {
+    flex-direction: row;
+    gap: var(--space-2);
+  }
+
+  .job--paused:has(progress[value="0"]) {
+    grid-template-areas: "pick id size rate actions";
+  }
+
+  .job--paused:has(progress[value="0"]) .job-wire {
+    display: none;
+  }
 }
 
 /* The Queue on a phone. What stands over the list is one line each: the page's name and its act,
@@ -2400,6 +2742,17 @@ progress::-moz-progress-bar {
 @media (max-width: 47.5rem) {
   #queue-readouts {
     margin-bottom: var(--space-2);
+    padding: var(--space-2) var(--space-3);
+    column-gap: var(--space-2);
+  }
+
+  #queue-readouts .readout {
+    padding: 0;
+  }
+
+  #queue-readouts dd {
+    font-size: var(--text-body);
+    letter-spacing: normal;
   }
 
   /* The speed menu under it says the limit. */
@@ -2407,34 +2760,13 @@ progress::-moz-progress-bar {
     display: none;
   }
 
-  .controls {
-    margin-bottom: var(--space-2);
-  }
-
   .controls-row {
-    flex-wrap: nowrap;
+    order: -2;
+    flex-basis: 100%;
   }
 
-  .pause {
-    flex: none;
-    align-items: stretch;
-    gap: 0;
-  }
-
-  .pause > .btn {
-    border-top-right-radius: 0;
-    border-bottom-right-radius: 0;
-  }
-
-  .pause summary {
-    border-left: 0;
-    border-color: var(--edge);
-    border-top-left-radius: 0;
-    border-bottom-left-radius: 0;
-  }
-
-  .pause summary::after {
-    content: "\25BE";
+  .controls .alert {
+    order: -1;
   }
 
   .state--paused {
@@ -2464,8 +2796,6 @@ progress::-moz-progress-bar {
   }
 
   #queue-bar {
-    flex-wrap: nowrap;
-    align-items: center;
     gap: var(--space-2);
     padding-bottom: var(--space-2);
   }
@@ -2478,7 +2808,7 @@ progress::-moz-progress-bar {
   }
 
   #queue-bar > .list-tools {
-    flex: 1 1 0;
+    flex: 1 1 14rem;
     flex-wrap: nowrap;
     gap: var(--space-2);
     min-width: 0;
@@ -2499,19 +2829,19 @@ progress::-moz-progress-bar {
     text-overflow: ellipsis;
   }
 
+
   /* The box to type in has a lens and the box to choose from says "All categories": their labels
      are for a screen reader. */
-  :is(#queue-bar, #history-filter, #search-results, #log-tools) .field > label {
+  :is(#history-filter, #search-results, #log-tools) .field > label {
     position: absolute;
     width: 1px;
     height: 1px;
     overflow: hidden;
     clip-path: inset(50%);
   }
-
   .bulkbar {
     right: var(--space-4);
-    bottom: calc(3.5rem + env(safe-area-inset-bottom));
+    bottom: calc(var(--tab-bar) + var(--space-2));
     left: var(--space-4);
     padding: var(--space-2);
   }
@@ -2520,13 +2850,19 @@ progress::-moz-progress-bar {
     padding-inline: var(--space-2);
   }
 
+  .bulkbar .menu-items {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(10rem, 100%), 1fr));
+    left: 0;
+  }
+
   /* The room of the bar, whose acts take three lines in a wide font with large text. */
   .is-picking .page {
-    padding-bottom: 14.5rem;
+    padding-bottom: calc(var(--tab-bar) + 11rem);
   }
 
   .is-picking .notice-live {
-    bottom: 14.5rem;
+    bottom: calc(var(--tab-bar) + 11rem);
   }
 
   .job {
@@ -2590,12 +2926,7 @@ progress::-moz-progress-bar {
   .job-wire progress {
     position: absolute;
     inset: auto 0 0;
-    height: 2px;
-    background: none;
-  }
-
-  .job-wire progress::-webkit-progress-bar {
-    background: none;
+    height: 0.25rem;
   }
 
   .job-num--size :is([data-f="done"], .of-sep),
@@ -2625,6 +2956,90 @@ progress::-moz-progress-bar {
   .job:has(.job-note:not(:empty)) :is(.job-num, .job-wire b) {
     display: none;
   }
+}
+
+/* In split screen, use the width below the check box for the two
+   lines of facts. Keep the percentage and time clear of the actions. */
+@media (width < 22rem) {
+  .speed-menu > summary {
+    white-space: normal;
+    line-height: 1.2;
+    overflow-wrap: anywhere;
+  }
+
+  .job {
+    grid-template-areas:
+      "pick name name name name"
+      "facts facts facts facts actions"
+      "done done size rate actions";
+  }
+
+  .job > .row-actions {
+    margin-left: var(--space-1);
+    gap: var(--space-1);
+  }
+
+  .job-wire b:not(:empty),
+  .job-num--size {
+    margin-right: var(--space-1);
+  }
+}
+
+/* When a keyboard or a landscape screen leaves too little room below the
+   trigger, the open menu scrolls in the space above the bottom navigation. */
+@media (height <= 43rem) {
+  .controls .menu-items,
+  .add-link .menu-items {
+    position: fixed;
+    inset: auto var(--gutter) calc(var(--tab-bar, 0px) + var(--space-2)) auto;
+    max-height: calc(100dvh - var(--tab-bar, 0px) - 1rem);
+    max-width: calc(100vw - 2 * var(--gutter));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    z-index: 7;
+  }
+
+  .controls .menu-items {
+    right: auto;
+    left: calc(var(--rail) + var(--gutter));
+  }
+
+  @media (width <= 47.5rem) {
+    .controls .menu-items {
+      left: var(--gutter);
+    }
+
+    .controls .speed-menu .menu-items {
+      right: var(--gutter);
+      left: auto;
+    }
+  }
+}
+
+@media (width >= 34rem) and (height <= 36rem) {
+  .add-link .add-form {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    column-gap: var(--space-3);
+    width: 32rem;
+    padding-block: var(--space-2);
+  }
+
+  .add-form > label:not(:first-of-type),
+  .add-form > .btn {
+    margin-top: 0;
+  }
+
+  .add-form > .btn {
+    grid-column: 2;
+    justify-self: end;
+  }
+}
+
+.menu-items .btn[data-bulk] {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 /* The History page. A row's Details and other acts stand together at its right, and its panel opens
@@ -2790,7 +3205,7 @@ progress::-moz-progress-bar {
 }
 
 #history-filter input[type="search"] {
-  width: 10rem;
+  width: 8rem;
 }
 
 .entry-when {
@@ -2808,6 +3223,7 @@ progress::-moz-progress-bar {
 
 .list-head:has(#history-acts) {
   justify-content: flex-end;
+  column-gap: var(--space-2);
 }
 
 #history-results > .pager {
@@ -2846,6 +3262,7 @@ progress::-moz-progress-bar {
   }
 
   .list-more .btn {
+    padding-inline: var(--space-2);
     border-color: var(--rule);
     background: var(--panel);
     font-size: var(--text-small);
@@ -3256,7 +3673,7 @@ h2.count {
 
 .fields {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(15rem, 100%), 1fr));
   align-items: start;
   gap: var(--space-4) var(--space-5);
   margin-bottom: var(--space-4);
@@ -3276,7 +3693,7 @@ h2.count {
 }
 
 .fields--wide {
-  grid-template-columns: repeat(auto-fill, minmax(20rem, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(20rem, 100%), 1fr));
 }
 
 .fields .field--check {
@@ -3444,13 +3861,13 @@ input:disabled {
   overflow-wrap: anywhere;
 }
 
-@media (max-width: 47.5rem) {
+@media (width <= 72rem) {
   /* One line, from edge to edge, that a finger moves. Where no script can start it at the current
      tab, all of them show. */
   .tabs {
     flex-wrap: nowrap;
-    margin-inline: calc(-1 * var(--space-4));
-    padding-inline: var(--space-4);
+    margin-inline: calc(-1 * var(--gutter));
+    padding-inline: var(--gutter);
     overflow-x: auto;
     scrollbar-width: none;
   }
@@ -3466,7 +3883,26 @@ input:disabled {
       flex-wrap: wrap;
     }
   }
+}
 
+@media (47.5rem < width <= 72rem) {
+  /* Give facts their own line instead of squeezing them between the name and its actions. */
+  .item:not(.item--row) {
+    --acts-from: 2;
+    grid-template-columns: minmax(0, 1fr) repeat(var(--acts), auto);
+  }
+
+  .item:not(.item--row) > :is(.item-facts, .item-says) {
+    grid-area: 2 / 1 / 3 / -1;
+    margin: var(--space-2) 0 0;
+  }
+
+  .item:not(.item--row) > .item-health {
+    grid-row: 3;
+  }
+}
+
+@media (max-width: 47.5rem) {
   .key,
   .warnings li {
     grid-template-columns: minmax(0, 1fr);
@@ -3703,6 +4139,11 @@ main:has(.form-changed) .alert--changed {
 }
 
 @media (max-width: 47.5rem) {
+  .stats {
+    display: block;
+    overflow-wrap: anywhere;
+  }
+
   .stats thead {
     display: none;
   }
@@ -3724,6 +4165,7 @@ main:has(.form-changed) .alert--changed {
 
   .stats td {
     display: flex;
+    white-space: normal;
     justify-content: space-between;
     gap: var(--space-4);
     border: 0;
@@ -3731,6 +4173,7 @@ main:has(.form-changed) .alert--changed {
   }
 
   .stats td::before {
+    flex: none;
     content: attr(data-label);
     color: var(--ink-soft);
   }
@@ -3835,6 +4278,38 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   margin: 0;
 }
 
+/* Like Home, a library row is one link. A movie can also have a separate
+   link to its job and a Search button, both above the title's hit area. */
+.show-row,
+.movie {
+  position: relative;
+}
+
+:is(.show-row, .movie) > .col-title > a {
+  text-decoration: none;
+}
+
+:is(.show-row, .movie) > .col-title > a::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.movie :is(.col-state a, button) {
+  position: relative;
+}
+
+@media (hover: hover) {
+  :is(.movie, .show-row):has(> .col-title > a:hover),
+  .home-row:has(> .row-name:hover) {
+    background: var(--hover);
+  }
+}
+
+:is(.show-row, .movie) > .col-title > a:hover {
+  color: var(--signal);
+}
+
 /* How much of what aired is here: the number, and the fuse that says it at a glance. It is quiet:
    nothing moves. */
 .had {
@@ -3861,22 +4336,65 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   width: 100%;
 }
 
+@media (47.5rem < width <= 72rem) {
+  .series-table:not(.episodes) .col-title {
+    min-width: 0;
+  }
+
+  .series-table:not(.episodes) > :is(thead, tbody) > tr > :is(th, td) {
+    padding-right: var(--space-2);
+  }
+
+  .series-table:not(.episodes) > tbody > tr > :is(.col-status, .col-network, .col-aired) {
+    white-space: normal;
+    overflow-wrap: break-word;
+  }
+
+  .shows .col-count {
+    width: 18%;
+  }
+
+  .shows .had {
+    grid-template-columns: minmax(2.75rem, auto) minmax(2rem, 1fr);
+    font-size: var(--text-small);
+  }
+}
+
+/* Title and facts, then preferences and actions. Keep Remove on the far
+   side of the group and clear of the first season's Search. */
 .show-head {
-  margin-bottom: var(--space-5);
+  margin-bottom: var(--space-4);
+  padding-bottom: var(--space-4);
+  border-bottom: 1px solid var(--rule);
 }
 
-.show-head > .page-head > h1 {
+.show-head h1 {
   overflow-wrap: anywhere;
+  margin-bottom: var(--space-1);
 }
 
-.show-head > .page-head > .row-actions {
-  margin-left: auto;
-}
-
-.show-resolution {
+.show-tools,
+.show-options,
+.show-head .row-actions,
+.show-resolution,
+.show-numbering {
   display: flex;
-  align-items: center;
+  flex-wrap: wrap;
   gap: var(--space-2);
+  align-items: center;
+}
+
+.show-tools {
+  justify-content: space-between;
+  margin-top: var(--space-3);
+}
+
+.show-options {
+  column-gap: var(--space-4);
+}
+
+.show-resolution,
+.show-numbering {
   color: var(--ink-soft);
   font-size: var(--text-small);
 }
@@ -3941,6 +4459,12 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
 .seasons :is(.season-actions, .col-act) .btn {
   width: var(--act);
   padding-inline: 0;
+}
+
+.seasons .btn[aria-busy="true"] {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 #wanted {
@@ -4117,7 +4641,7 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
 
 /* Upgrades: the tick beside the resolution, which any resolution has no use for, the job that brings
    a better file beside what is here, and Replace under the file in the Details; and the numbering of a
-   show among its facts. */
+   show beside its resolution. */
 .show-lower {
   display: inline-flex;
   align-items: center;
@@ -4138,12 +4662,6 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   align-items: center;
 }
 
-.show-numbering {
-  display: flex;
-  gap: var(--space-2);
-  align-items: center;
-}
-
 .show-numbering > select {
   width: auto;
   min-height: var(--row-control);
@@ -4159,39 +4677,33 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   display: inline-block;
 }
 
-@media (max-width: 47.5rem) {
-  /* What it is comes first, then what can be done with it: from the left, with Remove apart. */
-  .show-head {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-1);
-  }
-
-  .show-head > .page-head {
-    display: contents;
-  }
-
-  .show-head > .page-head > .row-actions {
-    order: 1;
+@media (width <= 72rem) {
+  .show-head .row-actions {
+    flex-grow: 1;
     justify-content: flex-start;
-    margin-left: 0;
   }
 
-  .show-head > .page-head > .row-actions > .btn--danger {
+  .show-head .btn--danger {
     margin-left: auto;
   }
+}
 
-  .show-head .show-resolution {
-    flex: 1 1 100%;
+@media (max-width: 47.5rem) {
+  .show-head {
+    margin-bottom: var(--space-2);
+    padding-bottom: var(--space-2);
   }
 
-  .show-head > .page-head > .row-actions,
-  .show-resolution {
-    flex-wrap: wrap;
+  .show-head .row-actions {
+    flex-basis: 100%;
   }
 
-  .show-head > .page-head > .row-actions > .toggle {
+  .show-head .row-actions > .toggle {
     padding-inline: 0;
+  }
+
+  .show-options {
+    column-gap: var(--space-2);
   }
 
   .show-lower {
@@ -4305,12 +4817,42 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
     display: block;
   }
 
-  .series-table > thead {
+  /* Keep the four sort links as a touch row. Only plain column headings move off screen. */
+  .series-table:not(:has(> thead [aria-sort])) > thead {
     position: absolute;
     width: 1px;
     height: 1px;
     overflow: hidden;
     clip-path: inset(50%);
+  }
+
+  .list-head:has(~ .series-table > thead [aria-sort]) {
+    padding-bottom: 0;
+    border-bottom: 0;
+  }
+
+  .series-table:has(> thead [aria-sort]) > thead {
+    display: block;
+  }
+
+  .series-table:has(> thead [aria-sort]) > thead > tr {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 var(--space-4);
+    border-bottom: 1px solid var(--rule);
+  }
+
+  .series-table:has(> thead [aria-sort]) > thead th {
+    padding: 0;
+    border: 0;
+  }
+
+  .series-table:has(> thead [aria-sort]) > thead th:not(:has(a)) {
+    display: none;
+  }
+
+  .series-table > thead a {
+    min-width: 2.75rem;
   }
 
   /* A link of a row is a finger tall and takes no room for it. */
@@ -4360,6 +4902,8 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
 
   .shows > tbody > tr > .col-network {
     grid-area: 2 / 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .shows > tbody > tr > .col-status {
@@ -4373,6 +4917,34 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   .shows > tbody > tr > .col-aired {
     grid-area: 2 / 3 / 3 / 5;
     text-align: right;
+  }
+
+  /* In a narrow split window the day gets its own line. */
+  @media (width < 22rem) {
+    .shows > tbody > tr {
+      grid-template-columns: minmax(0, 1fr) auto;
+    }
+
+    .shows > tbody > tr > .col-title {
+      grid-column: 1;
+    }
+
+    .shows > tbody > tr > .col-count {
+      grid-column: 2;
+    }
+
+    .shows .had {
+      grid-template-columns: auto 2rem;
+    }
+
+    .shows > tbody > tr > .col-status {
+      text-align: right;
+    }
+
+    .shows > tbody > tr > .col-aired {
+      grid-area: 3 / 1 / 4 / -1;
+      text-align: left;
+    }
   }
 
   /* An episode that airs: its show and when, then its code and title. */
@@ -4436,8 +5008,8 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
     margin-left: auto;
   }
 
-  /* The facts of a show say themselves, but for TVmaze's number and the numbering. */
-  .show-facts > div:nth-last-child(n + 3) > dt,
+  /* Only the TVmaze number needs its label in the line of facts. */
+  .show-facts > div:not(:last-child) > dt,
   .show-resolution > label[for],
   .episodes--wanted .state--wanted {
     position: absolute;
@@ -4449,10 +5021,6 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
 
   .show-facts {
     gap: 0 var(--space-3);
-  }
-
-  .show-head {
-    margin-bottom: 0;
   }
 
   .show-resolution > select {
@@ -4471,13 +5039,13 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
     min-width: 0;
   }
 
+  #wanted .season-actions {
+    flex-shrink: 0;
+  }
+
   /* The tick is said by the box: its word gives way to the name of the season. */
   .show .season-head > :is(h2, .season-count) {
     flex: none;
-  }
-
-  .show-head > .page-head > .row-actions {
-    max-width: 100%;
   }
 
   .show-head .row-actions > .btn {
@@ -4603,10 +5171,63 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   }
 }
 
+/* In a narrow split window the title gets the whole line. The date
+   and quality no longer compete for the space beside the state. */
+@media (width < 22rem) {
+  .season-actions .toggle-word {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+  }
+
+  .seasons {
+    --act: 4.5rem;
+  }
+
+  .episodes--wanted {
+    --number: 4rem;
+  }
+
+  .episodes > tbody > tr {
+    grid-template-columns:
+      [number] var(--number) [title aired state] auto [quality] minmax(0, 1fr)
+      [monitor] var(--monitor) [act] var(--act);
+    column-gap: var(--space-1);
+    grid-template-rows: auto auto auto minmax(1.2rem, auto) auto;
+    /* Reserve the line of a search result even when a file replaces it. */
+    min-height: 6rem;
+    contain-intrinsic-size: auto calc(6rem - 2 * var(--space-2) - 1px);
+  }
+
+  .episodes > tbody > tr > .col-title {
+    grid-column: title / -1;
+  }
+
+  .episodes > tbody > tr > .col-aired {
+    grid-column: title / monitor;
+  }
+
+  .episodes .col-state > :is(.state, .state-quality) {
+    grid-row: 3;
+  }
+
+  .episodes .col-state > .state-notes {
+    grid-row: 4;
+  }
+
+  .episodes > tbody > tr > :is(.col-monitor, .col-act),
+  .episode-panel > summary {
+    grid-row: 2 / 5;
+  }
+}
+
 /* The Movies pages: the list and Wanted are one table, and a movie is its state over its facts. */
-.series-table.movies .col-aired,
-.movies-coming .col-aired {
-  width: 7.5rem;
+@media (width > 47.5rem) {
+  .series-table.movies .col-aired,
+  .movies-coming .col-aired {
+    width: 7.5rem;
+  }
 }
 
 .series-table.movies .col-act {
@@ -4733,6 +5354,9 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
 
   .movies > tbody > tr > .col-state {
     grid-area: 2 / 1 / 3 / 3;
+    display: flex;
+    align-items: baseline;
+    min-width: 0;
   }
 
   .series-table.movies > tbody > tr > .col-aired {
@@ -4782,11 +5406,6 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
 /* The kit on a phone. */
 
 @media (max-width: 47.5rem) {
-  :root {
-    --control: 2.75rem;
-    --row-control: 2.75rem;
-  }
-
   /* A button is a finger wide, and a disclosure in the text a finger tall. */
   .btn {
     min-width: 2.75rem;
@@ -4933,11 +5552,12 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   /* The line over the results and over the log: the count, and beside it the box to find in or the
      acts. */
   #search-results .list-tools {
-    flex: 1 1 8rem;
+    flex: 1 1 6rem;
   }
 
-  #search-results .list-head > .pages {
-    flex-basis: 100%;
+  #search-results .list-head {
+    column-gap: var(--space-2);
+    justify-content: flex-end;
   }
 
   #search-results .list-head,

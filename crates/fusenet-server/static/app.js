@@ -346,6 +346,23 @@
     if (refocus) more?.focus();
     menuRow = null;
   };
+  // The same document can move between a cover and a much wider inner screen.
+  const placeMenu = () => {
+    if (menu.hidden) return;
+    const more = document.getElementById(menuRow.id)?.querySelector('[data-menu]');
+    if (!more) return closeMenu();
+    const at = more.getBoundingClientRect();
+    const right = Math.min(at.right, window.innerWidth - 8);
+    const below = at.bottom + 4;
+    const last = window.innerHeight - menu.offsetHeight - 8;
+    const top = below <= last ? below : Math.min(last, at.top - menu.offsetHeight - 4);
+    menu.style.left = `${Math.max(8, right - menu.offsetWidth)}px`;
+    menu.style.top = `${Math.max(8, top)}px`;
+  };
+  if (menu) {
+    window.addEventListener('resize', placeMenu);
+    new ResizeObserver(placeMenu).observe(menu);
+  }
   const openMenu = (button) => {
     menuRow = button.closest('li');
     button.setAttribute('aria-expanded', 'true');
@@ -356,11 +373,7 @@
     }
     for (const submenu of menu.querySelectorAll('details.submenu')) submenu.open = false;
     menu.hidden = false;
-    const at = button.getBoundingClientRect();
-    const left = Math.max(8, Math.min(at.right - menu.offsetWidth, window.innerWidth - menu.offsetWidth - 8));
-    const room = window.innerHeight - at.bottom;
-    menu.style.left = `${left}px`;
-    menu.style.top = `${room > menu.offsetHeight + 8 ? at.bottom + 4 : Math.max(8, at.top - menu.offsetHeight - 4)}px`;
+    placeMenu();
     items()[0]?.focus();
   };
   menu?.addEventListener('keydown', (event) => {
@@ -1126,14 +1139,32 @@
     const indexer = document.getElementById('search-indexer');
     const status = document.getElementById('search-status');
     const filters = searchForm.querySelector('details.search-filters');
-    const fit = () => { filters.open = !phone.matches; };
-    phone.addEventListener('change', fit);
-    fit();
+    const category = document.getElementById('search-cat');
+    const tv = () => category.selectedOptions[0]?.hasAttribute('data-tv');
+    const oneIndexer = () => indexer.value ? indexer.selectedOptions[0].dataset.name : '';
+    // Opening the inner screen always shows all filters. Going back restores
+    // the disclosure, unless closing it would hide an edit in progress.
+    let expanded = false;
+    filters.open = !phone.matches;
+    phone.addEventListener('change', () => {
+      if (!phone.matches) expanded = filters.open;
+      filters.open = !phone.matches || expanded || filters.contains(document.activeElement);
+    });
+    filters.addEventListener('input', () => {
+      expanded = true;
+      const season = document.getElementById('search-season').value.trim();
+      const episode = document.getElementById('search-ep').value.trim();
+      const words = [
+        category.value && category.selectedOptions[0].textContent,
+        tv() && season && `S${season}${episode ? `E${episode}` : ''}`,
+        oneIndexer(),
+      ].filter(Boolean);
+      filters.querySelector('summary').textContent = words.length ? `Filters: ${words.join(' · ')}` : 'Filters';
+    });
     searchForm.addEventListener('submit', () => {
-      for (const field of searchForm.querySelectorAll('.tv-only input')) {
-        if (!field.checkVisibility()) field.disabled = true;
-      }
-      const one = indexer.value ? indexer.selectedOptions[0].textContent.replace(/ \([^)]*\)$/, '') : '';
+      // Closed TV filters still apply. Only a change of category makes them irrelevant.
+      for (const field of searchForm.querySelectorAll('.tv-only input')) field.disabled = !tv();
+      const one = oneIndexer();
       const count = Number(searchForm.dataset.indexers);
       status.textContent = `Searching ${one || `${count} ${count === 1 ? 'indexer' : 'indexers'}`}…`;
       status.hidden = false;
@@ -1159,6 +1190,24 @@
   // goes there when the results are in, unless the person has moved it by then.
   const awaited = document.querySelector('#search-results[aria-busy]');
   if (searchForm) {
+    // Switching between table rows and the compact list can lose the browser's
+    // scroll anchor. Remember the release at the top, including how far into it
+    // the reader is. A height-only resize (the keyboard) needs no correction.
+    let width = innerWidth;
+    let reading;
+    window.addEventListener('scrollend', () => {
+      const row = document.elementFromPoint(innerWidth / 2, 1)?.closest('tr.release');
+      const box = row?.getBoundingClientRect();
+      reading = box ? { row, fraction: box.top / box.height } : null;
+    });
+    window.addEventListener('resize', () => {
+      if (width === innerWidth) return;
+      width = innerWidth;
+      if (!reading?.row.isConnected) return;
+      const box = reading.row.getBoundingClientRect();
+      scrollBy({ top: box.top - reading.fraction * box.height, behavior: 'instant' });
+    });
+
     const back = history.state?.top ?? 0;
     let landed = !awaited;
     let writing = 0;
@@ -1201,10 +1250,14 @@
     window.addEventListener('pagehide', () => { history.scrollRestoration = 'auto'; });
   }
 
-  // The tabs of a section are one line on a phone, which starts at the current one.
+  // Keep the selected tab in view when the strip changes width. Scrolling it by hand
+  // or opening the on-screen keyboard leaves the reader's position alone.
   for (const tab of document.querySelectorAll('.tabs a[aria-current]')) {
     const line = tab.parentElement;
-    line.scrollLeft = tab.offsetLeft - line.offsetLeft - (line.clientWidth - tab.offsetWidth) / 2;
+    new ResizeObserver(() => {
+      const current = line.querySelector('a:focus') ?? tab;
+      line.scrollLeft = current.offsetLeft - line.offsetLeft - (line.clientWidth - current.offsetWidth) / 2;
+    }).observe(line);
   }
 
   // The numbers of the live stream: a message a second at most, naming only what moved.

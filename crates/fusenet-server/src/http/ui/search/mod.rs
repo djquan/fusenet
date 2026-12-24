@@ -283,14 +283,6 @@ fn category_groups(chosen: &str, known: &Known) -> Vec<CategoryGroup> {
         .collect()
 }
 
-fn choice(value: &str, label: &str, selected: bool) -> Choice {
-    Choice {
-        value: value.to_owned(),
-        label: label.to_owned(),
-        selected,
-    }
-}
-
 fn form_view(
     settings: &Settings,
     typed: Typed,
@@ -311,15 +303,20 @@ fn form_view(
         selected: true,
         tv: false,
     });
-    let mut indexers = vec![choice("", "Every indexer", typed.indexer.is_empty())];
+    let mut indexers = vec![Choice {
+        value: String::new(),
+        name: "Every indexer".to_owned(),
+        state: None,
+        selected: typed.indexer.is_empty(),
+    }];
     indexers.extend(settings.indexers.iter().map(|indexer| {
-        let id = indexer.id.get().to_string();
-        let label = match filter_state(indexer, known) {
-            Some(state) => format!("{} ({state})", indexer.name),
-            None => indexer.name.clone(),
-        };
-        let selected = id == typed.indexer;
-        choice(&id, &label, selected)
+        let value = indexer.id.get().to_string();
+        Choice {
+            selected: value == typed.indexer,
+            value,
+            name: indexer.name.clone(),
+            state: filter_state(indexer, known),
+        }
     }));
     let (sort, order) = if typed.order.is_default() {
         (String::new(), String::new())

@@ -37,10 +37,10 @@
 <div class="readout"><dt>To download</dt><dd data-f="size_left">{{ state.header.size_left_text() }}</dd></div>
 <div class="readout"><dt>Free space<span class="wide"> (downloads)</span></dt><dd data-f="free">{{ state.header.free }}</dd></div>
 </dl>
-{% call q::controls(state.controls, chrome.base, false) %}{% endcall %}
 <div id="queue-bar" class="list-head">
 <input id="pick-all" class="pick" type="checkbox" aria-label="Select all the jobs shown" data-pick-all>
 <span id="queue-count" class="count" aria-live="polite">{{ state.rows.len() }} job{% if state.rows.len() != 1 %}s{% endif %}</span>
+{% call q::controls(state.controls, chrome.base, false) %}{% endcall %}
 <div class="list-tools">
 <div class="field field--find"><label for="queue-search">Find</label><input id="queue-search" type="search" autocomplete="off"></div>
 <div class="field"><label for="queue-cat">Category</label><select id="queue-cat" aria-label="Show one category"><option value="">All categories</option><option value="*">Default</option>{% for name in categories %}<option value="{{ name }}">{{ name }}</option>{% endfor %}</select></div>

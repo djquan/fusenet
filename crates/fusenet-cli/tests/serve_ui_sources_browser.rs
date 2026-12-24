@@ -87,7 +87,7 @@ const DOM: &str = "JSON.stringify({
   names: Array.from(document.querySelectorAll('#results [data-f=source-names]')).map((e) => e.textContent),
   copies: document.querySelectorAll('#results tr.copy').length,
   images: document.querySelectorAll('img').length,
-  svgs: document.querySelectorAll('svg').length,
+  svgs: document.querySelectorAll('svg:not(#nav > a > svg.nav-icon)').length,
   scripts: Array.from(document.scripts).filter((s) => !s.src).length,
   handlers: Array.from(document.querySelectorAll('*')).filter((e) => e.hasAttribute('onerror') || e.hasAttribute('onload') || e.hasAttribute('onmouseover')).length,
   jslinks: Array.from(document.querySelectorAll('a')).filter((a) => a.href.toLowerCase().startsWith('javascript:')).length,
@@ -687,6 +687,22 @@ async fn on_a_phone_the_filters_are_behind_a_disclosure_that_says_what_is_set() 
             .await,
         true
     );
+    for face in support::browser::FACES {
+        browser.face(face).await;
+        let aligned = browser
+            .eval(
+                r"(() => {
+              const box = (s) => document.querySelector(s).getBoundingClientRect();
+              const query = box('#search-q'), indexer = box('#search-indexer');
+              return Math.abs(query.left - indexer.left) < 1 &&
+                Math.abs(box('#search-form button[type=submit]').right - indexer.right) < 1 &&
+                Math.abs(box('#search-season').top - box('#search-ep').top) < 1;
+            })()",
+            )
+            .await;
+        assert_eq!(aligned, true, "the episode pair and the indexer, {face}");
+    }
+    browser.face("own").await;
     browser.assert_clean("the phone's filters").await;
 
     // A desktop shows them all, and no summary.
@@ -1107,4 +1123,87 @@ async fn the_search_and_indexers_pages_are_photographed_for_a_person_to_look_at(
     browser.click("#indexer-new > summary").await;
     photograph(&browser, "indexers-forms", 1500).await;
     browser.assert_clean("the photographs").await;
+}
+
+#[tokio::test]
+async fn searching_from_a_closed_filter_keeps_the_season_and_episode() {
+    let Some(browser) = Browser::start(416, 657, "dark").await else {
+        return;
+    };
+    let (fleet, visit) = fleet("cover-search-tv").await;
+    let url = base(&fleet);
+    browser.sign_in(&url, &visit.session).await;
+    browser
+        .goto(&format!("{url}/search?cat=5000&q=Comets&season=1&ep=3"))
+        .await;
+    browser
+        .wait_for("document.querySelector('#results') !== null", 30)
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('.search-filters').open")
+            .await,
+        false
+    );
+    browser
+        .eval("document.querySelector('#search-q').value = 'Paper'; true")
+        .await;
+    browser.click("#search-form button[type=submit]").await;
+    browser
+        .wait_for(
+            "new URL(location.href).searchParams.get('q') === 'Paper'",
+            15,
+        )
+        .await;
+    let chosen = browser
+        .eval("['cat', 'season', 'ep'].map(k => new URL(location.href).searchParams.get(k))")
+        .await;
+    assert_eq!(chosen, json!(["5000", "1", "3"]));
+    browser.assert_clean("submitting folded TV filters").await;
+}
+
+#[tokio::test]
+async fn the_filter_being_edited_stays_open_when_folding_and_the_summary_follows_the_edit() {
+    let Some(browser) = Browser::start(924, 698, "light").await else {
+        return;
+    };
+    let (fleet, visit) = fleet("inner-search-tv").await;
+    // The parentheses belong to the name, even when they resemble a status.
+    let config = &fleet.stack.serve.config;
+    let renamed = std::fs::read_to_string(config).unwrap().replacen(
+        "name = \"Fake 1\"",
+        "name = \"Library (West)\"",
+        1,
+    );
+    std::fs::write(config, renamed).unwrap();
+    assert_eq!(fleet.stack.serve.reload().await.status, 200);
+    let url = base(&fleet);
+    browser.sign_in(&url, &visit.session).await;
+    browser
+        .goto(&format!(
+            "{url}/search?cat=5000&q=Comets&season=1&ep=3&indexer=1"
+        ))
+        .await;
+    browser
+        .wait_for("document.querySelector('#results') !== null", 30)
+        .await;
+    browser.eval("(() => { const ep = document.querySelector('#search-ep'); ep.focus(); ep.value = '4'; ep.dispatchEvent(new Event('input', {bubbles: true})); return true; })()").await;
+    for (w, h) in [(416, 657), (924, 698), (416, 657)] {
+        browser
+            .call(json!({"cmd":"viewport", "width":w, "height":h, "mobile":true}))
+            .await;
+        let kept = browser.eval(
+            "new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => \
+             done([document.activeElement.id, document.querySelector('#search-ep').checkVisibility()]))))"
+        ).await;
+        assert_eq!(kept, json!(["search-ep", true]), "{w}×{h}");
+    }
+    browser.click(".search-filters > summary").await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('.search-filters > summary').textContent.trim()")
+            .await,
+        "Filters: TV · S1E4 · Library (West)"
+    );
+    browser.assert_clean("a filter edit while folding").await;
 }
