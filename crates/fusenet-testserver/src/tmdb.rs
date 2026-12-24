@@ -1,6 +1,6 @@
 //! A fake TMDB: a real HTTP server on a real socket that answers version 3 of its API, a search
-//! of movies, a movie and its release dates, in TMDB's own JSON, asks for a key as it does, and
-//! misbehaves on request.
+//! of movies, a movie and its release dates, a show and its seasons, and a show by its TheTVDB
+//! id, in TMDB's own JSON, asks for a key as it does, and misbehaves on request.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -123,6 +123,65 @@ impl FakeMovie {
     }
 }
 
+#[derive(Debug, Clone)]
+struct FakeSeason {
+    number: u32,
+    first_day: Option<String>,
+    episodes: u32,
+}
+
+/// A show as the fake TMDB lists it.
+#[derive(Debug, Clone)]
+pub struct TmdbShow {
+    id: u32,
+    name: String,
+    first_air_date: Option<String>,
+    status: String,
+    tvdb: Option<u32>,
+    seasons: Vec<FakeSeason>,
+}
+
+impl TmdbShow {
+    /// A returning show with no TheTVDB id and no season. `first_air_date` is like `2013-09-24`,
+    /// or `None` for a show that has none.
+    pub fn new(id: u32, name: impl Into<String>, first_air_date: Option<&str>) -> Self {
+        Self {
+            id,
+            name: name.into(),
+            first_air_date: first_air_date.map(str::to_owned),
+            status: "Returning Series".to_owned(),
+            tvdb: None,
+            seasons: Vec::new(),
+        }
+    }
+
+    /// `Returning Series`, `Planned`, `In Production`, `Ended`, `Canceled` or `Pilot`.
+    #[must_use]
+    pub fn status(mut self, status: impl Into<String>) -> Self {
+        self.status = status.into();
+        self
+    }
+
+    /// Its id on TheTVDB, which `/3/find/{id}?external_source=tvdb_id` finds it by.
+    #[must_use]
+    pub fn tvdb(mut self, id: u32) -> Self {
+        self.tvdb = Some(id);
+        self
+    }
+
+    /// A season of this many episodes (0 is the specials) that starts on a day like
+    /// `2013-09-24`, or on no day known yet.
+    #[must_use]
+    pub fn season(mut self, number: u32, first_day: Option<&str>, episodes: u32) -> Self {
+        self.seasons.push(FakeSeason {
+            number,
+            first_day: first_day.map(str::to_owned),
+            episodes,
+        });
+        self
+    }
+}
+
 /// How a [`TmdbServer`] starts.
 #[derive(Debug, Clone)]
 pub struct TmdbConfig {
@@ -130,44 +189,58 @@ pub struct TmdbConfig {
     pub api_key: String,
     /// What TMDB knows.
     pub movies: Vec<FakeMovie>,
+    /// The shows it knows.
+    pub shows: Vec<TmdbShow>,
     /// What is wrong at the start.
     pub faults: HttpFaults,
 }
 
 impl TmdbConfig {
-    /// A TMDB that takes `api_key`, knows `movies` and has no faults.
+    /// A TMDB that takes `api_key`, knows `movies` and no show, and has no faults.
     pub fn new(api_key: impl Into<String>, movies: Vec<FakeMovie>) -> Self {
         Self {
             api_key: api_key.into(),
             movies,
+            shows: Vec::new(),
             faults: HttpFaults::default(),
         }
     }
+
+    /// The same TMDB, which knows `shows` too.
+    #[must_use]
+    pub fn shows(mut self, shows: Vec<TmdbShow>) -> Self {
+        self.shows = shows;
+        self
+    }
 }
 
-struct Movies {
+struct Tmdb {
     api_key: String,
     movies: RwLock<Arc<Vec<FakeMovie>>>,
+    shows: Vec<TmdbShow>,
 }
 
 /// A fake TMDB on `127.0.0.1` at a port the system picks.
 ///
 /// It serves `GET /3/search/movie?query=` (with `year`, `primary_release_year` and `page`),
-/// `GET /3/movie/{id}` (with the dates under `release_dates` for
-/// `?append_to_response=release_dates`), `GET /3/movie/{id}/release_dates` and
-/// `GET /3/authentication`, each for its `api_key` alone, and is subject to the [`HttpFaults`].
+/// `GET /3/movie/{id}`, `GET /3/movie/{id}/release_dates`, `GET /3/tv/{id}`,
+/// `GET /3/find/{id}?external_source=tvdb_id` and `GET /3/authentication`, each for its `api_key`
+/// alone, and is subject to the [`HttpFaults`]. A movie and a show take `append_to_response`: the
+/// dates of a movie, the ids of both, and the parts that say nothing here (credits, videos, ...),
+/// which are empty as TMDB writes them empty.
 pub struct TmdbServer {
-    fake: Fake<Movies>,
+    fake: Fake<Tmdb>,
 }
 
 impl TmdbServer {
     /// Binds a port and starts serving.
     pub async fn start(config: TmdbConfig) -> io::Result<Self> {
-        let movies = Movies {
+        let tmdb = Tmdb {
             api_key: config.api_key,
             movies: RwLock::new(Arc::new(config.movies)),
+            shows: config.shows,
         };
-        let fake = Fake::start(movies, config.faults).await?;
+        let fake = Fake::start(tmdb, config.faults).await?;
         Ok(Self { fake })
     }
 
@@ -203,7 +276,7 @@ impl TmdbServer {
     }
 }
 
-impl Service for Movies {
+impl Service for Tmdb {
     fn answer(&self, _origin: &str, asked: &Asked) -> Response<Body> {
         if asked.param("api_key") != Some(self.api_key.as_str()) {
             return self.error(401);
@@ -221,6 +294,20 @@ impl Service for Movies {
         }
         if path == "search/movie" {
             return json_reply(200, &search(&movies, asked));
+        }
+        if let Some(id) = path.strip_prefix("find/") {
+            return json_reply(200, &found(&self.shows, id, asked));
+        }
+        if let Some(id) = path.strip_prefix("tv/") {
+            let id = id.parse::<u32>().ok();
+            let show = id.and_then(|id| self.shows.iter().find(|show| show.id == id));
+            return show.map_or_else(
+                || self.error(404),
+                |show| {
+                    let document = with_parts(show_json(show), asked, |part| show_part(show, part));
+                    json_reply(200, &document)
+                },
+            );
         }
         let rest = path.strip_prefix("movie/").unwrap_or_default();
         let (id, dates) = match rest.split_once('/') {
@@ -240,11 +327,7 @@ impl Service for Movies {
             document["id"] = json!(movie.id);
             return json_reply(200, &document);
         }
-        let mut document = movie_json(movie);
-        let appended = asked.param("append_to_response").unwrap_or_default();
-        if appended.split(',').any(|name| name == "release_dates") {
-            document["release_dates"] = dates_json(movie);
-        }
+        let document = with_parts(movie_json(movie), asked, |part| movie_part(movie, part));
         json_reply(200, &document)
     }
 
@@ -265,6 +348,159 @@ impl Service for Movies {
             &json!({ "success": false, "status_code": code, "status_message": message }),
         )
     }
+}
+
+/// `document` with each part that `append_to_response` names and `part` knows.
+fn with_parts(mut document: Value, asked: &Asked, part: impl Fn(&str) -> Option<Value>) -> Value {
+    let appended = asked.param("append_to_response").unwrap_or_default();
+    for name in appended.split(',') {
+        if let Some(part) = part(name) {
+            document[name] = part;
+        }
+    }
+    document
+}
+
+fn movie_part(movie: &FakeMovie, name: &str) -> Option<Value> {
+    match name {
+        "release_dates" => Some(dates_json(movie)),
+        "external_ids" => Some(json!({
+            "imdb_id": movie.imdb,
+            "wikidata_id": null,
+            "facebook_id": null,
+            "instagram_id": null,
+            "twitter_id": null,
+        })),
+        "keywords" => Some(json!({ "keywords": [] })),
+        _ => empty_part(name),
+    }
+}
+
+fn show_part(show: &TmdbShow, name: &str) -> Option<Value> {
+    match name {
+        "external_ids" => Some(json!({
+            "imdb_id": null,
+            "freebase_mid": null,
+            "freebase_id": null,
+            "tvdb_id": show.tvdb,
+            "tvrage_id": null,
+            "wikidata_id": null,
+            "facebook_id": null,
+            "instagram_id": null,
+            "twitter_id": null,
+        })),
+        "keywords" | "content_ratings" => Some(json!({ "results": [] })),
+        "aggregate_credits" => empty_part("credits"),
+        _ => empty_part(name),
+    }
+}
+
+/// The parts a movie and a show have alike, of a title nobody has filled in.
+fn empty_part(name: &str) -> Option<Value> {
+    match name {
+        "credits" => Some(json!({ "cast": [], "crew": [] })),
+        "videos" => Some(json!({ "results": [] })),
+        "watch/providers" => Some(json!({ "results": {} })),
+        _ => None,
+    }
+}
+
+/// What TMDB finds by another service's `id`: the show of a TheTVDB id, and otherwise nothing.
+fn found(shows: &[TmdbShow], id: &str, asked: &Asked) -> Value {
+    let id = id.parse::<u32>().ok();
+    let by_tvdb = asked.param("external_source") == Some("tvdb_id") && id.is_some();
+    let hits: Vec<Value> = shows
+        .iter()
+        .filter(|show| by_tvdb && show.tvdb == id)
+        .map(show_hit_json)
+        .collect();
+    json!({
+        "movie_results": [],
+        "person_results": [],
+        "tv_results": hits,
+        "tv_episode_results": [],
+        "tv_season_results": [],
+    })
+}
+
+/// The fields a hit of `/find` and a show both have.
+fn show_hit_json(show: &TmdbShow) -> Value {
+    json!({
+        "adult": false,
+        "backdrop_path": null,
+        "first_air_date": show.first_air_date.clone().unwrap_or_default(),
+        "genre_ids": [],
+        "id": show.id,
+        "media_type": "tv",
+        "name": show.name,
+        "origin_country": ["US"],
+        "original_language": "en",
+        "original_name": show.name,
+        "overview": format!("{} is a show.", show.name),
+        "popularity": 1.0,
+        "poster_path": null,
+        "vote_average": 0.0,
+        "vote_count": 0,
+    })
+}
+
+fn show_json(show: &TmdbShow) -> Value {
+    let mut document = show_hit_json(show);
+    if let Some(fields) = document.as_object_mut() {
+        fields.remove("genre_ids");
+        fields.remove("media_type");
+    }
+    let regular = || show.seasons.iter().filter(|season| season.number != 0);
+    let seasons: Vec<Value> = show
+        .seasons
+        .iter()
+        .map(|season| {
+            let name = match season.number {
+                0 => "Specials".to_owned(),
+                number => format!("Season {number}"),
+            };
+            json!({
+                "air_date": season.first_day,
+                "episode_count": season.episodes,
+                "id": u64::from(show.id) * 1000 + u64::from(season.number),
+                "name": name,
+                "overview": "",
+                "poster_path": null,
+                "season_number": season.number,
+                "vote_average": 0.0,
+            })
+        })
+        .collect();
+    for (name, value) in [
+        ("created_by", json!([])),
+        ("episode_run_time", json!([])),
+        ("genres", json!([])),
+        ("homepage", json!("")),
+        ("in_production", json!(show.status == "Returning Series")),
+        ("languages", json!(["en"])),
+        (
+            "last_air_date",
+            json!(regular().filter_map(|s| s.first_day.as_ref()).max()),
+        ),
+        ("last_episode_to_air", Value::Null),
+        ("networks", json!([])),
+        ("next_episode_to_air", Value::Null),
+        (
+            "number_of_episodes",
+            json!(regular().map(|s| s.episodes).sum::<u32>()),
+        ),
+        ("number_of_seasons", json!(regular().count())),
+        ("production_companies", json!([])),
+        ("production_countries", json!([])),
+        ("seasons", json!(seasons)),
+        ("spoken_languages", json!([])),
+        ("status", json!(show.status)),
+        ("tagline", json!("")),
+        ("type", json!("Scripted")),
+    ] {
+        document[name] = value;
+    }
+    document
 }
 
 /// The page of a search that `asked` names: the movies whose title or original title holds every

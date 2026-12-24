@@ -34,7 +34,7 @@ pub use pushover::{PushedMessage, PushoverConfig, PushoverServer};
 pub use server::{ServerConfig, TestServer};
 pub use source::{ArticleSource, GROUP};
 pub use tls::test_ca_der;
-pub use tmdb::{FakeMovie, ReleaseKind, TmdbConfig, TmdbServer};
+pub use tmdb::{FakeMovie, ReleaseKind, TmdbConfig, TmdbServer, TmdbShow};
 pub use tvmaze::{FakeShow, TvmazeConfig, TvmazeServer};
 pub use web::HttpFaults;
 
