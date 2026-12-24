@@ -1411,3 +1411,25 @@ async fn a_movie_a_person_stopped_comes_back_in_the_wish_he_gave_it() {
         .unwrap();
     assert_eq!(wish, "2160p11", "the wish of a person stands");
 }
+
+/// Seerr read the show, a person chose another resolution, and Seerr sends back what it read.
+#[tokio::test]
+async fn an_old_copy_of_a_show_does_not_take_back_the_wish_of_a_person() {
+    let world = World::start("seerr-old-copy").await;
+    let sonarr = world.sonarr();
+    let quiet = Ask {
+        search: false,
+        ..sonarr.ask()
+    };
+    sonarr.add_series(HARBOR, &[1], &quiet).await.unwrap();
+    let old = sonarr
+        .get(&format!("/series/lookup?term=tvdb:{HARBOR}"))
+        .await;
+    world.run("UPDATE series SET resolution = '2160p', upgrade = 1");
+    let wish = world.wish();
+    sonarr
+        .put_series(old[0].clone(), &[2], &quiet)
+        .await
+        .unwrap();
+    assert_eq!(world.wish(), wish);
+}
