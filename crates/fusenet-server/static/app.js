@@ -1141,7 +1141,7 @@
     const filters = searchForm.querySelector('details.search-filters');
     const category = document.getElementById('search-cat');
     const tv = () => category.selectedOptions[0]?.hasAttribute('data-tv');
-    const oneIndexer = () => indexer.value ? indexer.selectedOptions[0].textContent.replace(/ \([^)]*\)$/, '') : '';
+    const oneIndexer = () => indexer.value ? indexer.selectedOptions[0].dataset.name : '';
     // Opening the inner screen always shows all filters. Going back restores
     // the disclosure, unless closing it would hide an edit in progress.
     let expanded = false;
