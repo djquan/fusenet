@@ -200,7 +200,7 @@ pub fn picture_of(name: &str) -> Option<Picture> {
 pub enum Refused {
     /// Each is a [leak](Flaw::Leaked).
     Leaked,
-    /// Some are none, and in a resolution that is not wanted.
+    /// Every otherwise suitable release is in a resolution that is not wanted.
     Resolution,
 }
 
@@ -211,17 +211,18 @@ pub fn refused(movie: &Wanted, offers: &[Offer]) -> Option<Refused> {
     let own = read_all(offers)
         .into_iter()
         .filter(|listed| (movie.foreign || !listed.release.dubbed) && listed.is_of(movie, &keys));
-    let mut leaked = false;
+    let mut reason = None;
     for listed in own {
         match listed.release.flaw {
-            None if !movie.wish.takes(listed.release.quality.resolution) => {
-                return Some(Refused::Resolution);
-            }
-            Some(Flaw::Leaked) => leaked = true,
+            // A suitable release may be blocked or gone. Neither explanation
+            // fits then, whatever else was listed.
+            None if movie.wish.takes(listed.release.quality.resolution) => return None,
+            None => reason = Some(Refused::Resolution),
+            Some(Flaw::Leaked) if reason.is_none() => reason = Some(Refused::Leaked),
             _ => {}
         }
     }
-    leaked.then_some(Refused::Leaked)
+    reason
 }
 
 /// For each of `offers`, which of `movies` it is a release of by the first two rules of [`choose`],
@@ -544,9 +545,10 @@ fn numbers_an_episode(name: &str, words: &[Word]) -> bool {
             let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
             let after = &rest[digits..];
             let episode = after
-                .strip_prefix('e')
+                .strip_prefix("ep")
+                .or_else(|| after.strip_prefix('e'))
                 .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
-            (1..=2).contains(&digits) && (after.is_empty() || episode)
+            (1..=2).contains(&digits) && after.is_empty() || (1..=4).contains(&digits) && episode
         });
         let crossed = at > 0
             && text.split_once('x').is_some_and(|(season, episode)| {
@@ -704,20 +706,20 @@ fn leaked(words: &[Word]) -> Option<bool> {
         return Some(false);
     }
     let whole = words.first()?.text.as_str();
-    // `HDCAMv2`
+    // Revision numbers may follow the source directly (HDCAM2) or after a v (HDTSv2).
     let unnumbered = whole.trim_end_matches(|c: char| c.is_ascii_digit());
-    let word = match unnumbered.strip_suffix('v') {
-        Some(word) if unnumbered != whole => word,
-        _ => whole,
+    let word = if unnumbered != whole {
+        unnumbered.strip_suffix('v').unwrap_or(unnumbered)
+    } else {
+        whole
     };
     let word = word.strip_suffix("rip").unwrap_or(word);
     let bare = BEFORE
         .iter()
         .find_map(|before| word.strip_prefix(before))
         .unwrap_or(word);
-    let roots = ["cam", "ts", "tc", "scr", "screener", "telesync", "telecine"];
-    let is = matches!(word, "pdvd" | "predvd") || roots.contains(&bare);
-    (is && bare != whole).then_some(true)
+    let source = bare == "predvd" || ONLY.contains(&bare) || ALONE.contains(&bare);
+    (source && bare != whole).then_some(true)
 }
 
 struct Said<'a> {
@@ -916,7 +918,8 @@ fn is_dubbed(words: &[Word]) -> bool {
         let before = at.checked_sub(1).map_or("", |at| words[at].text.as_str());
         let text = word.text.as_str();
         text.starts_with("multi")
-            || matches!(text, "dual" | "english" | "eng" | "dl" | "ml") && before != "web"
+            || matches!(text, "dual" | "english" | "eng" | "ml")
+            || (text == "dl" && before != "web")
     });
     !several
         && words
