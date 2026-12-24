@@ -1773,6 +1773,8 @@ a.chip {
   .search-filters {
     order: 3;
     flex: 1 1 100%;
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 
   .search-filters > summary {

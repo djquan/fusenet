@@ -1139,14 +1139,32 @@
     const indexer = document.getElementById('search-indexer');
     const status = document.getElementById('search-status');
     const filters = searchForm.querySelector('details.search-filters');
-    const fit = () => { filters.open = !phone.matches; };
-    phone.addEventListener('change', fit);
-    fit();
+    const category = document.getElementById('search-cat');
+    const tv = () => category.selectedOptions[0]?.hasAttribute('data-tv');
+    const oneIndexer = () => indexer.value ? indexer.selectedOptions[0].textContent.replace(/ \([^)]*\)$/, '') : '';
+    // Opening the inner screen always shows all filters. Going back restores
+    // the disclosure, unless closing it would hide an edit in progress.
+    let expanded = false;
+    filters.open = !phone.matches;
+    phone.addEventListener('change', () => {
+      if (!phone.matches) expanded = filters.open;
+      filters.open = !phone.matches || expanded || filters.contains(document.activeElement);
+    });
+    filters.addEventListener('input', () => {
+      expanded = true;
+      const season = document.getElementById('search-season').value.trim();
+      const episode = document.getElementById('search-ep').value.trim();
+      const words = [
+        category.value && category.selectedOptions[0].textContent,
+        tv() && season && `S${season}${episode ? `E${episode}` : ''}`,
+        oneIndexer(),
+      ].filter(Boolean);
+      filters.querySelector('summary').textContent = words.length ? `Filters: ${words.join(' · ')}` : 'Filters';
+    });
     searchForm.addEventListener('submit', () => {
-      for (const field of searchForm.querySelectorAll('.tv-only input')) {
-        if (!field.checkVisibility()) field.disabled = true;
-      }
-      const one = indexer.value ? indexer.selectedOptions[0].textContent.replace(/ \([^)]*\)$/, '') : '';
+      // Closed TV filters still apply. Only a change of category makes them irrelevant.
+      for (const field of searchForm.querySelectorAll('.tv-only input')) field.disabled = !tv();
+      const one = oneIndexer();
       const count = Number(searchForm.dataset.indexers);
       status.textContent = `Searching ${one || `${count} ${count === 1 ? 'indexer' : 'indexers'}`}…`;
       status.hidden = false;
