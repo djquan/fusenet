@@ -900,3 +900,65 @@ async fn a_watcher_nobody_asks_for_a_look_behaves_as_before() {
     .await;
     watcher.abort();
 }
+
+#[test]
+fn a_full_poll_keeps_handled_files_wherever_the_folder_lists_them() {
+    use fusenet_server::watch::list;
+    let dir = TempDir::new("watch-full");
+    for name in ["a.nzb", "b.nzb", "c.nzb"] {
+        std::fs::write(dir.path().join(name), b"bad").unwrap();
+    }
+    let all = list(dir.path(), 3, |_, _| false).unwrap();
+    assert_eq!(all.len(), 3);
+    for (fresh, _) in &all {
+        let listing = list(dir.path(), 1, |path, _| path != fresh).unwrap();
+        assert_eq!(listing.len(), 3, "one new file and two already handled");
+    }
+    assert!(list(dir.path(), 0, |_, _| false).unwrap().is_empty());
+    assert_eq!(list(dir.path(), 0, |_, _| true).unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn changing_one_bad_file_at_the_poll_limit_does_not_repeat_the_other_warnings() {
+    let rig = Rig::new("");
+    let files = ["a.nzb", "b.nzb", "c.nzb"].map(|file| rig.watch().join(file));
+    for file in &files {
+        std::fs::write(file, b"bad").unwrap();
+    }
+    let mut watcher = rig.watcher().looking_at(1).stepped();
+    for _ in 0..6 {
+        assert!(watcher.poll().await);
+    }
+    assert_eq!(rig.warnings().await.len(), 3);
+    // Change each in turn so that the test needs no particular directory order.
+    for (i, file) in files.iter().enumerate() {
+        std::fs::write(file, b"still bad").unwrap();
+        for _ in 0..6 {
+            assert!(watcher.poll().await);
+        }
+        assert_eq!(rig.warnings().await.len(), 4 + i);
+    }
+}
+
+#[tokio::test]
+async fn a_fresh_drop_at_a_shelved_name_gets_its_own_quiet_window_even_at_the_same_stamp() {
+    let rig = Rig::new("");
+    let path = rig.watch().join("again.nzb");
+    std::fs::write(&path, nzb("one")).unwrap();
+    let mut watcher = rig.watcher().stepped();
+    assert!(watcher.poll().await);
+    assert!(watcher.poll().await);
+    assert_eq!(rig.jobs().await.len(), 1);
+    let shelved = rig.watch().join("added/again.nzb");
+    let stamp = std::fs::metadata(&shelved).unwrap().modified().unwrap();
+    std::fs::write(&path, nzb("two")).unwrap();
+    std::fs::File::open(&path)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    assert!(watcher.poll().await);
+    assert!(path.is_file(), "first sighting after the move");
+    assert!(watcher.poll().await);
+    assert!(!path.exists());
+    assert_eq!(rig.jobs().await.len(), 2);
+}
