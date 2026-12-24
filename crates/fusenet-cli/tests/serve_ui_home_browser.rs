@@ -369,3 +369,38 @@ async fn upcoming_copies_the_link_of_the_calendar_and_does_not_show_it() {
     assert_eq!(world.stack.serve.get(&path).await.status, 401);
     browser.assert_clean("the calendar's link").await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_cover_screen_can_sort_both_libraries() {
+    let Some(browser) = Browser::start(416, 657, "dark").await else {
+        return;
+    };
+    let world = full("cover-library-sort").await;
+    let url = base(&world);
+    browser.sign_in(&url, &world.visit.session).await;
+    size(&browser, (416, 657, true)).await;
+    for path in ["/series", "/movies"] {
+        browser.goto(&format!("{url}{path}")).await;
+        for face in support::browser::FACES {
+            browser.face(face).await;
+            let targets = browser.eval(
+                "[...document.querySelectorAll('thead a')].filter(link => { \
+                 const r = link.getBoundingClientRect(); \
+                 return r.height >= 44 && document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest('a') === link; \
+                 }).length",
+            ).await;
+            assert_eq!(targets, 4, "{path} {face}");
+        }
+        let sort = "thead .col-title a";
+        let next = browser
+            .eval("document.querySelector('thead .col-title a').href")
+            .await;
+        browser.click(sort).await;
+        browser
+            .wait_for(&format!("location.href === {next}"), 15)
+            .await;
+    }
+    browser
+        .assert_clean("sorting the libraries on the cover")
+        .await;
+}
