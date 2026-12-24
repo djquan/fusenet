@@ -325,3 +325,37 @@ async fn a_number_tvmaze_forgot_is_not_used_while_tvmaze_is_down() {
         "nobody else has it"
     );
 }
+
+/// The two entries of a show that TVmaze had twice were made one: the watched one is no more.
+#[tokio::test]
+async fn a_number_of_a_show_that_tvmaze_dropped_finds_the_one_that_has_it_now() {
+    let rig = Rig::start(Vec::new()).await;
+    let now = rig.now();
+    rig.tvmaze
+        .set_shows(vec![one_episode(now, OFFICE, "Dropped").tvdb(TVDB)]);
+    let old = rig.series.add(OFFICE, how(Monitor::None)).await.unwrap();
+    rig.tvmaze
+        .set_shows(vec![one_episode(now, 901, "Kept").tvdb(TVDB)]);
+    rig.series.refresh(old).await.unwrap_err();
+    let asked = ask_for(&rig, TVDB, &[1], false).await;
+    let show = rig.series.detail(asked).await.unwrap().unwrap().show;
+    assert_eq!(show.title, "Kept");
+}
+
+/// TVmaze emptied the entry of the watched show and gave its number to another.
+#[tokio::test]
+async fn a_number_of_a_show_that_tvmaze_emptied_finds_the_one_that_has_it_now() {
+    let rig = Rig::start(Vec::new()).await;
+    let now = rig.now();
+    rig.tvmaze
+        .set_shows(vec![one_episode(now, OFFICE, "Emptied").tvdb(TVDB)]);
+    let old = rig.series.add(OFFICE, how(Monitor::None)).await.unwrap();
+    rig.tvmaze.set_shows(vec![
+        FakeShow::new(OFFICE, "Emptied", Some("2005-03-24")),
+        one_episode(now, 901, "Kept").tvdb(TVDB),
+    ]);
+    rig.series.refresh(old).await.unwrap();
+    let asked = ask_for(&rig, TVDB, &[1], false).await;
+    let show = rig.series.detail(asked).await.unwrap().unwrap().show;
+    assert_eq!(show.title, "Kept");
+}
