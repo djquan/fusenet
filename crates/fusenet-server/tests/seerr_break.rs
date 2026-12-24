@@ -155,3 +155,23 @@ async fn of_two_shows_with_one_number_the_one_tvmaze_gives_it_to_is_found() {
     let new = rig.series.add(901, how(Monitor::None)).await.unwrap();
     assert_eq!(ask_for(&rig, TVDB, &[1], false).await, new);
 }
+
+/// Seerr says "Monitor New Seasons: None", and the person who followed the show had stopped it.
+#[tokio::test]
+async fn a_stopped_show_comes_back_without_the_seasons_that_start_later() {
+    let rig = Rig::start(Vec::new()).await;
+    let now = rig.now();
+    rig.tvmaze.set_shows(vec![office(now)]);
+    let id = rig.series.add(OFFICE, how(Monitor::All)).await.unwrap();
+    rig.series
+        .set_monitored(SeriesTarget::Show(id), false)
+        .await
+        .unwrap();
+    ask_for(&rig, TVDB, &[1], false).await;
+    let more = office(now).episode(3, 1, "Gay Witch Hunt", Some(now + 90 * DAY));
+    read_again(&rig, id, more).await;
+    assert!(
+        !episode(&rig, id, 3, 1).await.monitored,
+        "season 1 was asked for, and no other"
+    );
+}
