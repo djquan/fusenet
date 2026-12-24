@@ -44,7 +44,6 @@
   --text-body: 0.9375rem;
   --text-head: 1.125rem;
   --text-title: 1.5rem;
-  --text-speed: 2.1rem;
 
   /* How tall a box or a button is, and one that belongs to a row. */
   --control: 2.375rem;
@@ -987,38 +986,38 @@ textarea:focus-visible {
     clip-path: inset(50%);
     white-space: nowrap;
   }
+}
 
-  /* A box to find in shows a lens where its label would be. */
-  .field--find {
-    position: relative;
-  }
+/* A box to find in shows a lens where its label would be. */
+.field--find {
+  position: relative;
+}
 
-  .field--find::before,
-  .field--find::after {
-    content: "";
-    position: absolute;
-    top: calc(50% - 0.45rem);
-    left: 0.7rem;
-    width: 0.7rem;
-    height: 0.7rem;
-    border: 1.5px solid var(--ink-soft);
-    border-radius: 50%;
-    pointer-events: none;
-  }
+.field--find::before,
+.field--find::after {
+  content: "";
+  position: absolute;
+  top: calc(100% - var(--control) / 2 - 0.45rem);
+  left: 0.7rem;
+  width: 0.7rem;
+  height: 0.7rem;
+  border: 1.5px solid var(--ink-soft);
+  border-radius: 50%;
+  pointer-events: none;
+}
 
-  .field--find::after {
-    top: calc(50% + 0.2rem);
-    left: 1.25rem;
-    width: 0.4rem;
-    height: 0;
-    border-width: 0 0 1.5px;
-    border-radius: 0;
-    transform: rotate(45deg);
-  }
+.field--find::after {
+  top: calc(100% - var(--control) / 2 + 0.2rem);
+  left: 1.25rem;
+  width: 0.4rem;
+  height: 0;
+  border-width: 0 0 1.5px;
+  border-radius: 0;
+  transform: rotate(45deg);
+}
 
-  .field--find > input[type="search"] {
-    padding-left: 2.1rem;
-  }
+.field--find > input[type="search"] {
+  padding-left: 2.1rem;
 }
 
 .btn.htmx-request {
@@ -2020,7 +2019,7 @@ a.chip {
 
 .readouts {
   display: grid;
-  grid-template-columns: 1.7fr 1fr 1fr 1fr;
+  grid-template-columns: 1.25fr 1fr 1fr 1fr;
   margin: 0 0 var(--space-4);
   border-block: 1px solid var(--rule);
 }
@@ -2050,28 +2049,101 @@ a.chip {
   font-weight: 400;
 }
 
-.readout--speed dd {
-  font-size: var(--text-speed);
-  font-weight: 300;
+#queue-readouts {
+  padding: var(--space-3) 0;
+  margin-bottom: var(--space-4);
+  border: 0;
+  border-radius: 0.625rem;
+  background: var(--panel);
+}
+
+#queue-readouts .readout {
+  padding: var(--space-1) var(--space-4);
+}
+
+#queue-readouts dd {
+  font-weight: 550;
+  font-size: 1.25rem;
   letter-spacing: -0.02em;
-  line-height: 1.15;
+}
+
+#queue-readouts .readout--speed dd {
+  color: var(--signal);
+}
+
+.add-actions .btn {
+  min-height: var(--control);
+}
+
+/* Pause and Speed share the line with Find. Server and disk alerts take
+   a separate line even though they arrive with the controls. */
+#queue-bar {
+  align-items: center;
+  gap: var(--space-2) var(--space-3);
+}
+
+#queue-bar > .count {
+  margin-right: 0;
 }
 
 .controls {
-  margin-bottom: var(--space-4);
+  display: contents;
+}
+
+.controls-row,
+.pause {
+  display: flex;
+  align-items: center;
 }
 
 .controls-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
+  min-width: 0;
   gap: var(--space-2);
 }
 
 .pause {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
+  flex: none;
+  align-items: stretch;
+}
+
+.pause > .btn {
+  gap: 0.25em;
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.pause summary {
+  height: 100%;
+  border-left: 0;
+  border-color: var(--edge);
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+
+.pause summary::after {
+  content: "";
+  width: 0.45rem;
+  height: 0.45rem;
+  margin-top: -0.15rem;
+  border-right: 1.5px solid;
+  border-bottom: 1.5px solid;
+  transform: rotate(45deg);
+}
+
+.controls .alert {
+  order: 1;
+  flex: 1 1 100%;
+  max-width: none;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+#queue-bar > .list-tools {
+  margin-left: auto;
+}
+
+#queue-bar .field--find {
+  min-width: 0;
 }
 
 .state {
@@ -2301,10 +2373,6 @@ a.chip {
   color: var(--ink-soft);
 }
 
-.controls .alert {
-  overflow-wrap: anywhere;
-}
-
 .jobs,
 .entries,
 .items,
@@ -2452,6 +2520,7 @@ a.chip {
 
 .job-wire progress {
   align-self: center;
+  height: 0.3125rem;
 }
 
 /* A job that has nothing yet has no fuse to look at. */
@@ -2518,8 +2587,9 @@ progress::-moz-progress-bar {
   background: var(--wire, var(--edge));
 }
 
-.job--run .job-wire progress::-webkit-progress-value {
-  box-shadow: 0 0 5px var(--signal);
+/* Selection is visible across a long release name, even at the far end of the row. */
+.job:has(.pick:checked) {
+  background: var(--selected);
 }
 
 .of {
@@ -2570,6 +2640,37 @@ progress::-moz-progress-bar {
   font-size: var(--text-small);
 }
 
+/* The lens and the category option identify the filters. */
+#queue-bar .field > label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+@media (47.5rem < width <= 72rem) {
+  #queue-readouts .wide {
+    display: none;
+  }
+
+  #queue-bar > .list-tools {
+    flex: 1 1 14rem;
+    flex-wrap: nowrap;
+    justify-content: flex-end;
+    min-width: 0;
+  }
+
+  #queue-bar input[type="search"] {
+    width: 10rem;
+    max-width: 100%;
+  }
+
+  #queue-bar select {
+    max-width: 10rem;
+  }
+}
+
 /* At tablet widths the full row does not fit beside the rail. Keep the actions in reach and
    put the numbers under the name, with the remaining width for the progress bar. */
 @media (47.5rem < width <= 72rem) {
@@ -2590,6 +2691,14 @@ progress::-moz-progress-bar {
     flex-direction: row;
     gap: var(--space-2);
   }
+
+  .job--paused:has(progress[value="0"]) {
+    grid-template-areas: "pick id size rate actions";
+  }
+
+  .job--paused:has(progress[value="0"]) .job-wire {
+    display: none;
+  }
 }
 
 /* The Queue on a phone. What stands over the list is one line each: the page's name and its act,
@@ -2607,6 +2716,17 @@ progress::-moz-progress-bar {
 @media (max-width: 47.5rem) {
   #queue-readouts {
     margin-bottom: var(--space-2);
+    padding: var(--space-2) var(--space-3);
+    column-gap: var(--space-2);
+  }
+
+  #queue-readouts .readout {
+    padding: 0;
+  }
+
+  #queue-readouts dd {
+    font-size: var(--text-body);
+    letter-spacing: normal;
   }
 
   /* The speed menu under it says the limit. */
@@ -2614,34 +2734,13 @@ progress::-moz-progress-bar {
     display: none;
   }
 
-  .controls {
-    margin-bottom: var(--space-2);
-  }
-
   .controls-row {
-    flex-wrap: nowrap;
+    order: -2;
+    flex-basis: 100%;
   }
 
-  .pause {
-    flex: none;
-    align-items: stretch;
-    gap: 0;
-  }
-
-  .pause > .btn {
-    border-top-right-radius: 0;
-    border-bottom-right-radius: 0;
-  }
-
-  .pause summary {
-    border-left: 0;
-    border-color: var(--edge);
-    border-top-left-radius: 0;
-    border-bottom-left-radius: 0;
-  }
-
-  .pause summary::after {
-    content: "\25BE";
+  .controls .alert {
+    order: -1;
   }
 
   .state--paused {
@@ -2671,8 +2770,6 @@ progress::-moz-progress-bar {
   }
 
   #queue-bar {
-    flex-wrap: nowrap;
-    align-items: center;
     gap: var(--space-2);
     padding-bottom: var(--space-2);
   }
@@ -2706,16 +2803,16 @@ progress::-moz-progress-bar {
     text-overflow: ellipsis;
   }
 
+
   /* The box to type in has a lens and the box to choose from says "All categories": their labels
      are for a screen reader. */
-  :is(#queue-bar, #history-filter, #search-results, #log-tools) .field > label {
+  :is(#history-filter, #search-results, #log-tools) .field > label {
     position: absolute;
     width: 1px;
     height: 1px;
     overflow: hidden;
     clip-path: inset(50%);
   }
-
   .bulkbar {
     right: var(--space-4);
     bottom: calc(var(--tab-bar) + var(--space-2));
@@ -2803,12 +2900,7 @@ progress::-moz-progress-bar {
   .job-wire progress {
     position: absolute;
     inset: auto 0 0;
-    height: 2px;
-    background: none;
-  }
-
-  .job-wire progress::-webkit-progress-bar {
-    background: none;
+    height: 0.25rem;
   }
 
   .job-num--size :is([data-f="done"], .of-sep),
