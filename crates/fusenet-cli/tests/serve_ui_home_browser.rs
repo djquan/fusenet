@@ -13,7 +13,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use fusenet_testserver::Faults;
 use serde_json::json;
 use support::browser::Browser;
+use support::fleet::{Fleet, Spec};
 use support::sab::nzb;
+use support::ui::{Visit, set_password};
 
 const DAY: i64 = 86_400;
 const PHONE: (u32, u32, bool) = (360, 740, true);
@@ -88,6 +90,51 @@ async fn full(name: &str) -> World {
             .await;
     }
     world
+}
+
+#[tokio::test]
+async fn home_search_sends_only_the_words_and_only_on_submit() {
+    let Some(browser) = Browser::start(416, 657, "dark").await else {
+        return;
+    };
+    let fleet = Fleet::start("home-search", vec![Spec::new(1, "Comets", 1001)]).await;
+    set_password(&fleet.stack);
+    let visit = Visit::of(&fleet.stack).await;
+    let url = format!("http://{}", fleet.stack.serve.addr);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/")).await;
+    assert_eq!(
+        browser
+            .eval("document.querySelectorAll('main [role=search] input[type=search]').length")
+            .await,
+        1
+    );
+    browser.click("main input[type=search]").await;
+    browser.eval("document.activeElement.value = 'Comets'; document.activeElement.dispatchEvent(new Event('input', {bubbles:true})); true").await;
+    for face in support::browser::FACES {
+        browser.face(face).await;
+        for width in [320, 924, 416] {
+            size(&browser, (width, 740, true)).await;
+            let fits = browser.eval(
+                r"(() => {
+                  const form = document.querySelector('main [role=search]');
+                  const box = form.querySelector('input').getBoundingClientRect();
+                  const button = form.querySelector('button').getBoundingClientRect();
+                  const downloads = document.getElementById('home-downloads').getBoundingClientRect();
+                  return document.activeElement.value === 'Comets' && !form.querySelector('select, details') &&
+                    box.top === button.top && box.bottom <= downloads.top &&
+                    box.left === downloads.left && button.right === downloads.right;
+                })()",
+            ).await;
+            assert_eq!(fits, true, "{face} at {width}");
+        }
+    }
+    assert!(fleet.searches(1).is_empty());
+    browser.press("Enter").await;
+    browser.wait_for("location.pathname === '/search' && document.querySelector('#results .release') !== null", 30).await;
+    assert_eq!(browser.eval("location.search").await, "?q=Comets");
+    assert_eq!(fleet.searches(1).len(), 1);
+    browser.assert_clean("search from Home").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
