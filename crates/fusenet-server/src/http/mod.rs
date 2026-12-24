@@ -3,6 +3,7 @@
 
 pub mod accept;
 mod api;
+mod arr;
 pub mod auth;
 mod backup;
 pub mod body;

@@ -358,11 +358,11 @@ pub const MONITORS: [Choice<Monitor>; 3] = [
 ];
 
 /// What the choice of `choices` that a form posts as `value` means, if one is.
-fn chosen<T: Copy>(choices: &[Choice<T>], value: &str) -> Option<T> {
+fn chosen<T: Clone>(choices: &[Choice<T>], value: &str) -> Option<T> {
     choices
         .iter()
         .find(|choice| choice.value == value)
-        .map(|choice| choice.means)
+        .map(|choice| choice.means.clone())
 }
 
 /// The filter a form's `resolution` names: one of [`RESOLUTIONS`], nothing else (`unknown` is a
@@ -1262,6 +1262,7 @@ mod tests {
             upgrade: false,
             monitored: true,
             monitor_new: true,
+            by_season: false,
             numbering: Scheme::Seasons,
             added: Timestamp::from_secs(0),
             refreshed: None,

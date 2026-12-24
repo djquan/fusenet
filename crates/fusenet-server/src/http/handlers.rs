@@ -4,6 +4,7 @@
 use axum::body::Body;
 use axum::http::{HeaderValue, Response, StatusCode, header};
 
+use super::arr::{self, Arr};
 use super::ctx::Ctx;
 use super::key::{KeyLevel, Presented};
 use super::router::{Handlers, Route, Routed};
@@ -32,6 +33,7 @@ async fn answer(route: Route, ctx: Ctx) -> Response<Body> {
         Route::Indexer(id) => newznab::indexer(ctx, id).await,
         Route::Download(id) => newznab::download(ctx, id).await,
         Route::AggregateViaApi | Route::Aggregate => newznab::aggregate(ctx).await,
+        Route::Arr(which) => servarr(ctx, which).await,
         Route::Static => ui::assets::serve(&ctx),
     }
 }
@@ -83,6 +85,17 @@ async fn prowlarr_v1(ctx: Ctx) -> Response<Body> {
         "/api/v1/search" | "/api/v1/search/bulk" => search::handle(ctx).await,
         _ => prowlarr::handle(ctx).await,
     }
+}
+
+/// Below `/sonarr` and `/radarr`: the full key, but for a link to a page, which has a gate of its own.
+async fn servarr(ctx: Ctx, which: Arr) -> Response<Body> {
+    if let Some(page) = arr::page(&ctx, which) {
+        return page;
+    }
+    if let Some(refusal) = refuse_without_full_key(&ctx, "an API request") {
+        return refusal;
+    }
+    arr::handle(ctx, which).await
 }
 
 /// 401 with no body, and a note of it, for a request that has not shown the full key. `None` when

@@ -217,6 +217,18 @@ const TABLE: &[Row] = &[
         NO_HEADERS,
         Route("calendar", 16),
     ),
+    // 17: all of it, so that nothing below answers with a page.
+    ("GET", "/sonarr", NO_HEADERS, Route("arr", 17)),
+    ("GET", "/radarr/", PAGE, Route("arr", 17)),
+    ("PUT", "/sonarr/api/v3/series", NO_HEADERS, Route("arr", 17)),
+    (
+        "DELETE",
+        "/radarr/api/v3/movie/7",
+        NO_HEADERS,
+        Route("arr", 17),
+    ),
+    ("GET", "/radarr/movie/7", PAGE, Route("arr", 17)),
+    ("GET", "/sonarrs", NO_HEADERS, NotFound),
     ("GET", "/movies", NO_HEADERS, Route("ui", 15)),
     ("POST", "/movies/7/search", NO_HEADERS, Route("ui", 15)),
     ("GET", "/more", NO_HEADERS, Route("ui", 15)),

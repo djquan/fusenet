@@ -25,6 +25,7 @@ mod error;
 mod hunt;
 mod import;
 mod pick;
+mod request;
 mod tmdb;
 mod watch;
 
@@ -36,6 +37,7 @@ use tokio::sync::Notify;
 
 pub use add::{AddMovie, REFRESH_EVERY_SECS, REFRESH_PER_CALL, RefreshReport};
 pub use error::MovieError;
+pub use request::Found;
 pub use tmdb::{Tmdb, TmdbError};
 pub use watch::{Stepped, Watch};
 

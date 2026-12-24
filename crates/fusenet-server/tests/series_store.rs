@@ -105,7 +105,9 @@ async fn a_show_is_stored_with_its_episodes_and_the_monitor_it_was_added_with() 
         (Monitor::Future, [false, false, true]),
         (Monitor::None, [false, false, false]),
     ] {
-        let id = rig.add(three(rig_id(monitor), "Show"), monitor).await;
+        let id = rig
+            .add(three(rig_id(&monitor), "Show"), monitor.clone())
+            .await;
         // Now is 1,000, and the third episode airs at 5,000.
         let monitored: Vec<bool> = rig.episodes(id).await.iter().map(|e| e.3).collect();
         assert_eq!(monitored, expected, "{monitor:?}");
@@ -117,11 +119,12 @@ async fn a_show_is_stored_with_its_episodes_and_the_monitor_it_was_added_with() 
     }
 }
 
-fn rig_id(monitor: Monitor) -> u32 {
+fn rig_id(monitor: &Monitor) -> u32 {
     match monitor {
         Monitor::All => 1,
         Monitor::Future => 2,
         Monitor::None => 3,
+        Monitor::Seasons(_) => 4,
     }
 }
 
@@ -343,7 +346,7 @@ async fn a_refresh_adds_the_new_episodes_with_the_monitor_of_the_show() {
         (2, Monitor::Future, true),
         (3, Monitor::None, false),
     ] {
-        let id = rig.add(three(tvmaze, "Show"), monitor).await;
+        let id = rig.add(three(tvmaze, "Show"), monitor.clone()).await;
         let mut grown = three(tvmaze, "Show");
         grown.episodes.extend(
             show(

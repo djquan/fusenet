@@ -232,6 +232,7 @@ mod tests {
             upgrade: false,
             monitored: true,
             monitor_new: true,
+            by_season: false,
             numbering,
             added: Timestamp::from_secs(1),
             refreshed: None,

@@ -136,6 +136,7 @@ mod series_import;
 mod series_numbering;
 mod series_picked;
 mod series_refresh;
+mod series_request;
 mod series_state;
 mod series_store;
 mod series_titles;

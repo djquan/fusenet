@@ -87,9 +87,9 @@ pub use nzb::StagedNzb;
 pub use replaced::{GaveWay, ReplacedFile};
 pub use series::{
     AcrossRow, EpisodeFile, EpisodeRow, FileAge, LastSearch, NamedShow, NewSeries, NewSeriesGrab,
-    OnDisk, Refreshed, ReplaceAsked, SearchResult, SearchRow, SearchScope, SeriesAdded,
-    SeriesCounts, SeriesEpisodes, SeriesGrab, SeriesPick, SeriesRow, SeriesSearch, SettledGrab,
-    Settlement, SpecialRow, TitleRow, WantedShows,
+    OnDisk, Refreshed, ReplaceAsked, SearchResult, SearchRow, SearchScope, SeasonCounts,
+    SeasonsTaken, SeriesAdded, SeriesCounts, SeriesEpisodes, SeriesGrab, SeriesPick, SeriesRow,
+    SeriesSearch, SeriesSeasons, SettledGrab, Settlement, SpecialRow, TitleRow, WantedShows,
 };
 pub use session::{SessionRow, WarningRow};
 

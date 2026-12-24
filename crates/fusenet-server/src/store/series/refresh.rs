@@ -5,7 +5,8 @@
 //! special with no number is found by its id only). What
 //! is left of the stored ones is deleted unless it has a file or is being fetched, and what is left of
 //! TVmaze's is
-//! inserted, monitored when the show takes new episodes (`monitor_new`). Of a show that is counted
+//! inserted, monitored when the show takes new episodes (`monitor_new`), or, for one that was asked
+//! for by its seasons (`by_season`), when its season is. Of a show that is counted
 //! over its seasons, a stored one that stays loses its number and is listed as a
 //! special: it would move the count of every episode after it. `UNIQUE (series, season, number)` is checked as each
 //! row is written, so an episode that TVmaze renumbers is first moved out of the way (to season
@@ -21,7 +22,7 @@ use fusenet_tv::{AirDate, Scheme};
 use rusqlite::{Connection, params};
 
 use super::grabs::fetched_sql;
-use super::{StoreError, day, series_by_id, titles};
+use super::{SeriesRow, StoreError, day, series_by_id, titles};
 use crate::domain::{SeriesId, Timestamp};
 
 /// What a refresh changed.
@@ -47,6 +48,23 @@ struct Stored {
     stays: bool,
     airdate: Option<AirDate>,
     timed: bool,
+    monitored: bool,
+}
+
+/// Whether an episode of `season` that TVmaze adds to the show is monitored, when `stored` is what
+/// the show had.
+fn takes(series: &SeriesRow, stored: &[Stored], season: u16) -> bool {
+    if !series.by_season {
+        return series.monitor_new;
+    }
+    let listed = || stored.iter().filter(|row| row.number.is_some());
+    let last = listed()
+        .filter(|row| row.season == season)
+        .max_by_key(|row| row.number);
+    match last {
+        Some(last) => last.monitored,
+        None => series.monitor_new && listed().all(|row| row.season < season),
+    }
 }
 
 pub(super) fn refresh(
@@ -65,7 +83,7 @@ pub(super) fn refresh(
         return Ok(Some(Refreshed::default()));
     }
     conn.prepare(
-        "UPDATE series SET tvdb = ?2, imdb = ?3, title = ?4, year = ?5, status = ?6, \
+        "UPDATE series SET tvdb = COALESCE(?2, tvdb), imdb = ?3, title = ?4, year = ?5, status = ?6, \
          network = ?7, country = ?8, refreshed = ?9, \
          numbering = COALESCE(numbering, ?10) WHERE id = ?1",
     )?
@@ -140,7 +158,7 @@ pub(super) fn refresh(
             new.number,
             new.name,
             new.aired,
-            series.monitor_new,
+            takes(&series, &stored, new.season),
             new.airdate.map(|day| day.to_string()),
             new.timed,
         ])?;
@@ -152,7 +170,7 @@ pub(super) fn refresh(
 fn stored_episodes(conn: &Connection, id: SeriesId) -> Result<Vec<Stored>, StoreError> {
     let mut statement = conn.prepare(&format!(
         "SELECT id, tvmaze, season, number, title, aired, file IS NOT NULL OR {}, \
-         airdate, timed FROM episode \
+         airdate, timed, monitored FROM episode \
          WHERE series = ?1 ORDER BY id",
         fetched_sql("episode.id")
     ))?;
@@ -167,6 +185,7 @@ fn stored_episodes(conn: &Connection, id: SeriesId) -> Result<Vec<Stored>, Store
             stays: row.get(6)?,
             airdate: day(row, 7)?,
             timed: row.get(8)?,
+            monitored: row.get(9)?,
         })
     })?;
     Ok(rows.collect::<Result<_, _>>()?)
@@ -263,6 +282,7 @@ mod tests {
             stays: false,
             airdate: None,
             timed: true,
+            monitored: true,
         }
     }
 

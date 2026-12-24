@@ -10,6 +10,7 @@ mod grabs;
 mod refresh;
 mod replace;
 mod searches;
+mod seasons;
 mod titles;
 
 use std::collections::{BTreeMap, HashMap};
@@ -36,6 +37,7 @@ pub use refresh::Refreshed;
 pub use replace::ReplaceAsked;
 pub use searches::LastSearch;
 use searches::{Asked, Unanswered, asked_columns, unanswered};
+pub use seasons::{SeasonCounts, SeasonsTaken, SeriesSeasons};
 pub use titles::{NamedShow, TitleRow};
 
 /// A watched show.
@@ -73,6 +75,9 @@ pub struct SeriesRow {
     /// Whether an episode that TVmaze adds is monitored: the rule the show was added with
     /// (`Monitor::All` and `Monitor::Future` take new episodes, `Monitor::None` does not).
     pub monitor_new: bool,
+    /// Whether an episode that TVmaze adds goes as its season does, and `monitor_new` is for a
+    /// season that starts later: the show was asked for by its seasons (`Monitor::Seasons`).
+    pub by_season: bool,
     /// How its releases number its episodes: TVmaze's guess, until a person says otherwise.
     pub numbering: Scheme,
     /// When the show was added.
@@ -174,7 +179,7 @@ pub struct NewSeries {
     /// What it is wanted in, and whether a lower resolution will do until it is found.
     pub wish: Wish,
     /// Which of its episodes are monitored, and whether the ones TVmaze adds later are. `All`
-    /// also queues a search of the whole show. The show is watched whatever this is.
+    /// also queues a search of the whole show, and `Seasons` when it says so. The show is watched whatever this is.
     pub monitor: Monitor,
     /// Now: the show's `added`, its first `refreshed`, and what `Monitor::Future` compares air
     /// dates with.
@@ -368,7 +373,7 @@ const SERIES_OF_JOBS: &str = "SELECT g.nzo_id, s.id, s.title, \
 
 const SERIES_COLUMNS: &str = "id, tvmaze, tvdb, imdb, title, year, status, network, country, \
                               folder, resolution, monitored, monitor_new, added, refreshed, upgrade, \
-                              numbering";
+                              numbering, by_season";
 
 const EPISODE_COLUMNS: &str = concat!(
     "e.id, e.series, e.tvmaze, e.season, e.number, e.title, e.aired, e.monitored, \
@@ -516,10 +521,10 @@ impl Store {
                 let rows = statement.query_map([now.secs()], |row| {
                     Ok(SeriesCounts {
                         series: series_row(row)?,
-                        had: row.get(17)?,
-                        aired: row.get(18)?,
-                        next_air: time_opt(row, 19)?,
-                        next_day: day(row, 20)?,
+                        had: row.get(18)?,
+                        aired: row.get(19)?,
+                        next_air: time_opt(row, 20)?,
+                        next_day: day(row, 21)?,
                     })
                 })?;
                 Ok(rows.collect::<Result<_, _>>()?)
@@ -830,8 +835,10 @@ fn add(conn: &Connection, new: &NewSeries) -> Result<SeriesAdded, StoreError> {
     let id: i64 = conn
         .prepare(
             "INSERT INTO series (tvmaze, tvdb, imdb, title, year, status, network, country, \
-             folder, resolution, monitored, monitor_new, added, refreshed, numbering, upgrade) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, ?11, ?12, ?12, ?13, ?14) RETURNING id",
+             folder, resolution, monitored, monitor_new, added, refreshed, numbering, upgrade, \
+             by_season) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, ?11, ?12, ?12, ?13, ?14, ?15) \
+             RETURNING id",
         )?
         .query_row(
             params![
@@ -845,10 +852,15 @@ fn add(conn: &Connection, new: &NewSeries) -> Result<SeriesAdded, StoreError> {
                 show.country,
                 folder,
                 new.wish.resolution.to_string(),
-                new.monitor != Monitor::None,
+                match &new.monitor {
+                    Monitor::All | Monitor::Future => true,
+                    Monitor::None => false,
+                    Monitor::Seasons(asked) => asked.new_seasons,
+                },
                 new.now.secs(),
                 show.numbering.to_string(),
                 new.wish.upgrade,
+                matches!(new.monitor, Monitor::Seasons(_)),
             ],
             |row| row.get(0),
         )?;
@@ -858,10 +870,11 @@ fn add(conn: &Connection, new: &NewSeries) -> Result<SeriesAdded, StoreError> {
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
     )?;
     for episode in &show.episodes {
-        let monitored = match new.monitor {
+        let monitored = match &new.monitor {
             Monitor::All => true,
             Monitor::Future => !has_aired(episode.aired.map(Timestamp::from_secs), new.now),
             Monitor::None => false,
+            Monitor::Seasons(asked) => asked.seasons.contains(&episode.season),
         };
         let file = new
             .on_disk
@@ -892,7 +905,7 @@ fn add(conn: &Connection, new: &NewSeries) -> Result<SeriesAdded, StoreError> {
         &show.name,
         show.titles.as_deref().unwrap_or_default(),
     )?;
-    if new.monitor == Monitor::All {
+    if new.monitor.searches() {
         queue_whole_show_search(conn, id, new.now)?;
     }
     Ok(SeriesAdded::Created(id))
@@ -956,6 +969,7 @@ fn series_row(row: &Row<'_>) -> rusqlite::Result<SeriesRow> {
             Some(text) => parse_at(16, &text)?,
             None => Scheme::default(),
         },
+        by_season: row.get(17)?,
     })
 }
 

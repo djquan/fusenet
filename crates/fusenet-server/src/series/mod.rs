@@ -28,6 +28,7 @@ mod hunt;
 mod import;
 mod model;
 mod pick;
+mod request;
 mod titles;
 mod tvmaze;
 mod watch;
@@ -44,9 +45,12 @@ use tokio::sync::Notify;
 pub use add::{REFRESH_EVERY_SECS, REFRESH_PER_CALL, RefreshReport};
 pub use error::SeriesError;
 pub use model::{EpisodeView, Hunt, ShowDetail, ShowOfJob, ShowSummary, SpecialView, Wanted};
+pub use request::{Found, Request};
 pub use titles::{Standing, TitleView};
 pub use tvmaze::{Tvmaze, TvmazeError};
 pub use watch::{Stepped, Watch};
+
+pub use model::wish;
 
 use model::Named;
 use titles::Names;
