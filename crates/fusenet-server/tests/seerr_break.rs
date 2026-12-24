@@ -113,3 +113,45 @@ async fn a_show_from_before_takes_new_episodes_as_it_did() {
         }
     }
 }
+
+/// TVmaze gives the number of one show to another that is asked for by it.
+#[tokio::test]
+async fn a_number_that_moved_to_another_show_finds_that_one() {
+    let rig = Rig::start(Vec::new()).await;
+    let now = rig.now();
+    let bare = |id, name: &str| {
+        FakeShow::new(id, name, Some("2005-03-24")).episode(1, 1, "Pilot", Some(now - 30 * DAY))
+    };
+    rig.tvmaze
+        .set_shows(vec![bare(OFFICE, "The Office").tvdb(TVDB)]);
+    let old = rig.series.add(OFFICE, how(Monitor::None)).await.unwrap();
+    rig.tvmaze.set_shows(vec![
+        bare(OFFICE, "The Office"),
+        bare(901, "The Office UK").tvdb(TVDB),
+    ]);
+    rig.series.refresh(old).await.unwrap();
+    let asked = ask_for(&rig, TVDB, &[1], false).await;
+    let show = rig.series.detail(asked).await.unwrap().unwrap().show;
+    assert_eq!(show.title, "The Office UK");
+    assert!(!episode(&rig, old, 1, 1).await.monitored);
+}
+
+/// Both are watched, so two shows have one number.
+#[tokio::test]
+async fn of_two_shows_with_one_number_the_one_tvmaze_gives_it_to_is_found() {
+    let rig = Rig::start(Vec::new()).await;
+    let now = rig.now();
+    let bare = |id, name: &str| {
+        FakeShow::new(id, name, Some("2005-03-24")).episode(1, 1, "Pilot", Some(now - 30 * DAY))
+    };
+    rig.tvmaze
+        .set_shows(vec![bare(OFFICE, "The Office").tvdb(TVDB)]);
+    let old = rig.series.add(OFFICE, how(Monitor::None)).await.unwrap();
+    rig.tvmaze.set_shows(vec![
+        bare(OFFICE, "The Office"),
+        bare(901, "The Office UK").tvdb(TVDB),
+    ]);
+    rig.series.refresh(old).await.unwrap();
+    let new = rig.series.add(901, how(Monitor::None)).await.unwrap();
+    assert_eq!(ask_for(&rig, TVDB, &[1], false).await, new);
+}
