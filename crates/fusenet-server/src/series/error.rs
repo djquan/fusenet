@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use super::tvmaze::TvmazeError;
 use crate::collect::step::Failing;
 use crate::config_writer::ConfigWriterError;
@@ -28,12 +30,37 @@ pub enum SeriesError {
     /// Another file was asked for in the place of one, and a release of the episode is being fetched.
     #[error("The episode is being fetched.")]
     Fetching,
+    /// A show was asked for by its seasons, and it has none of them. These are the ones TVmaze lists.
+    #[error("TVmaze lists none of the seasons asked for: {}", listed(.0))]
+    NoSuchSeason(Vec<u16>),
+    /// Two shows have the TheTVDB id a show was asked for by, so neither is meant for sure.
+    #[error("Two shows here have this TheTVDB id: {0} and {1}. Remove one of them.")]
+    TwoShows(String, String),
+    /// The library is not there: its disk is not mounted.
+    #[error("The library {} is not there.", .0.display())]
+    LibraryAway(PathBuf),
     /// The settings file could not be changed.
     #[error(transparent)]
     Config(#[from] ConfigWriterError),
     /// The store failed.
     #[error(transparent)]
     Store(#[from] StoreError),
+}
+
+fn listed(seasons: &[u16]) -> String {
+    match seasons {
+        [] => "it has no episode of the show.".to_owned(),
+        [one] => format!("it has season {one}."),
+        [first, .., last] => {
+            let whole = usize::from(last - first) + 1 == seasons.len();
+            if whole {
+                format!("it has seasons {first} to {last}.")
+            } else {
+                let all: Vec<String> = seasons.iter().map(u16::to_string).collect();
+                format!("it has seasons {}.", all.join(", "))
+            }
+        }
+    }
 }
 
 impl Failing for SeriesError {

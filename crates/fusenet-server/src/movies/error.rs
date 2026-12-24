@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use super::tmdb::TmdbError;
 use crate::collect::step::Failing;
 use crate::config_writer::ConfigWriterError;
@@ -22,6 +24,9 @@ pub enum MovieError {
     /// Another file was asked for while a release of the movie is being fetched.
     #[error("The movie is being fetched.")]
     Fetching,
+    /// The library is not there: its disk is not mounted.
+    #[error("The library {} is not there.", .0.display())]
+    LibraryAway(PathBuf),
     /// The settings file could not be changed.
     #[error(transparent)]
     Config(#[from] ConfigWriterError),

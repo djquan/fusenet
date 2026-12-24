@@ -209,13 +209,15 @@ fn words(error: &SeriesError) -> String {
 pub(in crate::http::ui) fn refused(error: &SeriesError) -> Response<Body> {
     let status = match error {
         SeriesError::NotFound | SeriesError::Tvmaze(TvmazeError::NotFound) => StatusCode::NOT_FOUND,
-        SeriesError::Already(_) | SeriesError::NoIndexer | SeriesError::Fetching => {
-            StatusCode::CONFLICT
-        }
+        SeriesError::Already(_)
+        | SeriesError::TwoShows(..)
+        | SeriesError::NoIndexer
+        | SeriesError::Fetching => StatusCode::CONFLICT,
         SeriesError::NotATitle => {
             return reply::text(StatusCode::BAD_REQUEST, "the form is not valid");
         }
-        SeriesError::NoCategory => StatusCode::UNPROCESSABLE_ENTITY,
+        SeriesError::NoCategory | SeriesError::NoSuchSeason(_) => StatusCode::UNPROCESSABLE_ENTITY,
+        SeriesError::LibraryAway(_) => StatusCode::SERVICE_UNAVAILABLE,
         SeriesError::Tvmaze(_) => StatusCode::BAD_GATEWAY,
         SeriesError::Config(_) | SeriesError::Store(_) => {
             tracing::warn!(%error, "a page of Series could not do what it was asked");

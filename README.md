@@ -23,6 +23,7 @@ Each link goes to the feature's page in the verification map, which says exactly
 - Unpacks RAR5 and RAR4 sets: stored and compressed, solid, multi-volume ([extract](.claude/skills/verify/features/extract.md)). Unpacks password-protected RAR5 sets, with the password from `--password`, the NZB's `password` meta, or `{{password}}` in the NZB's file name ([passwords](.claude/skills/verify/features/password.md)).
 - Starts unpacking a RAR set while its last volumes are still arriving, and uses the result only if nothing about the volumes is in doubt ([unpack while downloading](.claude/skills/verify/features/direct-unpack.md)).
 - Resumes an interrupted or failed job when you run the same command again, without fetching what it already has ([resume](.claude/skills/verify/features/resume.md), [interrupt](.claude/skills/verify/features/interrupt.md)).
+- Takes requests from Seerr for shows and movies, as its Sonarr and its Radarr ([connecting Seerr](docs/seerr.md)).
 - Limits the download speed ([rate limit](.claude/skills/verify/features/rate-limit.md)).
 - Refuses a job before it starts when the disk does not have room for it.
 - Prints one JSON event per line with `--json`, and exits with a code that says why a job failed ([JSON events and exit codes](.claude/skills/verify/features/json-and-exit-codes.md)). The codes are listed in [`crates/fusenet-cli/README.md`](crates/fusenet-cli/README.md#exit-codes).
@@ -173,19 +174,23 @@ fusenet import prowlarr /path/to/prowlarr_backup_*.zip
 
 `fusenet serve` can do what Sonarr does for a show, with no Sonarr, download client or indexer manager beside it ([the verified journey](.claude/skills/verify/features/series.md), [the plan](docs/series/plan.md)).
 
-1. Open Series and set the library folder: a full path that exists, that fusenet can write to, and that is not its work folder, finished folder or data directory. It is `[series] library` in `config.toml`.
+1. Open Settings, Series and choose the library: a category and its folder. It is the category `series`, in the folder `series` below the finished folder, until you change it. To keep watched shows beside the rest of your TV, set its folder to the full path of that library, such as `/media/tv`. Move the files that are in the old folder yourself.
 2. Press Add, search for the show by name, choose its resolution (Any, or one of 2160p to 480p) and which episodes to monitor (All, Future or None), and press Add on its row.
 3. fusenet reads the show and its episodes from TVmaze, then searches your indexers for each monitored episode that has aired, by TheTVDB id, and reads each indexer's newest TV releases every 15 minutes (`[series] rss_every`). It grabs the best release for the show's resolution as a job in the category `series`, and never grabs a release that failed before.
 4. When the job completes, the video moves to `<library>/Show (Year)/Season 01/Show (Year) - S01E02 - Title [1080p WEB-DL].mkv`. The show's page says Have for the episode, and Unaired, Wanted or Grabbed for the others. The Search and Monitored buttons of a show, a season and an episode work as their names say. Remove stops watching and leaves the files.
 
 ```toml
 [series]
-library = "/media/tv"
 category = "series"   # apart from tv, which a connected Sonarr imports from
 rss_every = "15m"
+
+[[category]]
+name = "series"
+dir = "/media/tv"     # the library
+newznab = []
 ```
 
-Daily shows are matched by air date and anime by absolute number as well. It does not answer Sonarr's own API, or import files that are already on disk. Show data comes from [TVmaze](https://www.tvmaze.com/) under CC BY-SA 4.0.
+Daily shows are matched by air date and anime by absolute number as well. Of Sonarr's own API it answers the part that [Seerr](docs/seerr.md) uses. Show data comes from [TVmaze](https://www.tvmaze.com/) under CC BY-SA 4.0.
 
 ### Categories
 
@@ -239,6 +244,8 @@ The first start of a new version changes the database, and may add keys to the c
 2. In the data directory, delete `fusenet.db-wal` and `fusenet.db-shm`, and copy the `.db` over `fusenet.db`.
 3. Copy the `.config.toml` over the config file and the `.secrets.toml`, if there is one, over `secrets.toml`. Without a copy of `secrets.toml`, delete a `secrets.toml` that is there now.
 4. Give the three files to the user fusenet runs as, with mode 0600, and start the older version.
+
+A `url_base` that starts with `/sonarr` or `/radarr` is refused since both are fusenet's own paths: [change it before the upgrade](docs/seerr.md#upgrading).
 
 What happened since the upgrade is not in the copies: jobs, shows and films that were added, and settings that were changed. No file in a library is touched. Files that gave way to a better one stay in `.fusenet/replaced/` of the library, which the older version never empties.
 

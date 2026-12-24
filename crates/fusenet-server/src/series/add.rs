@@ -6,7 +6,7 @@ use fusenet_tv::tvmaze::{Show, ShowHit};
 
 use super::{Series, SeriesError, TvmazeError, import};
 use crate::collect::step::has_passed;
-use crate::domain::{AddHow, Monitor, SeriesId, Timestamp};
+use crate::domain::{AddHow, SeriesId, Timestamp};
 use crate::settings::ensure_category;
 use crate::store::{NewSeries, OnDisk, Refreshed, SeriesAdded};
 
@@ -54,12 +54,18 @@ impl Series {
     ///
     /// Refused with [`SeriesError::Already`] when the show is watched.
     pub async fn add(&self, tvmaze: u32, how: AddHow) -> Result<SeriesId, SeriesError> {
-        let snapshot = self.inner.live.snapshot();
-        let settings = &snapshot.settings;
         if let Some(have) = self.inner.store.series_by_tvmaze(tvmaze).await? {
             return Err(SeriesError::Already(have.id));
         }
         let show = self.inner.tvmaze.show(tvmaze).await?;
+        self.make_category().await?;
+        self.watch(show, how).await
+    }
+
+    /// Makes the category of the shows' downloads if the file has none.
+    pub(super) async fn make_category(&self) -> Result<(), SeriesError> {
+        let snapshot = self.inner.live.snapshot();
+        let settings = &snapshot.settings;
         let category = &settings.series.category;
         if !settings
             .categories
@@ -72,6 +78,11 @@ impl Series {
                 .edit(move |document| ensure_category(document, &name, &[]))
                 .await?;
         }
+        Ok(())
+    }
+
+    /// Stores the show that TVmaze says is `show`, with what the library has of it.
+    pub(super) async fn watch(&self, show: Show, how: AddHow) -> Result<SeriesId, SeriesError> {
         let folder = library_folder(&show);
         let mut on_disk = self.on_disk(&show, folder.clone()).await;
         loop {
@@ -80,13 +91,13 @@ impl Series {
                 show: show.clone(),
                 on_disk: Some(on_disk),
                 wish: how.wish,
-                monitor: how.monitor,
+                monitor: how.monitor.clone(),
                 now: self.inner.clock.now(),
             };
             match self.inner.store.add_series(new).await? {
                 SeriesAdded::Created(id) => {
                     self.note_titles(id, &show, self.inner.clock.now());
-                    if how.monitor == Monitor::All {
+                    if how.monitor.searches() {
                         self.inner.wake.notify_one();
                     }
                     return Ok(id);
@@ -185,7 +196,15 @@ impl Series {
             lock(&self.inner.untitled).remove(&id);
             return Err(SeriesError::NotFound);
         };
-        let show = self.inner.tvmaze.show(row.tvmaze).await?;
+        let show = match self.inner.tvmaze.show(row.tvmaze).await {
+            Ok(show) => show,
+            Err(error) => {
+                if matches!(error, TvmazeError::NotFound) {
+                    self.inner.store.keep_series_tvdb(id).await?;
+                }
+                return Err(error.into());
+            }
+        };
         self.note_titles(id, &show, now);
         let refreshed = self
             .inner

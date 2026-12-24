@@ -80,6 +80,7 @@ mod serve_retry;
 mod serve_scripts;
 mod serve_search;
 mod serve_secrets;
+mod serve_seerr;
 mod serve_servers;
 mod serve_showlog;
 mod serve_speed;

@@ -86,15 +86,14 @@ async fn cancel_pp_of_a_job_that_is_not_in_post_processing_is_an_item_that_does_
         },
     )
     .await;
-    assert!(stack.call("mode=pause").await.get("status").bool());
-    let waiting = stack.add_nzb("Waiting", &stack.nzb_of(1), "").await;
-    assert!(stack.call("mode=resume").await.get("status").bool());
     let running = stack.add_nzb("Running", &stack.nzb_of(0), "").await;
     stack
         .until(&running, "downloading", |list, slot| {
             list == "queue" && slot.get("status").str() == "Downloading"
         })
         .await;
+    // Added first it could be met in post-processing. The held job keeps it waiting.
+    let waiting = stack.add_nzb("Waiting", &stack.nzb_of(1), "").await;
 
     for value in [
         waiting.as_str(),

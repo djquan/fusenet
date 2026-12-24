@@ -1,0 +1,96 @@
+//! The quality profiles: what a show or a movie can be wanted in, as the pages offer it. Seerr stores
+//! the number of one, so a number means the same for ever: a new wish gets a new number.
+
+use fusenet_tv::Resolution;
+use fusenet_tv::choose::ResolutionFilter;
+use fusenet_tv::upgrade::Wish;
+use serde_json::{Value, json};
+
+const ANY: i64 = 1;
+
+const fn only(resolution: Resolution, upgrade: bool) -> Wish {
+    Wish {
+        resolution: ResolutionFilter::Only(resolution),
+        upgrade,
+    }
+}
+
+const PROFILES: [(i64, &str, Wish); 11] = [
+    (
+        ANY,
+        "Any",
+        Wish {
+            resolution: ResolutionFilter::Any,
+            upgrade: false,
+        },
+    ),
+    (2, "2160p", only(Resolution::R2160, false)),
+    (3, "2160p or lower", only(Resolution::R2160, true)),
+    (4, "1080p", only(Resolution::R1080, false)),
+    (5, "1080p or lower", only(Resolution::R1080, true)),
+    (6, "720p", only(Resolution::R720, false)),
+    (7, "720p or lower", only(Resolution::R720, true)),
+    (8, "576p", only(Resolution::R576, false)),
+    (9, "576p or lower", only(Resolution::R576, true)),
+    (10, "480p", only(Resolution::R480, false)),
+    (11, "480p or lower", only(Resolution::R480, true)),
+];
+
+pub fn list() -> Value {
+    PROFILES
+        .iter()
+        .map(|(id, name, _)| json!({ "id": id, "name": name }))
+        .collect()
+}
+
+/// What the profile `id` wants, if there is one.
+pub fn wish(id: Option<i64>) -> Option<Wish> {
+    PROFILES
+        .iter()
+        .find(|(known, ..)| Some(*known) == id)
+        .map(|(_, _, wish)| *wish)
+}
+
+/// The profile of a wish.
+pub fn of(wish: Wish) -> i64 {
+    PROFILES
+        .iter()
+        .find(|(_, _, known)| *known == wish)
+        .map_or(ANY, |(id, ..)| *id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_number_means_what_it_always_did() {
+        let said: Vec<String> = PROFILES
+            .iter()
+            .map(|(id, name, wish)| format!("{id} {name}: {} {}", wish.resolution, wish.upgrade))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                "1 Any: any false",
+                "2 2160p: 2160p false",
+                "3 2160p or lower: 2160p true",
+                "4 1080p: 1080p false",
+                "5 1080p or lower: 1080p true",
+                "6 720p: 720p false",
+                "7 720p or lower: 720p true",
+                "8 576p: 576p false",
+                "9 576p or lower: 576p true",
+                "10 480p: 480p false",
+                "11 480p or lower: 480p true",
+            ]
+        );
+        for (id, _, wanted) in PROFILES {
+            assert_eq!((of(wanted), wish(Some(id))), (id, Some(wanted)));
+        }
+        assert_eq!(
+            (wish(Some(12)), wish(Some(0)), wish(None)),
+            (None, None, None)
+        );
+    }
+}

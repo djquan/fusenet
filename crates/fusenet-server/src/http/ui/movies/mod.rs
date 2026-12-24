@@ -152,6 +152,7 @@ fn words(error: &MovieError) -> String {
 pub(in crate::http::ui) fn refused(error: &MovieError) -> Response<Body> {
     let status = match error {
         MovieError::NotFound | MovieError::Tmdb(TmdbError::NotFound) => StatusCode::NOT_FOUND,
+        MovieError::LibraryAway(_) => StatusCode::SERVICE_UNAVAILABLE,
         MovieError::Already(_) | MovieError::NoIndexer | MovieError::Fetching => {
             StatusCode::CONFLICT
         }

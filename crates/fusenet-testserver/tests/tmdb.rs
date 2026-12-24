@@ -5,7 +5,7 @@
 
 mod http;
 
-use fusenet_testserver::{FakeMovie, HttpFaults, ReleaseKind, TmdbConfig, TmdbServer};
+use fusenet_testserver::{FakeMovie, HttpFaults, ReleaseKind, TmdbConfig, TmdbServer, TmdbShow};
 use http::{Reply, get};
 use serde_json::{Value, json};
 
@@ -105,6 +105,94 @@ async fn a_movie_has_its_dates_by_country_when_they_are_appended_and_by_themselv
     );
     let undated = ask(&server, "/3/movie/901").await.json();
     assert_eq!(undated["release_date"], "", "as TMDB writes no date");
+}
+
+#[tokio::test]
+async fn a_movie_takes_every_part_that_seerr_appends() {
+    let server = TmdbServer::start(TmdbConfig::new(KEY, movies()))
+        .await
+        .unwrap();
+    let parts = "credits,external_ids,videos,keywords,release_dates,watch/providers";
+    let path = format!("/3/movie/603?language=en&append_to_response={parts}");
+    let movie = ask(&server, &path).await.json();
+    assert_eq!(movie["credits"], json!({ "cast": [], "crew": [] }));
+    assert_eq!(movie["external_ids"]["imdb_id"], "tt0133093");
+    assert_eq!(movie["videos"], json!({ "results": [] }));
+    assert_eq!(movie["keywords"], json!({ "keywords": [] }));
+    assert_eq!(movie["watch/providers"], json!({ "results": {} }));
+    let odd = ask(&server, "/3/movie/603?append_to_response=nonsense").await;
+    assert!(odd.json().get("nonsense").is_none());
+}
+
+fn show() -> TmdbShow {
+    TmdbShow::new(1396, "Show", Some("2013-09-24"))
+        .tvdb(81189)
+        .season(0, None, 3)
+        .season(1, Some("2013-09-24"), 2)
+        .season(2, Some("2014-09-24"), 1)
+}
+
+#[tokio::test]
+async fn a_show_has_its_seasons_and_the_parts_that_are_appended() {
+    let config = TmdbConfig::new(KEY, movies()).shows(vec![show()]);
+    let server = TmdbServer::start(config).await.unwrap();
+    let plain = ask(&server, "/3/tv/1396").await.json();
+    assert_eq!(
+        (&plain["id"], &plain["name"], &plain["first_air_date"]),
+        (&json!(1396), &json!("Show"), &json!("2013-09-24"))
+    );
+    let seasons: Vec<_> = plain["seasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| (&s["season_number"], &s["episode_count"], &s["air_date"]))
+        .collect();
+    assert_eq!(
+        seasons,
+        [
+            (&json!(0), &json!(3), &Value::Null),
+            (&json!(1), &json!(2), &json!("2013-09-24")),
+            (&json!(2), &json!(1), &json!("2014-09-24")),
+        ]
+    );
+    assert_eq!(
+        (&plain["number_of_seasons"], &plain["number_of_episodes"]),
+        (&json!(2), &json!(3)),
+        "the specials are not counted"
+    );
+    assert!(plain.get("external_ids").is_none());
+    let parts =
+        "aggregate_credits,credits,external_ids,keywords,videos,content_ratings,watch/providers";
+    let whole = ask(&server, &format!("/3/tv/1396?append_to_response={parts}")).await;
+    let whole = whole.json();
+    assert_eq!(whole["external_ids"]["tvdb_id"], 81189);
+    for part in ["credits", "aggregate_credits"] {
+        assert_eq!(whole[part], json!({ "cast": [], "crew": [] }), "{part}");
+    }
+    for part in ["keywords", "videos", "content_ratings"] {
+        assert_eq!(whole[part], json!({ "results": [] }), "{part}");
+    }
+    assert_eq!(ask(&server, "/3/tv/1").await.status, 404);
+    assert_eq!(get(server.addr(), "/3/tv/1396").await.status, 401);
+}
+
+#[tokio::test]
+async fn a_show_is_found_by_its_thetvdb_id_alone() {
+    let config = TmdbConfig::new(KEY, movies()).shows(vec![show()]);
+    let server = TmdbServer::start(config).await.unwrap();
+    for (path, ids) in [
+        ("/3/find/81189?external_source=tvdb_id", json!([1396])),
+        ("/3/find/1396?external_source=tvdb_id", json!([])),
+        ("/3/find/81189?external_source=imdb_id", json!([])),
+        ("/3/find/x?external_source=tvdb_id", json!([])),
+    ] {
+        let reply = ask(&server, path).await;
+        let found = reply.json();
+        let hits = found["tv_results"].as_array().unwrap();
+        let found_ids: Vec<_> = hits.iter().map(|hit| hit["id"].clone()).collect();
+        assert_eq!((reply.status, json!(found_ids)), (200, ids), "{path}");
+        assert_eq!(found["movie_results"], json!([]));
+    }
 }
 
 #[tokio::test]

@@ -179,7 +179,11 @@ async fn a_refresh_takes_a_changed_title_and_air_date_and_keeps_the_folder() {
     let detail = rig.series.detail(id).await.unwrap().unwrap();
     assert_eq!(detail.show.title, "The Office (US)");
     assert_eq!(detail.show.folder, "The Office (2005)");
-    assert_eq!(detail.show.tvdb, None, "TVmaze no longer says");
+    assert_eq!(
+        detail.show.tvdb,
+        Some(73_244),
+        "TVmaze no longer says, and Seerr knows the show by it"
+    );
     assert_eq!(detail.show.country, None, "nor where NBC is");
     let first = &detail.episodes;
     assert_eq!(first[0].title, "Pilot (extended)");

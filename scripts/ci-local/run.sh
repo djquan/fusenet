@@ -19,6 +19,7 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 dir=${CI_LOCAL_DIR:-$HOME/fusenet-ci-local/$(printf '%s' "$root" | sha256sum | cut -c1-12)}
 mkdir -p "$dir/tmp"
 cd "$root"
+export CARGO_INCREMENTAL=0 # as in the workflow
 
 job_fmt() {
     cargo fmt --all --check

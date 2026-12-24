@@ -10,7 +10,7 @@ mod history;
 mod indexer;
 mod read;
 mod stats;
-mod system;
+pub(super) mod system;
 
 use axum::body::Body;
 use axum::http::{HeaderValue, Method, Response, StatusCode, header};
@@ -110,7 +110,7 @@ pub async fn handle(ctx: Ctx) -> Response<Body> {
         return refusal;
     }
     match endpoint {
-        Endpoint::SystemStatus => system::status(&ctx).await,
+        Endpoint::SystemStatus => system::status(&ctx, system::App::PROWLARR).await,
         Endpoint::Tag => reply::json(StatusCode::OK, &json!([])),
         Endpoint::Indexers => indexer::list(&ctx).await,
         Endpoint::Categories => indexer::categories(),

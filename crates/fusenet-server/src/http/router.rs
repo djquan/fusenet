@@ -24,6 +24,7 @@ use fusenet_config::UrlBase;
 use hyper::body::Incoming;
 
 use super::accept::Serve;
+use super::arr::Arr;
 use super::body::{ApiReader, BodyLimits, Params, Refusal, StagedFile};
 use super::key::{Credentials, Presented};
 
@@ -95,6 +96,8 @@ pub enum Route {
     Ui,
     /// Row 16: `GET /calendar.ics`.
     Calendar,
+    /// Row 17: everything under `/sonarr` and `/radarr`, the part of their APIs that Seerr speaks.
+    Arr(Arr),
 }
 
 impl Route {
@@ -116,6 +119,7 @@ impl Route {
             Self::Login | Self::Logout => 14,
             Self::Ui => 15,
             Self::Calendar => 16,
+            Self::Arr(_) => 17,
         }
     }
 }
@@ -285,6 +289,21 @@ const TABLE: &[Entry] = &[
     entry(&[Lit("system"), Rest], GetPost, Fixed(Route::Ui)),
     // Row 16.
     entry(&[Lit("calendar.ics")], Get, Fixed(Route::Calendar)),
+    // Row 17. All of it is an API's, so that no address below answers with a page.
+    entry(&[Lit("sonarr")], Any, Fixed(Route::Arr(Arr::Sonarr))),
+    entry(
+        &[Lit("sonarr"), Lit("")],
+        Any,
+        Fixed(Route::Arr(Arr::Sonarr)),
+    ),
+    entry(&[Lit("sonarr"), Rest], Any, Fixed(Route::Arr(Arr::Sonarr))),
+    entry(&[Lit("radarr")], Any, Fixed(Route::Arr(Arr::Radarr))),
+    entry(
+        &[Lit("radarr"), Lit("")],
+        Any,
+        Fixed(Route::Arr(Arr::Radarr)),
+    ),
+    entry(&[Lit("radarr"), Rest], Any, Fixed(Route::Arr(Arr::Radarr))),
 ];
 
 impl Entry {
@@ -710,11 +729,13 @@ mod tests {
                 "newznab",
                 "ping",
                 "queue",
+                "radarr",
                 "sabnzbd",
                 "search",
                 "series",
                 "settings",
                 "setup",
+                "sonarr",
                 "static",
                 "system"
             ]

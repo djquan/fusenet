@@ -453,7 +453,7 @@ pub(super) fn choose_show(series: &SeriesRow, titles: Titles) -> Show {
 }
 
 /// What the show is wanted in.
-pub(super) fn wish(series: &SeriesRow) -> Wish {
+pub fn wish(series: &SeriesRow) -> Wish {
     Wish {
         resolution: series.resolution,
         upgrade: series.upgrade,
@@ -490,6 +490,8 @@ mod tests {
             upgrade: false,
             monitored: true,
             monitor_new: true,
+            by_season: false,
+            tvdb_kept: false,
             numbering: Scheme::Seasons,
             added: Timestamp::from_secs(1),
             refreshed: None,
