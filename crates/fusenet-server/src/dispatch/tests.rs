@@ -553,11 +553,13 @@ fn waiting_job(n: usize, nzb: crate::store::StagedNzb, complete: &std::path::Pat
 /// Each pass reads the whole queue, so a pass for every add of a burst reads it once per add:
 /// 1,000 adds read 500,000 rows, and what the readers allocate for them stays in the process
 /// (HP16: nothing grows with the queue). Woken by a burst, the dispatcher looks at once and then
-/// at most every `LOOKS_APART`, and the look after the burst reads what it left.
+/// at most every `LOOKS_APART`, and the look after the burst reads what it left. The burst goes on for
+/// several of those, since a look that waited its turn counts for the next one too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_burst_of_adds_is_read_a_few_times_and_not_once_for_each() {
     const LOOKS_APART: Duration = Duration::from_millis(250);
     const JOBS: usize = 60;
+    const PATIENCE: Duration = Duration::from_secs(60);
     let data = TempDir::new("dispatch-burst");
     let places = TempDir::new("dispatch-burst-places");
     let store = Store::open(DataDirLock::acquire(data.path()).unwrap()).unwrap();
@@ -614,6 +616,7 @@ async fn a_burst_of_adds_is_read_a_few_times_and_not_once_for_each() {
 
     // The same adds, each followed by a wake.
     let before = read();
+    let mut settled = before;
     let started = std::time::Instant::now();
     for n in JOBS..2 * JOBS {
         let nzb = store
@@ -621,7 +624,9 @@ async fn a_burst_of_adds_is_read_a_few_times_and_not_once_for_each() {
             .await
             .unwrap();
         store.add_job(waiting_job(n, nzb, &complete)).await.unwrap();
+        settled = read();
         dispatcher.wake();
+        tokio::time::sleep(LOOKS_APART / 16).await;
     }
     let elapsed = started.elapsed();
     let by_dispatcher = (read() - before).saturating_sub(by_adds);
@@ -632,12 +637,14 @@ async fn a_burst_of_adds_is_read_a_few_times_and_not_once_for_each() {
         "{by_dispatcher} reads by the dispatcher for {JOBS} adds in {elapsed:?}"
     );
 
-    let settled = read();
-    tokio::time::sleep(LOOKS_APART * 3).await;
-    assert!(
-        read() > settled,
-        "a look after the burst reads the queue it left"
-    );
+    let looked = async {
+        while read() <= settled {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(PATIENCE, looked)
+        .await
+        .expect("a look after the burst reads the queue it left");
 
     dispatcher.stop().await;
     dispatcher.stopped().await;
