@@ -175,3 +175,24 @@ async fn a_stopped_show_comes_back_without_the_seasons_that_start_later() {
         "season 1 was asked for, and no other"
     );
 }
+
+/// The show was added to follow nothing new, and one episode was picked by hand.
+#[tokio::test]
+async fn a_request_for_one_season_does_not_follow_another_a_person_picked_from() {
+    let rig = Rig::start(Vec::new()).await;
+    let now = rig.now();
+    rig.tvmaze.set_shows(vec![office(now)]);
+    let id = rig.series.add(OFFICE, how(Monitor::None)).await.unwrap();
+    let picked = episode(&rig, id, 2, 2).await.id;
+    rig.series
+        .set_monitored(SeriesTarget::Episode(id, picked), true)
+        .await
+        .unwrap();
+    ask_for(&rig, TVDB, &[1], false).await;
+    let more = office(now).episode(2, 3, "Grief Counseling", Some(now + 20 * DAY));
+    read_again(&rig, id, more).await;
+    assert!(
+        !episode(&rig, id, 2, 3).await.monitored,
+        "nobody asked for season 2 or its new episodes"
+    );
+}
