@@ -377,3 +377,25 @@ async fn an_asked_season_turned_off_and_on_again_brings_its_new_episodes() {
     read_again(&rig, id, more).await;
     assert!(episode(&rig, id, 2, 3).await.monitored);
 }
+
+/// The show follows every new episode, whatever else is off. A request takes nothing of that.
+#[tokio::test]
+async fn a_request_does_not_stop_the_new_episodes_of_a_show_that_takes_them_all() {
+    for asked in [false, true] {
+        let rig = Rig::start(Vec::new()).await;
+        let now = rig.now();
+        rig.tvmaze.set_shows(vec![office(now)]);
+        let id = rig.series.add(OFFICE, how(Monitor::All)).await.unwrap();
+        if asked {
+            ask_for(&rig, TVDB, &[2], false).await;
+        }
+        let last = episode(&rig, id, 2, 2).await.id;
+        rig.series
+            .set_monitored(SeriesTarget::Episode(id, last), false)
+            .await
+            .unwrap();
+        let more = office(now).episode(2, 3, "Grief Counseling", Some(now + 20 * DAY));
+        read_again(&rig, id, more).await;
+        assert!(episode(&rig, id, 2, 3).await.monitored, "asked: {asked}");
+    }
+}
