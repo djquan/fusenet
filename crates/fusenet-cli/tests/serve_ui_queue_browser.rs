@@ -1309,3 +1309,45 @@ async fn a_list_that_comes_late_takes_nothing_back_that_the_stream_told() {
     assert_eq!(browser.eval(&status(&ids[1])).await, "Paused");
     order_is(&browser, &[&ids[0], &ids[1]]).await;
 }
+
+#[tokio::test]
+async fn the_first_and_last_choice_stay_reachable_when_the_keyboard_takes_half_the_screen() {
+    let Some(browser) = Browser::start(416, 657, "light").await else {
+        return;
+    };
+    let stack = stack("queue-small-height", true, "").await;
+    stack
+        .add_nzb("Quiet.Quay.S01E01", &nzb("small", None), "")
+        .await;
+    open_queue(&browser, &stack, "").await;
+    for face in FACES {
+        browser.face(face).await;
+        for selector in [".add-link", ".speed-menu", ".pause .menu", "#bulk .menu"] {
+            phone(&browser).await;
+            if selector.starts_with("#bulk") {
+                browser.click("#pick-all").await;
+            }
+            browser.click(&format!("{selector} > summary")).await;
+            for (width, height) in [(416, 344), (720, 396), (924, 430), (416, 657)] {
+                browser.call(json!({"cmd": "viewport", "width": width, "height": height, "mobile": true})).await;
+                let fits = browser.eval(
+                    "(() => { const box = document.querySelector('details.menu[open] > .menu-items'); \
+                     const r = box.getBoundingClientRect(), nav = document.querySelector('.nav'); \
+                     const floor = getComputedStyle(nav).position === 'fixed' ? nav.getBoundingClientRect().top : innerHeight; \
+                     const picks = box.querySelectorAll('button, input:not([type=hidden])'); \
+                     return r.top >= 0 && r.bottom <= floor && r.left >= 0 && r.right <= innerWidth && \
+                       [picks[0], picks[picks.length - 1]].every(e => { \
+                         box.scrollTop = e === picks[0] ? 0 : box.scrollHeight; \
+                         const b = e.getBoundingClientRect(); \
+                         return e.contains(document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2)); }); })()",
+                ).await;
+                assert_eq!(fits, true, "{selector} at {width}×{height}, {face}");
+            }
+            browser.press("Escape").await;
+            if selector.starts_with("#bulk") {
+                browser.click("#bulk [data-bulk=clear]").await;
+            }
+        }
+    }
+    browser.assert_clean("menus on a short screen").await;
+}
