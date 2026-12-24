@@ -1108,3 +1108,75 @@ async fn the_search_and_indexers_pages_are_photographed_for_a_person_to_look_at(
     photograph(&browser, "indexers-forms", 1500).await;
     browser.assert_clean("the photographs").await;
 }
+
+#[tokio::test]
+async fn searching_from_a_closed_filter_keeps_the_season_and_episode() {
+    let Some(browser) = Browser::start(416, 657, "dark").await else {
+        return;
+    };
+    let (fleet, visit) = fleet("cover-search-tv").await;
+    let url = base(&fleet);
+    browser.sign_in(&url, &visit.session).await;
+    browser
+        .goto(&format!("{url}/search?cat=5000&q=Comets&season=1&ep=3"))
+        .await;
+    browser
+        .wait_for("document.querySelector('#results') !== null", 30)
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('.search-filters').open")
+            .await,
+        false
+    );
+    browser
+        .eval("document.querySelector('#search-q').value = 'Paper'; true")
+        .await;
+    browser.click("#search-form button[type=submit]").await;
+    browser
+        .wait_for(
+            "new URL(location.href).searchParams.get('q') === 'Paper'",
+            15,
+        )
+        .await;
+    let chosen = browser
+        .eval("['cat', 'season', 'ep'].map(k => new URL(location.href).searchParams.get(k))")
+        .await;
+    assert_eq!(chosen, json!(["5000", "1", "3"]));
+    browser.assert_clean("submitting folded TV filters").await;
+}
+
+#[tokio::test]
+async fn the_filter_being_edited_stays_open_when_folding_and_the_summary_follows_the_edit() {
+    let Some(browser) = Browser::start(924, 698, "light").await else {
+        return;
+    };
+    let (fleet, visit) = fleet("inner-search-tv").await;
+    let url = base(&fleet);
+    browser.sign_in(&url, &visit.session).await;
+    browser
+        .goto(&format!("{url}/search?cat=5000&q=Comets&season=1&ep=3"))
+        .await;
+    browser
+        .wait_for("document.querySelector('#results') !== null", 30)
+        .await;
+    browser.eval("(() => { const ep = document.querySelector('#search-ep'); ep.focus(); ep.value = '4'; ep.dispatchEvent(new Event('input', {bubbles: true})); return true; })()").await;
+    for (w, h) in [(416, 657), (924, 698), (416, 657)] {
+        browser
+            .call(json!({"cmd":"viewport", "width":w, "height":h, "mobile":true}))
+            .await;
+        let kept = browser.eval(
+            "new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => \
+             done([document.activeElement.id, document.querySelector('#search-ep').checkVisibility()]))))"
+        ).await;
+        assert_eq!(kept, json!(["search-ep", true]), "{w}×{h}");
+    }
+    browser.click(".search-filters > summary").await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('.search-filters > summary').textContent.trim()")
+            .await,
+        "Filters: TV · S1E4"
+    );
+    browser.assert_clean("a filter edit while folding").await;
+}
