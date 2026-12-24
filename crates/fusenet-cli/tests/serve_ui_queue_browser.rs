@@ -1351,3 +1351,59 @@ async fn the_first_and_last_choice_stay_reachable_when_the_keyboard_takes_half_t
     }
     browser.assert_clean("menus on a short screen").await;
 }
+
+#[tokio::test]
+async fn the_queue_names_its_own_pause_and_groups_it_with_the_list_tools() {
+    let Some(browser) = Browser::start(1280, 800, "dark").await else {
+        return;
+    };
+    let stack = stack("queue-toolbar", false, "").await;
+    open_queue(&browser, &stack, "").await;
+    let pause = ".pause > button";
+    for (verb, paused) in [("Pause queue", false), ("Resume queue", true)] {
+        browser
+            .wait_for(
+                &format!("!!document.querySelector('#queue-controls .state--paused') === {paused}"),
+                15,
+            )
+            .await;
+        assert_eq!(
+            browser
+                .eval("document.querySelector('.pause > button').textContent.trim()")
+                .await,
+            verb
+        );
+        for (w, h) in [(1280, 800), (924, 698), (416, 657)] {
+            browser
+                .call(json!({"cmd":"viewport","width":w,"height":h,"mobile":true}))
+                .await;
+            for face in FACES {
+                browser.face(face).await;
+                let where_at = browser.eval(
+                    "(() => { const r = q => document.querySelector(q).getBoundingClientRect(); \
+                     const pause = r('.pause > button'), find = r('#queue-search'); \
+                     return [Math.abs(find.top - pause.top) < 1 && Math.abs(find.bottom - pause.bottom) < 1, \
+                       pause.bottom <= find.top]; })()",
+                ).await;
+                if w == 416 {
+                    assert_eq!(where_at[1], true, "{verb}, {face} {w}");
+                } else if w == 1280 || face == "own" {
+                    assert_eq!(where_at[0], true, "{verb}, {face} {w}");
+                }
+                assert_eq!(
+                    browser.eval(ABOVE_THE_LIST).await,
+                    json!([]),
+                    "{verb}, {face} {w}"
+                );
+            }
+        }
+        browser.click(pause).await;
+    }
+    browser
+        .wait_for(
+            "!document.querySelector('#queue-controls .state--paused')",
+            15,
+        )
+        .await;
+    browser.assert_clean("queue controls across screens").await;
+}
