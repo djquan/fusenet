@@ -418,7 +418,12 @@ fn into_choices(settings: &Settings) -> Vec<Into> {
 async fn search(visit: &Visit, asked: &Asked) -> Found {
     let paged = asked.order.is_default() && asked.find.is_empty();
     let settings = &visit.snap.settings;
-    let request = asked.request(settings);
+    let mut request = asked.request(settings);
+    if paged {
+        // A full upstream page can end exactly at the last row on screen. Look
+        // one release ahead so the Next link reaches the following page.
+        request.limit = Some(PAGE_SIZE + 1);
+    }
     let only = asked.indexer.map(|id| [id]);
     let scope = only.as_ref().map_or(Scope::All, |ids| Scope::Only(ids));
     let who = who();
@@ -458,7 +463,8 @@ async fn search(visit: &Visit, asked: &Asked) -> Found {
     let now = indexers.clock().now().secs();
     let from = asked.offset;
     let (page, total, sort_note) = if paged {
-        (adjacent(&posts), total, String::new())
+        let shown = posts.len().min(PAGE_SIZE as usize);
+        (adjacent(&posts[..shown]), total, String::new())
     } else {
         let covered = u32::try_from(posts.len()).unwrap_or(u32::MAX);
         let words: Vec<String> = asked
