@@ -93,8 +93,8 @@ const AGAIN: u32 = 5;
 /// How many times an occupied folder is picked again for one submit.
 const MAX_REPICKS: u32 = 100;
 /// The least time between two passes that wakes make. A pass reads the whole queue, so a burst of
-/// adds that each woke a pass read it once per add; a wake within this of the last wake that made
-/// a pass is answered by one pass when it is over. Commands, the engine and the timers still make
+/// adds that each woke a pass read it once per add; a wake within this of the last pass that a
+/// wake or a timer made is answered by one pass when it is over. Commands, the engine and the timers still make
 /// a pass at once.
 const LOOKS_APART: Duration = Duration::from_millis(250);
 
@@ -348,7 +348,7 @@ struct Actor {
     /// submitted again with them.
     servers_changed: bool,
     deadline: Option<Instant>,
-    /// When a wake last made a pass.
+    /// When a wake last made a pass, or a timer after it.
     woken: Option<Instant>,
     /// Whether some handle can still send a command.
     commands_open: bool,
@@ -397,6 +397,9 @@ impl Actor {
                     continue;
                 }
                 self.woken = Some(now);
+            } else if matches!(event, Event::Timer) {
+                // It may be the look a wake waits for, so the next one waits from here.
+                self.woken = self.woken.map(|_| Instant::now());
             }
             let handled = match event {
                 Event::Command(command) => self.command(command).await,
