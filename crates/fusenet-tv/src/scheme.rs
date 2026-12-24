@@ -202,7 +202,8 @@ impl Numbers {
         later.any(|(&(of, number), &aired)| {
             of > season
                 && number == last
-                && aired.is_some_and(|aired| (aired..aired + FRESH_SECS).contains(&posted))
+                && aired
+                    .is_some_and(|aired| (0..FRESH_SECS).contains(&posted.saturating_sub(aired)))
                 && numbers
                     .iter()
                     .all(|&number| self.listed.contains_key(&(of, number)))
@@ -244,7 +245,7 @@ impl Numbers {
     fn too_early(&self, named: &[Key], posted: Option<i64>) -> bool {
         posted.is_some_and(|at| {
             let mut aired = named.iter().filter_map(|key| *self.listed.get(key)?);
-            aired.any(|aired| at < aired - EARLY_SECS)
+            aired.any(|aired| at < aired.saturating_sub(EARLY_SECS))
         })
     }
 }
