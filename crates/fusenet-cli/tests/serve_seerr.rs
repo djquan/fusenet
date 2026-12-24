@@ -1490,3 +1490,45 @@ async fn a_folder_name_of_any_length_is_cut_where_it_is_said() {
     );
     assert!(!world.stack.serve.log().contains(&"é".repeat(200)));
 }
+
+/// Requests, looks at the queue and a person's clicks while Seerr monitors episodes by their numbers.
+#[tokio::test]
+async fn episodes_monitored_at_once_with_requests_are_all_on_and_no_other_is() {
+    let world = World::start("seerr-monitor").await;
+    let sonarr = world.sonarr();
+    let quiet = Ask {
+        search: false,
+        ..sonarr.ask()
+    };
+    for round in 0..25 {
+        sonarr.add_series(HARBOR, &[1], &quiet).await.unwrap();
+        let four: Vec<i64> = {
+            let db = world.db();
+            let mut of = db
+                .prepare("SELECT id FROM episode WHERE season = 4 AND number IS NOT NULL")
+                .unwrap();
+            let ids = of.query_map([], |row| row.get(0)).unwrap();
+            ids.map(Result::unwrap).collect()
+        };
+        let on = json!({ "episodeIds": four, "monitored": true });
+        let by_id = format!("/episode?seriesId={}", world.count("SELECT id FROM series"));
+        let (three, one, a, b, seen, all) = tokio::join!(
+            sonarr.add_series(HARBOR, &[3], &quiet),
+            sonarr.add_series(HARBOR, &[1, 3], &quiet),
+            sonarr.ok("PUT", "/episode/monitor", Some(&on)),
+            sonarr.ok("PUT", "/episode/monitor", Some(&on)),
+            sonarr.get(&by_id),
+            sonarr.get("/series"),
+        );
+        three.unwrap();
+        one.unwrap();
+        assert_eq!((&a, &b), (&json!({}), &json!({})));
+        assert_eq!(seen.as_array().unwrap().len(), 6);
+        assert_eq!(all.as_array().unwrap().len(), 1);
+        let is = world.on().1;
+        let whole = |season: i64| is[&season].iter().all(|on| *on);
+        assert!(whole(1) && whole(3) && whole(4), "{round}: {is:?}");
+        assert_eq!(is[&2], [false], "{round}");
+        world.run("DELETE FROM series");
+    }
+}
