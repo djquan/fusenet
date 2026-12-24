@@ -1039,7 +1039,7 @@ textarea:focus-visible {
    by side on a wide page. */
 .home {
   display: grid;
-  gap: var(--space-5) var(--space-6);
+  gap: var(--space-5) var(--gutter);
   max-width: 72rem;
 }
 
@@ -1049,23 +1049,59 @@ textarea:focus-visible {
 
 .home-head {
   margin: 0;
-  border-bottom: 1px solid var(--rule);
 }
 
 .home-head > a {
-  display: block;
-  padding-bottom: var(--space-2);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 2.75rem;
   color: var(--ink);
   text-decoration: none;
 }
 
-.home-head > a:hover {
+.home-head > a::after,
+.places a::after {
+  content: "";
+  width: 0.45rem;
+  height: 0.45rem;
+  margin-inline: auto var(--space-1);
+  border-top: 1.5px solid;
+  border-right: 1.5px solid;
+  transform: rotate(45deg);
+  color: var(--ink-soft);
+}
+
+.home-head > a:hover,
+.home-head > a:hover::after {
   color: var(--signal);
 }
 
 .home-head .count {
-  margin-left: var(--space-1);
+  min-width: 1.5rem;
+  padding: 0 var(--space-2);
+  border-radius: 1rem;
+  background: var(--panel);
   color: var(--ink-soft);
+  font-size: var(--text-small);
+  font-weight: 600;
+  line-height: 1.4rem;
+  letter-spacing: normal;
+  text-align: center;
+}
+
+#home-downloads .home-head {
+  font-size: var(--text-title);
+}
+
+#home-downloads:has(.job--run) .count {
+  background: var(--selected);
+  color: var(--signal);
+}
+
+#home-attention:has(.home-row) .count {
+  background: color-mix(in srgb, var(--red) 10%, transparent);
+  color: var(--red);
 }
 
 .home-list,
@@ -1079,10 +1115,14 @@ textarea:focus-visible {
   position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  gap: 0 var(--space-3);
+  gap: 0.125rem var(--space-3);
   align-items: baseline;
-  padding: var(--space-2) 0;
+  padding: 0.625rem 0;
   border-bottom: 1px solid var(--rule);
+}
+
+.home-row:last-child {
+  border-bottom-color: transparent;
 }
 
 .home-row > .row-name,
@@ -1098,7 +1138,7 @@ textarea:focus-visible {
 }
 
 .home-row > .row-name:hover {
-  text-decoration: underline;
+  color: var(--signal);
 }
 
 /* The whole row leads where its name does. */
@@ -1121,16 +1161,12 @@ textarea:focus-visible {
   white-space: nowrap;
 }
 
-/* The fuse burns along the rule under the row. */
+/* A progress bar takes the place of the rule. Tapping it still opens the job. */
 .home-row > progress {
   position: absolute;
   inset: auto 0 -1px;
-  height: 2px;
-  background: none;
-}
-
-.home-row > progress::-webkit-progress-bar {
-  background: none;
+  height: 0.25rem;
+  pointer-events: none;
 }
 
 .home-row > progress:is([value="0"], :not([value])) {
@@ -1139,18 +1175,36 @@ textarea:focus-visible {
 
 .home-row--notice {
   align-items: center;
-  padding-left: var(--space-3);
-  box-shadow: inset 3px 0 0 var(--red);
+  padding: var(--space-2) var(--space-3);
+  border: 0;
+  border-radius: 0.5rem;
+  background: color-mix(in srgb, var(--red) 7%, transparent);
+  overflow-wrap: anywhere;
+}
+
+.home-row--notice + .home-row--notice {
+  margin-top: var(--space-1);
+}
+
+.home-row--notice .btn {
+  background: var(--bg);
+  color: var(--ink);
 }
 
 .home-links {
   display: flex;
   flex-wrap: wrap;
-  gap: 0 var(--space-5);
-  padding-top: var(--space-2);
+  gap: var(--space-3);
 }
 
-@media (min-width: 60rem) {
+.home-links a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  font-weight: 500;
+}
+
+@media (width >= 43rem) {
   .home {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -1163,18 +1217,19 @@ textarea:focus-visible {
 
 @media (max-width: 47.5rem) {
   .home {
-    gap: var(--space-4);
+    gap: var(--space-3) var(--space-5);
   }
 
-  .home-links a {
-    display: inline-flex;
-    align-items: center;
-    min-width: 2.75rem;
-    min-height: 2.75rem;
+  .home-row {
+    padding-block: var(--space-2);
   }
+}
 
-  .home-links {
-    padding-top: 0;
+@media (width < 22rem) {
+  .home-row--notice {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: start;
+    gap: var(--space-2);
   }
 }
 
@@ -1183,6 +1238,10 @@ textarea:focus-visible {
   margin: var(--space-4) 0 0;
   padding: 0;
   list-style: none;
+}
+
+.places a:has(.nav-badge)::after {
+  margin-left: 0;
 }
 
 .places a {
@@ -1413,7 +1472,7 @@ textarea:focus-visible {
   font-weight: 500;
 }
 
-/* A link in a row goes to what the row is about, so it reads as the row's words, underlined. */
+/* Secondary links within a row keep their underline. */
 .series-table > tbody :is(.col-title, .col-show, .col-link) > a,
 a[data-f="category"],
 [data-f="lands"] > a,
@@ -3982,6 +4041,38 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
 
 .hits .col-add form {
   margin: 0;
+}
+
+/* Like Home, a library row is one link. A movie can also have a separate
+   link to its job and a Search button, both above the title's hit area. */
+.show-row,
+.movie {
+  position: relative;
+}
+
+:is(.show-row, .movie) > .col-title > a {
+  text-decoration: none;
+}
+
+:is(.show-row, .movie) > .col-title > a::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.movie :is(.col-state a, button) {
+  position: relative;
+}
+
+@media (hover: hover) {
+  :is(.movie, .show-row):has(> .col-title > a:hover),
+  .home-row:has(> .row-name:hover) {
+    background: var(--hover);
+  }
+}
+
+:is(.show-row, .movie) > .col-title > a:hover {
+  color: var(--signal);
 }
 
 /* How much of what aired is here: the number, and the fuse that says it at a glance. It is quiet:
