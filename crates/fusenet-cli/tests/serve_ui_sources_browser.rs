@@ -1168,10 +1168,21 @@ async fn the_filter_being_edited_stays_open_when_folding_and_the_summary_follows
         return;
     };
     let (fleet, visit) = fleet("inner-search-tv").await;
+    // The parentheses belong to the name, even when they resemble a status.
+    let config = &fleet.stack.serve.config;
+    let renamed = std::fs::read_to_string(config).unwrap().replacen(
+        "name = \"Fake 1\"",
+        "name = \"Library (West)\"",
+        1,
+    );
+    std::fs::write(config, renamed).unwrap();
+    assert_eq!(fleet.stack.serve.reload().await.status, 200);
     let url = base(&fleet);
     browser.sign_in(&url, &visit.session).await;
     browser
-        .goto(&format!("{url}/search?cat=5000&q=Comets&season=1&ep=3"))
+        .goto(&format!(
+            "{url}/search?cat=5000&q=Comets&season=1&ep=3&indexer=1"
+        ))
         .await;
     browser
         .wait_for("document.querySelector('#results') !== null", 30)
@@ -1192,7 +1203,7 @@ async fn the_filter_being_edited_stays_open_when_folding_and_the_summary_follows
         browser
             .eval("document.querySelector('.search-filters > summary').textContent.trim()")
             .await,
-        "Filters: TV · S1E4"
+        "Filters: TV · S1E4 · Library (West)"
     );
     browser.assert_clean("a filter edit while folding").await;
 }

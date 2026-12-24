@@ -1325,7 +1325,9 @@ async fn the_indexer_filter_says_which_indexers_are_off_failing_or_refused_and_a
         (4, "Fake 4 (key refused)"),
     ] {
         assert!(
-            select.contains(&format!("<option value=\"{id}\">{label}</option>")),
+            select.contains(&format!(
+                "<option value=\"{id}\" data-name=\"Fake {id}\">{label}</option>"
+            )),
             "{label}: {select}"
         );
     }
