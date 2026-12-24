@@ -15,11 +15,11 @@
 
 :root {
   color-scheme: light dark;
-  --bg: #edf0f1;
-  --panel: #f7f9f9;
-  --ink: #1b2730;
-  --ink-soft: #52616b;
-  --rule: #d0d8dc;
+  --bg: #ffffff;
+  --panel: #f5f7f9;
+  --ink: #182432;
+  --ink-soft: #536478;
+  --rule: #dee5eb;
   --edge: #7a8a94;
   --signal: #08707c;
   --on-signal: #ffffff;
@@ -29,7 +29,10 @@
   --on-red: #ffffff;
   --violet: #5b4fc7;
   --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  --rail: 11.5rem;
+  --rail: 12rem;
+  --selected: color-mix(in srgb, var(--signal) 11%, var(--bg));
+  --hover: color-mix(in srgb, var(--ink) 5%, transparent);
+  --gutter: clamp(1.5rem, 2.5vw, 2.5rem);
   /* The one scale of the spaces between things, and the five sizes of type. */
   --space-1: 0.25rem;
   --space-2: 0.5rem;
@@ -40,21 +43,21 @@
   --text-small: 0.8125rem;
   --text-body: 0.9375rem;
   --text-head: 1.125rem;
-  --text-title: 1.375rem;
+  --text-title: 1.5rem;
   --text-speed: 2.1rem;
 
   /* How tall a box or a button is, and one that belongs to a row. */
-  --control: 2.25rem;
+  --control: 2.375rem;
   --row-control: 2rem;
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #11171b;
-    --panel: #172025;
-    --ink: #e2e9ec;
-    --ink-soft: #9db0ba;
-    --rule: #26333b;
+    --bg: #10161e;
+    --panel: #18212b;
+    --ink: #e8edf4;
+    --ink-soft: #a2b1c4;
+    --rule: #293440;
     --edge: #617480;
     --signal: #47c2d1;
     --on-signal: #08262b;
@@ -95,7 +98,7 @@ h3 {
   margin: 0 0 var(--space-2);
   font-weight: 650;
   line-height: 1.2;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.025em;
 }
 
 h1 {
@@ -112,6 +115,7 @@ p {
 
 a {
   color: var(--signal);
+  text-underline-offset: 0.18em;
 }
 
 code {
@@ -149,31 +153,26 @@ code {
   top: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
+  gap: var(--space-5);
   height: 100vh;
   height: 100dvh;
-  padding: var(--space-5) var(--space-3);
+  overflow-y: auto;
+  padding: var(--gutter) var(--space-3) var(--space-4);
   border-right: 1px solid var(--rule);
+  background: var(--panel);
 }
 
-.brand {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: 0 var(--space-2);
+.brand,
+.gate-mark {
   color: var(--ink);
-  font-size: var(--text-head);
-  font-weight: 650;
-  letter-spacing: -0.02em;
+  font-weight: 750;
+  letter-spacing: -0.045em;
   text-decoration: none;
 }
 
-.brand::before {
-  content: "";
-  width: 1rem;
-  height: 2px;
-  background: linear-gradient(90deg, var(--rule), var(--signal));
-  box-shadow: 0 0 6px var(--signal);
+.brand {
+  padding-inline: var(--space-3);
+  font-size: 1.3125rem;
 }
 
 .nav {
@@ -182,32 +181,53 @@ code {
   gap: var(--space-1);
 }
 
-.nav a {
-  padding: var(--space-2) var(--space-2);
-  border-left: 2px solid transparent;
-  border-radius: 0 3px 3px 0;
+.nav a,
+.places a {
+  display: flex;
+  position: relative;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: 2.75rem;
+  padding-inline: var(--space-3);
+  border-radius: 0.5rem;
   color: var(--ink-soft);
+  font-weight: 500;
   text-decoration: none;
 }
 
-.nav a:hover {
+.nav a:hover,
+.places a:hover,
+.logout .btn--quiet:hover {
   color: var(--ink);
+  background: var(--hover);
 }
 
 .nav a[aria-current] {
-  border-left-color: var(--signal);
-  color: var(--ink);
-  font-weight: 600;
+  background: var(--selected);
+  color: var(--signal);
+  font-weight: 650;
 }
 
-.nav-phone {
+.nav-icon {
+  flex: none;
+  order: -1;
+  width: 1.25rem;
+  height: 1.25rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
+}
+
+.nav .nav-phone {
   display: none;
 }
 
 .nav-badge {
   display: inline-block;
   min-width: 1.25rem;
-  margin-left: var(--space-2);
+  margin-left: auto;
   padding: 0 var(--space-1);
   border-radius: 0.65rem;
   background: var(--red);
@@ -225,7 +245,7 @@ code {
 .page {
   width: 100%;
   max-width: 100rem;
-  padding: var(--space-5) var(--space-5) var(--space-6);
+  padding: var(--gutter) var(--gutter) var(--space-6);
 }
 
 .page:focus {
@@ -265,7 +285,7 @@ code {
   min-height: var(--control);
   padding: 0 var(--space-3);
   border: 1px solid var(--edge);
-  border-radius: 4px;
+  border-radius: 0.45rem;
   background: transparent;
   color: var(--ink);
   font: inherit;
@@ -300,6 +320,7 @@ code {
   min-height: var(--row-control);
   border-color: var(--rule);
   font-size: var(--text-small);
+  font-weight: 500;
   background: var(--panel);
   color: var(--ink-soft);
 }
@@ -318,7 +339,7 @@ code {
 }
 
 .logout .btn--quiet {
-  padding-inline: var(--space-2);
+  padding-inline: var(--space-3);
 }
 
 .menu-items .btn--quiet:is(:hover, :focus-visible) {
@@ -382,8 +403,8 @@ textarea {
   min-height: var(--control);
   padding: 0 var(--space-2);
   border: 1px solid var(--edge);
-  border-radius: 4px;
-  background: var(--panel);
+  border-radius: 0.45rem;
+  background: var(--bg);
   color: var(--ink);
   font: inherit;
 }
@@ -651,7 +672,7 @@ textarea:focus-visible {
 
 .gate {
   max-width: 24rem;
-  margin: 14vh auto var(--space-6);
+  margin: clamp(2rem, 16dvh, 10rem) auto var(--space-6);
   padding: 0 var(--space-5);
 }
 
@@ -665,20 +686,14 @@ textarea:focus-visible {
 }
 
 .gate-mark {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
   margin-bottom: var(--space-5);
-  font-size: var(--text-title);
-  letter-spacing: -0.03em;
+  font-size: 1.75rem;
 }
 
-.gate-mark::after {
-  content: "";
-  width: 3.5rem;
-  height: 2px;
-  background: linear-gradient(90deg, var(--rule), var(--signal));
-  box-shadow: 0 0 8px var(--signal);
+.gate:not(.gate--wide) .btn--primary {
+  width: 100%;
+  min-height: 2.75rem;
+  margin-top: var(--space-1);
 }
 
 /* What the script tells the visitor: a notice (red until it is closed, teal for five seconds), the
@@ -780,7 +795,70 @@ textarea:focus-visible {
   justify-content: flex-end;
 }
 
+/* A narrow rail keeps the whole navigation on the inner screen of a foldable.
+   Its links scroll independently in a short landscape window. */
+@media (width <= 72rem) {
+  :root {
+    --rail: 5.75rem;
+    --gutter: 1.25rem;
+    --control: 2.75rem;
+    --row-control: 2.75rem;
+  }
+
+  .rail {
+    align-items: center;
+    gap: var(--space-3);
+    padding: var(--space-4) var(--space-1);
+  }
+
+  .brand {
+    padding: 0;
+    font-size: 1rem;
+  }
+
+  .nav {
+    width: 100%;
+    gap: 0;
+  }
+
+  .nav a {
+    flex-direction: column;
+    justify-content: center;
+    gap: 0.15rem;
+    padding: 0.45rem 0;
+    font-size: var(--text-small);
+  }
+
+  .nav .nav-badge {
+    position: absolute;
+    top: 0.125rem;
+    right: max(0.125rem, 50% - 1.5rem);
+    min-width: 1rem;
+    padding: 0 0.2rem;
+    font-size: 0.6875rem;
+    line-height: 1rem;
+  }
+
+  .logout .btn--quiet {
+    padding-inline: var(--space-2);
+    font-size: var(--text-small);
+  }
+
+  .tabs a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 2.75rem;
+  }
+}
+
 @media (max-width: 47.5rem) {
+  :root {
+    --gutter: 1rem;
+    --text-title: 1.375rem;
+    --tab-bar: calc(3.75rem + env(safe-area-inset-bottom));
+    scroll-padding-bottom: calc(var(--tab-bar) + var(--space-2));
+  }
+
   .shell {
     display: block;
   }
@@ -788,25 +866,26 @@ textarea:focus-visible {
   .rail {
     position: static;
     flex-direction: row;
-    align-items: center;
     justify-content: space-between;
     height: auto;
-    padding: 0 var(--space-4);
+    overflow: visible;
+    padding: env(safe-area-inset-top) var(--gutter) 0;
     border-right: 0;
     border-bottom: 1px solid var(--rule);
   }
 
   .brand {
-    padding: 0;
+    font-size: var(--text-head);
   }
 
   .nav {
     position: fixed;
-    inset: auto 0 0 0;
+    inset: auto 0 0;
     z-index: 5;
     flex-direction: row;
-    gap: 0;
-    padding-bottom: env(safe-area-inset-bottom);
+    height: var(--tab-bar);
+    padding-block: var(--space-1) calc(var(--space-1) + env(safe-area-inset-bottom));
+    padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
     border-top: 1px solid var(--rule);
     background: var(--panel);
   }
@@ -814,50 +893,42 @@ textarea:focus-visible {
   .nav a {
     flex: 1 1 0;
     min-width: 0;
-    min-height: 2.75rem;
-    padding: var(--space-3) 0;
-    border-left: 0;
-    border-top: 2px solid transparent;
-    border-radius: 0;
+    padding: 0;
     font-size: min(var(--text-small), 3.4vw);
-    text-align: center;
-    position: relative;
+    outline-offset: -2px;
   }
 
   .nav a[aria-current] {
-    border-top-color: var(--signal);
+    background: transparent;
+  }
+
+  .nav a[aria-current]::before {
+    content: "";
+    position: absolute;
+    inset: calc(-1 * var(--space-1) - 1px) 20% auto;
+    height: 3px;
+    border-radius: 0 0 3px 3px;
+    background: var(--signal);
   }
 
   .nav .nav-phone {
-    display: block;
+    display: flex;
   }
 
   .nav .nav-wide {
     display: none;
   }
 
-  /* Six tabs are 60px each at 360px: the count sits on a tab's corner and does not take its width. */
-  .nav-badge {
-    position: absolute;
-    top: 0.1rem;
-    right: 0.4rem;
-    min-width: 1rem;
-    margin: 0;
-    padding: 0 var(--space-1);
-    font-size: var(--text-small);
-    line-height: 1rem;
-  }
-
   .logout {
-    margin-top: 0;
+    margin: 0 calc(-1 * var(--space-2)) 0 0;
   }
 
   .page {
-    padding: var(--space-3) var(--space-4) 5.5rem;
+    padding: var(--space-3) var(--gutter) calc(var(--tab-bar) + var(--space-5));
   }
 
   .notice-live {
-    bottom: 4.5rem;
+    bottom: calc(var(--tab-bar) + var(--space-2));
   }
 
   .offline {
@@ -874,8 +945,7 @@ textarea:focus-visible {
   }
 
   table a,
-  .pager a,
-  .tabs a {
+  .pager a {
     display: inline-flex;
     align-items: center;
     min-height: 2.75rem;
@@ -890,8 +960,9 @@ textarea:focus-visible {
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  .btn {
-    transition: border-color 0.12s, color 0.12s;
+  .btn,
+  .nav a {
+    transition: background-color 0.12s, border-color 0.12s, color 0.12s;
   }
 }
 
@@ -1109,27 +1180,17 @@ textarea:focus-visible {
 
 /* More: the places a phone's navigation has no room for. */
 .places {
-  margin: 0;
+  margin: var(--space-4) 0 0;
   padding: 0;
-  border-top: 1px solid var(--rule);
   list-style: none;
 }
 
 .places a {
-  display: flex;
-  align-items: center;
-  min-height: 2.75rem;
+  min-height: 3.5rem;
+  padding-inline: var(--space-2);
   border-bottom: 1px solid var(--rule);
+  border-radius: 0;
   color: var(--ink);
-  font-weight: 600;
-  text-decoration: none;
-}
-
-.places .nav-badge {
-  position: static;
-  min-width: 1.25rem;
-  margin-left: var(--space-2);
-  line-height: 1.25rem;
 }
 
 /* Copy calendar link: the link is there for the clipboard and is not shown. */
@@ -1665,7 +1726,10 @@ a.chip {
   .search-options {
     flex-wrap: wrap;
   }
+}
 
+/* Leave the action visible at the right until there is room for all eight columns. */
+@media (width <= 76rem) {
   .releases,
   .releases > thead,
   .releases > tbody {
@@ -1693,6 +1757,12 @@ a.chip {
     flex: none;
     padding: 0;
     border: 0;
+  }
+
+  .releases > thead a {
+    display: inline-flex;
+    min-height: 2.75rem;
+    align-items: center;
   }
 
   .releases > thead .col-title {
@@ -1856,6 +1926,34 @@ a.chip {
   .result-into {
     display: inline;
     margin-left: var(--space-1);
+  }
+}
+
+@media (47.5rem < width <= 76rem) {
+  .search-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .search-filters {
+    grid-area: 2 / 1 / 3 / -1;
+  }
+
+  .search-options {
+    flex-wrap: wrap;
+  }
+
+  .releases > tbody > tr {
+    --act: 1 / act / 5;
+    padding-block: var(--space-3);
+  }
+
+  .release .row-name {
+    grid-column: facts / act;
+  }
+
+  .release-facts {
+    display: flex;
   }
 }
 
@@ -2160,7 +2258,7 @@ a.chip {
 .bulkbar {
   position: fixed;
   bottom: var(--space-3);
-  left: calc(var(--rail) + var(--space-5));
+  left: calc(var(--rail) + var(--gutter));
   z-index: 5;
   display: flex;
   flex-wrap: wrap;
@@ -2365,7 +2463,7 @@ progress::-moz-progress-bar {
   min-width: 14rem;
   padding: var(--space-2);
   border: 1px solid var(--rule);
-  border-radius: 4px;
+  border-radius: 0.625rem;
   background: var(--panel);
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.18);
 }
@@ -2536,7 +2634,7 @@ progress::-moz-progress-bar {
 
   .bulkbar {
     right: var(--space-4);
-    bottom: calc(3.5rem + env(safe-area-inset-bottom));
+    bottom: calc(var(--tab-bar) + var(--space-2));
     left: var(--space-4);
     padding: var(--space-2);
   }
@@ -2547,11 +2645,11 @@ progress::-moz-progress-bar {
 
   /* The room of the bar, whose acts take three lines in a wide font with large text. */
   .is-picking .page {
-    padding-bottom: 14.5rem;
+    padding-bottom: calc(var(--tab-bar) + 11rem);
   }
 
   .is-picking .notice-live {
-    bottom: 14.5rem;
+    bottom: calc(var(--tab-bar) + 11rem);
   }
 
   .job {
@@ -3281,7 +3379,7 @@ h2.count {
 
 .fields {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(15rem, 100%), 1fr));
   align-items: start;
   gap: var(--space-4) var(--space-5);
   margin-bottom: var(--space-4);
@@ -3301,7 +3399,7 @@ h2.count {
 }
 
 .fields--wide {
-  grid-template-columns: repeat(auto-fill, minmax(20rem, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(20rem, 100%), 1fr));
 }
 
 .fields .field--check {
@@ -3469,13 +3567,13 @@ input:disabled {
   overflow-wrap: anywhere;
 }
 
-@media (max-width: 47.5rem) {
+@media (width <= 72rem) {
   /* One line, from edge to edge, that a finger moves. Where no script can start it at the current
      tab, all of them show. */
   .tabs {
     flex-wrap: nowrap;
-    margin-inline: calc(-1 * var(--space-4));
-    padding-inline: var(--space-4);
+    margin-inline: calc(-1 * var(--gutter));
+    padding-inline: var(--gutter);
     overflow-x: auto;
     scrollbar-width: none;
   }
@@ -3491,7 +3589,26 @@ input:disabled {
       flex-wrap: wrap;
     }
   }
+}
 
+@media (47.5rem < width <= 72rem) {
+  /* Give facts their own line instead of squeezing them between the name and its actions. */
+  .item:not(.item--row) {
+    --acts-from: 2;
+    grid-template-columns: minmax(0, 1fr) repeat(var(--acts), auto);
+  }
+
+  .item:not(.item--row) > :is(.item-facts, .item-says) {
+    grid-area: 2 / 1 / 3 / -1;
+    margin: var(--space-2) 0 0;
+  }
+
+  .item:not(.item--row) > .item-health {
+    grid-row: 3;
+  }
+}
+
+@media (max-width: 47.5rem) {
   .key,
   .warnings li {
     grid-template-columns: minmax(0, 1fr);
@@ -3728,6 +3845,11 @@ main:has(.form-changed) .alert--changed {
 }
 
 @media (max-width: 47.5rem) {
+  .stats {
+    display: block;
+    overflow-wrap: anywhere;
+  }
+
   .stats thead {
     display: none;
   }
@@ -3749,6 +3871,7 @@ main:has(.form-changed) .alert--changed {
 
   .stats td {
     display: flex;
+    white-space: normal;
     justify-content: space-between;
     gap: var(--space-4);
     border: 0;
@@ -3756,6 +3879,7 @@ main:has(.form-changed) .alert--changed {
   }
 
   .stats td::before {
+    flex: none;
     content: attr(data-label);
     color: var(--ink-soft);
   }
@@ -3884,6 +4008,30 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
 
 .shows .had > progress {
   width: 100%;
+}
+
+@media (47.5rem < width <= 72rem) {
+  .series-table:not(.episodes) .col-title {
+    min-width: 0;
+  }
+
+  .series-table:not(.episodes) > :is(thead, tbody) > tr > :is(th, td) {
+    padding-right: var(--space-2);
+  }
+
+  .series-table:not(.episodes) > tbody > tr > :is(.col-status, .col-network, .col-aired) {
+    white-space: normal;
+    overflow-wrap: break-word;
+  }
+
+  .shows .col-count {
+    width: 18%;
+  }
+
+  .shows .had {
+    grid-template-columns: minmax(2.75rem, auto) minmax(2rem, 1fr);
+    font-size: var(--text-small);
+  }
 }
 
 .show-head {
@@ -4330,12 +4478,42 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
     display: block;
   }
 
-  .series-table > thead {
+  /* Keep the four sort links as a touch row. Only plain column headings move off screen. */
+  .series-table:not(:has(> thead [aria-sort])) > thead {
     position: absolute;
     width: 1px;
     height: 1px;
     overflow: hidden;
     clip-path: inset(50%);
+  }
+
+  .list-head:has(~ .series-table > thead [aria-sort]) {
+    padding-bottom: 0;
+    border-bottom: 0;
+  }
+
+  .series-table:has(> thead [aria-sort]) > thead {
+    display: block;
+  }
+
+  .series-table:has(> thead [aria-sort]) > thead > tr {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 var(--space-4);
+    border-bottom: 1px solid var(--rule);
+  }
+
+  .series-table:has(> thead [aria-sort]) > thead th {
+    padding: 0;
+    border: 0;
+  }
+
+  .series-table:has(> thead [aria-sort]) > thead th:not(:has(a)) {
+    display: none;
+  }
+
+  .series-table > thead a {
+    min-width: 2.75rem;
   }
 
   /* A link of a row is a finger tall and takes no room for it. */
@@ -4385,6 +4563,8 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
 
   .shows > tbody > tr > .col-network {
     grid-area: 2 / 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .shows > tbody > tr > .col-status {
@@ -4398,6 +4578,34 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   .shows > tbody > tr > .col-aired {
     grid-area: 2 / 3 / 3 / 5;
     text-align: right;
+  }
+
+  /* In a narrow split window the day gets its own line. */
+  @media (width < 22rem) {
+    .shows > tbody > tr {
+      grid-template-columns: minmax(0, 1fr) auto;
+    }
+
+    .shows > tbody > tr > .col-title {
+      grid-column: 1;
+    }
+
+    .shows > tbody > tr > .col-count {
+      grid-column: 2;
+    }
+
+    .shows .had {
+      grid-template-columns: auto 2rem;
+    }
+
+    .shows > tbody > tr > .col-status {
+      text-align: right;
+    }
+
+    .shows > tbody > tr > .col-aired {
+      grid-area: 3 / 1 / 4 / -1;
+      text-align: left;
+    }
   }
 
   /* An episode that airs: its show and when, then its code and title. */
@@ -4629,9 +4837,11 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
 }
 
 /* The Movies pages: the list and Wanted are one table, and a movie is its state over its facts. */
-.series-table.movies .col-aired,
-.movies-coming .col-aired {
-  width: 7.5rem;
+@media (width > 47.5rem) {
+  .series-table.movies .col-aired,
+  .movies-coming .col-aired {
+    width: 7.5rem;
+  }
 }
 
 .series-table.movies .col-act {
@@ -4807,11 +5017,6 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
 /* The kit on a phone. */
 
 @media (max-width: 47.5rem) {
-  :root {
-    --control: 2.75rem;
-    --row-control: 2.75rem;
-  }
-
   /* A button is a finger wide, and a disclosure in the text a finger tall. */
   .btn {
     min-width: 2.75rem;

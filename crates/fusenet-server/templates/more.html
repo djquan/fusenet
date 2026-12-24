@@ -3,5 +3,5 @@
 {% block title %}More - fusenet{% endblock %}
 {% block content %}
 <h1>More</h1>
-<ul class="places">{% for place in places %}<li><a href="{{ place.href }}"{% call n::counted(place) %}{% endcall %}>{{ place.label }}{% call n::badge(place) %}{% endcall %}</a></li>{% endfor %}</ul>
+<ul class="places">{% for place in places %}<li><a href="{{ place.href }}"{% call n::counted(place) %}{% endcall %}>{{ place.label }}{% call n::badge(place) %}{% endcall %}{% call n::icon(place.nav) %}{% endcall %}</a></li>{% endfor %}</ul>
 {% endblock %}
