@@ -31,7 +31,7 @@ const REMIND_SECS: i64 = 6 * 3_600;
 
 /// How long after a service was said to have stopped the same is news again, in seconds: a week.
 /// One that was taken out of the settings meanwhile never said that it works.
-const STILL_SECS: i64 = 7 * 86_400;
+pub(super) const STILL_SECS: i64 = 7 * 86_400;
 
 /// What to do with the events of a topic now.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,7 +87,11 @@ pub fn judge(topic: &NoticeTopic, now: Timestamp) -> Verdict {
 /// How long after the service of `topic` was said to work it is said to have stopped again.
 fn flaps(topic: &NoticeTopic, now: Timestamp) -> i64 {
     let since = now.secs().saturating_sub(FLAPS_WITHIN_SECS);
-    let lately = topic.stops.iter().filter(|at| at.secs() > since).count();
+    let lately = topic
+        .stops
+        .iter()
+        .filter(|at| at.secs() > since && at.secs() <= now.secs())
+        .count();
     FLAPS_SECS[lately.saturating_sub(1).min(FLAPS_SECS.len() - 1)]
 }
 

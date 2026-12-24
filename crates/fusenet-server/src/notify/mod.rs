@@ -28,6 +28,7 @@ use tokio::task::JoinHandle;
 
 use crate::app::AppState;
 use crate::domain::Timestamp;
+use crate::domain::notice::Event;
 use crate::redact::Redactor;
 use crate::settings::Snapshot;
 use crate::store::{ClaimedMessage, StoreError};
@@ -121,7 +122,7 @@ impl Notify {
         Ok(())
     }
 
-    async fn route(&self, snap: &Snapshot, now: Timestamp) -> Result<(), StoreError> {
+    async fn route(&mut self, snap: &Snapshot, now: Timestamp) -> Result<(), StoreError> {
         let store = self.app.store();
         for topic in store.notice_topics().await? {
             let told = match window::judge(&topic, now) {
@@ -136,7 +137,18 @@ impl Notify {
                     .collect()
             });
             let ids = topic.waiting.iter().map(|event| event.id).collect();
-            store.route_notices(ids, told, to, now).await?;
+            // After a restart the first observation may repeat a stop already
+            // told of. Keep the original reminder date in that case.
+            let stopped = match (&told, topic.told) {
+                (Some(Event::Stopped { service, .. }), _) => Some((service.clone(), now)),
+                (None, Some((at, Event::Stopped { service, .. }))) => Some((service, at)),
+                _ => None,
+            };
+            if store.route_notices(ids, told, to, now).await?
+                && let Some((service, at)) = stopped
+            {
+                self.watcher.remember_stop(service, at);
+            }
         }
         Ok(())
     }
