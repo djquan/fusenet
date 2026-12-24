@@ -177,6 +177,14 @@ async fn a_show_has_its_seasons_and_the_parts_that_are_appended() {
 }
 
 #[tokio::test]
+async fn a_shows_total_can_exceed_the_count_of_one_season() {
+    let config = TmdbConfig::new(KEY, movies()).shows(vec![show().season(3, None, u32::MAX)]);
+    let server = TmdbServer::start(config).await.unwrap();
+    let plain = ask(&server, "/3/tv/1396").await.json();
+    assert_eq!(plain["number_of_episodes"], u64::from(u32::MAX) + 3);
+}
+
+#[tokio::test]
 async fn a_show_is_found_by_its_thetvdb_id_alone() {
     let config = TmdbConfig::new(KEY, movies()).shows(vec![show()]);
     let server = TmdbServer::start(config).await.unwrap();
