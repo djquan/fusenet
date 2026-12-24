@@ -218,3 +218,78 @@ async fn a_season_asked_for_that_tvmaze_drops_for_a_while_is_still_asked_for() {
     .await;
     assert!(episode(&rig, id, 2, 1).await.monitored);
 }
+
+/// A version that let two shows have one number left them so.
+#[tokio::test]
+async fn of_two_shows_that_still_have_one_number_neither_is_touched() {
+    let rig = Rig::start(Vec::new()).await;
+    let now = rig.now();
+    let bare = |id, name: &str| {
+        FakeShow::new(id, name, Some("2005-03-24")).episode(1, 1, "Pilot", Some(now - 30 * DAY))
+    };
+    rig.tvmaze.set_shows(vec![
+        bare(OFFICE, "The Office").tvdb(TVDB),
+        bare(901, "The Office UK"),
+    ]);
+    for id in [OFFICE, 901] {
+        rig.series.add(id, how(Monitor::None)).await.unwrap();
+    }
+    rig.sql(|db| {
+        db.execute("UPDATE series SET tvdb = ?1", [TVDB]).unwrap();
+    });
+    let request = Request {
+        tvdb: TVDB,
+        wish: how(Monitor::None).wish,
+        numbering: None,
+        seasons: SeasonsAsked {
+            seasons: [1].into(),
+            new_seasons: true,
+            search: false,
+        },
+    };
+    let said = rig.series.request(request).await.unwrap_err().to_string();
+    assert!(said.contains("The Office and The Office UK"), "{said}");
+    assert_eq!(rig.rows("episode WHERE monitored = 1"), 0);
+}
+
+/// "None" was asked of a stopped show in the test above. With "All" it takes the later seasons, whole.
+#[tokio::test]
+async fn a_stopped_show_comes_back_with_the_seasons_that_start_later_when_they_are_asked_for() {
+    let rig = Rig::start(Vec::new()).await;
+    let now = rig.now();
+    rig.tvmaze.set_shows(vec![office(now)]);
+    let id = rig.series.add(OFFICE, how(Monitor::None)).await.unwrap();
+    rig.series
+        .set_monitored(SeriesTarget::Show(id), false)
+        .await
+        .unwrap();
+    ask_for(&rig, TVDB, &[1], true).await;
+    let mut show = office(now);
+    for (season, number, on) in [(3, 1, true), (3, 2, true), (2, 3, false)] {
+        show = show.episode(season, number, "New", Some(now + 90 * DAY));
+        read_again(&rig, id, show.clone()).await;
+        let got = episode(&rig, id, season as u16, number as u16).await;
+        assert_eq!(got.monitored, on, "S{season}E{number}");
+    }
+}
+
+/// A person turned off a season that was asked for. TVmaze drops it and lists it again: it stays off.
+#[tokio::test]
+async fn a_season_a_person_turned_off_is_asked_for_no_more() {
+    let rig = Rig::start(Vec::new()).await;
+    let now = rig.now();
+    rig.tvmaze.set_shows(vec![office(now)]);
+    let id = ask_for(&rig, TVDB, &[1, 2], false).await;
+    rig.series
+        .set_monitored(SeriesTarget::Season(id, 2), false)
+        .await
+        .unwrap();
+    let first = || {
+        FakeShow::new(OFFICE, "The Office", Some("2005-03-24"))
+            .tvdb(TVDB)
+            .episode(1, 1, "Pilot", Some(now - 30 * DAY))
+    };
+    read_again(&rig, id, first()).await;
+    read_again(&rig, id, first().episode(2, 1, "The Dundies", None)).await;
+    assert!(!episode(&rig, id, 2, 1).await.monitored);
+}

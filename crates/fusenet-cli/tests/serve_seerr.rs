@@ -881,7 +881,8 @@ async fn a_movie_that_is_asked_for_is_fetched_and_reported_until_it_is_removed()
     );
     assert_eq!(radarr.get("/movie?tmdbId=999").await, json!([]));
 
-    // A person stopped looking for it. Asked for again, it is looked for as it is asked.
+    // A person stopped looking for it. Asked for again, it is looked for in what it was
+    // wanted in: the profile of a request is for a title that is new here.
     let waits_id = waits["id"].as_i64().unwrap();
     world
         .db()
@@ -896,7 +897,7 @@ async fn a_movie_that_is_asked_for_is_fetched_and_reported_until_it_is_removed()
         (&back["id"], &back["monitored"]),
         (&json!(waits_id), &json!(true))
     );
-    assert_eq!(back["qualityProfileId"], 1);
+    assert_eq!(back["qualityProfileId"], PROFILE);
 
     let file = PathBuf::from(there["movieFile"]["path"].as_str().unwrap());
     let path = format!("/movie/{id}?deleteFiles=true&addImportExclusion=false");
@@ -1259,7 +1260,9 @@ async fn requests_and_a_persons_changes_in_any_order_leave_what_he_chose() {
         ..sonarr.ask()
     };
     sonarr.add_series(HARBOR, &[1], &quiet).await.unwrap();
-    let mut state = 0x2545_f491_4f6c_dd1d_u64;
+    let seed = std::env::var("SEERR_SEED").ok();
+    let seed = seed.map(|seed| seed.parse().expect("a number over 0"));
+    let mut state: u64 = seed.unwrap_or(0x2545_f491_4f6c_dd1d);
     let mut draw = move || {
         state ^= state << 13;
         state ^= state >> 7;
@@ -1275,7 +1278,12 @@ async fn requests_and_a_persons_changes_in_any_order_leave_what_he_chose() {
         let old = sonarr
             .get(&format!("/series/lookup?term=tvdb:{HARBOR}"))
             .await;
-        let (was, wish) = (world.on(), world.wish());
+        let was = world.on();
+        // The last figure is `monitor_new`: a show that comes back takes no season that starts later.
+        let mut wish = world.wish();
+        if !was.0 {
+            wish.replace_range(wish.len() - 1.., "0");
+        }
         sonarr
             .put_series(old[0].clone(), &seasons, &quiet)
             .await
@@ -1432,4 +1440,53 @@ async fn an_old_copy_of_a_show_does_not_take_back_the_wish_of_a_person() {
         .await
         .unwrap();
     assert_eq!(world.wish(), wish);
+}
+
+/// A person had a season on. Asked for in Seerr, it brings its new episodes, and another that he had on
+/// and nobody asked for does not.
+#[tokio::test]
+async fn a_season_that_only_a_person_had_on_is_told_from_one_that_is_asked_for() {
+    let world = World::start("seerr-by-hand").await;
+    let sonarr = world.sonarr();
+    let quiet = Ask {
+        search: false,
+        ..sonarr.ask()
+    };
+    let show = sonarr.add_series(HARBOR, &[1], &quiet).await.unwrap();
+    // As an add with "None" and the toggles of seasons 3 and 4 leave it.
+    world.run(
+        "DELETE FROM series_asked; UPDATE series SET by_season = 0, monitor_new = 0; \
+         UPDATE episode SET monitored = season IN (3, 4)",
+    );
+    let found = sonarr
+        .get(&format!("/series/lookup?term=tvdb:{HARBOR}"))
+        .await;
+    assert!(
+        seasons(&found[0]).values().all(|is| *is == "unknown"),
+        "none was asked for"
+    );
+    assert_eq!(sonarr.scan(HARBOR).await[&3], "processing");
+    sonarr.add_series(HARBOR, &[4], &quiet).await.unwrap();
+    let asked = "SELECT group_concat(season) FROM series_asked";
+    let asked: String = world.db().query_row(asked, [], |row| row.get(0)).unwrap();
+    assert_eq!(asked, "4");
+    assert_eq!(world.on().1[&3], [true], "what he had on stays");
+    drop(show);
+}
+
+#[tokio::test]
+async fn a_folder_name_of_any_length_is_cut_where_it_is_said() {
+    let world = World::start("seerr-long").await;
+    let sonarr = world.sonarr();
+    let long = Ask {
+        folder: format!("/{}", "é".repeat(5_000)),
+        ..sonarr.ask()
+    };
+    let (status, text) = refused(sonarr.add_series(HARBOR, &[1], &long).await);
+    assert_eq!(status, 400);
+    assert!(
+        text.contains(&format!("not in /{}...", "é".repeat(199))),
+        "{text}"
+    );
+    assert!(!world.stack.serve.log().contains(&"é".repeat(200)));
 }
