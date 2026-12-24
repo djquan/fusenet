@@ -456,6 +456,34 @@ async fn renumbered_episodes_keep_what_was_asked_and_their_season_brings_its_new
     }
 }
 
+/// TVmaze starts a new season by moving the last episode of an earlier one, keeping its id.
+#[tokio::test]
+async fn a_later_season_can_start_with_a_renumbered_episode() {
+    for (follow, special) in [(true, true), (true, false), (false, true), (false, false)] {
+        let rig = Rig::start(Vec::new()).await;
+        let show = || {
+            FakeShow::new(OFFICE, "The Office", Some("2005-03-24"))
+                .tvdb(TVDB)
+                .episode(1, 1, "One", None)
+                .episode(2, 1, "Two", None)
+        };
+        let before = if special {
+            show().special(3, "Three", None)
+        } else {
+            show().episode(2, 2, "Three", None)
+        };
+        rig.tvmaze.set_shows(vec![before]);
+        let id = ask_for(&rig, TVDB, &[1], follow).await;
+        let later = show().episode(3, 1, "Three", None);
+        read_again(&rig, id, later.clone()).await;
+        let first = episode(&rig, id, 3, 1).await;
+        read_again(&rig, id, later.episode(3, 2, "Four", None)).await;
+        let second = episode(&rig, id, 3, 2).await;
+        assert_eq!([first.monitored, second.monitored], [follow; 2]);
+        assert!(!episode(&rig, id, 2, 1).await.monitored);
+    }
+}
+
 /// By hand too, a whole season that is turned on is wanted, and single episodes say nothing of theirs.
 #[tokio::test]
 async fn a_season_a_person_turns_on_brings_its_new_episodes_and_a_picked_episode_does_not() {
