@@ -404,3 +404,62 @@ async fn the_cover_screen_can_sort_both_libraries() {
         .assert_clean("sorting the libraries on the cover")
         .await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn home_uses_the_inner_screen_for_both_lists_and_keeps_each_heading_tappable() {
+    let Some(browser) = Browser::start(416, 657, "light").await else {
+        return;
+    };
+    let world = full("home-inner").await;
+    let url = base(&world);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser.goto(&format!("{url}/")).await;
+    for face in support::browser::FACES {
+        browser.face(face).await;
+        for (w, h, together) in [(924, 698, true), (416, 657, false), (976, 737, true)] {
+            size(&browser, (w, h, true)).await;
+            let seen = browser.eval(
+                "(() => { const rect = id => document.getElementById(id).getBoundingClientRect(); \
+                 const a = rect('home-arrived'), b = rect('home-coming'); \
+                 const targets = [...document.querySelectorAll('.home-head > a')]; \
+                 return [a.right <= b.left && a.top === b.top, targets.every(a => a.offsetHeight >= 44)]; })()"
+            ).await;
+            assert_eq!(seen, json!([together, true]), "{face} at {w}×{h}");
+            browser
+                .assert_on_screen(&format!("Home, {face} at {w}×{h}"))
+                .await;
+        }
+    }
+    browser.assert_clean("folding Home").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_library_row_opens_its_title_and_leaves_its_buttons_alone() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let world = full("home-library-row").await;
+    let url = base(&world);
+    browser.sign_in(&url, &world.visit.session).await;
+    for path in ["/series", "/movies"] {
+        browser.goto(&format!("{url}{path}")).await;
+        for face in support::browser::FACES {
+            browser.face(face).await;
+            for viewport in [PHONE, (924, 698, true), DESKTOP] {
+                size(&browser, viewport).await;
+                let reached = browser.eval(
+                    "(() => { const row = document.querySelector('.show-row, .movie:has(button)'); \
+                     const title = row.querySelector('.col-title a'); \
+                     row.scrollIntoView({block:'center'}); \
+                     const r = row.getBoundingClientRect(); \
+                     const link = document.elementFromPoint(r.x + r.width / 2, r.bottom - 5)?.closest('a'); \
+                     const controls = [...row.querySelectorAll('button, .col-state a')]; \
+                     return [link === title, controls.every(e => { const b = e.getBoundingClientRect(); \
+                       return e.contains(document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2)); })]; })()",
+                ).await;
+                assert_eq!(reached, json!([true, true]), "{path} {face} {viewport:?}");
+            }
+        }
+    }
+    browser.assert_clean("library row links").await;
+}
