@@ -554,3 +554,27 @@ fn a_count_beside_a_doubtful_title_is_taken_with_an_equal_id_and_a_season_of_it_
     assert_eq!(taken("[Fuse] SKN - 02 (1080p)", Some(701)), 0);
     assert_eq!(taken("[Fuse] SKN Second Season - 02 (1080p)", Some(700)), 0);
 }
+
+#[test]
+fn the_windows_of_an_absolute_release_hold_at_both_ends_of_unix_time() {
+    let release = parse_as("Star Kitchen - 01 [1080p]", Scheme::Absolute).unwrap();
+    let first = Listed {
+        aired: Some(i64::MIN),
+        ..episode((1, 1))
+    };
+    let later = Listed {
+        aired: Some(i64::MAX),
+        ..episode((2, 1))
+    };
+    let numbers = Numbers::new(Scheme::Absolute, [first]);
+    assert_eq!(
+        numbers.episodes(&release, Some(i64::MIN)),
+        Some(vec![(1, 1)])
+    );
+    let numbers = Numbers::new(Scheme::Absolute, [first, later]);
+    assert_eq!(numbers.episodes(&release, Some(i64::MAX)), None);
+    assert_eq!(
+        numbers.episodes(&release, Some(i64::MAX - 1)),
+        Some(vec![(1, 1)])
+    );
+}
