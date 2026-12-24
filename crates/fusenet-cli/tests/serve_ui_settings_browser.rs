@@ -38,7 +38,7 @@ fn base(stack: &Stack) -> String {
 /// What nothing but the page's own markup may leave in a DOM.
 const SAFE: &str = "JSON.stringify({
   images: document.querySelectorAll('img').length,
-  svgs: document.querySelectorAll('svg').length,
+  svgs: document.querySelectorAll('svg:not(#nav > a > svg.nav-icon)').length,
   scripts: Array.from(document.scripts).filter((s) => !s.src).length,
   handlers: Array.from(document.querySelectorAll('*')).filter((e) => e.hasAttribute('onerror') || e.hasAttribute('onload')).length,
   bold: document.querySelectorAll('main b, main li li').length,

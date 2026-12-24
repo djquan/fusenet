@@ -50,7 +50,7 @@ const QUEUE_DOM: &str = "JSON.stringify({
   names: Array.from(document.querySelectorAll('#queue [data-f=name]')).map((e) => e.textContent),
   ids: Array.from(document.querySelectorAll('#queue > li')).map((e) => e.id),
   images: document.querySelectorAll('img').length,
-  svgs: document.querySelectorAll('svg').length,
+  svgs: document.querySelectorAll('svg:not(#nav > a > svg.nav-icon)').length,
   scripts: Array.from(document.scripts).filter((s) => !s.src).length,
   handlers: Array.from(document.querySelectorAll('*')).filter((e) => e.hasAttribute('onerror') || e.hasAttribute('onload')).length,
   foreign: Array.from(document.querySelectorAll('#queue *')).map((e) => e.tagName).filter((t) => !['LI', 'DIV', 'SPAN', 'PROGRESS', 'B', 'DETAILS', 'SUMMARY', 'BUTTON', 'P', 'INPUT', 'WBR'].includes(t)),
@@ -153,9 +153,9 @@ async fn every_page_loads_with_no_csp_violation_and_no_script_error_in_light_and
             }
         }
         let want = if scheme == "light" {
-            "rgb(237, 240, 241)"
+            "rgb(255, 255, 255)"
         } else {
-            "rgb(17, 23, 27)"
+            "rgb(16, 22, 30)"
         };
         assert!(
             backgrounds.iter().all(|bg| bg == want),
@@ -583,7 +583,7 @@ const HISTORY_DOM: &str = "JSON.stringify({
   sources: Array.from(document.querySelectorAll('#history [data-f=source]')).map((e) => e.textContent),
   ids: Array.from(document.querySelectorAll('#history > li')).map((e) => e.id.slice(4)),
   images: document.querySelectorAll('img').length,
-  svgs: document.querySelectorAll('svg').length,
+  svgs: document.querySelectorAll('svg:not(#nav > a > svg.nav-icon)').length,
   scripts: Array.from(document.scripts).filter((s) => !s.src).length,
   handlers: Array.from(document.querySelectorAll('*')).filter((e) => e.hasAttribute('onerror') || e.hasAttribute('onload')).length,
   foreign: Array.from(document.querySelectorAll('#history *')).map((e) => e.tagName).filter((t) => !['LI', 'DIV', 'SPAN', 'CODE', 'TIME', 'BUTTON', 'P', 'B', 'DETAILS', 'SUMMARY', 'PRE', 'DL', 'DT', 'DD', 'OL', 'WBR'].includes(t)),
@@ -1373,7 +1373,7 @@ async fn the_page_fits_a_phone_and_keeps_the_navigation_in_reach_of_a_thumb() {
         "the tabs sit at the bottom edge: {layout}"
     );
     assert_eq!(
-        layout["bg"], "rgb(17, 23, 27)",
+        layout["bg"], "rgb(16, 22, 30)",
         "dark by the browser's preference: {layout}"
     );
     browser.assert_clean("the queue on a phone").await;
@@ -1603,7 +1603,7 @@ const SEARCH_DOM: &str = "JSON.stringify({
   titles: Array.from(document.querySelectorAll('#results .row-name')).map((e) => e.textContent),
   rows: document.querySelectorAll('#results tr.release').length,
   images: document.querySelectorAll('img').length,
-  svgs: document.querySelectorAll('svg').length,
+  svgs: document.querySelectorAll('svg:not(#nav > a > svg.nav-icon)').length,
   scripts: Array.from(document.scripts).filter((s) => !s.src).length,
   handlers: Array.from(document.querySelectorAll('*')).filter((e) => e.hasAttribute('onerror') || e.hasAttribute('onload') || e.hasAttribute('onmouseover')).length,
   jslinks: Array.from(document.querySelectorAll('a')).filter((a) => a.href.toLowerCase().startsWith('javascript:')).length,

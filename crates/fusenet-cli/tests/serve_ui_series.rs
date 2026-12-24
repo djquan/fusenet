@@ -3066,16 +3066,7 @@ async fn the_pages_have_the_headers_of_every_page_and_load_nothing_inline() {
     let labels: Vec<&str> = nav
         .split("<a ")
         .skip(1)
-        .map(|link| {
-            let text = link
-                .split_once('>')
-                .unwrap()
-                .1
-                .split("</a>")
-                .next()
-                .unwrap();
-            text.split("<span").next().unwrap()
-        })
+        .map(|link| link.split_once('>').unwrap().1.split('<').next().unwrap())
         .collect();
     assert_eq!(
         labels,

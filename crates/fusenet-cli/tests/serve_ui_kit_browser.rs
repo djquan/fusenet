@@ -464,6 +464,8 @@ async fn cover_and_inner_screens_keep_the_navigation_and_tables_in_reach() {
     for path in [
         "/search?q=Alpha",
         "/settings/servers",
+        "/settings/apps",
+        "/settings/security",
         "/history",
         "/series",
     ] {
@@ -476,12 +478,22 @@ async fn cover_and_inner_screens_keep_the_navigation_and_tables_in_reach() {
         }
         for face in support::browser::FACES {
             browser.face(face).await;
-            for (w, h) in [(416, 657), (704, 932), (768, 1018), (924, 698), (1024, 768)] {
+            for (w, h) in [
+                (320, 690),
+                (360, 740),
+                (416, 657),
+                (704, 932),
+                (768, 1018),
+                (924, 698),
+                (1024, 768),
+            ] {
                 size(&browser, (w, h, true)).await;
                 let what = format!("{path} at {w}×{h}, {face}");
                 browser.assert_on_screen(&what).await;
                 let fits = browser.eval(
                     "document.documentElement.scrollWidth <= innerWidth && \
+                     [...document.querySelectorAll('.shows .col-network, .shows .col-status, .shows .col-aired')] \
+                       .every(e => e.scrollWidth <= e.clientWidth + 1) && \
                      [...document.querySelectorAll('.nav a')].filter(a => a.checkVisibility()).every(a => { \
                        const r = a.getBoundingClientRect(); \
                        return r.height >= 44 && r.width >= 44 && a.scrollWidth <= a.clientWidth; \

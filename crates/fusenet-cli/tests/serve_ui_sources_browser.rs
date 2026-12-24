@@ -87,7 +87,7 @@ const DOM: &str = "JSON.stringify({
   names: Array.from(document.querySelectorAll('#results [data-f=source-names]')).map((e) => e.textContent),
   copies: document.querySelectorAll('#results tr.copy').length,
   images: document.querySelectorAll('img').length,
-  svgs: document.querySelectorAll('svg').length,
+  svgs: document.querySelectorAll('svg:not(#nav > a > svg.nav-icon)').length,
   scripts: Array.from(document.scripts).filter((s) => !s.src).length,
   handlers: Array.from(document.querySelectorAll('*')).filter((e) => e.hasAttribute('onerror') || e.hasAttribute('onload') || e.hasAttribute('onmouseover')).length,
   jslinks: Array.from(document.querySelectorAll('a')).filter((a) => a.href.toLowerCase().startsWith('javascript:')).length,
