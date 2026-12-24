@@ -25,12 +25,18 @@ done
 
 login_form() { curl -s -m 20 "$url/login" | grep_all 'name="password"'; }
 check "GET /login shows the password form" login_form
-cookie=$(sign_in "$url" "$PASSWORD")
-check "the password $PASSWORD signs in" test -n "$cookie"
+# Follow the login redirect with curl's cookie rules. Sending the token by hand
+# would let the check pass even when a browser drops a Secure cookie over HTTP.
+jar=$(mktemp) || exit 1
+trap 'rm -f "$jar"' EXIT
+landing=$(curl -sS -L -m 20 -c "$jar" -o /dev/null -w '%{http_code} %{url_effective}' \
+  -H "Origin: $url" --data-urlencode "password=$PASSWORD" "$url/login")
+check "the password $PASSWORD opens Home" test "$landing" = "200 $url/"
+if [ "$failed" != 0 ]; then echo "RESULT: FAIL"; exit 1; fi
 check "a wrong password does not" test -z "$(sign_in "$url" wrong-password)"
-page() { curl -s -m 30 -b "fusenet_session=$cookie" "$url$1"; }
+page() { curl -s -m 30 -b "$jar" "$url$1"; }
 page_has() { page "$1" | grep_all -F "$2"; }
-status_of() { curl -s -m 30 -o /dev/null -w '%{http_code}' -b "fusenet_session=$cookie" "$url$1"; }
+status_of() { curl -s -m 30 -o /dev/null -w '%{http_code}' -b "$jar" "$url$1"; }
 # path_of LIST TITLE: the page of a watched show or film, from its link in LIST, /series or /movies.
 path_of() { page "$1" | tr '\n' ' ' | grep -o "<a [^>]*href=\"[^\"]*$1/[0-9]*\"[^>]*>$2" | grep -o "$1/[0-9]*" | head -1; }
 # part ID: a part of Home, by the end of the id of its section.
@@ -97,7 +103,7 @@ check "/movies/upcoming has Ordinary Comets and A Harvest of Static" \
 check "Foundry at Midnight is still wanted" state_is "$(film 'Foundry at Midnight')" 'Wanted'
 cam_taken() { find "$STATE/films" "$STATE/complete" "$STATE/work" -name 'Foundry*' | grep_all .; }
 check "its cam was never downloaded" not cam_taken
-searched() { curl -s -m 30 -b "fusenet_session=$cookie" -H 'HX-Request: true' "$url/search?q=$1&cat=" | grep_all "$2"; }
+searched() { curl -s -m 30 -b "$jar" -H 'HX-Request: true' "$url/search?q=$1&cat=" | grep_all "$2"; }
 check "though the indexer has one" searched Foundry 'HDCAM'
 check "/movies/add finds The Long Field" page_has '/movies/add?q=Long+Field' 'id="add-99000009"'
 check "/movies/add finds Small Hours in Varga" page_has '/movies/add?q=Varga' 'id="add-99000010"'
