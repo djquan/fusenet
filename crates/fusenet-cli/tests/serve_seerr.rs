@@ -1388,3 +1388,26 @@ async fn an_asked_season_that_was_on_already_brings_its_new_episodes() {
     }
     assert_eq!(world.on().1[&4], [true, true, true]);
 }
+
+/// The profile of the server in Seerr is for a movie that is new here.
+#[tokio::test]
+async fn a_movie_a_person_stopped_comes_back_in_the_wish_he_gave_it() {
+    let world = World::start("seerr-movie-wish").await;
+    let radarr = world.radarr();
+    let ask = Ask {
+        search: false,
+        ..radarr.ask()
+    };
+    radarr.add_movie(604, &ask).await.unwrap();
+    world.run("UPDATE movie SET resolution = '2160p', upgrade = 1, monitored = 0");
+    radarr.add_movie(604, &ask).await.unwrap();
+    let wish: String = world
+        .db()
+        .query_row(
+            "SELECT resolution || upgrade || monitored FROM movie",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(wish, "2160p11", "the wish of a person stands");
+}
