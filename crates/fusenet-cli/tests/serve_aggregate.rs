@@ -969,3 +969,30 @@ mod bounds {
         }
     }
 }
+
+#[tokio::test]
+async fn a_later_page_over_the_query_limit_keeps_the_releases_already_found() {
+    let mut caps = full_caps();
+    caps.limits.max = 3;
+    caps.limits.default = 3;
+    let fleet = Fleet::start(
+        "agg-partial",
+        vec![
+            Spec::new(1, "Alpha", 1001)
+                .caps(caps)
+                .config("query_limit = 1"),
+        ],
+    )
+    .await;
+    let response = fleet.aggregate("t=tvsearch&cat=5000&limit=5").await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    let feed = read_feed(&response.body).unwrap();
+    assert_eq!(
+        titles(&feed),
+        (1..=3).map(|n| fleet.spec(1).title(n)).collect::<Vec<_>>()
+    );
+    let later = fleet
+        .aggregate("t=tvsearch&cat=5000&offset=3&limit=5")
+        .await;
+    assert_eq!(later.status, 429, "the missing page is still a failure");
+}

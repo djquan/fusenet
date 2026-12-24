@@ -905,3 +905,90 @@ async fn going_on_costs_an_indexer_at_most_a_hundred_grabs_a_day() {
     assert_eq!(world.downloaded().len(), 110);
     assert_eq!(world.view(id).await.waiting, None, "the search is over");
 }
+
+#[tokio::test]
+async fn a_cached_second_page_still_yields_the_wanted_movie() {
+    let mut world = world().await;
+    world
+        .tmdb
+        .set_movies(vec![world.film(7, "Quiet Harbor", -100, Some(-10))]);
+    let old = named(&world, -100, "720p.WEB-DL.H264");
+    let mut listed = vec![release(&old, Some(7), world.nzb(0))];
+    for n in 1..=100 {
+        let title = named(&world, -100, &format!("1080p.WEB-DL.H264.{n}"));
+        let mut newer = release(&title, Some(7), world.nzb(1));
+        newer.item.posted = Some(1_700_000_000 + n);
+        listed.push(newer);
+    }
+    world.indexer.set_releases(listed);
+    let only = |resolution| Wish {
+        resolution: ResolutionFilter::Only(resolution),
+        upgrade: false,
+    };
+    let id = world
+        .app
+        .movies()
+        .add(
+            7,
+            AddMovie {
+                monitored: true,
+                wish: only(Resolution::R2160),
+            },
+        )
+        .await
+        .unwrap();
+    world.step().await;
+    assert_eq!(world.state(id).await, MovieState::Wanted);
+    let asked = world.searches().len();
+    world
+        .app
+        .movies()
+        .set_wish(id, only(Resolution::R720))
+        .await
+        .unwrap();
+    world.app.movies().ask_search(id).await.unwrap();
+    world.step().await;
+    assert_eq!(world.downloaded(), [old]);
+    assert_eq!(
+        world.searches().len(),
+        asked,
+        "both pages were in the cache"
+    );
+}
+
+#[tokio::test]
+async fn a_matching_release_gone_from_a_title_search_rules_out_only_leaks_by_id() {
+    let mut world = world().await;
+    world
+        .tmdb
+        .set_movies(vec![world.film(7, "Quiet Harbor", -100, Some(-10))]);
+    let leak = named(&world, -100, "1080p.HDCAM");
+    let gone = named(&world, -100, "1080p.WEB-DL.H264");
+    world.indexer.set_releases(vec![
+        release(&leak, Some(7), world.nzb(0)),
+        release(&gone, None, world.nzb(1)),
+    ]);
+    world.indexer.set_faults(IndexerFaults {
+        takedowns: [(gone.clone(), Takedown::NotFound)].into_iter().collect(),
+        ..IndexerFaults::default()
+    });
+    let id = world
+        .app
+        .movies()
+        .add(
+            7,
+            AddMovie {
+                monitored: false,
+                ..any()
+            },
+        )
+        .await
+        .unwrap();
+    world.app.movies().ask_search(id).await.unwrap();
+    world.step().await;
+    assert_eq!(world.downloaded(), [gone]);
+    assert_eq!(
+        world.view(id).await.search.unwrap().result.note,
+        Some(SearchNote::NothingFound)
+    );
+}
