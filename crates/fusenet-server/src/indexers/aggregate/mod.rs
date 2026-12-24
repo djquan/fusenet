@@ -66,7 +66,7 @@ impl Entry {
         }
     }
 
-    /// When it was posted, 0 for a release that has no date, which puts it last.
+    /// When it was posted, 0 for a release that has no date.
     pub fn date(&self) -> i64 {
         self.item.posted.unwrap_or(0)
     }

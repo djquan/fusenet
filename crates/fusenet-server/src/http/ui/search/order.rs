@@ -183,7 +183,7 @@ impl Order {
                 (None, Some(_)) => Ordering::Greater,
                 (None, None) => Ordering::Equal,
             };
-            by_value.then_with(|| post_b.best().date().cmp(&post_a.best().date()))
+            by_value.then_with(|| post_b.best().item.posted.cmp(&post_a.best().item.posted))
         });
         posts.extend(keyed.into_iter().map(|(_, post)| post));
     }
