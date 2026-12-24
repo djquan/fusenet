@@ -3192,7 +3192,7 @@ progress::-moz-progress-bar {
 }
 
 #history-filter input[type="search"] {
-  width: 10rem;
+  width: 8rem;
 }
 
 .entry-when {
@@ -3210,6 +3210,7 @@ progress::-moz-progress-bar {
 
 .list-head:has(#history-acts) {
   justify-content: flex-end;
+  column-gap: var(--space-2);
 }
 
 #history-results > .pager {
@@ -3248,6 +3249,7 @@ progress::-moz-progress-bar {
   }
 
   .list-more .btn {
+    padding-inline: var(--space-2);
     border-color: var(--rule);
     background: var(--panel);
     font-size: var(--text-small);
@@ -5172,6 +5174,9 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
       [monitor] var(--monitor) [act] var(--act);
     column-gap: var(--space-1);
     grid-template-rows: auto auto auto minmax(1.2rem, auto) auto;
+    /* Reserve the line of a search result even when a file replaces it. */
+    min-height: 6rem;
+    contain-intrinsic-size: auto calc(6rem - 2 * var(--space-2) - 1px);
   }
 
   .episodes > tbody > tr > .col-title {
