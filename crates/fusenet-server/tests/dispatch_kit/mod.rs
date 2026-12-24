@@ -163,6 +163,9 @@ pub struct Setup {
     pub download_free: Option<u64>,
     /// `[downloads] history_retention`.
     pub history_retention: HistoryRetention,
+    /// `[downloads] scripts_dir` as the dispatcher starts: a job it resumes may be at its script
+    /// before [`Rig::set_scripts`] can name one.
+    pub scripts_dir: Option<PathBuf>,
     /// The status keeps the server's login as refused before the dispatcher starts, as a refusal
     /// met earlier in the same process leaves it.
     pub refused: bool,
@@ -182,6 +185,7 @@ impl Setup {
             permissions: None,
             download_free: None,
             history_retention: HistoryRetention::All,
+            scripts_dir: None,
             refused: false,
         }
     }
@@ -298,7 +302,7 @@ impl Rig {
             download_free: setup.download_free,
             history_retention: setup.history_retention,
             scripts: ScriptRules {
-                dir: None,
+                dir: setup.scripts_dir.clone(),
                 timeout: std::time::Duration::from_secs(60),
             },
         }));
