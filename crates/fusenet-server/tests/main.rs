@@ -129,6 +129,7 @@ mod sab_test_server;
 mod sab_xml;
 mod scripts;
 mod seams;
+mod seerr_break;
 mod series_add;
 mod series_category;
 mod series_crash_points;
