@@ -112,8 +112,10 @@ async fn child_measures_the_body_rule() {
     let base = started;
     let after_file = peak_rss_kib();
     println!("memory: 50 MiB file part with a key: peak RSS {base} KiB -> {after_file} KiB");
+    // Linux reported 37,256 KiB then 37,248 KiB in one run. A lower
+    // sample is zero growth, including when judging the control below.
     assert!(
-        after_file - base < 16 * 1024,
+        after_file.saturating_sub(base) < 16 * 1024,
         "a streamed file must not be buffered: {base} -> {after_file} KiB"
     );
 
@@ -133,7 +135,7 @@ async fn child_measures_the_body_rule() {
         "the field was refused, not read: {status:?}"
     );
     assert!(
-        after_field - after_file > 40 * 1024,
+        after_field.saturating_sub(after_file) > 40 * 1024,
         "the control did not grow: the test measures nothing"
     );
 }
