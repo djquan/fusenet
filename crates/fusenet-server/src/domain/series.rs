@@ -1,6 +1,8 @@
 //! Watched series: the numbers rows are known by, what a user asks of a show, and the state of an
 //! episode, which is worked out and never stored (S-D5 of `docs/series/plan.md`).
 
+use std::collections::BTreeSet;
+
 use std::fmt;
 
 use fusenet_tv::Quality;
@@ -39,7 +41,7 @@ pub enum TitleSource {
 }
 
 /// Which episodes of a new show are monitored.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Monitor {
     /// Every episode, those that aired too, so the show is searched for as a whole.
     All,
@@ -49,10 +51,35 @@ pub enum Monitor {
     /// None. A new episode of the show is not monitored either. The show is watched, so an
     /// episode monitored later is wanted.
     None,
+    /// Those of the seasons an app asked for.
+    Seasons(SeasonsAsked),
+}
+
+impl Monitor {
+    /// Whether the show is searched for when it is added.
+    pub fn searches(&self) -> bool {
+        match self {
+            Self::All => true,
+            Self::Future | Self::None => false,
+            Self::Seasons(asked) => asked.search,
+        }
+    }
+}
+
+/// The seasons of a show that an app asks for on somebody's behalf. A new episode of the show goes
+/// as its season does: it is monitored when the last one before it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SeasonsAsked {
+    /// The seasons whose episodes are monitored.
+    pub seasons: BTreeSet<u16>,
+    /// Whether a season that starts later is monitored.
+    pub new_seasons: bool,
+    /// Whether they are searched for now.
+    pub search: bool,
 }
 
 /// What a user chooses when adding a show.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AddHow {
     /// What the show is wanted in, and whether a lower resolution will do until it is found.
     pub wish: Wish,

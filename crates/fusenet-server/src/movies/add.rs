@@ -81,6 +81,12 @@ impl Movies {
             return Err(MovieError::Already(*id));
         }
         let movie = self.inner.tmdb.movie(tmdb).await?;
+        self.make_category().await?;
+        self.watch(movie, how).await
+    }
+
+    /// Makes the category of the movies' downloads if the file has none.
+    pub(super) async fn make_category(&self) -> Result<(), MovieError> {
         let snapshot = self.inner.live.snapshot();
         let category = snapshot.settings.movies.category.clone();
         let mut names = snapshot.settings.categories.iter().map(|have| &have.name);
@@ -90,6 +96,12 @@ impl Movies {
                 .edit(move |document| ensure_category(document, &category, &[]))
                 .await?;
         }
+        Ok(())
+    }
+
+    /// Stores the movie, with the file the library has of it.
+    pub(super) async fn watch(&self, movie: Movie, how: AddMovie) -> Result<MovieId, MovieError> {
+        let store = &self.inner.store;
         let folder = library_folder(&movie);
         let mut looked_in = folder.clone();
         loop {

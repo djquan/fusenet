@@ -110,7 +110,21 @@ impl Tvmaze {
     /// (`/shows/{id}/episodes?specials=1`): TVmaze embeds no special in a show. Then its other titles
     /// (`/shows/{id}/akas`), which it can do without: `titles` is `None` when they are not had.
     pub async fn show(&self, id: u32) -> Result<Show, TvmazeError> {
-        let mut show = read_show(&self.get(&format!("/shows/{id}"), &[]).await?)?;
+        let show = read_show(&self.get(&format!("/shows/{id}"), &[]).await?)?;
+        self.with_episodes(show).await
+    }
+
+    /// The show TheTVDB knows as `tvdb`, as [`show`](Self::show) reads it. TVmaze's own lookup finds
+    /// it (`/lookup/shows?thetvdb=`), which sends the client on to the show.
+    pub async fn show_by_tvdb(&self, tvdb: u32) -> Result<Show, TvmazeError> {
+        let query = [("thetvdb", &*tvdb.to_string())];
+        let mut show = read_show(&self.get("/lookup/shows", &query).await?)?;
+        show.tvdb = Some(tvdb);
+        self.with_episodes(show).await
+    }
+
+    async fn with_episodes(&self, mut show: Show) -> Result<Show, TvmazeError> {
+        let id = show.id;
         let episodes = self
             .get(&format!("/shows/{id}/episodes"), &[("specials", "1")])
             .await?;

@@ -91,6 +91,7 @@ fn family(route: Route) -> &'static str {
         Route::Setup => "setup",
         Route::Login | Route::Logout => "session",
         Route::Ui => "ui",
+        Route::Arr(_) => "arr",
     }
 }
 

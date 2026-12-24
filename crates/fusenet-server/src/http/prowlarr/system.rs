@@ -123,10 +123,27 @@ fn authentication(snap: &Snapshot) -> Authentication {
     }
 }
 
+/// Whose status is asked for.
+#[derive(Clone, Copy)]
+pub struct App {
+    pub name: &'static str,
+    pub version: &'static str,
+    /// Its path below fusenet's base.
+    pub base: &'static str,
+}
+
+impl App {
+    pub const PROWLARR: Self = Self {
+        name: "fusenet",
+        version: env!("CARGO_PKG_VERSION"),
+        base: "",
+    };
+}
+
 /// The answer. The future holds none of the request, which could not be held across an await.
-pub fn status(ctx: &Ctx) -> impl Future<Output = Response<Body>> + Send + use<> {
+pub fn status(ctx: &Ctx, app: App) -> impl Future<Output = Response<Body>> + Send + use<> {
     let authentication = authentication(&ctx.snap);
-    let url_base = ctx.app.startup().url_base.as_str().to_owned();
+    let url_base = format!("{}{}", ctx.app.startup().url_base.as_str(), app.base);
     let started_at = ctx.app.startup().started_at;
     async move {
         let host = HOST
@@ -137,9 +154,9 @@ pub fn status(ctx: &Ctx) -> impl Future<Output = Response<Body>> + Send + use<> 
             })
             .await;
         ok(&SystemResource {
-            app_name: "fusenet",
+            app_name: app.name,
             instance_name: "fusenet",
-            version: env!("CARGO_PKG_VERSION"),
+            version: app.version,
             build_time: UNSET,
             is_debug: false,
             is_production: true,
