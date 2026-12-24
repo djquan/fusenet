@@ -101,7 +101,10 @@ async fn crash_child() {
         TempDir::adopt(PathBuf::from(data)),
         Places::at(PathBuf::from(places)),
     );
-    let setup = setup(&scenario, boot, first);
+    let setup = Setup {
+        scripts_dir: Some(places.path().join("scripts")),
+        ..setup(&scenario, boot, first)
+    };
     if scenario == "moving" && first {
         let store = crafted_store(&data);
         moving(
@@ -133,6 +136,9 @@ async fn crash_child() {
                 rig.completed(&nzo(1)).await;
             }
         }
+        "script_resume" => {
+            rig.completed(&nzo(1)).await;
+        }
         "job" | "power" | "moving" | "obfuscated" => {
             if first && scenario == "obfuscated" {
                 rig.add_nzb(1, rig.source.nzb("news.test").into_bytes(), |_| {})
@@ -155,13 +161,11 @@ async fn crash_child() {
             rig.completed(&nzo(1)).await;
         }
         "script" => {
-            let dir = rig.scripts_dir();
-            rig.set_scripts(Some(dir.clone()), Duration::from_secs(60));
             if first {
                 // The script marks each start, then outlives the crash that orphans it.
                 let marks = rig.places.path().join("starts");
                 crate::common::write_executable(
-                    &dir.join("post.sh"),
+                    &rig.scripts_dir().join("post.sh"),
                     &format!("#!/bin/sh\necho started >> '{}'\n", marks.display()),
                     0o755,
                 );
@@ -171,10 +175,6 @@ async fn crash_child() {
             } else {
                 rig.failed(&nzo(1)).await;
             }
-        }
-        "script_resume" => {
-            rig.set_scripts(Some(rig.scripts_dir()), Duration::from_secs(60));
-            rig.completed(&nzo(1)).await;
         }
         "delete" if first => {
             rig.add(1, 0).await;
