@@ -196,3 +196,25 @@ async fn a_request_for_one_season_does_not_follow_another_a_person_picked_from()
         "nobody asked for season 2 or its new episodes"
     );
 }
+
+/// The placeholder of an announced season goes and comes back.
+#[tokio::test]
+async fn a_season_asked_for_that_tvmaze_drops_for_a_while_is_still_asked_for() {
+    let rig = Rig::start(Vec::new()).await;
+    let now = rig.now();
+    rig.tvmaze.set_shows(vec![office(now)]);
+    let id = ask_for(&rig, TVDB, &[2], false).await;
+    let first = || {
+        FakeShow::new(OFFICE, "The Office", Some("2005-03-24"))
+            .tvdb(TVDB)
+            .episode(1, 1, "Pilot", Some(now - 30 * DAY))
+    };
+    read_again(&rig, id, first()).await;
+    read_again(
+        &rig,
+        id,
+        first().episode(2, 1, "The Dundies", Some(now + 10 * DAY)),
+    )
+    .await;
+    assert!(episode(&rig, id, 2, 1).await.monitored);
+}
