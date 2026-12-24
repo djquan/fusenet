@@ -215,6 +215,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn decimal_limits_keep_every_whole_byte() {
+        for (text, expected) in [
+            ("1.001k", 1001),
+            (".5KiB", 512),
+            ("1.B", 1),
+            ("0.99999999999999999999999999999999999999MiB", 1_048_575),
+            ("9007199254740993B", 9_007_199_254_740_993),
+            ("18446744073.709551615GB", u64::MAX),
+        ] {
+            assert_eq!(parse_size(text).unwrap().bytes(), expected, "{text}");
+            assert_eq!(
+                parse_rate(text).unwrap().bytes_per_second(),
+                expected,
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_limit_one_byte_too_large_is_refused() {
+        for text in ["18446744073709551616", "18446744073.709551616GB"] {
+            assert!(parse_size(text).is_err(), "{text}");
+            assert!(parse_rate(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
     fn rates_parse_with_decimal_and_binary_units() {
         let bytes = |text: &str| parse_rate(text).unwrap().bytes_per_second();
         assert_eq!(bytes("50MB/s"), 50_000_000);
