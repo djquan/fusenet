@@ -1364,3 +1364,27 @@ async fn a_season_is_not_deleted_when_its_library_is_away_nor_available_when_it_
     assert_eq!(one["statistics"]["episodeFileCount"], 2);
     std::fs::rename(&away, &tv).unwrap();
 }
+
+/// The person took the show with "None" and season 4 by hand. Somebody asks for season 4.
+#[tokio::test]
+async fn an_asked_season_that_was_on_already_brings_its_new_episodes() {
+    let world = World::start("seerr-was-on").await;
+    let sonarr = world.sonarr();
+    let ask = sonarr.ask();
+    let id = sonarr.add_series(HARBOR, &[4], &ask).await.unwrap()["id"].clone();
+    // As Monitor::None and the season's toggle leave it.
+    world.run("UPDATE series SET by_season = 0, monitor_new = 0");
+    sonarr.add_series(HARBOR, &[4], &ask).await.unwrap();
+    let mut all = shows();
+    all[0] = all[0].clone().episode(4, 3, "Calm", Some(now() + 9 * DAY));
+    world.tvmaze.set_shows(all);
+    world.run("UPDATE series SET refreshed = 0");
+    let search = json!({ "name": "MissingEpisodeSearch", "seriesId": id });
+    sonarr.ok("POST", "/command", Some(&search)).await;
+    let started = Instant::now();
+    while world.count("SELECT count(*) FROM episode WHERE season = 4") < 3 {
+        assert!(started.elapsed() < PATIENCE);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(world.on().1[&4], [true, true, true]);
+}
