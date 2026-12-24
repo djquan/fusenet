@@ -359,3 +359,21 @@ async fn a_number_of_a_show_that_tvmaze_emptied_finds_the_one_that_has_it_now() 
     let show = rig.series.detail(asked).await.unwrap().unwrap().show;
     assert_eq!(show.title, "Kept");
 }
+
+/// The season is turned off by mistake and on again.
+#[tokio::test]
+async fn an_asked_season_turned_off_and_on_again_brings_its_new_episodes() {
+    let rig = Rig::start(Vec::new()).await;
+    let now = rig.now();
+    rig.tvmaze.set_shows(vec![office(now)]);
+    let id = ask_for(&rig, TVDB, &[2], false).await;
+    for on in [false, true] {
+        rig.series
+            .set_monitored(SeriesTarget::Season(id, 2), on)
+            .await
+            .unwrap();
+    }
+    let more = office(now).episode(2, 3, "Grief Counseling", Some(now + 20 * DAY));
+    read_again(&rig, id, more).await;
+    assert!(episode(&rig, id, 2, 3).await.monitored);
+}
