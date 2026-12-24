@@ -2954,6 +2954,12 @@ progress::-moz-progress-bar {
 /* In split screen, use the width below the check box for the two
    lines of facts. Keep the percentage and time clear of the actions. */
 @media (width < 22rem) {
+  .speed-menu > summary {
+    white-space: normal;
+    line-height: 1.2;
+    overflow-wrap: anywhere;
+  }
+
   .job {
     grid-template-areas:
       "pick name name name name"
@@ -5026,6 +5032,10 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
     min-width: 0;
   }
 
+  #wanted .season-actions {
+    flex-shrink: 0;
+  }
+
   /* The tick is said by the box: its word gives way to the name of the season. */
   .show .season-head > :is(h2, .season-count) {
     flex: none;
@@ -5166,6 +5176,10 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
 
   .seasons {
     --act: 4.5rem;
+  }
+
+  .episodes--wanted {
+    --number: 4rem;
   }
 
   .episodes > tbody > tr {
