@@ -346,6 +346,23 @@
     if (refocus) more?.focus();
     menuRow = null;
   };
+  // The same document can move between a cover and a much wider inner screen.
+  const placeMenu = () => {
+    if (menu.hidden) return;
+    const more = document.getElementById(menuRow.id)?.querySelector('[data-menu]');
+    if (!more) return closeMenu();
+    const at = more.getBoundingClientRect();
+    const right = Math.min(at.right, window.innerWidth - 8);
+    const below = at.bottom + 4;
+    const last = window.innerHeight - menu.offsetHeight - 8;
+    const top = below <= last ? below : Math.min(last, at.top - menu.offsetHeight - 4);
+    menu.style.left = `${Math.max(8, right - menu.offsetWidth)}px`;
+    menu.style.top = `${Math.max(8, top)}px`;
+  };
+  if (menu) {
+    window.addEventListener('resize', placeMenu);
+    new ResizeObserver(placeMenu).observe(menu);
+  }
   const openMenu = (button) => {
     menuRow = button.closest('li');
     button.setAttribute('aria-expanded', 'true');
@@ -356,11 +373,7 @@
     }
     for (const submenu of menu.querySelectorAll('details.submenu')) submenu.open = false;
     menu.hidden = false;
-    const at = button.getBoundingClientRect();
-    const left = Math.max(8, Math.min(at.right - menu.offsetWidth, window.innerWidth - menu.offsetWidth - 8));
-    const room = window.innerHeight - at.bottom;
-    menu.style.left = `${left}px`;
-    menu.style.top = `${room > menu.offsetHeight + 8 ? at.bottom + 4 : Math.max(8, at.top - menu.offsetHeight - 4)}px`;
+    placeMenu();
     items()[0]?.focus();
   };
   menu?.addEventListener('keydown', (event) => {
@@ -1201,10 +1214,14 @@
     window.addEventListener('pagehide', () => { history.scrollRestoration = 'auto'; });
   }
 
-  // The tabs of a section are one line on a phone, which starts at the current one.
+  // Keep the selected tab in view when the strip changes width. Scrolling it by hand
+  // or opening the on-screen keyboard leaves the reader's position alone.
   for (const tab of document.querySelectorAll('.tabs a[aria-current]')) {
     const line = tab.parentElement;
-    line.scrollLeft = tab.offsetLeft - line.offsetLeft - (line.clientWidth - tab.offsetWidth) / 2;
+    new ResizeObserver(() => {
+      const current = line.querySelector('a:focus') ?? tab;
+      line.scrollLeft = current.offsetLeft - line.offsetLeft - (line.clientWidth - current.offsetWidth) / 2;
+    }).observe(line);
   }
 
   // The numbers of the live stream: a message a second at most, naming only what moved.
