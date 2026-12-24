@@ -687,6 +687,22 @@ async fn on_a_phone_the_filters_are_behind_a_disclosure_that_says_what_is_set() 
             .await,
         true
     );
+    for face in support::browser::FACES {
+        browser.face(face).await;
+        let aligned = browser
+            .eval(
+                r"(() => {
+              const box = (s) => document.querySelector(s).getBoundingClientRect();
+              const query = box('#search-q'), indexer = box('#search-indexer');
+              return Math.abs(query.left - indexer.left) < 1 &&
+                Math.abs(box('#search-form button[type=submit]').right - indexer.right) < 1 &&
+                Math.abs(box('#search-season').top - box('#search-ep').top) < 1;
+            })()",
+            )
+            .await;
+        assert_eq!(aligned, true, "the episode pair and the indexer, {face}");
+    }
+    browser.face("own").await;
     browser.assert_clean("the phone's filters").await;
 
     // A desktop shows them all, and no summary.

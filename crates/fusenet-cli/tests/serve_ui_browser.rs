@@ -4503,6 +4503,21 @@ async fn on_a_phone_the_list_is_the_page_and_a_row_is_dense_with_targets_a_finge
         0,
         "the show's and the seasons' controls too"
     );
+    browser
+        .call(json!({"cmd":"viewport","width":320,"height":690,"mobile":true}))
+        .await;
+    for face in FACES {
+        browser.face(face).await;
+        let readable = browser.eval(
+            r"(() => {
+              const episode = document.querySelector('.episode .state-quality').closest('tr');
+              const date = episode.querySelector('.col-aired');
+              const quality = episode.querySelector('.state-quality');
+              return [date.scrollWidth <= date.clientWidth + 1, quality.scrollWidth <= quality.clientWidth + 1];
+            })()",
+        ).await;
+        assert_eq!(readable, json!([true, true]), "split window, {face}");
+    }
     browser.assert_clean("Series on a phone").await;
 }
 

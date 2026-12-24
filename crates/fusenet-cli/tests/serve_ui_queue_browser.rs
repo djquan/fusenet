@@ -1047,6 +1047,30 @@ async fn find_takes_words_in_any_order_and_a_phone_starts_with_its_jobs() {
         }
         browser.face("own").await;
     }
+    browser
+        .call(json!({"cmd":"viewport","width":320,"height":690,"mobile":true}))
+        .await;
+    for face in FACES {
+        browser.face(face).await;
+        let fits = browser
+            .eval(
+                r"(() => {
+                  const row = document.querySelector('#queue > li');
+                  const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+                  return [document.getElementById('queue-cat').offsetWidth >= 7 * rem,
+                    row.scrollWidth <= row.clientWidth + 1];
+                })()",
+            )
+            .await;
+        assert_eq!(fits, json!([true, true]), "split window, {face}");
+        assert_eq!(
+            browser.eval(cut).await,
+            json!([false, false, false]),
+            "{face}"
+        );
+    }
+    browser.face("own").await;
+    phone(&browser).await;
     for menu in [".add-link", ".pause details", ".speed-menu"] {
         browser.click(&format!("{menu} > summary")).await;
         let fits = browser
