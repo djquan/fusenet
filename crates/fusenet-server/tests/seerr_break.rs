@@ -399,3 +399,59 @@ async fn a_request_does_not_stop_the_new_episodes_of_a_show_that_takes_them_all(
         assert!(episode(&rig, id, 2, 3).await.monitored, "asked: {asked}");
     }
 }
+
+/// TVmaze keeps the id of an episode that it moves (the fake gives ids by position in the list).
+#[tokio::test]
+async fn renumbered_episodes_keep_what_was_asked_and_their_season_brings_its_new_ones() {
+    for (places, more, expected) in [
+        // C and D swap.
+        (
+            [(1, 1), (1, 2), (2, 2), (2, 1)],
+            (2, 3),
+            "1x1A0 1x2B0 2x1D1 2x2C1 2x3New1",
+        ),
+        // C goes to season 1, which nobody asked for.
+        (
+            [(1, 1), (1, 2), (1, 3), (2, 1)],
+            (1, 4),
+            "1x1A0 1x2B0 1x3C1 1x4New0 2x1D1",
+        ),
+        // Season 2 is counted from 11.
+        (
+            [(1, 1), (1, 2), (2, 11), (2, 12)],
+            (2, 13),
+            "1x1A0 1x2B0 2x11C1 2x12D1 2x13New1",
+        ),
+        // B goes to the end of season 2, which was asked for.
+        (
+            [(1, 1), (2, 3), (2, 1), (2, 2)],
+            (2, 4),
+            "1x1A0 2x1C1 2x2D1 2x3B1 2x4New1",
+        ),
+    ] {
+        let rig = Rig::start(Vec::new()).await;
+        let now = rig.now();
+        let show = |places: [(u32, u32); 4]| {
+            let show = FakeShow::new(OFFICE, "The Office", Some("2005-03-24")).tvdb(TVDB);
+            let named = places.into_iter().zip(["A", "B", "C", "D"]);
+            named.fold(show, |show, ((season, number), title)| {
+                show.episode(season, number, title, Some(now - 30 * DAY))
+            })
+        };
+        rig.tvmaze
+            .set_shows(vec![show([(1, 1), (1, 2), (2, 1), (2, 2)])]);
+        let id = ask_for(&rig, TVDB, &[2], false).await;
+        read_again(&rig, id, show(places)).await;
+        read_again(&rig, id, show(places).episode(more.0, more.1, "New", None)).await;
+        let is: String = rig.sql(|db| {
+            db.query_row(
+                "SELECT group_concat(season || 'x' || number || title || monitored, ' ' \
+                 ORDER BY season, number) FROM episode",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+        });
+        assert_eq!(is, expected);
+    }
+}
