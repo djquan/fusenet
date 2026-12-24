@@ -113,15 +113,16 @@ check "the key of TMDB is set" page_has /settings/movies 'name="api_key"'
 # --- notifications
 check "the phone was sent that The Quiet Coast is ready, in one message" wait_until 120 told 'The Quiet Coast' '12 episodes are ready'
 check "and a film" wait_until 120 told 'The Glass Orchard' 'ready'
-linked() { jq -e -s 'any(.url // "" | startswith("https://fusenet.example/movies/"))' "$MESSAGES"; }
+# A demo restarted with --keep can still have messages from the old HTTPS example.
+linked() { jq -e -s 'any(.url // "" | test("^https?://fusenet[.]example/movies/"))' "$MESSAGES"; }
 check "its message links to the film at the public address" linked
 check "the page of the messages shows them" sh -c "curl -s -m 20 '${PHONE_URL}' | grep -q 'The Glass Orchard'"
 check "Settings, Notifications has the Phone and the Tablet" \
   test "$(page /settings/notifications | grep -cE 'id="destination-[01]"')" = 2
 
 # --- the calendar
-link=$(page /series/upcoming | grep -o 'https://fusenet.example/calendar.ics?key=[0-9a-f]*' | head -1)
-calendar() { curl -s -m 20 "$url${link#https://fusenet.example}"; }
+link=$(page /series/upcoming | grep -o 'http://fusenet[.]example/calendar[.]ics?key=[0-9a-f]*' | head -1)
+calendar() { curl -s -m 20 "$url${link#http://fusenet.example}"; }
 check "Upcoming has the calendar link" test -n "$link"
 check "which has The Late Ferry" sh -c "case '$(calendar | tr -d "\r'" | grep -c 'SUMMARY:The Late Ferry')' in 0 | '') exit 1 ;; esac"
 check "and the day Ordinary Comets comes home" sh -c "case '$(calendar | grep -c 'UID:tmdb-99000004-home@fusenet')' in 1) ;; *) exit 1 ;; esac"
