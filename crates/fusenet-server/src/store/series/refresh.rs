@@ -23,7 +23,7 @@ use fusenet_tv::{AirDate, Scheme};
 use rusqlite::{Connection, params};
 
 use super::grabs::fetched_sql;
-use super::{SeriesRow, StoreError, day, seasons, series_by_id, titles};
+use super::{StoreError, day, seasons, series_by_id, titles};
 use crate::domain::{SeriesId, Timestamp};
 
 /// What a refresh changed.
@@ -49,28 +49,6 @@ struct Stored {
     stays: bool,
     airdate: Option<AirDate>,
     timed: bool,
-}
-
-/// Which episodes that TVmaze adds to a show are monitored, by what the show had.
-struct Takes<'a> {
-    series: &'a SeriesRow,
-    stored: &'a [Stored],
-    /// The seasons that are wanted.
-    asked: HashSet<u16>,
-}
-
-impl Takes<'_> {
-    /// Whether `season` starts after every one the show had, and such a season is wanted.
-    fn is_later(&self, season: u16) -> bool {
-        let mut listed = self.stored.iter().filter(|row| row.number.is_some());
-        self.series.by_season && self.series.monitor_new && listed.all(|row| row.season < season)
-    }
-
-    fn takes(&self, season: u16) -> bool {
-        self.asked.contains(&season)
-            || self.is_later(season)
-            || (self.series.monitor_new && !self.series.by_season)
-    }
 }
 
 pub(super) fn refresh(
@@ -134,11 +112,23 @@ pub(super) fn refresh(
             park.execute([old.id])?;
         }
     }
-    let takes = Takes {
-        series: &series,
-        stored: &stored,
-        asked: seasons::asked_of(conn, id)?,
-    };
+    // A later season can start with an episode that TVmaze moved, keeping its id.
+    // Decide which seasons to follow before handling either moves or additions.
+    let mut asked = seasons::asked_of(conn, id)?;
+    if series.by_season && series.monitor_new {
+        let last = stored
+            .iter()
+            .filter(|row| row.number.is_some())
+            .map(|row| row.season)
+            .max();
+        let later = show
+            .episodes
+            .iter()
+            .filter(|episode| episode.number.is_some())
+            .map(|episode| episode.season)
+            .filter(|season| last.is_none_or(|last| *season > last) && asked.insert(*season));
+        seasons::note(conn, id, later)?;
+    }
     let mut monitor = conn.prepare("UPDATE episode SET monitored = 1 WHERE id = ?1")?;
     let mut update = conn.prepare(
         "UPDATE episode SET tvmaze = ?2, season = ?3, number = ?4, title = ?5, aired = ?6, \
@@ -159,8 +149,9 @@ pub(super) fn refresh(
             ])?;
             counts.changed += 1;
         }
-        // To a season that is wanted it is as new, if the one it was in is not.
-        if takes.asked.contains(&new.season) && !takes.asked.contains(&old.season) {
+        // A special given its first number is new to the season too.
+        let was_wanted = old.number.is_some() && asked.contains(&old.season);
+        if new.number.is_some() && asked.contains(&new.season) && !was_wanted {
             monitor.execute([old.id])?;
         }
     }
@@ -177,16 +168,12 @@ pub(super) fn refresh(
             new.number,
             new.name,
             new.aired,
-            takes.takes(new.season),
+            asked.contains(&new.season) || (series.monitor_new && !series.by_season),
             new.airdate.map(|day| day.to_string()),
             new.timed,
         ])?;
         counts.added += 1;
     }
-    // A later season that is taken is wanted from its first episode on.
-    let later = plan.insert.iter().map(|&new| &show.episodes[new]);
-    let later = later.filter(|new| new.number.is_some() && takes.is_later(new.season));
-    seasons::note(conn, id, later.map(|new| new.season))?;
     Ok(Some(counts))
 }
 
