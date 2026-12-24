@@ -1532,3 +1532,13 @@ async fn episodes_monitored_at_once_with_requests_are_all_on_and_no_other_is() {
         world.run("DELETE FROM series");
     }
 }
+
+/// What a client sends in a field of another kind is as long in the log as it likes.
+#[tokio::test]
+async fn a_body_that_cannot_be_read_is_not_written_whole_to_the_log() {
+    let world = World::start("seerr-field").await;
+    let body = json!({ "tvdbId": "x".repeat(200_000) });
+    let answer = world.sonarr().call("POST", "/series", Some(&body)).await;
+    assert_eq!(answer.status, 400);
+    assert!(!world.stack.serve.log().contains(&"x".repeat(1_000)));
+}
