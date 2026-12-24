@@ -451,3 +451,47 @@ async fn on_a_phone_each_readout_names_its_own_value_and_borrows_no_words() {
     }
     browser.assert_clean("the folded readouts").await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cover_and_inner_screens_keep_the_navigation_and_tables_in_reach() {
+    let Some(browser) = Browser::start(924, 698, "light").await else {
+        return;
+    };
+    let full = Full::start("kit-inner").await;
+    let series = serve_ui_series::World::start("kit-inner-series").await;
+    series.add(526, "any", "all").await;
+    let shows = format!("http://{}", series.stack.serve.addr);
+    for path in [
+        "/search?q=Alpha",
+        "/settings/servers",
+        "/history",
+        "/series",
+    ] {
+        if path == "/series" {
+            browser.sign_in(&shows, &series.visit.session).await;
+            browser.goto(&format!("{shows}{path}")).await;
+        } else {
+            browser.sign_in(&full.url, &full.visit.session).await;
+            full.open(&browser, path).await;
+        }
+        for face in support::browser::FACES {
+            browser.face(face).await;
+            for (w, h) in [(416, 657), (704, 932), (768, 1018), (924, 698), (1024, 768)] {
+                size(&browser, (w, h, true)).await;
+                let what = format!("{path} at {w}×{h}, {face}");
+                browser.assert_on_screen(&what).await;
+                let fits = browser.eval(
+                    "document.documentElement.scrollWidth <= innerWidth && \
+                     [...document.querySelectorAll('.nav a')].filter(a => a.checkVisibility()).every(a => { \
+                       const r = a.getBoundingClientRect(); \
+                       return r.height >= 44 && r.width >= 44 && a.scrollWidth <= a.clientWidth; \
+                     })",
+                ).await;
+                assert_eq!(fits, true, "{what}");
+            }
+        }
+    }
+    browser
+        .assert_clean("navigation and tables on a foldable")
+        .await;
+}
