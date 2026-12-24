@@ -4,8 +4,7 @@
 use super::*;
 
 impl Scheduler {
-    /// The article that `finished` reports cost what it cost; the limit was charged the NZB's
-    /// size for it.
+    /// Correct the estimate for an article that was assigned under the limit.
     pub(super) fn charge_actual(&mut self, finished: &Finished) {
         let (Finished::Decoded {
             segment,
@@ -21,13 +20,8 @@ impl Scheduler {
     }
 
     pub(super) fn settle_rate(&mut self, segment: SegRef, wire_bytes: u64) {
-        if self.limiter.is_none() {
-            return;
-        }
-        if let Ok((_, listed)) = self.listed_segment(segment)
-            && let Some(bucket) = &mut self.limiter
-        {
-            bucket.settle(listed, wire_bytes);
+        if let Some(bucket) = &mut self.limiter {
+            bucket.finish(segment, wire_bytes);
         }
     }
 

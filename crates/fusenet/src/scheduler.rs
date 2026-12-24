@@ -305,12 +305,7 @@ pub(crate) struct Scheduler {
 }
 
 impl Scheduler {
-    pub(crate) fn new(
-        job: Job,
-        mut resources: Resources,
-        wiring: Wiring,
-        journal: Journal,
-    ) -> Self {
+    pub(crate) fn new(job: Job, resources: Resources, wiring: Wiring, journal: Journal) -> Self {
         let plan = &job.plan;
         let mut table = SegmentTable::new(&plan.segment_counts);
         let mut files: Vec<FileState> = plan
@@ -377,10 +372,6 @@ impl Scheduler {
         order.sort_by_key(|&id| servers[id.get() as usize].runtime.priority);
         let queue = WorkQueue::new(plan.order.clone(), plan.segment_counts.clone());
         let tuning = resources.tuning.clone();
-        let limiter = resources
-            .rate_limit
-            .borrow_and_update()
-            .map(|rate| TokenBucket::new(rate, Instant::now()));
         let fast = hope::FailFast::new(&job.plan.nzb, job.post_process);
         let direct = Direct::of(&job);
         let index = index::Index::of(&job);
@@ -431,7 +422,7 @@ impl Scheduler {
             index,
             direct,
             whole_at_start: Vec::new(),
-            limiter,
+            limiter: None,
             rate_wait: None,
             seed: RandomState::new().hash_one(0u8),
         };
@@ -693,6 +684,9 @@ impl Scheduler {
     /// an article, so a fill server that is never asked never connects. A job starts them each
     /// time it has the slot: for its download, again after it yielded, and for a recovery fetch.
     fn start_connections(&mut self) {
+        // No rate changes are read while the job waits for the slot. Apply
+        // them before the first assignments fill the pipelines.
+        self.retune_limit();
         // The tasks of an earlier start, if any, have ended, and what they said has been read.
         self.slots.clear();
         self.delayed.clear();
@@ -1073,7 +1067,7 @@ impl Scheduler {
         }
         self.table.start(segment, server)?;
         if let Some(bucket) = &mut self.limiter {
-            bucket.take(listed.1);
+            bucket.start(segment, listed.1);
         }
         let file = &self.job.plan.files[segment.file.index()];
         let generation = self.slots.get(conn).map_or(0, |slot| slot.generation);
