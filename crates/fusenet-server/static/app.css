@@ -2083,6 +2083,16 @@ a.chip {
   min-width: 13rem;
 }
 
+.speed-menu button[aria-current] {
+  color: var(--signal);
+  font-weight: 600;
+}
+
+.speed-menu button[aria-current]::after {
+  content: "✓" / "";
+  margin-left: auto;
+}
+
 .speed-custom {
   display: grid;
   gap: var(--space-1);
@@ -2180,6 +2190,7 @@ a.chip {
   max-width: calc(100vw - 1rem);
   overflow-wrap: anywhere;
   overflow-y: auto;
+  overscroll-behavior: contain;
   position: fixed;
   right: auto;
   z-index: 8;
@@ -2334,12 +2345,22 @@ a.chip {
   padding-bottom: 6rem;
 }
 
+/* The bar can wrap. Size the menu against the whole bar so a long list of
+   categories can scroll without putting its first choices above the screen. */
+.bulkbar > .menu {
+  position: static;
+}
+
 .bulkbar .menu-items {
   top: auto;
-  bottom: calc(100% + 0.25rem);
-  right: auto;
-  left: 0;
-  min-width: 9rem;
+  bottom: calc(100% + var(--space-1));
+  left: auto;
+  right: 0;
+  min-width: min(14rem, 100%);
+  max-width: 100%;
+  max-height: calc(100dvh - var(--tab-bar, 0px) - 100% - 2rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .bulk-count {
@@ -2533,6 +2554,10 @@ progress::-moz-progress-bar {
   min-width: 9rem;
 }
 
+.menu[open] > summary.btn {
+  border-color: var(--signal);
+}
+
 .menu-items .btn {
   text-align: left;
   white-space: nowrap;
@@ -2702,6 +2727,12 @@ progress::-moz-progress-bar {
     padding-inline: var(--space-2);
   }
 
+  .bulkbar .menu-items {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(10rem, 100%), 1fr));
+    left: 0;
+  }
+
   /* The room of the bar, whose acts take three lines in a wide font with large text. */
   .is-picking .page {
     padding-bottom: calc(var(--tab-bar) + 11rem);
@@ -2807,6 +2838,63 @@ progress::-moz-progress-bar {
   .job:has(.job-note:not(:empty)) :is(.job-num, .job-wire b) {
     display: none;
   }
+}
+
+/* When a keyboard or a landscape screen leaves too little room below the
+   trigger, the open menu scrolls in the space above the bottom navigation. */
+@media (height <= 43rem) {
+  .controls .menu-items,
+  .add-link .menu-items {
+    position: fixed;
+    inset: auto var(--gutter) calc(var(--tab-bar, 0px) + var(--space-2)) auto;
+    max-height: calc(100dvh - var(--tab-bar, 0px) - 1rem);
+    max-width: calc(100vw - 2 * var(--gutter));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    z-index: 7;
+  }
+
+  .controls .menu-items {
+    right: auto;
+    left: calc(var(--rail) + var(--gutter));
+  }
+
+  @media (width <= 47.5rem) {
+    .controls .menu-items {
+      left: var(--gutter);
+    }
+
+    .controls .speed-menu .menu-items {
+      right: var(--gutter);
+      left: auto;
+    }
+  }
+}
+
+@media (width >= 34rem) and (height <= 36rem) {
+  .add-link .add-form {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    column-gap: var(--space-3);
+    width: 32rem;
+    padding-block: var(--space-2);
+  }
+
+  .add-form > label:not(:first-of-type),
+  .add-form > .btn {
+    margin-top: 0;
+  }
+
+  .add-form > .btn {
+    grid-column: 2;
+    justify-self: end;
+  }
+}
+
+.menu-items .btn[data-bulk] {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 /* The History page. A row's Details and other acts stand together at its right, and its panel opens
