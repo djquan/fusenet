@@ -3262,7 +3262,7 @@ async fn a_show_is_added_with_nothing_set_first_and_its_episodes_are_listed_and_
     browser.assert_clean("after Add").await;
     assert_eq!(
         browser
-            .eval("Array.from(document.querySelectorAll('#show-facts dd')).map((e) => e.querySelector('select')?.selectedOptions[0].label ?? e.textContent).join('|')")
+            .eval("Array.from(document.querySelectorAll('#show-facts dd:not(:has(select)), #numbering-form')).map((e) => e.querySelector('select')?.selectedOptions[0].label ?? e.textContent).join('|')")
             .await,
         "NBC|Ended|0/3|526|By season"
     );
@@ -4479,6 +4479,22 @@ async fn on_a_phone_the_list_is_the_page_and_a_row_is_dense_with_targets_a_finge
             browser.assert_on_screen(&format!("{path}: {face}")).await;
         }
         browser.face("own").await;
+    }
+    for face in FACES {
+        browser.face(face).await;
+        let apart = browser
+            .eval(
+                r"(() => {
+                  const box = (s) => document.querySelector(s).getBoundingClientRect();
+                  const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+                  return (box('.season-actions .btn').top - box('.show-head .btn--danger').bottom) / rem;
+                })()",
+            )
+            .await;
+        assert!(
+            apart.as_f64().unwrap() >= 0.75,
+            "{face}: Remove and the season's Search are {apart}rem apart"
+        );
     }
     assert_eq!(
         browser
