@@ -306,3 +306,75 @@ async fn servers_the_downloader_refuses_are_told_of_once() {
     let (title, body) = said(&messages[0]);
     assert_eq!((title, body), ("Downloads cannot start", why.as_str()));
 }
+
+#[tokio::test]
+async fn a_service_still_down_is_reported_each_week_even_across_a_restart() {
+    let mut phone = working().await;
+    news(&phone, false).await;
+    a_job_finds_out(&phone).await;
+    for _ in 0..5 {
+        look(&mut phone).await;
+    }
+    assert_eq!(titles(&phone), ["news stopped working"]);
+    let mut last = phone.world.now();
+    for week in 1..=2 {
+        if week == 2 {
+            phone.world.advance(3 * DAY);
+            phone.notify = Notify::new(phone.world.app.clone());
+            for _ in 0..5 {
+                look(&mut phone).await;
+            }
+        }
+        let before = last + 7 * DAY - 30;
+        phone.world.advance(before - phone.world.now());
+        phone.step().await;
+        assert_eq!(phone.asked(), week, "no early reminder");
+        for _ in 0..5 {
+            look(&mut phone).await;
+        }
+        assert_eq!(phone.asked(), week + 1, "week {week}");
+        last = phone.world.now();
+    }
+    news(&phone, true).await;
+    a_job_finds_out(&phone).await;
+    for _ in 0..5 {
+        look(&mut phone).await;
+    }
+    phone.world.advance(8 * DAY);
+    for _ in 0..5 {
+        look(&mut phone).await;
+    }
+    assert_eq!(
+        titles(&phone),
+        [
+            "news stopped working",
+            "news stopped working",
+            "news stopped working",
+            "news works again"
+        ]
+    );
+}
+
+#[test]
+fn stops_recorded_by_a_clock_that_was_ahead_do_not_delay_a_new_alert() {
+    use fusenet_server::domain::Timestamp;
+    use fusenet_server::notify::window::{Verdict, judge};
+    use fusenet_server::store::{NoticeTopic, WaitingEvent};
+
+    let at = Timestamp::from_secs;
+    let service = Service::NewsServer("news".into());
+    let stopped = Event::Stopped {
+        service: service.clone(),
+        why: "No answer.".into(),
+    };
+    let topic = NoticeTopic {
+        told: Some((at(0), Event::Works { service })),
+        stops: vec![at(-600), at(DAY), at(2 * DAY)],
+        waiting: vec![WaitingEvent {
+            id: 1,
+            at: at(600),
+            event: stopped.clone(),
+        }],
+    };
+    assert_eq!(judge(&topic, at(3600)), Verdict::Tell(stopped));
+}
