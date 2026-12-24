@@ -487,7 +487,7 @@ fn show_json(show: &TmdbShow) -> Value {
         ("next_episode_to_air", Value::Null),
         (
             "number_of_episodes",
-            json!(regular().map(|s| s.episodes).sum::<u32>()),
+            json!(regular().map(|s| u64::from(s.episodes)).sum::<u64>()),
         ),
         ("number_of_seasons", json!(regular().count())),
         ("production_companies", json!([])),

@@ -445,3 +445,20 @@ fn a_folder_swapped_for_a_link_while_it_is_emptied_is_not_followed() {
     let through = rustix::fs::open(&job, FOLDER, Mode::empty());
     assert!(through.is_err(), "a link is no folder to empty");
 }
+
+#[test]
+fn a_link_in_place_of_the_finished_folder_is_not_a_job_to_import() {
+    let dir = TempDir::new("import-linked-folder");
+    let job = dir.path().join("job");
+    let other = dir.path().join("another");
+    std::os::unix::fs::symlink(&other, &job).unwrap();
+    assert!(
+        list_videos(&job).is_err(),
+        "a dangling link is not a missing job"
+    );
+    write(&other.join("keep.mkv"), b"a different job");
+    assert!(
+        list_videos(&job).is_err(),
+        "do not list another job's files"
+    );
+}

@@ -72,7 +72,7 @@ Export the same variables for every script. The unit names must not start with `
 | Home, Needs attention | The Tablet, whose user key is wrong |
 | Settings, Notifications | The Phone, which works, and the Tablet. The right user key for the Tablet is `PUSHOVER_USER` in `up.sh` |
 | Settings, Movies | The key of the fake TMDB |
-| Upcoming of Series and of Movies | **Copy link**. The link starts with `https://fusenet.example`, the demo's `public_url`, so no page or message says where this machine is. To subscribe to it, put the demo's own address in that place |
+| Upcoming of Series and of Movies | **Copy link**. The link starts with `http://fusenet.example`, the demo's `public_url`, so no page or message says where this machine is. To subscribe to it, put the demo's own address in that place |
 | History | The jobs of all of these, and the film `Paper.Lanterns.2019` |
 
 Each release downloads small files from the news server. The files are named like the release, so a download completes and the watcher imports it into `~/fusenet-demo/state/library/` or `films/`. Files that gave way are in `.fusenet/replaced/` there. The links to TVmaze and TMDB leave the demo: TVmaze has other shows under these numbers, and TMDB has no films.

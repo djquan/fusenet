@@ -202,6 +202,29 @@ fn size_and_date_come_from_the_first_source_that_has_one() {
 }
 
 #[test]
+fn the_first_usable_nzb_enclosure_supplies_both_the_address_and_size() {
+    let feed = read_feed(
+        br#"<rss><channel>
+          <item><title>one</title><link>http://h/details</link>
+            <enclosure url="http://h/cover" type="image/jpeg" length="100"/>
+            <enclosure url="http://h/post" type="application/x-nzb" length="200"/>
+            <enclosure url="http://h/other" length="300"/>
+          </item>
+          <item><title>two</title>
+            <enclosure url=" " length="123"/>
+            <enclosure url="http://h/second" length="456"/>
+          </item>
+        </channel></rss>"#,
+    )
+    .unwrap();
+    assert_eq!(feed.items[0].download_url, "http://h/post");
+    assert_eq!(feed.items[0].size, Some(200));
+    assert!(feed.problems.is_empty(), "{:?}", feed.problems);
+    assert_eq!(feed.items[1].download_url, "http://h/second");
+    assert_eq!(feed.items[1].size, Some(456));
+}
+
+#[test]
 fn a_size_that_is_zero_is_no_size_and_does_not_hide_the_enclosures() {
     let doc = br#"<rss><channel>
         <item><title>a</title><link>http://h/a</link>

@@ -510,3 +510,21 @@ fn a_release_is_told_to_be_of_the_one_movie_it_can_be_whatever_that_is_wanted_in
     assert_eq!(listed(&offers[0].title), Some(Resolution::R720));
     assert_eq!(listed(&offers[4].title), None);
 }
+
+#[test]
+fn a_blocked_match_rules_out_both_only_leaks_and_only_other_resolutions() {
+    use fusenet_tv::movie::refused;
+
+    let mut movie = wanted("Quiet Harbor", 2020);
+    movie.wish.resolution = ResolutionFilter::Only(Resolution::R1080);
+    let mut blocked = offer("Quiet.Harbor.2020.1080p.WEB-DL");
+    blocked.blocked = true;
+    for other in ["1080p.HDCAM", "720p.WEB-DL"] {
+        let other = offer(&format!("Quiet.Harbor.2020.{other}"));
+        let mut offers = [other, blocked.clone()];
+        assert_eq!(choose(&movie, None, &offers, NOW), None);
+        assert_eq!(refused(&movie, &offers), None);
+        offers.reverse();
+        assert_eq!(refused(&movie, &offers), None);
+    }
+}

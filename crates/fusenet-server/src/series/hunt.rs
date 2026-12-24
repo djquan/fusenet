@@ -665,7 +665,7 @@ impl<'a> Hunter<'a> {
                     return Pages::Read { ran_out: true };
                 }
             };
-            let more = !found.complete && !found.posts.is_empty();
+            let more = found.has_more();
             posts.extend(found.posts);
             if !more || self.picked(hunt, named, posts, wanted) {
                 return Pages::Read { ran_out: false };

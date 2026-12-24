@@ -2101,3 +2101,33 @@ async fn a_search_from_the_address_answers_the_page_at_once_and_asks_the_indexer
     assert_eq!(results(&html).len(), 5);
     assert!(!html.contains("hx-trigger=\"load\""));
 }
+
+#[tokio::test]
+async fn the_search_page_links_past_the_end_of_a_full_indexer_page() {
+    let fleet = Fleet::start(
+        "ui-search-deeper",
+        vec![Spec::new(1, "Alpha", 1001).dates(101, NEWEST, 600)],
+    )
+    .await;
+    set_password(&fleet.stack);
+    let visit = Visit::of(&fleet.stack).await;
+    let second = page(&fleet, &visit, "type=search&q=&offset=50").await;
+    assert_eq!(results(&second).len(), 50);
+    let next = attrs(&second, "href")
+        .into_iter()
+        .find(|href| href.contains("offset=100"));
+    assert!(
+        next.is_some(),
+        "no next page after {}",
+        field(&second, "count")
+    );
+    let last = fleet
+        .stack
+        .serve
+        .send(&visit.htmx_get(&unescape(&next.unwrap())))
+        .await
+        .text();
+    assert_eq!(titles(&results(&last)), [fleet.spec(1).title(101)]);
+    assert!(!last.contains("class=\"page-next "));
+    assert_eq!(fleet.offsets(1), [0, 100]);
+}

@@ -7,9 +7,12 @@
 //! leaves the NNTP crate alone. The cost is that a limit is held to the nearest article: one
 //! article may be in flight beyond what the average allows.
 
+use std::collections::HashMap;
+
 use tokio::time::{Duration, Instant};
 
 use crate::config::ByteRate;
+use crate::segments::SegRef;
 
 #[derive(Debug)]
 pub(crate) struct TokenBucket {
@@ -18,6 +21,8 @@ pub(crate) struct TokenBucket {
     /// Bytes that may be spent now. Negative after an article that cost more than there was.
     level: f64,
     at: Instant,
+    /// Estimates charged to this bucket, at most one per in-flight article.
+    charged: HashMap<SegRef, u64>,
 }
 
 impl TokenBucket {
@@ -29,6 +34,7 @@ impl TokenBucket {
             capacity: rate,
             level: 0.0,
             at: now,
+            charged: HashMap::new(),
         }
     }
 
@@ -44,8 +50,20 @@ impl TokenBucket {
         (self.level < 0.0).then(|| Duration::from_secs_f64(-self.level / self.rate))
     }
 
-    /// An article of `bytes` is started.
-    pub(crate) fn take(&mut self, bytes: u64) {
+    /// An article is assigned at the size its NZB lists.
+    pub(crate) fn start(&mut self, segment: SegRef, bytes: u64) {
+        self.charged.insert(segment, bytes);
+        self.take(bytes);
+    }
+
+    /// An article assigned before this limit was in force has no charge to correct.
+    pub(crate) fn finish(&mut self, segment: SegRef, actual: u64) {
+        if let Some(charged) = self.charged.remove(&segment) {
+            self.settle(charged, actual);
+        }
+    }
+
+    fn take(&mut self, bytes: u64) {
         self.level -= bytes as f64;
     }
 
@@ -59,7 +77,7 @@ impl TokenBucket {
     }
 
     /// An article that was charged `charged` bytes cost `actual` on the wire.
-    pub(crate) fn settle(&mut self, charged: u64, actual: u64) {
+    fn settle(&mut self, charged: u64, actual: u64) {
         self.level += charged as f64 - actual as f64;
     }
 }

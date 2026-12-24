@@ -1420,6 +1420,45 @@ async fn a_movie_a_person_stopped_comes_back_in_the_wish_he_gave_it() {
     assert_eq!(wish, "2160p11", "the wish of a person stands");
 }
 
+/// A refresh can move a TheTVDB id between the lookup and the PUT.
+#[tokio::test]
+async fn a_copy_from_before_the_tvdb_id_moved_cannot_change_the_old_show() {
+    let world = World::start("seerr-old-tvdb").await;
+    let sonarr = world.sonarr();
+    let quiet = Ask {
+        search: false,
+        ..sonarr.ask()
+    };
+    let mut old = sonarr.add_series(HARBOR, &[1], &quiet).await.unwrap();
+    world.run("UPDATE series SET tvdb = NULL");
+    old["monitored"] = json!(false);
+    let answer = sonarr.call("PUT", "/series", Some(&old)).await;
+    assert_eq!(answer.status, 409, "{}", answer.text());
+    assert_eq!(world.count("SELECT monitored FROM series"), 1);
+}
+
+#[tokio::test]
+async fn a_movie_update_must_name_the_same_movie_in_the_path_and_the_body() {
+    let world = World::start("seerr-wrong-movie").await;
+    let radarr = world.radarr();
+    let quiet = Ask {
+        search: false,
+        ..radarr.ask()
+    };
+    let movie = radarr.add_movie(604, &quiet).await.unwrap();
+    let id = movie["id"].as_i64().unwrap();
+    for body in [
+        json!({ "id": id + 1, "monitored": false }),
+        json!({ "id": id, "tmdbId": 603, "monitored": false }),
+    ] {
+        let answer = radarr
+            .call("PUT", &format!("/movie/{id}"), Some(&body))
+            .await;
+        assert_eq!(answer.status, 409, "{}", answer.text());
+        assert_eq!(world.count("SELECT monitored FROM movie"), 1);
+    }
+}
+
 /// Seerr read the show, a person chose another resolution, and Seerr sends back what it read.
 #[tokio::test]
 async fn an_old_copy_of_a_show_does_not_take_back_the_wish_of_a_person() {

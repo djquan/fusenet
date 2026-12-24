@@ -34,7 +34,9 @@ INDEXER_KEY=demo-indexer-key-0123456789abcdef
 TMDB_KEY=00112233445566778899aabbccddeeff
 PUSHOVER_TOKEN=ademoapptoken00000000000000000
 PUSHOVER_USER=udemouserkey000000000000000000
-PUBLIC_URL=https://fusenet.example
+# The example host keeps the machine's name out of screenshots. Its scheme
+# determines whether the session cookie is Secure, so it must match the demo.
+PUBLIC_URL=http://fusenet.example
 
 cd "$ROOT"
 cargo build --release -p fusenet-cli

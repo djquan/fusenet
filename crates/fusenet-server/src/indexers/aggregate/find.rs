@@ -66,6 +66,13 @@ pub struct Found {
 }
 
 impl Found {
+    /// Whether the next slice can have releases. Even when the search is complete,
+    /// the cache may already hold pages beyond this one.
+    pub(crate) fn has_more(&self) -> bool {
+        let shown = u32::try_from(self.posts.len()).unwrap_or(u32::MAX);
+        shown > 0 && (!self.complete || self.offset.saturating_add(shown) < self.total)
+    }
+
     /// The copy of each release that is served as the release: what the feeds and
     /// `/api/v1/search` list.
     pub fn bests(&self) -> impl Iterator<Item = &Entry> {
@@ -201,8 +208,9 @@ impl Indexers {
                 }
             }
         }
-        let nobody_answered = merged.lanes().iter().all(Lane::failed) && !failures.is_empty();
-        if nobody_answered {
+        // A later request can fail after the indexer supplied part of this page.
+        if merged.len() <= offset && merged.lanes().iter().all(Lane::failed) && !failures.is_empty()
+        {
             let first = failures[0].1.clone();
             return Searched {
                 found: Err(first),

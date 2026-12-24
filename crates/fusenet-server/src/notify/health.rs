@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use super::window::SETTLED_SECS;
+use super::window::{SETTLED_SECS, STILL_SECS};
 use crate::app::AppState;
 use crate::domain::PauseReason;
 use crate::domain::Timestamp;
@@ -89,9 +89,16 @@ pub(super) struct Watcher {
     seen: Health,
     looked: Option<Timestamp>,
     failing: BTreeMap<String, Timestamp>,
+    /// The last stop told of each service that is still down.
+    stopped: BTreeMap<Service, Timestamp>,
 }
 
 impl Watcher {
+    /// The last message on a topic, including a stop told of before a restart.
+    pub(super) fn remember_stop(&mut self, service: Service, at: Timestamp) {
+        self.stopped.insert(service, at);
+    }
+
     /// What happened since the last look, when it is time for another.
     pub(super) async fn look(
         &mut self,
@@ -106,7 +113,23 @@ impl Watcher {
         self.looked = Some(now);
         let health = health(app, snap).await;
         self.ask_again(app, &health, now);
-        let events = changes(&self.seen, &health);
+        let mut events = changes(&self.seen, &health);
+        self.stopped.retain(|service, at| {
+            let Some(State::Stopped(why)) = health.services.get(service) else {
+                return false;
+            };
+            if (0..STILL_SECS).contains(&now.secs().saturating_sub(at.secs())) {
+                return true;
+            }
+            // Wait for the reminder to be routed before setting another deadline.
+            if matches!(self.seen.services.get(service), Some(State::Stopped(_))) {
+                events.push(Event::Stopped {
+                    service: service.clone(),
+                    why: why.clone(),
+                });
+            }
+            false
+        });
         self.seen = health;
         events
     }

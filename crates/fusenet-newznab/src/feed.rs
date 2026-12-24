@@ -181,7 +181,6 @@ enum Ctx {
 struct Enclosure {
     url: String,
     length: Option<String>,
-    mime: Option<String>,
 }
 
 struct ItemBuilder {
@@ -389,11 +388,17 @@ impl FeedReader {
         };
         if qualified.eq_ignore_ascii_case("enclosure") {
             let attrs = attributes(start).map_err(Fault::Xml)?;
-            if item.enclosure.is_none() {
-                item.enclosure = attr(&attrs, "url").map(|url| Enclosure {
-                    url: url.trim().to_owned(),
+            if item.enclosure.is_none()
+                && let Some(url) = attr(&attrs, "url")
+                    .map(str::trim)
+                    .filter(|url| !url.is_empty())
+                && attr(&attrs, "type")
+                    .map(str::trim)
+                    .is_none_or(|mime| mime.is_empty() || mime.to_ascii_lowercase().contains("nzb"))
+            {
+                item.enclosure = Some(Enclosure {
+                    url: url.to_owned(),
                     length: attr(&attrs, "length").map(str::to_owned),
-                    mime: attr(&attrs, "type").map(str::to_owned),
                 });
             }
         } else if local.eq_ignore_ascii_case("attr") {
@@ -527,14 +532,7 @@ impl ItemBuilder {
                 kind,
             });
         };
-        let enclosure = self.enclosure.filter(|enclosure| {
-            !enclosure.url.is_empty()
-                && enclosure
-                    .mime
-                    .as_deref()
-                    .is_none_or(|mime| mime.is_empty() || mime.to_ascii_lowercase().contains("nzb"))
-        });
-        let download_url = match &enclosure {
+        let download_url = match &self.enclosure {
             Some(enclosure) => enclosure.url.clone(),
             None => self.link.clone(),
         };
@@ -574,7 +572,7 @@ impl ItemBuilder {
         } = lift_attrs(&mut item, self.attrs);
         if size.is_none()
             && !bad_size
-            && let Some(length) = enclosure.as_ref().and_then(|e| e.length.as_deref())
+            && let Some(length) = self.enclosure.as_ref().and_then(|e| e.length.as_deref())
         {
             match parse_u64(length.trim()) {
                 Some(bytes) => size = Some(bytes),

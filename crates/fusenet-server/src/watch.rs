@@ -182,6 +182,17 @@ pub fn list(
     most: usize,
     handled: impl Fn(&Path, Stamp) -> bool,
 ) -> std::io::Result<Vec<(PathBuf, Stamp)>> {
+    list_up_to(dir, most, usize::MAX, handled)
+}
+
+/// Stop early once the batch is full and all the files already handled have been
+/// seen. Dropping one from the listing makes the tracker forget it.
+fn list_up_to(
+    dir: &Path,
+    most: usize,
+    mut handled_left: usize,
+    handled: impl Fn(&Path, Stamp) -> bool,
+) -> std::io::Result<Vec<(PathBuf, Stamp)>> {
     let mut found = Vec::new();
     let mut fresh = 0;
     for entry in std::fs::read_dir(dir)? {
@@ -200,11 +211,15 @@ pub fn list(
                 modified: meta.modified().ok(),
             },
         );
-        if !handled(&path, stamp) {
+        if handled(&path, stamp) {
+            handled_left = handled_left.saturating_sub(1);
+        } else if fresh < most {
             fresh += 1;
+        } else {
+            continue;
         }
         found.push((path, stamp));
-        if fresh >= most {
+        if fresh == most && handled_left == 0 {
             break;
         }
     }
@@ -452,7 +467,14 @@ impl Watcher {
             let dir = dir.clone();
             let known = std::mem::take(tracker);
             tokio::task::spawn_blocking(move || {
-                let listing = list(&dir, most, |path, stamp| known.is_handled(path, stamp));
+                let handled = known
+                    .files
+                    .values()
+                    .filter(|seen| seen.state == State::Handled)
+                    .count();
+                let listing = list_up_to(&dir, most, handled, |path, stamp| {
+                    known.is_handled(path, stamp)
+                });
                 (known, listing)
             })
             .await
@@ -484,13 +506,11 @@ impl Watcher {
             match self.adder.watched(&snap, &path, &name).await {
                 Ok(id) => {
                     tracing::info!(file = %shown(&name), job = %id, "added from the watched folder");
-                    self.shelve(&dir, &path, &name).await?;
-                    tracker.handled(&path);
+                    self.shelve(&dir, &path, &name, tracker).await?;
                 }
                 Err(AddError::Duplicate) => {
                     tracing::info!(file = %shown(&name), "discarded from the watched folder as a duplicate");
-                    self.shelve(&dir, &path, &name).await?;
-                    tracker.handled(&path);
+                    self.shelve(&dir, &path, &name, tracker).await?;
                 }
                 Err(AddError::Invalid(error)) => {
                     let text = format!(
@@ -511,18 +531,28 @@ impl Watcher {
 
     /// Moves a file that was dealt with into `added/`. A move that fails is written down, and the
     /// file stays, as one that was handled and is not added again.
-    async fn shelve(&self, dir: &Path, path: &Path, name: &str) -> Result<(), Stopped> {
+    async fn shelve(
+        &self,
+        dir: &Path,
+        path: &Path,
+        name: &str,
+        tracker: &mut Tracker,
+    ) -> Result<(), Stopped> {
         let (dir, from) = (dir.to_owned(), path.to_owned());
         let named = name.to_owned();
         let moved = tokio::task::spawn_blocking(move || shelve(&dir, &from, &named))
             .await
             .map_err(|_| Stopped)?;
         if let Err(error) = moved {
+            tracker.handled(path);
             let text = format!(
                 "{} in the watched folder was added, and could not be moved to {ADDED}/: {error}",
                 shown(name)
             );
             self.warn(text).await?;
+        } else {
+            // A later drop may have the same name, length and modification time.
+            tracker.files.remove(path);
         }
         Ok(())
     }

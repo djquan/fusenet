@@ -121,9 +121,10 @@ async fn add(app: &AppState, sent: MovieSent) -> Answer {
 
 /// The movie that a lookup gave Seerr, monitored again. What it is wanted in stays, as a person may have
 /// chosen it: the profile of the server in Seerr is for a movie that is new here.
-async fn update(app: &AppState, id: Option<i64>, sent: MovieSent) -> Answer {
-    let id = MovieId::new(id.or(sent.id).unwrap_or_default());
+async fn update(app: &AppState, path: Option<i64>, sent: MovieSent) -> Answer {
+    let id = MovieId::new(path.or(sent.id).unwrap_or_default());
     let movie = view(app, id).await?.movie;
+    super::check_identity(path, sent.id, sent.tmdb_id, movie.tmdb)?;
     check_folder(app, Arr::Radarr, sent.root_folder_path.as_deref())?;
     if let Some(on) = sent.monitored.filter(|on| *on != movie.monitored) {
         app.movies().set_monitored(id, on).await?;

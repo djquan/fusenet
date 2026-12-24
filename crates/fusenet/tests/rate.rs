@@ -225,3 +225,96 @@ async fn a_limit_changed_mid_job_reaches_it_and_the_jobs_after_it() {
     handle.cancel().await;
     let _ = patiently(handle.wait()).await;
 }
+
+#[tokio::test]
+async fn a_queued_job_takes_the_current_limit_before_filling_its_connections() {
+    let source = files_source(
+        &[("a.bin", 100_000), ("b.bin", 100_000), ("c.bin", 100_000)],
+        100_000,
+    );
+    let held = Faults {
+        hold: (0..3).map(|file| source.message_id(file, 1)).collect(),
+        ..Faults::default()
+    };
+    let farm = Farm::start(source, vec![held], 3, Tuning::default()).await;
+    let first = farm
+        .engine
+        .submit(farm.nzb(), farm.options())
+        .await
+        .unwrap();
+    let server = &farm.servers[0];
+    until("all three articles held", || {
+        server.stats().bodies_read == 3
+    })
+    .await;
+    let mut another = farm.nzb();
+    another.extend_from_slice(b"\n<!-- next -->\n");
+    let second = farm
+        .engine
+        .submit(
+            another,
+            JobOptions {
+                name: Some("next".into()),
+                ..farm.options()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(second.progress().borrow().state, JobState::Queued);
+    farm.engine.set_rate_limit(ByteRate::new(1));
+    first.cancel().await;
+    let _ = patiently(first.wait()).await;
+    until("the second job's first article", || {
+        server.stats().bodies_read > 3
+    })
+    .await;
+    let files = second.files().await.unwrap();
+    assert_eq!(
+        files
+            .iter()
+            .filter(|file| file.stage == fusenet::FileStage::Downloading)
+            .count(),
+        1
+    );
+    second.cancel().await;
+    let _ = patiently(second.wait()).await;
+}
+
+#[tokio::test]
+async fn a_new_limit_does_not_correct_an_article_it_never_charged() {
+    let source = files_source(&[("a.bin", 100_000), ("b.bin", 100_000)], 100_000);
+    let held = Faults {
+        hold: (0..2).map(|file| source.message_id(file, 1)).collect(),
+        ..Faults::default()
+    };
+    let farm = Farm::start(source, vec![held], 1, Tuning::default()).await;
+    let server = &farm.servers[0];
+    // The first article cost far more than the NZB said. It was handed out
+    // before the limit, so its correction cannot leave the new bucket in debt.
+    let job = farm
+        .engine
+        .submit(with_listed_size(&farm.nzb(), 1), farm.options())
+        .await
+        .unwrap();
+    until("an article in flight", || server.stats().bodies_read == 1).await;
+    farm.engine.set_rate_limit(ByteRate::new(1));
+    job.pause().await;
+    server.set_faults(Faults::default());
+    let progress = job.progress();
+    until("the first article landed", || {
+        progress.borrow().segments_done == 1
+    })
+    .await;
+    assert_eq!(progress.borrow().state, JobState::Paused);
+    job.resume().await;
+    if let Some(files) = job.files().await {
+        assert!(
+            files
+                .iter()
+                .all(|file| file.stage != fusenet::FileStage::Queued),
+            "{files:?}"
+        );
+    }
+    patiently(job.wait()).await.unwrap();
+    farm.assert_identical();
+}

@@ -666,6 +666,31 @@ mod merging {
     }
 
     #[test]
+    fn the_cap_waits_for_all_the_first_pages_already_asked_for() {
+        let mut merged = Merged::new(vec![lane(1, 25, 100), lane(2, 25, 100)]);
+        let dates: Vec<_> = (0..MAX_FETCHED as i64).rev().collect();
+        merged.add_page(1, page(1, &dates), dates.len());
+        assert!(
+            merged.is_empty(),
+            "the second indexer may have newer releases"
+        );
+        merged.add_page(2, page(2, &[10_000]), 1);
+        assert_eq!(guids(&merged, 0, 1), ["2:g10000"]);
+        assert!(merged.complete());
+        assert_eq!(merged.len(), MAX_FETCHED + 1);
+    }
+
+    #[test]
+    fn even_dates_before_the_epoch_come_before_undated_releases() {
+        let mut merged = Merged::new(vec![lane(1, 25, 2)]);
+        let undated = with(entry(1, 25, "u", "Undated", 0), |item| item.posted = None);
+        merged.add_page(1, vec![entry(1, 25, "d", "Dated", -1), undated], 2);
+        assert_eq!(guids(&merged, 0, 10), ["1:d"]);
+        merged.add_page(1, page(1, &[-10]), 1);
+        assert_eq!(guids(&merged, 0, 10), ["1:d", "1:g-10", "1:u"]);
+    }
+
+    #[test]
     fn the_cap_on_releases_ends_every_indexer_at_once() {
         let mut merged = Merged::new(vec![lane(1, 25, 100), lane(2, 25, 100)]);
         let mut date = 10_000_000;

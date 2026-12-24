@@ -2032,3 +2032,51 @@ async fn a_library_that_goes_away_is_said_once_and_again_when_it_goes_away_weeks
     assert_eq!(warnings.len(), 2, "{warnings:?}");
     assert_eq!(warnings[0].text, warnings[1].text);
 }
+
+#[tokio::test]
+async fn a_cached_second_page_still_yields_the_wanted_episode() {
+    let mut w = World::start(spec()).await;
+    w.tvmaze.set_shows(vec![
+        FakeShow::new(OFFICE, "The Office", Some("2005-03-24"))
+            .tvdb(TVDB)
+            .episode(1, 1, "Pilot", Some(w.now() - DAY)),
+    ]);
+    let old = "The.Office.S01E01.720p.HDTV.x264-OLD";
+    let mut listed = newer(100, 1, 1, "NEW", &w.nzb(1));
+    listed.push(release(old, Some(TVDB), 1, 1, w.nzb(0)));
+    w.indexer.set_releases(listed);
+    let id = w
+        .add(
+            OFFICE,
+            ResolutionFilter::Only(Resolution::R2160),
+            Monitor::All,
+        )
+        .await;
+    w.step().await;
+    assert!(w.live_titles().await.is_empty());
+    assert_eq!(episode_searches(&w).len(), 2);
+
+    let series = w.app.series();
+    series
+        .set_wish(
+            id,
+            Wish {
+                resolution: ResolutionFilter::Only(Resolution::R720),
+                upgrade: false,
+            },
+        )
+        .await
+        .unwrap();
+    let pilot = w.episode(id, 1, 1).await.id;
+    series
+        .ask_search(SeriesTarget::Episode(id, pilot))
+        .await
+        .unwrap();
+    w.step().await;
+    assert_eq!(w.live_titles().await, [old]);
+    assert_eq!(
+        episode_searches(&w).len(),
+        2,
+        "both pages were in the cache"
+    );
+}

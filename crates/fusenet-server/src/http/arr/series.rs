@@ -171,11 +171,17 @@ async fn add(app: &AppState, sent: SeriesSent) -> Answer {
 /// The series that a lookup gave Seerr, with the seasons that are asked for turned on. It was read a
 /// moment ago, and another request or a person may have changed the show in between, so a season that is
 /// off in it stops nothing, and what the show is wanted in stays.
-async fn update(app: &AppState, id: Option<i64>, sent: SeriesSent) -> Answer {
-    let id = SeriesId::new(id.or(sent.id).unwrap_or_default());
+async fn update(app: &AppState, path: Option<i64>, sent: SeriesSent) -> Answer {
+    let id = SeriesId::new(path.or(sent.id).unwrap_or_default());
     let shows = app.series();
     let show = shows.seasons(id).await?;
     let show = show.ok_or_else(|| Refusal::Gone(format!("Series with ID {id} does not exist")))?;
+    super::check_identity(
+        path,
+        sent.id,
+        sent.tvdb_id,
+        show.series.tvdb.unwrap_or_default(),
+    )?;
     check_folder(app, Arr::Sonarr, sent.root_folder_path.as_deref())?;
     if sent.monitored == Some(false) {
         shows.set_monitored(SeriesTarget::Show(id), false).await?;

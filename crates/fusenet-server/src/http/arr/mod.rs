@@ -392,6 +392,24 @@ fn check_folder(app: &AppState, arr: Arr, asked: Option<&str>) -> Result<(), Ref
     }
 }
 
+/// A PUT may send back a lookup that predates a change of external id.
+fn check_identity(
+    path: Option<i64>,
+    body: Option<i64>,
+    external: Option<u32>,
+    current: u32,
+) -> Result<(), Refusal> {
+    if path.zip(body).is_some_and(|(path, body)| path != body)
+        || external.is_some_and(|sent| sent != current)
+    {
+        return Err(Refusal::Failed(
+            StatusCode::CONFLICT,
+            "The ids in the request do not match the stored title.".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 fn unknown_profile(id: Option<i64>) -> Refusal {
     let named = id.map_or_else(|| "none".to_owned(), |id| id.to_string());
     Refusal::Field(

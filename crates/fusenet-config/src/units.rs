@@ -30,7 +30,7 @@ struct Kind {
     /// A rate may end in `/s` or `ps`; a size may not.
     per_second: bool,
     /// The smallest value that makes sense: a rate of 0 would mean "never download".
-    least: f64,
+    least: u64,
 }
 
 const RATE: Kind = Kind {
@@ -38,7 +38,7 @@ const RATE: Kind = Kind {
     plural: "rates",
     example: "50MB/s",
     per_second: true,
-    least: 1.0,
+    least: 1,
 };
 
 const SIZE: Kind = Kind {
@@ -46,7 +46,7 @@ const SIZE: Kind = Kind {
     plural: "sizes",
     example: "10GB",
     per_second: false,
-    least: 0.0,
+    least: 0,
 };
 
 /// `50MB/s`, `1.5 MiB/s`, `800k`, `1000000`. KB, MB and GB are powers of 1000; KiB, MiB and
@@ -125,15 +125,17 @@ fn quantity(text: &str, kind: &Kind) -> Result<u64, ValueError> {
             )));
         }
     };
-    let value: f64 = number.parse().map_err(|_| not_a())?;
-    let bytes = value * prefix.scale / if in_bits { 8.0 } else { 1.0 };
-    if !bytes.is_finite() || bytes < kind.least || bytes > u64::MAX as f64 {
-        return Err(ValueError::new(format!(
-            "`{text}` is not a usable {}",
-            kind.noun
-        )));
+    let (whole, fraction) = number.split_once('.').unwrap_or((number, ""));
+    if (whole.is_empty() && fraction.is_empty()) || fraction.contains('.') {
+        return Err(not_a());
     }
+    let unusable = || ValueError::new(format!("`{text}` is not a usable {}", kind.noun));
     if in_bits {
+        let bits = number.parse::<f64>().map_err(|_| not_a())? * prefix.scale as f64;
+        let bytes = bits / 8.0;
+        if bytes < kind.least as f64 || bytes > u64::MAX as f64 {
+            return Err(unusable());
+        }
         return Err(ValueError::new(format!(
             "`{text}` is {}; {} are in bytes, so write {}",
             prefix.bits,
@@ -141,7 +143,22 @@ fn quantity(text: &str, kind: &Kind) -> Result<u64, ValueError> {
             written_in(family, bytes, kind)
         )));
     }
-    Ok(bytes as u64)
+    let scale = prefix.scale;
+    // Multiply from the last decimal place back towards the point. The carry is
+    // always below the scale, however many digits follow the point.
+    let carry = fraction.bytes().rev().fold(0, |carry, digit| {
+        (u64::from(digit - b'0') * scale + carry) / 10
+    });
+    let whole = if whole.is_empty() {
+        0
+    } else {
+        whole.parse::<u64>().map_err(|_| unusable())?
+    };
+    whole
+        .checked_mul(scale)
+        .and_then(|n| n.checked_add(carry))
+        .filter(|bytes| *bytes >= kind.least)
+        .ok_or_else(unusable)
 }
 
 /// A unit prefix: how a byte unit writes it, what it multiplies by, and the name of the bits
@@ -149,14 +166,14 @@ fn quantity(text: &str, kind: &Kind) -> Result<u64, ValueError> {
 #[derive(Clone, Copy)]
 struct Prefix {
     symbol: &'static str,
-    scale: f64,
+    scale: u64,
     bits: &'static str,
 }
 
 /// The prefixes of one family of units, smallest first.
 type Family = [Prefix; 4];
 
-const fn prefix(symbol: &'static str, scale: f64, bits: &'static str) -> Prefix {
+const fn prefix(symbol: &'static str, scale: u64, bits: &'static str) -> Prefix {
     Prefix {
         symbol,
         scale,
@@ -165,17 +182,17 @@ const fn prefix(symbol: &'static str, scale: f64, bits: &'static str) -> Prefix 
 }
 
 const DECIMAL: Family = [
-    prefix("", 1.0, "bits"),
-    prefix("K", 1e3, "kilobits"),
-    prefix("M", 1e6, "megabits"),
-    prefix("G", 1e9, "gigabits"),
+    prefix("", 1, "bits"),
+    prefix("K", 1_000, "kilobits"),
+    prefix("M", 1_000_000, "megabits"),
+    prefix("G", 1_000_000_000, "gigabits"),
 ];
 
 const BINARY: Family = [
-    prefix("", 1.0, "bits"),
-    prefix("Ki", 1024.0, "kibibits"),
-    prefix("Mi", 1024.0 * 1024.0, "mebibits"),
-    prefix("Gi", 1024.0 * 1024.0 * 1024.0, "gibibits"),
+    prefix("", 1, "bits"),
+    prefix("Ki", 1024, "kibibits"),
+    prefix("Mi", 1024 * 1024, "mebibits"),
+    prefix("Gi", 1024 * 1024 * 1024, "gibibits"),
 ];
 
 /// The prefix `unit` starts with, in any case, its family, and the rest of `unit`.
@@ -197,9 +214,9 @@ fn written_in(family: &Family, bytes: f64, kind: &Kind) -> String {
     let unit = family
         .iter()
         .rev()
-        .find(|prefix| bytes >= prefix.scale)
+        .find(|prefix| bytes >= prefix.scale as f64)
         .unwrap_or(&family[0]);
-    let number = format!("{:.3}", bytes / unit.scale);
+    let number = format!("{:.3}", bytes / unit.scale as f64);
     let number = number.trim_end_matches('0').trim_end_matches('.');
     let per_second = if kind.per_second { "/s" } else { "" };
     format!("{number}{}B{per_second}", unit.symbol)
@@ -213,6 +230,33 @@ fn strip_suffix_ignoring_case<'a>(text: &'a str, suffix: &str) -> Option<&'a str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decimal_limits_keep_every_whole_byte() {
+        for (text, expected) in [
+            ("1.001k", 1001),
+            (".5KiB", 512),
+            ("1.B", 1),
+            ("0.99999999999999999999999999999999999999MiB", 1_048_575),
+            ("9007199254740993B", 9_007_199_254_740_993),
+            ("18446744073.709551615GB", u64::MAX),
+        ] {
+            assert_eq!(parse_size(text).unwrap().bytes(), expected, "{text}");
+            assert_eq!(
+                parse_rate(text).unwrap().bytes_per_second(),
+                expected,
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_limit_one_byte_too_large_is_refused() {
+        for text in ["18446744073709551616", "18446744073.709551616GB"] {
+            assert!(parse_size(text).is_err(), "{text}");
+            assert!(parse_rate(text).is_err(), "{text}");
+        }
+    }
 
     #[test]
     fn rates_parse_with_decimal_and_binary_units() {

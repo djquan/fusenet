@@ -6,9 +6,8 @@
 
 const SECONDS_PER_DAY: i64 = 86_400;
 
-/// Far enough in both directions to hold every year an `i32` can name, and no further, so the
-/// arithmetic below cannot overflow.
-const MAX_DAYS: i64 = 760_000_000_000;
+const FIRST_DAY: i64 = days_from_civil(i32::MIN, 1, 1);
+const LAST_DAY: i64 = days_from_civil(i32::MAX, 12, 31);
 
 const DAY_NAMES: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTH_NAMES: [&str; 12] = [
@@ -21,8 +20,8 @@ const FIRST_WRITABLE: i64 = days_from_civil(0, 1, 1) * SECONDS_PER_DAY;
 /// The last one: 9999-12-31T23:59:59Z.
 const LAST_WRITABLE: i64 = days_from_civil(9999, 12, 31) * SECONDS_PER_DAY + SECONDS_PER_DAY - 1;
 
-/// Days from 1970-01-01 to the given date. `month` is 1 to 12 and `day` 1 to 31; nothing is
-/// checked, so 31 February gives the day after 28 or 29 February.
+/// Days from 1970-01-01 to the given date. `month` is 1 to 12 and `day` 1 to 31; the date is
+/// not checked, so 31 February falls in March.
 pub const fn days_from_civil(year: i32, month: u32, day: u32) -> i64 {
     let year = year as i64 - if month <= 2 { 1 } else { 0 };
     let era = year.div_euclid(400);
@@ -33,13 +32,13 @@ pub const fn days_from_civil(year: i32, month: u32, day: u32) -> i64 {
     era * 146_097 + day_of_era - 719_468
 }
 
-/// The year, month (1 to 12) and day (1 to 31) of a day count from 1970-01-01. A count beyond
-/// about 2 billion years either way is clamped.
+/// The year, month (1 to 12) and day (1 to 31) of a day count from 1970-01-01. A count outside
+/// the years an `i32` can hold is clamped to the nearest day.
 pub const fn civil_from_days(days: i64) -> (i32, u32, u32) {
-    let days = if days > MAX_DAYS {
-        MAX_DAYS
-    } else if days < -MAX_DAYS {
-        -MAX_DAYS
+    let days = if days > LAST_DAY {
+        LAST_DAY
+    } else if days < FIRST_DAY {
+        FIRST_DAY
     } else {
         days
     };
@@ -62,7 +61,7 @@ pub const fn civil_from_days(days: i64) -> (i32, u32, u32) {
 
 /// The day of the week of a day count from 1970-01-01, with 0 for Sunday.
 pub const fn weekday(days: i64) -> u32 {
-    (days + 4).rem_euclid(7) as u32
+    (days.rem_euclid(7) as u32 + 4) % 7
 }
 
 /// Days in a month of a year, 28 to 31.

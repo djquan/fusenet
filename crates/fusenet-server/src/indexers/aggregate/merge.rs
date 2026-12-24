@@ -159,8 +159,12 @@ impl Merged {
         self.fetched += entries.len();
         self.pool.extend(entries);
         if self.fetched >= MAX_FETCHED {
+            // First pages are fetched together. Keep their places until all of
+            // them arrive, even when an earlier answer has filled the budget.
             for lane in &mut self.lanes {
-                lane.phase = Phase::Done;
+                if lane.phase == Phase::More {
+                    lane.phase = Phase::Done;
+                }
             }
         }
         self.settle();
@@ -250,10 +254,13 @@ impl Merged {
     /// Serves what the horizon allows: the fetched releases newer than it, grouped with what
     /// was served and each other, in order.
     fn settle(&mut self) {
+        if self.lanes.iter().any(|lane| lane.phase == Phase::Fresh) {
+            return;
+        }
         let horizon = self.horizon();
         let (ready, waiting): (Vec<Entry>, Vec<Entry>) = std::mem::take(&mut self.pool)
             .into_iter()
-            .partition(|entry| horizon.is_none_or(|horizon| entry.date() >= horizon));
+            .partition(|entry| horizon.is_none_or(|horizon| entry.item.posted >= Some(horizon)));
         self.pool = waiting;
         let mut posts = group(&mut self.committed, ready);
         posts.sort_by(order);
@@ -265,8 +272,9 @@ impl Merged {
 /// and guid, so a date that two indexers share is ordered the same on every page.
 fn order(a: &Post, b: &Post) -> Ordering {
     let (a, b) = (a.best(), b.best());
-    b.date()
-        .cmp(&a.date())
+    b.item
+        .posted
+        .cmp(&a.item.posted)
         .then_with(|| a.priority.cmp(&b.priority))
         .then_with(|| a.indexer.cmp(&b.indexer))
         .then_with(|| a.item.guid.cmp(&b.item.guid))

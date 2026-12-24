@@ -89,6 +89,24 @@ fn a_time_outside_years_0_to_9999_is_written_at_the_nearest_end() {
 }
 
 #[test]
+fn the_calendar_keeps_every_year_it_can_represent() {
+    for (year, month, day) in [(i32::MIN, 1, 1), (i32::MAX, 12, 31)] {
+        assert_eq!(
+            civil_from_days(days_from_civil(year, month, day)),
+            (year, month, day)
+        );
+    }
+    assert_eq!(civil_from_days(i64::MIN), (i32::MIN, 1, 1));
+    assert_eq!(civil_from_days(i64::MAX), (i32::MAX, 12, 31));
+}
+
+#[test]
+fn the_weekday_repeats_even_at_the_ends_of_the_day_count() {
+    assert_eq!(weekday(i64::MAX), weekday(i64::MAX - 7));
+    assert_eq!(weekday(i64::MIN), weekday(i64::MIN + 7));
+}
+
+#[test]
 fn the_calendar_clamps_a_day_count_that_would_overflow() {
     for days in [i64::MIN, i64::MAX, i64::MAX - 1, 1 << 60, -(1 << 60)] {
         let (_, month, day) = civil_from_days(days);

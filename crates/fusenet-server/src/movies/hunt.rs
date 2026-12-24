@@ -329,7 +329,7 @@ impl<'a> Hunter<'a> {
             _ => return self.over(search, Some(SearchNote::NothingWanted)).await,
         };
         let mut heard = false;
-        let mut refused = None;
+        let mut found = Vec::new();
         for request in requests(&view.movie) {
             let posts = match self.ask(&hunt, request, asked).await? {
                 Answer::Heard(posts) => posts,
@@ -343,22 +343,27 @@ impl<'a> Hunter<'a> {
                     .await
                     .reached("mark a movie searched")?;
             }
-            if self.grab_best(&hunt, &posts).await? {
+            let offered = offers(&posts, |_| false);
+            if self
+                .grab_listed(&hunt, &movie::read(&offered), &posts)
+                .await?
+            {
                 return self.over(search, None).await;
             }
-            // Another resolution is nearer to what is wanted than a leak is.
-            match movie::refused(&hunt.wanted, &offers(&posts, |_| false)) {
-                Some(movie::Refused::Resolution) => refused = Some(SearchNote::OtherResolutions),
-                Some(movie::Refused::Leaked) => refused = refused.or(Some(SearchNote::OnlyLeaks)),
-                None => {}
+            // A reason that says "only" must hold across both id and title searches.
+            if hunt.held.is_none() {
+                found.extend(offered);
             }
         }
         match (heard, search.asker) {
             (true, _) if self.misses.goes_on() => Ok(Ran::Later),
             (true, _) => {
-                let note = refused.filter(|_| hunt.held.is_none());
-                self.over(search, Some(note.unwrap_or(SearchNote::NothingFound)))
-                    .await
+                let note = match movie::refused(&hunt.wanted, &found) {
+                    Some(movie::Refused::Resolution) => SearchNote::OtherResolutions,
+                    Some(movie::Refused::Leaked) => SearchNote::OnlyLeaks,
+                    None => SearchNote::NothingFound,
+                };
+                self.over(search, Some(note)).await
             }
             (false, Asker::Person) => self.over(search, Some(SearchNote::NoIndexerAnswered)).await,
             (false, Asker::Watcher) => Ok(Ran::Wait),
@@ -412,7 +417,7 @@ impl<'a> Hunter<'a> {
                     break;
                 }
             };
-            let more = !found.complete && !found.posts.is_empty();
+            let more = found.has_more();
             posts.extend(found.posts);
             let listed = offers(&posts, |_| false);
             let pick = self.pick(hunt, &movie::read(&listed), &posts, &HashSet::new());
@@ -523,11 +528,6 @@ impl<'a> Hunter<'a> {
             }
         }
         Ok(true)
-    }
-
-    async fn grab_best(&mut self, hunt: &Hunt, posts: &[Post]) -> Result<bool, Stopped> {
-        let offers = offers(posts, |_| false);
-        self.grab_listed(hunt, &movie::read(&offers), posts).await
     }
 
     /// Grabs the best release of `posts` for the movie. One that none of its copies could be had of

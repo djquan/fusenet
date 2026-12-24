@@ -5,14 +5,16 @@ use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader};
 use std::os::fd::OwnedFd;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 use fusenet_tv::Quality;
-use rustix::fs::{AtFlags, CWD, Dir, Mode, OFlags, RenameFlags, openat, unlinkat};
+use rustix::fs::{AtFlags, CWD, Dir, FileType, Mode, RenameFlags, openat, unlinkat};
 use rustix::io::Errno;
 
 use super::{INCOMING, REPLACED};
+use crate::unfollowed::FOLDER;
 
 /// The extensions of a video, in lower case.
 pub const VIDEO_EXTENSIONS: [&str; 6] = ["mkv", "mp4", "m4v", "avi", "ts", "wmv"];
@@ -55,62 +57,75 @@ pub struct Video {
 
 /// The videos below `root`: regular files with a video extension, up to [`MAX_DEPTH`] folders
 /// down and [`MAX_ENTRIES`] entries looked at, by path, and whether that was every entry. A link
-/// is not followed and is no video. A sample is left out. A folder that is not there has none.
+/// is not followed and is no video. A sample is left out. A missing job folder has no videos.
+/// A link in its place is an error so the import waits for the real folder.
 pub fn list_videos(root: &Path) -> io::Result<Listing> {
-    let mut videos = Vec::new();
-    let mut complete = true;
+    let mut listing = Listing {
+        videos: Vec::new(),
+        complete: true,
+    };
+    let folder = match rustix::fs::open(root, FOLDER, Mode::empty()) {
+        Ok(folder) => folder,
+        Err(Errno::NOENT) => return Ok(listing),
+        Err(error) => return Err(error.into()),
+    };
     let mut looked = 0;
-    let mut stack = vec![(root.to_owned(), 0)];
-    while let Some((dir, depth)) = stack.pop() {
-        let entries = match fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == io::ErrorKind::NotFound && dir == root => {
-                return Ok(Listing { videos, complete });
-            }
-            Err(error) => return Err(error),
-        };
-        for entry in entries {
-            let entry = entry?;
-            looked += 1;
-            if looked > MAX_ENTRIES {
-                tracing::warn!(folder = %root.display(), "a finished folder has more entries than are looked at");
-                return Ok(Listing {
-                    videos: sorted(videos),
-                    complete: false,
-                });
-            }
-            let kind = entry.file_type()?;
-            let path = entry.path();
-            if kind.is_dir() {
-                if depth < MAX_DEPTH {
-                    stack.push((path, depth + 1));
-                } else {
-                    complete = false;
-                }
-            } else if kind.is_file()
-                && let Some(extension) = video_extension(&path)
-            {
-                let size = entry.metadata()?.len();
-                if is_sample(path.strip_prefix(root).unwrap_or(&path), size) {
-                    continue;
-                }
-                videos.push(Video {
-                    path,
-                    size,
-                    extension,
-                });
-            }
-        }
-    }
-    Ok(Listing {
-        videos: sorted(videos),
-        complete,
-    })
+    visit(&folder, root, root, 0, &mut looked, &mut listing)?;
+    listing.videos.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(listing)
 }
 
-fn sorted(mut videos: Vec<Video>) -> Vec<Video> {
-    videos.sort_by(|a, b| a.path.cmp(&b.path));
-    videos
+/// Open each child through its parent. Recursion holds at most MAX_DEPTH + 1 folders.
+fn visit(
+    folder: &OwnedFd,
+    root: &Path,
+    dir: &Path,
+    depth: usize,
+    looked: &mut usize,
+    listing: &mut Listing,
+) -> io::Result<()> {
+    for entry in Dir::read_from(folder)? {
+        let entry = entry?;
+        let name = OsStr::from_bytes(entry.file_name().to_bytes());
+        if name == "." || name == ".." {
+            continue;
+        }
+        *looked += 1;
+        if *looked > MAX_ENTRIES {
+            tracing::warn!(folder = %root.display(), "a finished folder has more entries than are looked at");
+            listing.complete = false;
+            break;
+        }
+        let extension = video_extension(Path::new(name));
+        if extension.is_none() && entry.file_type() == FileType::RegularFile {
+            continue;
+        }
+        let info = rustix::fs::statat(folder, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        let path = dir.join(name);
+        match FileType::from_raw_mode(info.st_mode) {
+            FileType::Directory if depth < MAX_DEPTH => {
+                let below = openat(folder, name, FOLDER, Mode::empty())?;
+                visit(&below, root, &path, depth + 1, looked, listing)?;
+                if *looked > MAX_ENTRIES {
+                    break;
+                }
+            }
+            FileType::Directory => listing.complete = false,
+            FileType::RegularFile => {
+                let Some(extension) = extension else { continue };
+                let size = u64::try_from(info.st_size).map_err(io::Error::other)?;
+                if !is_sample(path.strip_prefix(root).unwrap_or(&path), size) {
+                    listing.videos.push(Video {
+                        path,
+                        size,
+                        extension,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// The extension of `path` if it is one of [`VIDEO_EXTENSIONS`], in the spelling of the list.
@@ -413,12 +428,6 @@ pub(crate) fn remove_folder(folder: &Path) -> io::Result<()> {
     }
     fs::remove_dir(folder).map_err(|_| first)
 }
-
-/// How a folder is opened to be emptied: a folder, and never a link to one.
-const FOLDER: OFlags = OFlags::RDONLY
-    .union(OFlags::DIRECTORY)
-    .union(OFlags::NOFOLLOW)
-    .union(OFlags::CLOEXEC);
 
 /// Removes what goes of all that is in the open folder. Each name is reached from the folder that is
 /// open, so one on the way that is swapped for a link meanwhile leads nowhere else.

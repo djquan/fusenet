@@ -199,3 +199,18 @@ fn a_second_video_outlives_a_crash_between_the_place_and_the_settling() {
     assert_eq!(first, again);
     assert!(!again.folder_goes);
 }
+
+#[test]
+fn an_import_leaves_another_folders_video_where_it_is() {
+    let dir = TempDir::new("movie-storage-link");
+    let plan = plan(&dir, "Film (2019)");
+    let other = dir.path().join("another");
+    write(&other.join("keep.mkv"), 100);
+    fs::create_dir_all(plan.storage.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&other, &plan.storage).unwrap();
+    let claimed = RefCell::default();
+    let result = claiming(&plan, &claimed);
+    assert!(other.join("keep.mkv").is_file());
+    assert!(claimed.borrow().is_empty());
+    assert!(result.is_err());
+}
