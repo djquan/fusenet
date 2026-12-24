@@ -1172,6 +1172,24 @@
   // goes there when the results are in, unless the person has moved it by then.
   const awaited = document.querySelector('#search-results[aria-busy]');
   if (searchForm) {
+    // Switching between table rows and the compact list can lose the browser's
+    // scroll anchor. Remember the release at the top, including how far into it
+    // the reader is. A height-only resize (the keyboard) needs no correction.
+    let width = innerWidth;
+    let reading;
+    window.addEventListener('scrollend', () => {
+      const row = document.elementFromPoint(innerWidth / 2, 1)?.closest('tr.release');
+      const box = row?.getBoundingClientRect();
+      reading = box ? { row, fraction: box.top / box.height } : null;
+    });
+    window.addEventListener('resize', () => {
+      if (width === innerWidth) return;
+      width = innerWidth;
+      if (!reading?.row.isConnected) return;
+      const box = reading.row.getBoundingClientRect();
+      scrollBy({ top: box.top - reading.fraction * box.height, behavior: 'instant' });
+    });
+
     const back = history.state?.top ?? 0;
     let landed = !awaited;
     let writing = 0;
