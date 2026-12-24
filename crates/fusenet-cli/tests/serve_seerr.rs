@@ -1193,3 +1193,174 @@ async fn an_anime_is_numbered_as_seerr_says_and_a_talk_show_as_tvmaze_does() {
         BTreeMap::from([(2023, "unknown"), (2024, "processing")])
     );
 }
+
+/// What is monitored of the show: whether it is watched, and each numbered episode of each season.
+type On = (bool, BTreeMap<i64, Vec<bool>>);
+
+impl World {
+    fn on(&self) -> On {
+        let db = self.db();
+        let watched = db
+            .query_row("SELECT monitored FROM series", [], |row| row.get(0))
+            .unwrap();
+        let mut seasons: BTreeMap<i64, Vec<bool>> = BTreeMap::new();
+        let mut rows = db
+            .prepare("SELECT season, monitored FROM episode WHERE number IS NOT NULL ORDER BY season, number")
+            .unwrap();
+        let mut rows = rows.query([]).unwrap();
+        while let Some(row) = rows.next().unwrap() {
+            let season = seasons.entry(row.get(0).unwrap()).or_default();
+            season.push(row.get(1).unwrap());
+        }
+        (watched, seasons)
+    }
+
+    fn run(&self, sql: &str) {
+        let db = self.db();
+        db.busy_timeout(Duration::from_secs(20)).unwrap();
+        db.execute_batch(sql).unwrap();
+    }
+
+    fn wish(&self) -> String {
+        self.db()
+            .query_row(
+                "SELECT resolution || upgrade || monitor_new FROM series",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+}
+
+/// What a person changes on the pages.
+fn by_hand(draw: u64) -> String {
+    let (what, season, bit) = (draw % 5, draw / 5 % 4 + 1, draw / 20 % 2);
+    match what {
+        0 => format!("UPDATE series SET monitored = {bit}"),
+        1 => format!("UPDATE episode SET monitored = {bit} WHERE season = {season}"),
+        2 | 3 => {
+            let number = draw / 40 % 2 + 1;
+            format!(
+                "UPDATE episode SET monitored = {bit} WHERE season = {season} AND number = {number}"
+            )
+        }
+        _ => format!("UPDATE series SET resolution = '720p', upgrade = {bit}"),
+    }
+}
+
+/// Requests and a person's changes in 400 random orders: after each request the seasons it names are on
+/// whole, and the rest is as the person left it (off, if he had stopped the show).
+#[tokio::test]
+async fn requests_and_a_persons_changes_in_any_order_leave_what_he_chose() {
+    let world = World::start("seerr-random").await;
+    let sonarr = world.sonarr();
+    let quiet = Ask {
+        search: false,
+        ..sonarr.ask()
+    };
+    sonarr.add_series(HARBOR, &[1], &quiet).await.unwrap();
+    let mut state = 0x2545_f491_4f6c_dd1d_u64;
+    let mut draw = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state >> 11
+    };
+    for step in 0..400 {
+        for _ in 0..draw() % 4 {
+            world.run(&by_hand(draw()));
+        }
+        let mask = draw() % 15 + 1;
+        let seasons: Vec<i64> = (1..=4).filter(|n| mask >> (n - 1) & 1 == 1).collect();
+        let old = sonarr
+            .get(&format!("/series/lookup?term=tvdb:{HARBOR}"))
+            .await;
+        let (was, wish) = (world.on(), world.wish());
+        sonarr
+            .put_series(old[0].clone(), &seasons, &quiet)
+            .await
+            .unwrap();
+        let mut expected = was.1.clone();
+        for (season, on) in &mut expected {
+            if seasons.contains(season) {
+                on.fill(true);
+            } else if !was.0 {
+                on.fill(false);
+            }
+        }
+        assert_eq!(
+            (world.on(), world.wish()),
+            ((true, expected), wish),
+            "{step}: {seasons:?} were asked for, and it was {was:?}"
+        );
+    }
+}
+
+/// Six people at once, on a show nobody watches yet.
+#[tokio::test]
+async fn six_who_ask_at_once_get_what_they_asked_for_and_no_more() {
+    let world = World::start("seerr-all").await;
+    let sonarr = world.sonarr();
+    let quiet = Ask {
+        search: false,
+        ..sonarr.ask()
+    };
+    for _ in 0..8 {
+        let ask = |seasons: &'static [i64]| sonarr.add_series(HARBOR, seasons, &quiet);
+        let (a, b, c, d, e, f) = tokio::join!(
+            ask(&[1]),
+            ask(&[3]),
+            ask(&[1, 3]),
+            ask(&[3]),
+            ask(&[1]),
+            ask(&[4])
+        );
+        for one in [a, b, c, d, e, f] {
+            one.unwrap();
+        }
+        assert_eq!(world.count("SELECT count(*) FROM series"), 1);
+        let is = world.on().1;
+        assert_eq!(is[&2], [false], "{is:?}");
+        for season in [1, 3, 4] {
+            assert!(is[&season].iter().all(|on| *on), "{is:?}");
+        }
+        world.run("DELETE FROM series");
+    }
+}
+
+/// What Seerr makes of a show while its release is blocked and while its library is away.
+#[tokio::test]
+async fn a_season_is_not_deleted_when_its_library_is_away_nor_available_when_it_is_blocked() {
+    let world = World::start("seerr-states").await;
+    let sonarr = world.sonarr();
+    world.list_releases();
+    let missing = (0..world.stack.source.part_count(2).unwrap())
+        .map(|part| world.stack.source.message_id(2, part + 1))
+        .collect();
+    world.stack.news.set_faults(Faults {
+        missing,
+        ..Faults::default()
+    });
+    let ask = sonarr.ask();
+    let id = sonarr.add_series(HARBOR, &[1, 2, 4], &ask).await.unwrap()["id"].clone();
+    let started = Instant::now();
+    while world.count("SELECT count(*) FROM episode WHERE file IS NOT NULL") < 2
+        || world.count("SELECT count(*) FROM series_block") < 1
+    {
+        assert!(started.elapsed() < PATIENCE);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let expected = BTreeMap::from([
+        (1, "available"),
+        (2, "processing"),
+        (3, "unknown"),
+        (4, "processing"),
+    ]);
+    assert_eq!(sonarr.scan(HARBOR).await, expected, "one is blocked");
+    let (tv, away) = (world.folder("tv"), world.folder("away"));
+    std::fs::rename(&tv, &away).unwrap();
+    assert_eq!(sonarr.scan(HARBOR).await, expected, "the library is away");
+    let one = sonarr.get(&format!("/series/{id}")).await;
+    assert_eq!(one["statistics"]["episodeFileCount"], 2);
+    std::fs::rename(&away, &tv).unwrap();
+}
