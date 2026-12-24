@@ -696,6 +696,8 @@ One table, matched in order: the first row that matches wins. Every route below 
 | 13 | `GET, POST /setup` | no password set | First-run page | setup token |
 | 14 | `GET, POST /login`, `POST /logout` | | Session | none |
 | 15 | `GET /`, `/queue`, `/history`, `/search`, `/series/*`, `/indexers`, `/settings/*`, `/system/*` and their fragment routes | | UI | session |
+| 16 | `GET /calendar.ics` | | The calendar feed | calendar key |
+| 17 | `* /sonarr`, `* /radarr` and everything under them | | The part of Sonarr's and Radarr's `/api/v3` that Seerr uses; anything else 404. `/sonarr/series/{id}` and `/radarr/movie/{id}` redirect to the page | full key, none for the redirects |
 
 Rows 6 and 7 come before row 8, so `/api/v1/indexer/{id}/download` and `/newznab` never reach the Tier 2 handler ([C-m12](reviews/compat.md), [S-A15](reviews/build-security.md)).
 

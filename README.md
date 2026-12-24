@@ -23,6 +23,7 @@ Each link goes to the feature's page in the verification map, which says exactly
 - Unpacks RAR5 and RAR4 sets: stored and compressed, solid, multi-volume ([extract](.claude/skills/verify/features/extract.md)). Unpacks password-protected RAR5 sets, with the password from `--password`, the NZB's `password` meta, or `{{password}}` in the NZB's file name ([passwords](.claude/skills/verify/features/password.md)).
 - Starts unpacking a RAR set while its last volumes are still arriving, and uses the result only if nothing about the volumes is in doubt ([unpack while downloading](.claude/skills/verify/features/direct-unpack.md)).
 - Resumes an interrupted or failed job when you run the same command again, without fetching what it already has ([resume](.claude/skills/verify/features/resume.md), [interrupt](.claude/skills/verify/features/interrupt.md)).
+- Takes requests from Seerr for shows and movies, as its Sonarr and its Radarr ([connecting Seerr](docs/seerr.md)).
 - Limits the download speed ([rate limit](.claude/skills/verify/features/rate-limit.md)).
 - Refuses a job before it starts when the disk does not have room for it.
 - Prints one JSON event per line with `--json`, and exits with a code that says why a job failed ([JSON events and exit codes](.claude/skills/verify/features/json-and-exit-codes.md)). The codes are listed in [`crates/fusenet-cli/README.md`](crates/fusenet-cli/README.md#exit-codes).
@@ -185,7 +186,7 @@ category = "series"   # apart from tv, which a connected Sonarr imports from
 rss_every = "15m"
 ```
 
-Daily shows are matched by air date and anime by absolute number as well. It does not answer Sonarr's own API, or import files that are already on disk. Show data comes from [TVmaze](https://www.tvmaze.com/) under CC BY-SA 4.0.
+Daily shows are matched by air date and anime by absolute number as well. Of Sonarr's own API it answers the part that [Seerr](docs/seerr.md) uses. Show data comes from [TVmaze](https://www.tvmaze.com/) under CC BY-SA 4.0.
 
 ### Categories
 
