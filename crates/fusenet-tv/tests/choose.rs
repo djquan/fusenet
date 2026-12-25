@@ -1541,3 +1541,37 @@ fn rule_2_a_title_two_shows_have_needs_an_id_or_what_tells_them_apart() {
         );
     }
 }
+
+#[test]
+fn profiles_pick_by_resolution_source_and_size_and_accept_lower_only_when_asked() {
+    let offers = [
+        offer("Show.Name.S01E01.2160p.REMUX-GRP"),
+        offer("Show.Name.S01E01.2160p.WEB-DL-GRP"),
+        offer("Show.Name.S01E01.1080p.BluRay-GRP"),
+        offer("Show.Name.S01E01.1080p.WEB-DL-GRP"),
+        offer("Show.Name.S01E01.720p.BluRay-GRP"),
+        Offer {
+            size: 400_000,
+            ..offer("Show.Name.S01E01.720p.WEB-DL-GRP")
+        },
+    ];
+    let wants = one((1, 1));
+    for (name, expected) in [
+        ("efficient", 5),
+        ("balanced", 3),
+        ("high-quality", 2),
+        ("uhd", 1),
+        ("maximum", 0),
+        ("any", 2),
+    ] {
+        let mut show = show();
+        show.wish.resolution = name.parse().unwrap();
+        assert_eq!(show.wish.resolution.to_string(), name);
+        assert_eq!(picks(&show, &wants, &offers), [expected], "{name}");
+    }
+    let mut show = show();
+    show.wish.resolution = "uhd".parse().unwrap();
+    assert!(picks(&show, &wants, &offers[2..]).is_empty());
+    show.wish.upgrade = true;
+    assert_eq!(picks(&show, &wants, &offers[2..]), [1]);
+}

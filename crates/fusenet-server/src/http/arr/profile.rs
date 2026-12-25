@@ -83,13 +83,23 @@ mod tests {
                 "9 576p or lower: 576p true",
                 "10 480p: 480p false",
                 "11 480p or lower: 480p true",
+                "12 Efficient: efficient false",
+                "13 Efficient or lower: efficient true",
+                "14 Balanced: balanced false",
+                "15 Balanced or lower: balanced true",
+                "16 High quality: high-quality false",
+                "17 High quality or lower: high-quality true",
+                "18 4K: uhd false",
+                "19 4K or lower: uhd true",
+                "20 Maximum: maximum false",
+                "21 Maximum or lower: maximum true",
             ]
         );
         for (id, _, wanted) in PROFILES {
             assert_eq!((of(wanted), wish(Some(id))), (id, Some(wanted)));
         }
         assert_eq!(
-            (wish(Some(12)), wish(Some(0)), wish(None)),
+            (wish(Some(22)), wish(Some(0)), wish(None)),
             (None, None, None)
         );
     }

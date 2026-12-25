@@ -532,7 +532,12 @@ async fn the_test_of_a_connection_finds_what_seerr_asks_for() {
             .iter()
             .map(|one| (one["id"].as_i64().unwrap(), one["name"].as_str().unwrap()))
             .collect();
-        assert_eq!(profiles.len(), 11);
+        assert_eq!(profiles.len(), 21);
+        assert_eq!(profiles[11], (12, "Efficient"));
+        assert_eq!(profiles[13], (14, "Balanced"));
+        assert_eq!(profiles[15], (16, "High quality"));
+        assert_eq!(profiles[17], (18, "4K"));
+        assert_eq!(profiles[19], (20, "Maximum"));
         assert_eq!(profiles[..2], [(1, "Any"), (2, "2160p")]);
         assert_eq!(profiles[3..5], [(4, "1080p"), (5, "1080p or lower")]);
         let folders = seerr.get("/rootfolder").await;

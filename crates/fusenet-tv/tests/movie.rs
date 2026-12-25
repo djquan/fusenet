@@ -528,3 +528,28 @@ fn a_blocked_match_rules_out_both_only_leaks_and_only_other_resolutions() {
         assert_eq!(refused(&movie, &offers), None);
     }
 }
+
+#[test]
+fn a_movies_profile_selects_the_source_at_the_cutoff() {
+    let mut movie = wanted("Quiet Harbor", 2019);
+    let names = [
+        "Quiet.Harbor.2019.2160p.BluRay.x265-A",
+        "Quiet.Harbor.2019.2160p.WEB-DL.H265-B",
+        "Quiet.Harbor.2019.1080p.WEB-DL.H264-C",
+    ];
+    for (profile, which) in [("maximum", 0), ("uhd", 1), ("balanced", 2)] {
+        movie.wish.resolution = profile.parse().unwrap();
+        assert_eq!(best(&movie, &names), Some(names[which]));
+    }
+}
+
+#[test]
+fn efficient_prefers_hevc_and_4k_prefers_hdr() {
+    let mut movie = wanted("Quiet Harbor", 2019);
+    for (profile, size, preferred) in [("efficient", "720p", "HEVC"), ("uhd", "2160p", "HDR10")] {
+        movie.wish.resolution = profile.parse().unwrap();
+        let plain = format!("Quiet.Harbor.2019.{size}.WEB-DL.x264-A");
+        let better = format!("Quiet.Harbor.2019.{size}.WEB-DL.{preferred}-B");
+        assert_eq!(best(&movie, &[&plain, &better]), Some(better.as_str()));
+    }
+}
