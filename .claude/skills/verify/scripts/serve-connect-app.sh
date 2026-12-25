@@ -394,15 +394,21 @@ series=$(arr sonarr GET '/series/lookup?term=tvdb:170551' | jq -c --arg path "$L
 expect "Sonarr adds the series Pioneer One (TVDB 170551), which its own lookup finds on the internet" \
   test "$(arr sonarr POST /series "$series" | jq -r .title)" = 'Pioneer One'
 episode_id() { arr sonarr GET '/episode?seriesId=1' | jq -r '.[] | select(.seasonNumber == 1 and .episodeNumber == 1) | .id'; }
-expect "Sonarr knows the episodes of the series" wait_until 60 test -n "$(episode_id)"
+episode_known() { test -n "$(episode_id)"; }
+expect "Sonarr knows the episodes of the series" wait_until 60 episode_known
 episode=$(episode_id)
 arr sonarr GET "/release?episodeId=$episode" | jq -c '[.[] | select(.indexer == "PO (fusenet)") | {guid, title, indexerId, rejected, downloadAllowed}]' > "$d/sonarr-release.json"
 expect "Sonarr's search through fusenet's indexer finds Pioneer.One.S01E01 and would take it" \
   test "$(jq -r '.[0] | .title + " " + (.rejected | tostring) + " " + (.downloadAllowed | tostring)' "$d/sonarr-release.json")" = 'Pioneer.One.S01E01.1080p.WEB.h264-FUSE false true'
+# A small fixture can be imported before the first queue poll. Keep it in
+# the download client until Sonarr has shown the job.
+expect "fusenet pauses before Sonarr sends the release" test "$(sab mode=pause | jq -r .status)" = true
 expect "Sonarr grabs it: the release goes to the download client fusenet" \
   test "$(arr sonarr POST /release "$(jq -c '.[0] | {guid, indexerId}' "$d/sonarr-release.json")" | jq -r .guid)" = tvdb170551s1e1
 queue_has_fusenet() { arr sonarr GET /queue | jq -e '[.records[] | select(.downloadClient == "fusenet")] | length > 0' > /dev/null; }
+arr sonarr POST /command '{"name":"CheckForFinishedDownload"}' > /dev/null
 expect "Sonarr's queue shows the job, under the download client fusenet" wait_until 60 queue_has_fusenet
+expect "fusenet resumes the queued release" test "$(sab mode=resume | jq -r .status)" = true
 imported() { [ "$(arr sonarr GET '/episodefile?seriesId=1' | jq length)" -gt 0 ]; }
 wait_imported() { # Sonarr looks at its download clients once a minute; this asks it to, every 3 s
   local end=$((SECONDS + 180))
