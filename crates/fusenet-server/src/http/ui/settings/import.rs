@@ -186,6 +186,7 @@ struct Page<'a> {
     chrome: &'a Chrome,
     frame: Frame,
     upload: String,
+    sources: Vec<String>,
     done: bool,
 }
 
@@ -214,6 +215,14 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
         render(&Page {
             chrome,
             frame: Frame::of(visit, "import").await,
+            sources: visit
+                .snap
+                .settings
+                .apps
+                .iter()
+                .filter(|app| app.kind != fusenet_config::AppKind::Lidarr)
+                .map(|a| a.name.clone())
+                .collect(),
             upload: visit.at("/settings/import/upload"),
             done: visit.params.has("done"),
         }),

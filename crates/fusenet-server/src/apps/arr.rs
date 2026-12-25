@@ -212,7 +212,7 @@ impl Arr {
         .map(drop)
     }
 
-    async fn call(
+    pub(super) async fn call(
         &self,
         method: Method,
         path: &str,

@@ -1,0 +1,34 @@
+{% extends "app.html" %}
+{% import "settings_macros.html" as m %}
+{% block title %}Import {{ name }} - fusenet{% endblock %}
+{% block content %}
+<h1>Settings</h1>
+{% call m::tabs(frame.tabs, "Settings") %}{% endcall %}
+<h2>{{ name }} · {{ total }}</h2>
+{% if skipped > 0 %}<p class="alert">Missing ID or invalid folder · {{ skipped }}</p>{% endif %}
+<form method="post" action="{{ chrome.base }}/settings/library/migrate">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+<input type="hidden" name="app" value="{{ name }}">
+<input type="hidden" name="start" value="{{ start }}">
+<input type="hidden" name="stamp" value="{{ stamp }}">
+{% for row in rows %}
+<section class="panel">
+<h3><label>{% if row.message.is_empty() %}<input type="checkbox" name="pick" value="{{ row.index }}"> {% endif %}{{ row.entry.title }}</label></h3>
+<div>{{ row.entry.folder }} · {{ row.videos }} videos</div>
+<div>{{ row.entry.profile }} → {{ row.entry.wish.resolution }}{% if row.entry.wish.upgrade %} · Upgrades{% endif %}</div>
+<div>{% if row.entry.monitored %}Monitored{% for n in row.entry.seasons.seasons %} · S{{ n }}{% endfor %}{% else %}Unmonitored{% endif %}</div>
+{% if !row.message.is_empty() %}<strong role="status">{{ row.message }}</strong>{% endif %}
+</section>
+{% endfor %}
+{% if !applied && !rows.is_empty() %}
+<p><label><input type="checkbox" name="monitor" value="yes"> Keep monitoring · Missing releases may download</label></p>
+<p class="actions"><button class="btn btn--primary" data-busy="Importing…">Import selected</button></p>
+{% endif %}
+</form>
+<form class="actions" method="post" action="{{ chrome.base }}/settings/library/catalogue">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}"><input type="hidden" name="app" value="{{ name }}">
+{% if let Some(n) = previous %}<button class="btn" name="start" value="{{ n }}">Previous</button>{% endif %}
+{% if let Some(n) = next %}<button class="btn" name="start" value="{{ n }}">Next</button>{% endif %}
+<a class="btn" href="{{ chrome.base }}/settings/import">Back</a>
+</form>
+{% endblock %}

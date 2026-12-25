@@ -22,6 +22,7 @@ mod downloads;
 mod form;
 pub mod import;
 mod library;
+mod migrate;
 mod movies;
 mod notifications;
 mod scan;
@@ -95,6 +96,7 @@ impl Which {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     Scan(bool),
+    Migrate(bool),
     Servers(servers::Action),
     Categories(categories::Action),
     Downloads,
@@ -115,6 +117,8 @@ pub fn parse(path: &str) -> Option<Action> {
         ["servers", rest @ ..] => servers::parse(rest).map(Action::Servers),
         ["categories", rest @ ..] => categories::parse(rest).map(Action::Categories),
         ["downloads", "save"] => Some(Action::Downloads),
+        ["library", "catalogue"] => Some(Action::Migrate(false)),
+        ["library", "migrate"] => Some(Action::Migrate(true)),
         ["library", "preview"] => Some(Action::Scan(false)),
         ["library", "apply"] => Some(Action::Scan(true)),
         ["series", "save"] => Some(Action::Series),
@@ -266,6 +270,7 @@ pub async fn run(
         Action::Categories(action) => categories::run(visit, chrome, who, action, fields).await,
         Action::Downloads => downloads::run(visit, chrome, fields).await,
         Action::Series => series::run(visit, chrome, fields).await,
+        Action::Migrate(apply) => migrate::run(visit, chrome, fields, apply).await,
         Action::Scan(apply) => scan::run(visit, chrome, fields, apply).await,
         Action::Movies(action) => movies::run(visit, chrome, action, fields).await,
         Action::Notifications(action) => notifications::run(visit, chrome, action, fields).await,

@@ -122,6 +122,18 @@ pub(crate) fn read(root: &Path, name: String, movies: bool) -> io::Result<Folder
 
 pub(crate) fn page(root: PathBuf, movies: bool, start: usize) -> io::Result<Scan> {
     let names = folders(&root)?;
+    selected(root, movies, names, start)
+}
+
+pub(crate) fn selected(
+    root: PathBuf,
+    movies: bool,
+    names: Vec<String>,
+    start: usize,
+) -> io::Result<Scan> {
+    if !is_folder(&root) {
+        return Err(io::ErrorKind::NotFound.into());
+    }
     let total = names.len();
     let mut digest = Sha256::new();
     digest.update(root.as_os_str().as_encoded_bytes());
