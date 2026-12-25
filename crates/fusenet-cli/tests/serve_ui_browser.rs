@@ -1036,6 +1036,21 @@ async fn a_reorder_moves_the_rows_that_changed_place_and_leaves_every_other_row_
         .eval("document.querySelectorAll('#queue > li').forEach((e) => { e.dataset.kept = e.id; })")
         .await;
 
+    // A change of order does not change the totals. Watch the actual DOM writes, since
+    // replacing an identical text node still invalidates layout and announces it again.
+    browser
+        .eval(
+            r"(() => {
+                window.countWrites = 0;
+                const observer = new MutationObserver(changes => { window.countWrites += changes.length; });
+                for (const id of ['queue-count', 'bulk-count']) {
+                    observer.observe(document.getElementById(id), {childList: true, subtree: true, characterData: true});
+                }
+                return true;
+            })()",
+        )
+        .await;
+
     // Whether each of `ids` is the element the page had at the start. A row whose priority
     // changed is sent again, and is a new element in the same place.
     let kept = |ids: Vec<String>| {
@@ -1069,6 +1084,11 @@ async fn a_reorder_moves_the_rows_that_changed_place_and_leaves_every_other_row_
     let order = dom_order(&browser).await;
     assert_eq!(order[0], ids[9]);
     assert_eq!(order[11], ids[2]);
+    assert_eq!(
+        browser.eval("window.countWrites").await,
+        0,
+        "moving a row leaves the queue and selection counts untouched"
+    );
     assert_eq!(
         browser.eval(&untouched(&[&ids[9]])).await.as_str().unwrap(),
         serde_json::to_string(&vec![true; 11]).unwrap(),
