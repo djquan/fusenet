@@ -40,6 +40,7 @@ pub(super) const MIGRATIONS: &[&str] = &[
     include_str!("migrations/025_movie_follows.sql"),
     include_str!("migrations/026_tags.sql"),
     include_str!("migrations/027_series_details.sql"),
+    include_str!("migrations/028_series_scene.sql"),
 ];
 
 /// Takes `conn`'s database to the version of the last of `migrations`, each step in its own
@@ -227,6 +228,7 @@ mod tests {
                 "series_block",
                 "series_grab",
                 "series_grab_episode",
+                "series_scene",
                 "series_search",
                 "series_title",
                 "server_day",
@@ -725,6 +727,7 @@ mod tests {
                VALUES ('SABnzbd_nzo_aaaaaaaa', 1, 3, 'g', 't', '720p', 1); \
              INSERT INTO series_grab_episode (nzo_id, episode) VALUES ('SABnzbd_nzo_aaaaaaaa', 1); \
              INSERT INTO series_block (series, title, reason, blocked) VALUES (1, 't', 'r', 1); \
+             INSERT INTO series_scene (series, mapping) VALUES (1, 'S02E02 = S01E01'); \
              INSERT INTO series_search (series, season, episode, asked) \
                VALUES (1, NULL, NULL, 1), (1, 1, NULL, 1), (1, NULL, 1, 1);",
         )
@@ -735,6 +738,7 @@ mod tests {
             "series_grab",
             "series_grab_episode",
             "series_block",
+            "series_scene",
             "series_search",
             "series_title",
         ] {

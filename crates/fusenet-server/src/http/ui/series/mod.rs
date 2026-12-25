@@ -12,7 +12,7 @@
 //!   GET  /series/{id}/live?since=&rows=&searches=&later=&open=   the poller of a show's page: what differs now
 //!   GET  /series/wanted/live?show7=&searches=        the poller of Wanted, the same
 //!   POST /series/add/{tvmaze}            Series::add ──► /series/{id}
-//!   POST /series/{id}/remove | search | monitor | unmonitor | resolution | numbering
+//!   POST /series/{id}/remove | search | monitor | unmonitor | resolution | numbering | scene
 //!   POST /series/{id}/title | title/{tid}/remove    another title of the show
 //!   POST /series/{id}/season/{n}/search | monitor | unmonitor
 //!   POST /series/{id}/episode/{eid}/search | monitor | unmonitor | replace | keep
@@ -108,6 +108,8 @@ pub enum Action {
     Resolution(SeriesId),
     /// Number the show as the form says from now on.
     Numbering(SeriesId),
+    /// Set the release numbers that differ from TVmaze.
+    Scene(SeriesId),
     /// Find the show by the title the form names too.
     AddTitle(SeriesId),
     /// Find the show by this other title of it no more.
@@ -173,6 +175,7 @@ pub fn parse(path: &str) -> Option<Action> {
         [id, "remove"] => show_id(id).map(Action::Remove),
         [id, "resolution"] => show_id(id).map(Action::Resolution),
         [id, "numbering"] => show_id(id).map(Action::Numbering),
+        [id, "scene"] => show_id(id).map(Action::Scene),
         [id, "title"] => show_id(id).map(Action::AddTitle),
         [id, "title", title, "remove"] => {
             Some(Action::RemoveTitle(show_id(id)?, TitleId::new(row(title)?)))
@@ -713,6 +716,7 @@ pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> 
         Action::Monitor(target, on) => monitor(visit, target, on).await,
         Action::Resolution(id) => resolution(visit, id, fields).await,
         Action::Numbering(id) => numbering(visit, id, fields).await,
+        Action::Scene(id) => scene(visit, id, fields).await,
         Action::AddTitle(id) => {
             let title = field(fields, "title");
             let done = visit.app.series().add_title(id, title).await;
@@ -789,6 +793,27 @@ async fn retitled(
             added,
         }),
         Err(error) => refused(&error),
+    }
+}
+
+async fn scene(visit: &Visit, id: SeriesId, fields: &[(String, String)]) -> Response<Body> {
+    use crate::store::SceneSaved;
+    let Some((_, text)) = fields.iter().find(|(field, _)| field == "scene") else {
+        return reply::text(StatusCode::BAD_REQUEST, "the form is not valid");
+    };
+    let scene = match text.parse::<fusenet_tv::Scene>() {
+        Ok(scene) => scene,
+        Err(error) => return reply::message(StatusCode::BAD_REQUEST, error.to_string()),
+    };
+    match visit.app.store().set_series_scene(id, scene).await {
+        Ok(SceneSaved::Saved) => reply::redirect(&visit.at(&format!("/series/{id}"))),
+        Ok(SceneSaved::Fetching) => refused(&SeriesError::Fetching),
+        Ok(SceneSaved::NoShow) => refused(&SeriesError::NotFound),
+        Ok(SceneSaved::NoEpisode(season, number)) => reply::message(
+            StatusCode::BAD_REQUEST,
+            format!("No listed episode S{season:02}E{number:02}"),
+        ),
+        Err(error) => refused(&SeriesError::Store(error)),
     }
 }
 

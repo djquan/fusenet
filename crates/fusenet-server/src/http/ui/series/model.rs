@@ -1025,6 +1025,7 @@ pub struct Show {
     /// Whether a lower resolution is taken until that one is found.
     pub upgrade: bool,
     pub numbering: Scheme,
+    pub scene: fusenet_tv::Scene,
     pub monitored: bool,
     pub had: usize,
     pub aired: usize,
@@ -1041,6 +1042,21 @@ pub struct Show {
 }
 
 impl Show {
+    pub fn release_seasons(&self, season: &Season) -> Vec<u16> {
+        if !self.scene.maps_seasons() {
+            return vec![season.number];
+        }
+        let mut releases: Vec<_> = season
+            .episodes
+            .iter()
+            .filter_map(|ep| self.scene.source((season.number, ep.number?)))
+            .map(|key| key.0)
+            .collect();
+        releases.sort_unstable();
+        releases.dedup();
+        releases
+    }
+
     pub fn compare(&self, season: &u16) -> String {
         serde_urlencoded::to_string([
             ("q", self.title.clone()),
@@ -1077,6 +1093,7 @@ impl Show {
             resolution: show.resolution,
             upgrade: show.upgrade,
             numbering: show.numbering,
+            scene: detail.scene,
             monitored: show.monitored,
             had: seasons.iter().map(|season| season.had).sum(),
             aired: seasons.iter().map(|season| season.aired).sum(),
@@ -1322,6 +1339,7 @@ mod tests {
 
     fn detail(episodes: Vec<EpisodeView>) -> ShowDetail {
         ShowDetail {
+            scene: Default::default(),
             show: row(),
             episodes,
             specials: Vec::new(),

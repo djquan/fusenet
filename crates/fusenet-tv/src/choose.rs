@@ -162,6 +162,12 @@ impl Gain<'_> {
     /// The episodes a pack of the whole `season` would give: those that gain, when the season has
     /// fully aired and every monitored episode of it gains.
     fn pack(self, season: u16) -> Option<Vec<(u16, u16)>> {
+        if let Some(pack) = self.wants.numbers.mapped_pack(season) {
+            let gains = pack.iter().all(|key| {
+                self.has(key) && self.wants.seasons.get(&key.0).is_some_and(|s| s.aired)
+            });
+            return (!pack.is_empty() && gains).then(|| pack.to_vec());
+        }
         let facts = self.wants.seasons.get(&season)?;
         let of_season = (season, 0)..=(season, u16::MAX);
         let held = self.wants.held.range(of_season.clone()).map(|(key, _)| key);
@@ -371,6 +377,7 @@ impl Candidate {
             return Err(Rejection::Resolution);
         }
         if let Numbering::Season { season } = release.numbering
+            && wants.numbers.mapped_pack(season).is_none()
             && wants.seasons.get(&season).is_some_and(|facts| !facts.aired)
         {
             return Err(Rejection::Unaired);

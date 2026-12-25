@@ -1661,3 +1661,72 @@ fn malformed_or_excessive_release_rules_are_refused() {
         assert!(rules.parse::<ResolutionFilter>().is_err(), "{rules}");
     }
 }
+
+#[test]
+fn a_split_season_maps_episode_ranges_and_packs_to_the_episodes_the_library_lists() {
+    use fusenet_tv::{Listed, Scene, Scheme};
+    let listed = (1..=4).map(|number| Listed {
+        season: 1,
+        number: Some(number),
+        airdate: None,
+        aired: None,
+    });
+    let map = "S02E01-02 = S01E03";
+    let scene = map.parse::<Scene>().unwrap();
+    assert_eq!(scene.text(), map);
+    assert_eq!(scene.source((1, 3)), Some((2, 1)));
+    let mut wanted = wants(&[(1, 1), (1, 2), (1, 3), (1, 4)]);
+    wanted.numbers = Numbers::with_scene(Scheme::Seasons, listed, scene);
+    let episodes = |tag: &str| {
+        let offers = [offer(&format!("Show.Name.{tag}.1080p.WEB-DL"))];
+        choose(&show(), &wanted, &offers)
+            .into_iter()
+            .flat_map(|p| p.episodes)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(episodes("S02E01"), [(1, 3)]);
+    assert_eq!(episodes("S02E01-E02"), [(1, 3), (1, 4)]);
+    assert_eq!(episodes("S01"), [(1, 1), (1, 2)]);
+    assert_eq!(episodes("S02"), [(1, 3), (1, 4)]);
+    assert!(
+        episodes("S01E03").is_empty(),
+        "the old number no longer names it"
+    );
+    wanted.episodes.remove(&(1, 3));
+    assert!(choose(&show(), &wanted, &[offer("Show.Name.S02.1080p.WEB-DL")]).is_empty());
+}
+
+#[test]
+fn an_absolute_exception_works_beyond_a_gap_without_aliasing_another_episode() {
+    use fusenet_tv::{Listed, Scene, Scheme, release};
+    let scene: Scene = "#21-22 = S03E01".parse().unwrap();
+    let listed = [(1, 1), (3, 1), (3, 2)].map(|(season, number)| Listed {
+        season,
+        number: Some(number),
+        airdate: None,
+        aired: None,
+    });
+    let numbers = Numbers::with_scene(Scheme::Absolute, listed, scene);
+    assert_eq!(numbers.absolute_of((3, 1)), Some(21));
+    let named = release::parse_as("Show Name - 22 [1080p]", Scheme::Absolute).unwrap();
+    assert_eq!(numbers.episodes(&named, None), Some(vec![(3, 2)]));
+    assert_eq!(numbers.absolute_of((1, 1)), Some(1));
+}
+
+#[test]
+fn scene_ranges_are_bounded_and_must_be_unambiguous_in_both_directions() {
+    use fusenet_tv::Scene;
+    for bad in [
+        "x",
+        "S01E02-01 = S02E01",
+        "S01E01-5000 = S02E01",
+        "S01E01-02 = S01E65535",
+        "#0 = S01E01",
+        "S01E01 = S01E02\nS01E01 = S02E05",
+        "S01E01-02 = S01E02\nS02E01 = S01E03",
+        "#1 = S01E01\n#2 = S01E01",
+    ] {
+        assert!(bad.parse::<Scene>().is_err(), "{bad}");
+    }
+    assert!(" ".repeat(4097).parse::<Scene>().is_err());
+}

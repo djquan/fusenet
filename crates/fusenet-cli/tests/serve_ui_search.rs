@@ -611,6 +611,7 @@ async fn a_release_that_cannot_be_had_says_why_adds_no_job_and_keeps_its_button(
 /// Each migration after the fifth, newest first, by its file in the server's migrations directory,
 /// with what undoes it.
 const UNDO_AFTER_VERSION_5: &[(&str, &str)] = &[
+    ("028_series_scene.sql", "DROP TABLE series_scene;"),
     (
         "027_series_details.sql",
         "ALTER TABLE series DROP COLUMN details;",

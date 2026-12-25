@@ -3525,3 +3525,56 @@ async fn the_series_gallery_shows_the_cast_and_exports_a_tvshow_nfo() {
     assert!(nfo.text().contains("901"));
     assert_eq!(world.tvmaze.requests(), before);
 }
+
+#[tokio::test]
+async fn scene_rules_survive_reload_and_the_watcher_searches_the_mapped_episode() {
+    let world = World::with_releases("scene-numbers").await;
+    let id = world.add(526, "any", "none").await;
+    let path = format!("/series/{id}/scene");
+    let save = [("scene", "S01E01 = S01E02")];
+    assert_eq!(world.form(&path, &save).await.status, 303);
+    for invalid in ["S01E01 = S03E01", "S01E01 = XX"] {
+        assert_eq!(world.form(&path, &[("scene", invalid)]).await.status, 400);
+    }
+    let page = world.get(&format!("/series/{id}")).await.text();
+    assert!(page.contains(&format!("action=\"{path}\"")));
+    assert!(page.contains("S01E01 = S01E02</textarea>"));
+    let destination = world.episode(id, 1, 2);
+    let episode = format!("/series/{id}/episode/{destination}");
+    assert_eq!(
+        world.htmx(&format!("{episode}/monitor"), &[]).await.status,
+        200
+    );
+    world.htmx(&format!("{episode}/search"), &[]).await;
+    const PATIENCE: Duration = Duration::from_secs(60);
+    tokio::time::timeout(PATIENCE, async {
+        while world.count("series_grab_episode") == 0 {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let held: i64 = world
+        .db()
+        .query_row("SELECT episode FROM series_grab_episode", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(held, destination);
+}
+
+#[tokio::test]
+async fn a_scene_exception_cannot_reassign_a_download_in_progress() {
+    let world = World::with_news("scene-grab").await;
+    let id = world.add(526, "any", "none").await;
+    let path = format!("/series/{id}/scene");
+    let job = world.paused_job("Release").await;
+    world.grab(id, world.episode(id, 1, 1), &job);
+    assert_eq!(
+        world
+            .form(&path, &[("scene", "S01E01 = S01E02")])
+            .await
+            .status,
+        409
+    );
+}

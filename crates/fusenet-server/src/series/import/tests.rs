@@ -927,3 +927,21 @@ fn the_one_video_of_an_animes_episode_is_it_unless_its_name_says_another() {
         assert_eq!(read(&[name], &parts, &counted()), [], "{name}");
     }
 }
+
+#[test]
+fn a_split_seasons_scene_filenames_are_assigned_in_library_order() {
+    let parts = [part(7, 1, 7), part(8, 1, 8)];
+    let videos = [
+        video("/j/Show.S02E02.mkv", 1),
+        video("/j/Show.S02E01.mkv", 2),
+    ];
+    let naming = Naming {
+        numbers: Numbers::with_scene(Scheme::Seasons, [], "S02E01-02 = S01E07".parse().unwrap()),
+        ..Naming::default()
+    };
+    let mapped = assign(&videos, &parts, &naming);
+    assert_eq!(mapped.len(), 2);
+    assert_eq!(mapped[0].0.path, videos[1].path);
+    assert_eq!(mapped[0].1, [&parts[0]]);
+    assert_eq!(mapped[1].1, [&parts[1]]);
+}

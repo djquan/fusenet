@@ -70,6 +70,8 @@ impl ShowSummary {
 /// A show with its episodes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShowDetail {
+    /// The release numbering exceptions.
+    pub scene: fusenet_tv::Scene,
     /// The show as stored: its ids, status, folder, resolution, monitor flag and times.
     pub show: SeriesRow,
     /// Its episodes by season and number, each with what it is now.
@@ -89,6 +91,7 @@ impl ShowDetail {
             specials: special_views(&rows, now),
             search: rows.search,
             season_searches: rows.season_searches,
+            scene: rows.scene,
             show: rows.series,
         }
     }
@@ -436,7 +439,7 @@ pub(super) fn numbers(rows: &SeriesEpisodes, scheme: Scheme) -> Numbers {
         airdate: special.airdate,
         aired: special.aired.map(Timestamp::secs),
     });
-    Numbers::new(scheme, episodes.chain(specials))
+    Numbers::with_scene(scheme, episodes.chain(specials), rows.scene.clone())
 }
 
 /// What the choice of a release needs of the show, whose titles are `titles`.
@@ -535,6 +538,7 @@ mod tests {
 
     fn snapshot(episodes: Vec<EpisodeRow>, grabs: &[(i64, &str)]) -> SeriesEpisodes {
         SeriesEpisodes {
+            scene: Default::default(),
             series: series(),
             titles: Vec::new(),
             episodes,

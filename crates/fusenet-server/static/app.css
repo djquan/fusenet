@@ -5594,7 +5594,8 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   margin-top: var(--space-1);
 }
 
-#format-examples {
+#format-examples,
+#scene-examples {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2) var(--space-4);

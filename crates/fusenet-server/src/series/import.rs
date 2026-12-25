@@ -97,7 +97,12 @@ pub(super) fn naming(rows: &SeriesEpisodes, grab: &SeriesGrab) -> Naming {
         .collect();
     let of_grab = |numbers: &Numbers| {
         parse_as(&grab.title, numbers.scheme()).is_some_and(|release| match release.numbering {
-            Numbering::Season { season } => held.iter().all(|(of, _)| *of == season),
+            Numbering::Season { season } => held.iter().all(|&key| {
+                numbers
+                    .scene()
+                    .source(key)
+                    .is_some_and(|(of, _)| of == season)
+            }),
             _ => (numbers.episodes(&release, None))
                 .is_some_and(|named| named.into_iter().collect::<BTreeSet<_>>() == held),
         })
@@ -398,11 +403,12 @@ fn assign<'a>(
     parts: &'a [Part],
     naming: &Naming,
 ) -> Vec<(&'a Video, Vec<&'a Part>)> {
-    let covered = if naming.numbers.scheme() == Scheme::Seasons {
-        videos.iter().map(|video| by_season(video, parts)).collect()
-    } else {
-        by_numbers(videos, parts, naming)
-    };
+    let covered =
+        if naming.numbers.scheme() == Scheme::Seasons && !naming.numbers.scene().maps_seasons() {
+            videos.iter().map(|video| by_season(video, parts)).collect()
+        } else {
+            by_numbers(videos, parts, naming)
+        };
     let mut found: Vec<(&Video, Vec<&Part>)> = videos
         .iter()
         .zip(covered)

@@ -236,7 +236,25 @@ fn requests(hunt: &Hunt, ask: Ask, wanted: &[(u16, u16)]) -> (Vec<Request>, bool
             }));
         }
     }
-    asked.push(by_season);
+    if numbers.scene().maps_seasons() {
+        // A single step must have enough asks for every page. As with daily shows, the
+        // individual episodes of a split season can be asked for next.
+        let room = (SEARCHES_PER_STEP / PAGES_PER_SEARCH).saturating_sub(asked.len());
+        let sources = wanted.iter().filter_map(|&key| numbers.scene().source(key));
+        let sources: BTreeSet<_> = sources
+            .map(|(season, number)| (season, matches!(ask, Ask::Episode(..)).then_some(number)))
+            .collect();
+        left_out |= sources.len() > room;
+        for (season, number) in sources.into_iter().take(room) {
+            let ask = number.map_or(Ask::Season(season), |n| Ask::Episode(season, n));
+            let mapped = request(&hunt.show, &hunt.title, ask);
+            if !asked.contains(&mapped) {
+                asked.push(mapped);
+            }
+        }
+    } else {
+        asked.push(by_season);
+    }
     (asked, left_out)
 }
 
@@ -1330,6 +1348,23 @@ mod tests {
         assert_eq!(
             (feed.query, feed.season, feed.episode, feed.limit),
             (None, None, None, None)
+        );
+    }
+
+    #[test]
+    fn each_part_of_a_split_season_is_asked_for_under_its_scene_number() {
+        let wanted = [(1, 1), (1, 2), (1, 3)];
+        let mut hunt = hunting(&wanted, &wanted, &[(1, 3, true)]);
+        hunt.wants.numbers =
+            Numbers::with_scene(Scheme::Seasons, [], "S02E01-02 = S01E02".parse().unwrap());
+        let mapped = |ask| request(&hunt.show, &hunt.title, ask);
+        assert_eq!(
+            requests(&hunt, Ask::Season(1), &wanted),
+            (vec![mapped(Ask::Season(1)), mapped(Ask::Season(2))], false)
+        );
+        assert_eq!(
+            requests(&hunt, Ask::Episode(1, 3), &[(1, 3)]),
+            (vec![mapped(Ask::Episode(2, 2))], false)
         );
     }
 }
