@@ -105,6 +105,7 @@ pub fn place(rest: &str) -> Option<Place> {
 pub enum Action {
     /// Watch the movie TMDB knows as this, as the row's choices say.
     Add(u32),
+    Follow(fusenet_tv::tmdb::Group, bool),
     /// Stop watching the movie. Its file stays.
     Remove(MovieId),
     /// Ask the watcher to search for it now.
@@ -123,6 +124,10 @@ pub fn parse(path: &str) -> Option<Action> {
     let parts: Vec<&str> = path.strip_prefix("/movies/")?.split('/').collect();
     match parts.as_slice() {
         ["add", tmdb] => plain_number(tmdb).map(Action::Add),
+        ["discover", kind, id, verb @ ("follow" | "unfollow")] => {
+            let group = fusenet_tv::tmdb::Group::of(kind, plain_number(id)?)?;
+            Some(Action::Follow(group, *verb == "follow"))
+        }
         [id, verb] => {
             let id = movie_id(id)?;
             match *verb {
@@ -433,6 +438,24 @@ pub async fn run(
     let movies = visit.app.movies();
     let done = match action {
         Action::Add(tmdb) => add(visit, tmdb, fields).await,
+        Action::Follow(group, true) => {
+            let all = match field(fields, "mode") {
+                "all" => true,
+                "new" => false,
+                _ => return not_valid(),
+            };
+            let Some(how) = choices(fields) else {
+                return not_valid();
+            };
+            movies
+                .follow(group, all, how)
+                .await
+                .map(|()| go(visit, "/movies/discover"))
+        }
+        Action::Follow(group, false) => movies
+            .unfollow(group)
+            .await
+            .map(|()| go(visit, "/movies/discover")),
         Action::Remove(id) => match movies.remove(id).await {
             Ok(()) | Err(MovieError::NotFound) => {
                 visit.app.hub().show_left().await;
@@ -469,33 +492,30 @@ async fn add(
     tmdb: u32,
     fields: &[(String, String)],
 ) -> Result<Response<Body>, MovieError> {
-    let resolution = match field(fields, "resolution") {
-        "" => ResolutionFilter::Any,
-        value => match resolution(value) {
-            Some(resolution) => resolution,
-            None => return Ok(not_valid()),
-        },
-    };
-    let Some(wish) = wish_of(resolution, fields) else {
+    let Some(how) = choices(fields) else {
         return Ok(not_valid());
-    };
-    let availability = match field(fields, "availability") {
-        "" => Availability::default(),
-        value => match Availability::parse(value) {
-            Some(when) => when,
-            None => return Ok(not_valid()),
-        },
-    };
-    let how = AddMovie {
-        availability,
-        wish,
-        monitored: true,
     };
     match visit.app.movies().add(tmdb, how).await {
         Ok(id) | Err(MovieError::Already(id)) => Ok(go(visit, &format!("/movies/{id}"))),
         Err(MovieError::Tmdb(TmdbError::NoKey)) => Ok(go(visit, NO_KEY)),
         Err(error) => Err(error),
     }
+}
+
+fn choices(fields: &[(String, String)]) -> Option<AddMovie> {
+    let resolution = match field(fields, "resolution") {
+        "" => ResolutionFilter::Any,
+        value => resolution(value)?,
+    };
+    let availability = match field(fields, "availability") {
+        "" => Availability::default(),
+        value => Availability::parse(value)?,
+    };
+    Some(AddMovie {
+        availability,
+        wish: wish_of(resolution, fields)?,
+        monitored: true,
+    })
 }
 
 /// Asks for a search of the movie, and answers with its button, which is busy while the search waits.

@@ -1293,3 +1293,30 @@ async fn discovery_reads_only_the_selected_source_and_counts_the_files_in_a_coll
             .contains("/movies/add/604")
     );
 }
+
+#[tokio::test]
+async fn following_an_actor_imports_the_cast_and_can_be_stopped_from_discover() {
+    let world = World::start("movie-follow", Some(TMDB_KEY)).await;
+    world.tmdb.set_movies(vec![
+        film(603, "North", 90, None).actor(8, "Ada"),
+        film(604, "South", 180, None).actor(8, "Ada"),
+        film(605, "East", 60, None),
+    ]);
+    let path = "/movies/discover/person/8/follow";
+    let fields = [("mode", "all"), ("resolution", "1080p")];
+    assert!(world.page("/movies/discover/person/8").await.contains(path));
+    let answer = world.form(path, &fields).await;
+    assert_eq!(answer.status, 303);
+    world
+        .until("/movies", |page| {
+            page.contains("North") && page.contains("South")
+        })
+        .await;
+    assert_eq!(world.stored("resolution"), "1080p");
+    assert!(!world.page("/movies").await.contains("East"));
+    let stop = "/movies/discover/person/8/unfollow";
+    assert!(world.page("/movies/discover").await.contains(stop));
+    assert_eq!(world.form(stop, &[]).await.status, 303);
+    assert!(!world.page("/movies/discover").await.contains(stop));
+    assert!(world.page("/movies").await.contains("South"));
+}

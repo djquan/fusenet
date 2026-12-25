@@ -20,6 +20,7 @@ mod edit;
 mod error;
 mod events;
 pub(crate) mod files;
+mod follows;
 mod history;
 mod indexers;
 mod job;
@@ -64,6 +65,7 @@ pub use error::StoreError;
 pub use events::{
     EventCounts, EventPage, EventPageQuery, EventRow, EventScope, FailureSpan, KindTotals, Tally,
 };
+pub(crate) use follows::Follow;
 pub use history::{Counted, Failed, HISTORY_LIMIT, HistoryPage, HistoryQuery, Taking};
 pub use indexers::{
     EVENT_KEEP_SECS, EventKind, GrabLink, GrabRecord, NZB_KEEP_SECS, NewEvent, NewRelease, Pruned,

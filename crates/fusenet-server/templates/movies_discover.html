@@ -17,10 +17,31 @@
 <button class="btn" type="submit">View</button>
 </form>
 </div>
+{% if !follows.is_empty() %}
+<details class="movie-more"{% if name.is_none() %} open{% endif %}><summary>Following ({{ follows.len() }})</summary>
+{% for follow in follows %}
+<form class="actions" method="post" action="{{ chrome.base }}/movies/discover/{{ follow.group.kind() }}/{{ follow.group.id() }}/unfollow">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+<a href="{{ chrome.base }}/movies/discover/{{ follow.group.kind() }}/{{ follow.group.id() }}">{{ follow.name }}</a>
+{% if follow.pending > 0 %}<span class="count">{{ follow.pending }} pending</span>{% endif %}
+<button class="btn btn--quiet" type="submit">Unfollow</button>
+</form>
+{% endfor %}
+</details>
+{% endif %}
 {% if let Some(problem) = error %}<div class="alert" role="alert">{{ problem }}</div>{% endif %}
 {% if let Some(title) = name %}
 <h2>{{ title }}</h2>
 <div class="list-head"><p class="count">{{ have }} of {{ hits.len() }} on disk</p></div>
+{% if let Some(group) = offer %}
+<form class="show-options" method="post" action="{{ chrome.base }}/movies/discover/{{ group.kind() }}/{{ group.id() }}/follow">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+<label>Monitor <select name="mode"><option value="new">Future additions only</option><option value="all">All movies and future additions</option></select></label>
+<label>Resolution <select name="resolution">{% for choice in resolutions %}<option value="{{ choice.value }}">{{ choice.label }}</option>{% endfor %}</select></label>
+<label>Search from <select name="availability">{% call v::availability("released") %}{% endcall %}</select></label>
+<button class="btn btn--primary" type="submit">Follow</button>
+</form>
+{% endif %}
 {% include "movies_hits.html" %}
 <nav class="actions" aria-label="Results">
 {% if let Some(n) = previous %}<a class="btn" href="?page={{ n }}">Previous</a>{% endif %}

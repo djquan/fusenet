@@ -284,6 +284,23 @@ pub enum Group {
 }
 
 impl Group {
+    pub fn kind(self) -> &'static str {
+        match self {
+            Self::Collection(_) => "collection",
+            Self::List(_) => "list",
+            Self::Person(_) => "person",
+        }
+    }
+
+    pub fn of(kind: &str, id: u32) -> Option<Self> {
+        match kind {
+            "collection" => Some(Self::Collection(id)),
+            "list" => Some(Self::List(id)),
+            "person" => Some(Self::Person(id)),
+            _ => None,
+        }
+    }
+
     pub fn id(self) -> u32 {
         match self {
             Self::Collection(id) | Self::List(id) | Self::Person(id) => id,

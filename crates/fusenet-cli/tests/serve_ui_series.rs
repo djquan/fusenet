@@ -1392,6 +1392,11 @@ async fn the_search_finds_shows_and_each_row_is_a_form_that_adds_one() {
         choices(hits[0], "resolution"),
         [
             "any=Any",
+            "efficient=Efficient",
+            "balanced=Balanced",
+            "high-quality=High quality",
+            "uhd=4K",
+            "maximum=Maximum",
             "2160p=2160p",
             "1080p=1080p",
             "720p=720p",

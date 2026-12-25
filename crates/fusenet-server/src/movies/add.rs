@@ -16,7 +16,7 @@ use crate::store::{MovieAdded, MovieFile, NewMovie};
 pub const REFRESH_EVERY_SECS: i64 = 24 * 3600;
 /// How long TMDB is not asked after a failure: for the movie the failure is of, or for every movie
 /// when each call may fail the same way.
-const RETRY_AFTER_SECS: i64 = 15 * 60;
+pub(super) const RETRY_AFTER_SECS: i64 = 15 * 60;
 /// How many movies one [`Movies::refresh_due`] reads, one call each.
 pub const REFRESH_PER_CALL: usize = 10;
 /// The longest a search is, in bytes, before TMDB is asked.
@@ -45,7 +45,7 @@ pub struct RefreshReport {
 #[derive(Debug, Default)]
 pub(super) struct Tried {
     /// When a read failed that every other would fail like: no movie is read for a while after.
-    pause: Option<Timestamp>,
+    pub(super) pause: Option<Timestamp>,
     /// When the last read of this movie failed. Such a movie is read after those that did not fail, so
     /// one that TMDB always fails for holds up no other.
     movies: HashMap<MovieId, Timestamp>,
@@ -83,7 +83,7 @@ impl Movies {
         }
         let movie = self.inner.tmdb.movie(tmdb).await?;
         self.make_category().await?;
-        self.watch(movie, &how).await
+        self.watch(movie, &how, None).await
     }
 
     /// Makes the category of the movies' downloads if the file has none.
@@ -101,13 +101,19 @@ impl Movies {
     }
 
     /// Stores the movie, with the file the library has of it.
-    pub(super) async fn watch(&self, movie: Movie, how: &AddMovie) -> Result<MovieId, MovieError> {
+    pub(super) async fn watch(
+        &self,
+        movie: Movie,
+        how: &AddMovie,
+        follow: Option<i64>,
+    ) -> Result<MovieId, MovieError> {
         let store = &self.inner.store;
         let folder = library_folder(&movie);
         let mut looked_in = folder.clone();
         loop {
             let file = self.on_disk(looked_in.clone()).await;
             let new = NewMovie {
+                follow,
                 availability: how.availability,
                 movie: movie.clone(),
                 folder: folder.clone(),
@@ -117,6 +123,7 @@ impl Movies {
                 now: self.inner.clock.now(),
             };
             match store.add_movie(new).await? {
+                MovieAdded::Cancelled => return Err(MovieError::NotFound),
                 MovieAdded::Created(id) => {
                     self.inner.wake.notify_one();
                     return Ok(id);
@@ -198,7 +205,7 @@ impl Movies {
         self.inner.wake.notify_one();
     }
 
-    fn tried(&self) -> std::sync::MutexGuard<'_, Tried> {
+    pub(super) fn tried(&self) -> std::sync::MutexGuard<'_, Tried> {
         self.inner
             .tried
             .lock()
@@ -330,6 +337,7 @@ impl Movies {
         let movie = self.inner.tmdb.movie(tmdb).await?;
         self.make_category().await?;
         let new = NewMovie {
+            follow: None,
             availability: how.availability,
             folder: folder.clone(),
             movie,
@@ -341,7 +349,7 @@ impl Movies {
         match self.inner.store.add_movie(new).await? {
             MovieAdded::Created(id) => Ok(id),
             MovieAdded::Existing(id) => Err(MovieError::Already(id)),
-            MovieAdded::Elsewhere(_) => Err(MovieError::NotFound),
+            MovieAdded::Cancelled | MovieAdded::Elsewhere(_) => Err(MovieError::NotFound),
         }
     }
 }
