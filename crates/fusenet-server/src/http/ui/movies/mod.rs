@@ -232,6 +232,9 @@ async fn draw(visit: &Visit, views: Vec<MovieView>) -> Result<Vec<Movie>, MovieE
 pub async fn page(visit: &Visit, chrome: &Chrome, place: Place) -> Response<Body> {
     let page = match place {
         Place::List => list(visit, chrome).await,
+        Place::Wanted if visit.params.get("cutoff") == Some("1") => {
+            return super::cutoff::page(visit, chrome, crate::store::LibraryKind::Movies).await;
+        }
         Place::Wanted => wanted(visit, chrome).await,
         Place::Upcoming => upcoming(visit, chrome).await,
         Place::Add => add_page(visit, chrome).await,

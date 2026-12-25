@@ -6,9 +6,10 @@
 //!   └── title ──────┘ year └── says of the picture, the cut, the language ──┘
 //! ```
 
-use crate::choose::Offer;
+use crate::choose::{Offer, Rejection};
 use crate::upgrade::{Held, Picture, Wish};
 use crate::{AirDate, Quality, Resolution, Source, title};
+use std::cmp::Reverse;
 
 /// The longest name [`parse`] reads, in bytes.
 pub const MAX_NAME_BYTES: usize = 1024;
@@ -158,29 +159,8 @@ pub fn choose_listed(
     let keys = movie.keys();
     listed
         .iter()
-        .filter(|listed| {
-            movie.foreign
-                || !listed.release.dubbed
-                || movie
-                    .wish
-                    .resolution
-                    .rules()
-                    .permits_dub(&listed.offer.title)
-        })
-        .filter(|listed| listed.is_of(movie, &keys) && !is_out(listed.index))
         .filter_map(|listed| {
-            let picture = Picture {
-                quality: listed.release.quality,
-                revision: listed.release.revision,
-            };
-            let taken = match held {
-                Some(held) => movie.wish.beats(picture, held, now),
-                None => movie.wish.takes(picture.quality.resolution),
-            };
-            if !taken {
-                return None;
-            }
-            let format = movie.wish.format(listed.offer, now).ok()?;
+            let (picture, format) = listed.assess(movie, &keys, held, &is_out, now).ok()?;
             Some((listed, picture, format))
         })
         .min_by_key(|(listed, picture, format)| {
@@ -195,6 +175,70 @@ pub fn choose_listed(
             offer: listed.index,
             picture,
         })
+}
+
+/// The picture and format score the picker would rank, or the rule the release fails.
+pub fn assess(
+    movie: &Wanted,
+    held: Option<&Held>,
+    offer: &Offer,
+    now: i64,
+) -> Result<(Picture, i32), Rejection> {
+    let listed = read_all(std::slice::from_ref(offer))
+        .pop()
+        .ok_or(Rejection::Identity)?;
+    let (picture, (Reverse(score), _, _)) =
+        listed.assess(movie, &movie.keys(), held, &|_| offer.blocked, now)?;
+    Ok((picture, score))
+}
+
+type RankedPicture = (Picture, (Reverse<i32>, bool, u64));
+
+impl Listed<'_> {
+    fn allowed_language(&self, movie: &Wanted) -> bool {
+        movie.foreign
+            || !self.release.dubbed
+            || movie.wish.resolution.rules().permits_dub(&self.offer.title)
+    }
+
+    fn assess(
+        &self,
+        movie: &Wanted,
+        keys: &[String],
+        held: Option<&Held>,
+        is_out: &impl Fn(usize) -> bool,
+        now: i64,
+    ) -> Result<RankedPicture, Rejection> {
+        if let Some(flaw) = self.release.flaw {
+            return Err(Rejection::Flaw(flaw));
+        }
+        if !self.is_of(movie, keys) {
+            return Err(Rejection::Identity);
+        }
+        if !self.allowed_language(movie) {
+            return Err(Rejection::Dubbed);
+        }
+        if is_out(self.index) {
+            return Err(Rejection::Blocked);
+        }
+        let picture = Picture {
+            quality: self.release.quality,
+            revision: self.release.revision,
+        };
+        if !movie.wish.takes(picture.quality.resolution) {
+            return Err(Rejection::Resolution);
+        }
+        if held.is_some_and(|file| !movie.wish.beats(picture, file, now)) {
+            return Err(Rejection::Held);
+        }
+        Ok((
+            picture,
+            movie
+                .wish
+                .format(self.offer, now)
+                .map_err(Rejection::Format)?,
+        ))
+    }
 }
 
 /// What the name of a release says of its picture, when it can be the file of a movie: it reads as
@@ -220,16 +264,9 @@ pub enum Refused {
 /// no such offer.
 pub fn refused(movie: &Wanted, offers: &[Offer]) -> Option<Refused> {
     let keys = movie.keys();
-    let own = read_all(offers).into_iter().filter(|listed| {
-        (movie.foreign
-            || !listed.release.dubbed
-            || movie
-                .wish
-                .resolution
-                .rules()
-                .permits_dub(&listed.offer.title))
-            && listed.is_of(movie, &keys)
-    });
+    let own = read_all(offers)
+        .into_iter()
+        .filter(|listed| listed.allowed_language(movie) && listed.is_of(movie, &keys));
     let mut reason = None;
     for listed in own {
         match listed.release.flaw {

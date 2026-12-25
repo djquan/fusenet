@@ -259,7 +259,7 @@ pub fn choose(show: &Show, wants: &Wants, offers: &[Offer], now: i64) -> Vec<Pic
     let mut candidates: Vec<Candidate> = offers
         .iter()
         .enumerate()
-        .filter_map(|(index, offer)| Candidate::accept(index, offer, show, wants, now))
+        .filter_map(|(index, offer)| Candidate::accept(index, offer, show, wants, now).ok())
         .collect();
     candidates.sort_by_key(|candidate| candidate.rank(&show.wish));
     let mut taken = BTreeSet::new();
@@ -306,6 +306,41 @@ fn numbered_release(show: &Show, numbers: &Numbers, offer: &Offer) -> Option<Rel
     is_this_show.then_some(release)
 }
 
+/// Why the automatic picker passed over an offer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rejection {
+    /// No matching title, identifier, year or numbering.
+    Identity,
+    /// An unwanted movie release such as a leak, extra or disc.
+    Flaw(crate::movie::Flaw),
+    /// A dub in a language the profile did not ask for.
+    Dubbed,
+    /// A release that failed before.
+    Blocked,
+    /// Outside the resolutions allowed by this profile.
+    Resolution,
+    /// The season has not finished airing.
+    Unaired,
+    /// Some of the covered episodes are missing from the monitored set or would not improve.
+    Coverage,
+    /// The current file would stay.
+    Held,
+    /// Outside a custom limit.
+    Format(crate::formats::Refusal),
+}
+
+/// The picture, format score and number of episodes that would gain, before ranking.
+pub fn assess(
+    show: &Show,
+    wants: &Wants,
+    offer: &Offer,
+    now: i64,
+) -> Result<(Picture, i32, usize), Rejection> {
+    let candidate = Candidate::accept(0, offer, show, wants, now)?;
+    let (Reverse(score), _, _) = candidate.format;
+    Ok((candidate.picture, score, candidate.episodes.len()))
+}
+
 /// An offer that passed every rule.
 struct Candidate {
     offer: usize,
@@ -323,14 +358,22 @@ impl Candidate {
         show: &Show,
         wants: &Wants,
         now: i64,
-    ) -> Option<Candidate> {
-        let release = numbered_release(show, &wants.numbers, offer)?;
+    ) -> Result<Candidate, Rejection> {
+        let release = numbered_release(show, &wants.numbers, offer).ok_or(Rejection::Identity)?;
         let picture = Picture {
             quality: release.quality,
             revision: release.revision,
         };
-        if offer.blocked || !show.wish.takes(picture.quality.resolution) {
-            return None;
+        if offer.blocked {
+            return Err(Rejection::Blocked);
+        }
+        if !show.wish.takes(picture.quality.resolution) {
+            return Err(Rejection::Resolution);
+        }
+        if let Numbering::Season { season } = release.numbering
+            && wants.seasons.get(&season).is_some_and(|facts| !facts.aired)
+        {
+            return Err(Rejection::Unaired);
         }
         let gain = Gain {
             wants,
@@ -338,11 +381,13 @@ impl Candidate {
             picture,
             now,
         };
-        Some(Candidate {
+        Ok(Candidate {
             offer: index,
-            episodes: gain.episodes(&release, offer.posted)?,
+            episodes: gain
+                .episodes(&release, offer.posted)
+                .ok_or(Rejection::Coverage)?,
             picture,
-            format: show.wish.format(offer, now).ok()?,
+            format: show.wish.format(offer, now).map_err(Rejection::Format)?,
             priority: offer.priority,
             posted: offer.posted,
         })

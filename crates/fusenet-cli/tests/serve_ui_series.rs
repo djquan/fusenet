@@ -3446,3 +3446,59 @@ async fn bulk_edit_applies_tags_profiles_and_latest_season_to_only_the_selection
     assert_eq!(bad.status, 409);
     assert_eq!(query(&a).1, "Family");
 }
+
+#[tokio::test]
+async fn cutoff_unmet_lists_only_monitored_files_below_the_target() {
+    let world = World::start("series-cutoff").await;
+    let id = world.add(526, "any", "all").await;
+    let first = world.episode(id, 1, 1);
+    world.give_file(first, "720p WEB-DL");
+    world.give_file(world.episode(id, 1, 2), "1080p WEB-DL");
+    let path = format!("/series/{id}/resolution");
+    let rules = [
+        ("resolution", "balanced"),
+        ("upgrade", "1"),
+        ("window", "30"),
+    ];
+    assert_eq!(world.htmx(&path, &rules).await.status, 204);
+    let page = world.get("/series/wanted?cutoff=1").await.text();
+    assert!(page.contains("1 below cutoff"), "{page}");
+    assert!(page.contains(&format!("/series/{id}#episode-{first}")));
+    assert!(page.contains("720p WEB-DL") && page.contains("1080p"));
+    world
+        .htmx(&format!("/series/{id}/episode/{first}/unmonitor"), &[])
+        .await;
+    assert!(
+        world
+            .get("/series/wanted?cutoff=1")
+            .await
+            .text()
+            .contains("0 below cutoff")
+    );
+}
+
+#[tokio::test]
+async fn a_season_can_compare_releases_without_grabbing_one() {
+    let world = World::with_releases("compare-season").await;
+    let id = world.add(526, "2160p", "all").await;
+    let page = world.get(&format!("/series/{id}")).await.text();
+    assert!(
+        support::markup::unescape(&page).contains("q=The+Office&cat=5000&season=1"),
+        "{page}"
+    );
+    let req = world
+        .visit
+        .get("/search?q=The+Office&cat=5000&season=1&compare=show-1")
+        .header("HX-Request", "true");
+    let page = world.stack.serve.send(&req).await.text();
+    assert!(page.contains("Outside profile"), "{page}");
+    assert!(page.contains("2160p"));
+    assert_eq!(
+        world
+            .db()
+            .query_row("SELECT COUNT(*) FROM series_grab", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}

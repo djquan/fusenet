@@ -1320,3 +1320,36 @@ async fn following_an_actor_imports_the_cast_and_can_be_stopped_from_discover() 
     assert!(!world.page("/movies/discover").await.contains(stop));
     assert!(world.page("/movies").await.contains("South"));
 }
+
+#[tokio::test]
+async fn search_compares_each_release_with_the_movies_rules_without_a_grab() {
+    let world = World::start("compare-film", Some(TMDB_KEY)).await;
+    world.list(&[
+        ("1080p.WEB-DL.x264-PLAIN", 0),
+        ("1080p.BluRay.x265-GOOD", 1),
+    ]);
+    let rules = [
+        ("resolution", "balanced"),
+        ("minimum", "15"),
+        ("formats", "+10 x265\nreject group:PLAIN"),
+    ];
+    assert_eq!(world.htmx("/movies/add/603", &rules).await.status, 200);
+    let req = world
+        .visit
+        .get("/search?q=quiet&compare=movie-1")
+        .header("HX-Request", "true");
+    let page = world.stack.serve.send(&req).await.text();
+    assert!(page.contains("Rejected by rule 2"), "{page}");
+    assert!(page.contains("Score 10 below 15"), "{page}");
+    assert_eq!(world.stored("(SELECT COUNT(*) FROM movie_grab)"), "0");
+    assert!(
+        support::markup::unescape(&world.page("/movies/1").await)
+            .contains("q=Quiet+Harbor&cat=2000")
+    );
+    world.db().execute("UPDATE movie SET file='Film.mkv', file_quality='720p WEB-DL', file_size=100, upgrade=1", []).unwrap();
+    let page = world.page("/movies/wanted?cutoff=1").await;
+    assert!(
+        page.contains("1 below cutoff") && page.contains("720p WEB-DL"),
+        "{page}"
+    );
+}

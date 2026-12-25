@@ -111,6 +111,10 @@ impl MovieOfJob {
 }
 
 impl MovieView {
+    pub(crate) fn wanted(&self) -> fusenet_tv::movie::Wanted {
+        hunt::wanted(&self.movie)
+    }
+
     /// Whether a person asked for another file in the place of the one it has.
     pub fn replacing(&self) -> bool {
         self.held.is_some_and(|held| held.replace)

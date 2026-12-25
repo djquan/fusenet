@@ -73,6 +73,7 @@ pub use indexers::{
     RELEASE_KEEP_SECS, ReleaseRow, StateRow, WARNING_KEEP,
 };
 pub use job::{Added, Fetch, JobRelease, NewGrab, NewJob};
+pub(crate) use library::BelowCutoff;
 pub use library::{LibraryGrab, LibraryKind, LibraryPick, Placing};
 pub use lock::{
     DataDirLock, Holder, LOCK_FILE, LockError, RUNNING_FILE, lock_holder, record_listen,

@@ -1,0 +1,17 @@
+{% extends "app.html" %}
+{% import "settings_macros.html" as m %}
+{% block title %}Cutoff unmet - {{ section }} - fusenet{% endblock %}
+{% block content %}
+<div class="page-head"><h1>{{ section }}</h1><a class="btn btn--primary" href="{{ chrome.base }}{{ path }}/add">Add</a></div>
+{% call m::tabs(tabs, section) %}{% endcall %}
+<div class="list-head"><span class="count">{{ count }} below cutoff</span><a class="btn btn--quiet" href="{{ chrome.base }}{{ path }}/wanted">Missing</a></div>
+{% if !rows.is_empty() %}
+<table class="cutoff-table">
+<thead><tr><th scope="col">Title</th><th scope="col">File</th><th scope="col">Cutoff</th><th scope="col">Window</th></tr></thead>
+<tbody>{% for row in rows %}
+<tr><td><a href="{{ chrome.base }}{{ path }}/{{ row.series_or_movie }}{% if let Some((id, _, _)) = row.episode %}#episode-{{ id }}{% endif %}">{{ row.title }}{% if let Some((_, season, number)) = row.episode %} S{{ "{:02}"|format(season) }}E{{ "{:02}"|format(number) }}{% endif %}</a></td>
+<td>{{ row.quality }}</td><td>{{ row.target }}</td><td>{% if row.open %}Open{% else %}Closed{% endif %}</td></tr>
+{% endfor %}</tbody></table>
+{% endif %}
+{% if pages > 1 %}<nav class="pager" aria-label="Pages">{% if page > 1 %}<a href="?cutoff=1&amp;page={{ page - 1 }}" rel="prev">Previous</a>{% endif %}<span>Page {{ page }} of {{ pages }}</span>{% if page < pages %}<a href="?cutoff=1&amp;page={{ page + 1 }}" rel="next">Next</a>{% endif %}</nav>{% endif %}
+{% endblock %}

@@ -25,6 +25,7 @@
 //! ([`sources`]), so that a grab can fall back to them and the state can find a job of any
 //! copy.
 
+mod compare;
 mod form;
 mod order;
 mod sources;
@@ -148,6 +149,7 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
         StatusCode::OK,
         crate::http::pages::render(&view::Page {
             chrome,
+            compare: visit.params.get("compare").and_then(Whose::read),
             form: &form,
             into: &into,
             outcome: &outcome,
@@ -483,10 +485,19 @@ async fn search(visit: &Visit, asked: &Asked) -> Found {
         let whole = complete && total == covered;
         (page, found, window_note(whole, covered, words.is_empty()))
     };
-    let rows = rows_of(visit, page, now).await;
+    let mut rows = rows_of(visit, &page, now).await;
+    let comparison = match asked.compare {
+        Some(target) => Some(
+            compare::annotate(visit, target, &page, &mut rows, now)
+                .await
+                .unwrap_or_else(|| "Comparison unavailable".to_owned()),
+        ),
+        None => None,
+    };
     let shown = u32::try_from(rows.len()).unwrap_or(u32::MAX);
     let next_at = from.saturating_add(shown);
     Found {
+        comparison,
         find: asked.find.clone(),
         keep: asked.kept_by_find(),
         count: count_text(from, shown, total),
@@ -637,7 +648,7 @@ fn failure_text(
 }
 
 /// The rows of a page, each with the mark of the job that has any copy of its release.
-async fn rows_of(visit: &Visit, posts: Vec<&Post>, now: i64) -> Vec<ResultRow> {
+async fn rows_of(visit: &Visit, posts: &[&Post], now: i64) -> Vec<ResultRow> {
     if posts.is_empty() {
         return Vec::new();
     }
@@ -653,7 +664,7 @@ async fn rows_of(visit: &Visit, posts: Vec<&Post>, now: i64) -> Vec<ResultRow> {
             HashMap::new()
         }
     };
-    let whose = whose(visit, &posts).await;
+    let whose = whose(visit, posts).await;
     let queue = visit.app.hub().refresh().await;
     let settings = &visit.snap.settings;
     let grabs_full: HashSet<u16> = visit
@@ -666,7 +677,7 @@ async fn rows_of(visit: &Visit, posts: Vec<&Post>, now: i64) -> Vec<ResultRow> {
         .map(|overview| overview.id)
         .collect();
     posts
-        .into_iter()
+        .iter()
         .zip(whose)
         .map(|(post, whose)| {
             row_of(
@@ -773,6 +784,7 @@ fn row_of(
     }
     let mut row = ResultRow {
         id: sources.best,
+        comparison: String::new(),
         query: sources.query(),
         title: item.title.clone(),
         indexer: indexer_name(settings, best.indexer),

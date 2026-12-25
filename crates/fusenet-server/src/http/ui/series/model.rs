@@ -1041,6 +1041,16 @@ pub struct Show {
 }
 
 impl Show {
+    pub fn compare(&self, season: &u16) -> String {
+        serde_urlencoded::to_string([
+            ("q", self.title.clone()),
+            ("cat", "5000".to_owned()),
+            ("season", season.to_string()),
+            ("compare", format!("show-{}", self.id)),
+        ])
+        .unwrap_or_default()
+    }
+
     /// `jobs` holds the jobs that fetch its episodes, and `searching` the searches that wait.
     pub fn of(detail: ShowDetail, now: Timestamp, jobs: &Jobs, searching: &Searching) -> Self {
         let show = detail.show;

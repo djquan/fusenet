@@ -5644,3 +5644,33 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
 .bulk-pick:has(:checked) {
   background: var(--selected);
 }
+
+.cutoff-table {
+  table-layout: fixed;
+  overflow-wrap: anywhere;
+}
+
+.cutoff-table th:first-child {
+  width: 40%;
+}
+
+@media (max-width: 40rem) {
+  .cutoff-table {
+    font-size: var(--text-small);
+  }
+  .cutoff-table :is(th, td) {
+    padding-inline: var(--space-1);
+  }
+}
+
+.compare-link,
+.release-comparison {
+  display: block;
+  font-size: var(--text-small);
+  margin-block: var(--space-2);
+}
+
+.release-comparison {
+  color: var(--ink-soft);
+  white-space: normal;
+}

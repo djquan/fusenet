@@ -14,6 +14,60 @@ use super::series::{self, NewSeriesGrab, SeriesPick};
 use super::{Store, StoreError};
 use crate::domain::NzoId;
 
+/// A monitored file below its profile's resolution, even when the upgrade window closed.
+pub(crate) struct BelowCutoff {
+    pub title: String,
+    pub series_or_movie: i64,
+    pub episode: Option<(i64, u16, u16)>,
+    pub quality: String,
+    pub target: Resolution,
+    pub open: bool,
+    pub count: u32,
+}
+
+impl Store {
+    pub(crate) async fn below_cutoff(
+        &self,
+        kind: LibraryKind,
+        now: i64,
+        limit: u32,
+        offset: u32,
+    ) -> Result<Vec<BelowCutoff>, StoreError> {
+        self.inner.readers.read(move |conn| {
+            let (table, item, numbers) = match kind {
+                LibraryKind::Series => (
+                    "series s JOIN episode e ON e.series = s.id AND e.monitored = 1 AND e.number IS NOT NULL",
+                    "e", "e.id, e.season, e.number",
+                ),
+                LibraryKind::Movies => ("movie s", "s", "NULL, NULL, NULL"),
+            };
+            let query = format!(
+                "SELECT s.title, s.id, {numbers}, {item}.file_quality, s.resolution, \
+                    coalesce({item}.file_first > ?1 - {window}, 0), count(*) OVER () \
+                 FROM {table} WHERE s.monitored AND s.upgrade AND {item}.file IS NOT NULL \
+                    AND {quality} < {cutoff} ORDER BY s.title COLLATE NOCASE, s.id, 4, 5 LIMIT ?2 OFFSET ?3",
+                quality = resolution_sql(&format!("{item}.file_quality")),
+                cutoff = resolution_sql("s.resolution"), window = window_sql("s.resolution"),
+            );
+            let mut statement = conn.prepare(&query)?;
+            let results = statement.query_map(params![now, limit, offset], |row| {
+                let filter = row.get::<_, String>(6)?.parse::<fusenet_tv::choose::ResolutionFilter>()
+                    .map_err(|error| rusqlite::Error::FromSqlConversionFailure(6, rusqlite::types::Type::Text, Box::new(error)))?;
+                let episode = match row.get::<_, Option<i64>>(2)? {
+                    Some(id) => Some((id, row.get(3)?, row.get(4)?)),
+                    None => None,
+                };
+                Ok(BelowCutoff {
+                    title: row.get(0)?, series_or_movie: row.get(1)?, episode,
+                    quality: row.get(5)?, target: filter.cutoff().unwrap_or_default(),
+                    open: row.get(7)?, count: row.get(8)?,
+                })
+            })?;
+            Ok(results.collect::<Result<_, _>>()?)
+        }).await
+    }
+}
+
 /// Where an import is putting a video, as the grab's row says from before the file is there until the
 /// grab is settled. It is the one record by which an import that runs again knows a file for its own.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
