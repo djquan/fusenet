@@ -4,9 +4,24 @@
 
 This version uses database schema 33. It adds an index on the daily usage records so quota checks can read just the current period. On the first start with an older, populated database, the server saves a copy of the database and its settings under `backups/` in the data directory before it migrates. The startup log gives the backup path. Protect these copies because they can contain credentials. Use a real directory for `backups/`. If that path is a symlink, backups and upgrades stop before writing through it.
 
-The migration backup consists of files with one shared prefix, such as `fusenet-v31-1798175419.db`, `fusenet-v31-1798175419.config.toml` and, when present, `fusenet-v31-1798175419.secrets.toml`. The configuration copy always ends in `.config.toml`, even when the source has a different name. Only use a set that includes the database file. Fusenet writes it last.
+## Restore a backup
 
-An older binary refuses a database from a newer schema. To roll back, stop the service, keep the upgraded data directory intact and restore the matching pre-upgrade database and settings in a separate directory. Changes made after that backup will be absent from the restored database. Check the library against disk before resuming downloads.
+For a rollback, choose the snapshot taken immediately before the upgrade. A backup made by the newer version can already contain a schema the older version cannot read.
+
+| Backup | How to recognize a complete set in `backups/` |
+| --- | --- |
+| Before a database upgrade | Files with the same prefix, such as `fusenet-v32-1798175419.config.toml`, optional `.secrets.toml` and `.db`. The number after `v` is the old schema version. Fusenet writes the database last. |
+| Scheduled or requested through the API | A directory named for the Fusenet version and UTC time. It contains `fusenet.db`, optional `secrets.toml` and `config.toml`. Fusenet writes the configuration last. |
+
+If two backups share a timestamp, a numeric suffix distinguishes them. Keep each set together. Check that its files are readable and complete before restoring.
+
+1. Stop the service. Keep the current configuration and the entire data directory together, including `fusenet.db-wal` and `fusenet.db-shm` if present. Leave that copy untouched.
+2. Prepare an empty data directory for the restored server. Copy the snapshot database there as `fusenet.db`. Leave out SQLite side files from other databases.
+3. Restore the matching configuration at the path passed to `--config`. Check that `[web] data_dir` points to the restored directory. If unset, Fusenet uses the directory containing the configuration. Copy the matching `secrets.toml` into the restored data directory only if the backup includes one.
+4. Give the service account ownership of the restored files and set their mode to `0600`. Restore any referenced environment variables or external secret files separately.
+5. Check the work, download and library paths before starting the matching version. For queued jobs, restore the corresponding `nzb/` and work files from a separate backup if available. Check the queue and library against the files on disk after startup.
+
+**The built-in backup covers the database and local settings.** Back up stored NZBs, unfinished downloads and media separately. A rollback loses database changes made after the snapshot and leaves newer media files on disk. Never run the two versions against the same folders at once.
 
 ## Bring in existing files
 

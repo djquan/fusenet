@@ -242,16 +242,11 @@ The unit runs `fusenet serve --config /var/lib/fusenet/config.toml` as the user 
 
 ### Going back to an older version
 
-The first start of a new version changes the database, and may add keys to the config file that an older version refuses to read (`unknown field`). Before it does, it keeps what was there in `backups/` of the data directory (`/config` in the container, `/var/lib/fusenet` with the unit), named by the version of the database and the time in seconds: `fusenet-v13-1797919990.db`, `fusenet-v13-1797919990.config.toml`, and `fusenet-v13-1797919990.secrets.toml` when there is a `secrets.toml`. An older version refuses the database of a newer one, also when only indexes came with it, as from version 20 to 21. To go back:
+Before a database upgrade, Fusenet saves a snapshot in `backups/` under the data directory. The default data directory is the folder containing the configuration file, usually `/config` in the container or `/var/lib/fusenet` with the systemd unit. Check `[web] data_dir` for an override.
 
-1. Stop fusenet.
-2. In the data directory, delete `fusenet.db-wal` and `fusenet.db-shm`, and copy the `.db` over `fusenet.db`.
-3. Copy the `.config.toml` over the config file and the `.secrets.toml`, if there is one, over `secrets.toml`. Without a copy of `secrets.toml`, delete a `secrets.toml` that is there now.
-4. Give the three files to the user fusenet runs as, with mode 0600, and start the older version.
+An older version refuses a newer database even if the only change was an index. [Restore the matching pre-upgrade snapshot](docs/library-and-automation.md#restore-a-backup) with the service stopped. Keep the current database, its SQLite side files and the settings together until you have checked the restored server. Changes made since the snapshot will be absent from the restored database. Media files stay on disk.
 
-A `url_base` that starts with `/sonarr` or `/radarr` is refused since both are fusenet's own paths: [change it before the upgrade](docs/seerr.md#upgrading).
-
-What happened since the upgrade is not in the copies: jobs, shows and films that were added, and settings that were changed. No file in a library is touched. Files that gave way to a better one stay in `.fusenet/replaced/` of the library, which the older version never empties.
+If `url_base` starts with `/sonarr` or `/radarr`, [change it before the upgrade](docs/seerr.md#upgrading). Fusenet reserves those paths for its own API.
 
 ### Behind a reverse proxy
 

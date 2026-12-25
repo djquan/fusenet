@@ -1424,6 +1424,7 @@ Startup order, as the plan has it: lock, `Store::open` (creates the database at 
 | `nzb/tmp/<random>` | 0600 | `Store::stage`; swept at every open |
 | `nzb/<content hex>.nzb` | 0600 | the writer thread only |
 | `backups/fusenet-v<N>-<epoch>.db`, with `.config.toml` and `.secrets.toml` beside it | 0600, in a 0700 directory | the migration runner: `VACUUM INTO` a file created empty first, called `unfinished` until it is whole, synced, before a migration changes a database that holds data, and the settings files as they are then. [Going back](../../README.md#going-back-to-an-older-version) uses them |
+| `backups/fusenet-<version>-<UTC>/` | 0700, files 0600 | Scheduled and API backups save `fusenet.db`, optional `secrets.toml` and finally `config.toml`. See [restore a backup](../../docs/library-and-automation.md#restore-a-backup). |
 
 Modes are converged at every open, so a directory an older run left looser is fixed. An existing `data_dir` keeps its mode, because `/config` belongs to the operator.
 
