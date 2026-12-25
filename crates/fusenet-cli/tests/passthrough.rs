@@ -54,7 +54,7 @@ fn warnings(events: &[Json]) -> Vec<&Json> {
 
 fn the_warning_text(archive: &Packed) -> String {
     format!(
-        "{} is a {} archive; fusenet does not unpack that format, so it is in the output as it was posted",
+        "{} is a {} archive; it stays packed by default. Use --unpack-archives to extract it",
         archive.file, archive.format
     )
 }
@@ -121,7 +121,7 @@ async fn the_text_output_says_so_in_one_warning_line_and_one_line_of_the_summary
         assert!(
             run.stdout().lines().any(|line| line
                 == format!(
-                    "Left {file} packed: fusenet does not unpack {} archives",
+                    "Left {file} packed: use --unpack-archives to extract {} archives",
                     archive.format
                 )),
             "{file}: {}",
@@ -311,6 +311,17 @@ async fn extended_unpack_handles_encrypted_nested_archives_and_retries_without_f
 #[tokio::test(flavor = "multi_thread")]
 async fn extended_unpack_checks_old_encrypted_rars_and_rars_inside_rars() {
     if !archive_tools() {
+        return;
+    }
+    let codecs = std::process::Command::new("/usr/bin/7z")
+        .arg("i")
+        .output()
+        .unwrap();
+    if !String::from_utf8_lossy(&codecs.stdout)
+        .split_whitespace()
+        .any(|name| name == "Rar")
+    {
+        eprintln!("SKIP: this 7z package lacks the RAR codec");
         return;
     }
     for case in [

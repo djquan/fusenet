@@ -56,7 +56,7 @@ pub struct JobReport {
     /// The files of at least one set came from unpacking it while the download ran, and were
     /// not unpacked again.
     pub direct_unpack: bool,
-    /// Archives the engine does not unpack, which are in the output as they were posted.
+    /// Archives the engine leaves packed by default, which are in the output as they were posted.
     pub left_packed: Vec<PackedArchive>,
     /// The intermediate files, PAR2 data and unpacked archive volumes, that are not in the
     /// output, by name.
@@ -94,7 +94,7 @@ pub struct OutputFile {
     pub kind: FileKind,
 }
 
-/// An archive format the engine does not unpack.
+/// An archive format the engine leaves packed by default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ArchiveFormat {

@@ -21,6 +21,8 @@ Each link goes to the feature's page in the verification map, which says exactly
 - Verifies every file against the PAR2 set while it downloads, then fetches only as many recovery blocks as the damage needs and repairs it ([repair](.claude/skills/verify/features/repair.md)). A post that cannot be repaired fails early, with a message that says how many blocks are short ([unrepairable](.claude/skills/verify/features/unrepairable.md)).
 - Gives obfuscated files their real names from the PAR2 data ([rename](.claude/skills/verify/features/rename.md)).
 - Unpacks RAR5 and RAR4 sets: stored and compressed, solid, multi-volume ([extract](.claude/skills/verify/features/extract.md)). Unpacks password-protected RAR5 sets, with the password from `--password`, the NZB's `password` meta, or `{{password}}` in the NZB's file name ([passwords](.claude/skills/verify/features/password.md)).
+- On Linux, `--unpack-archives` or `[downloads] unpack_archives = true` also unpacks ZIP, 7z, encrypted single-volume RAR 4 and nested archives with [the system 7-Zip decoder](crates/fusenet-cli/README.md#extended-unpacking). By default ZIP, 7z and nested archives [stay packed](.claude/skills/verify/features/passthrough.md).
+- In **Settings > Downloads**, omit sample videos, remove files by extension or reject the entire job if an extension is unwanted. These rules apply to unpack jobs. All are off by default.
 - Starts unpacking a RAR set while its last volumes are still arriving, and uses the result only if nothing about the volumes is in doubt ([unpack while downloading](.claude/skills/verify/features/direct-unpack.md)).
 - Resumes an interrupted or failed job when you run the same command again, without fetching what it already has ([resume](.claude/skills/verify/features/resume.md), [interrupt](.claude/skills/verify/features/interrupt.md)).
 - Takes requests from Seerr for shows and movies, as its Sonarr and its Radarr ([connecting Seerr](docs/seerr.md)).
@@ -30,9 +32,7 @@ Each link goes to the feature's page in the verification map, which says exactly
 
 ## What it does not do
 
-- It does not unpack 7z or zip archives. It puts them in the output as they were posted and prints a warning ([passthrough](.claude/skills/verify/features/passthrough.md)).
-- It does not unpack an archive found inside an archive.
-- It does not unpack RAR 4 encrypted archives, archives made with the RAR 1.5 and 2.0 methods, or archives that hold symbolic or hard links. Such a job exits 6; run it again with `--no-unpack` to get the archive as it was posted.
+- It does not unpack encrypted multi-volume RAR 4 sets, the RAR 1.5 and 2.0 methods, symbolic links or hard links. Use `--no-unpack` to get an archive as posted.
 - It does not use STARTTLS. TLS is implicit, on port 563 by default.
 - `fusenet download` has no command to pause or cancel a running job. `fusenet serve` and the `fusenet` library crate can do both.
 

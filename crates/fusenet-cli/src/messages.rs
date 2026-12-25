@@ -527,6 +527,10 @@ fn job_cases(list: &mut List) {
     );
     list.failure("EmptyOutput", &Failure::job(&JobError::EmptyOutput));
     let mut extracts = vec![
+        ExtractFailure::DecoderUnavailable,
+        ExtractFailure::DecoderFailed,
+        ExtractFailure::ArchiveLimit,
+        ExtractFailure::SpecialFile,
         ExtractFailure::MissingVolume { volume: 2 },
         ExtractFailure::Truncated,
         ExtractFailure::ChecksumMismatch {

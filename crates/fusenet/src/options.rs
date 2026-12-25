@@ -25,6 +25,9 @@ pub enum PostProcess {
 /// Rules applied to a job's files after a successful unpack, before publication.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct OutputPolicy {
+    /// Use the system 7-Zip decoder for ZIP, 7z and encrypted single-volume RAR 4.
+    /// Also unpack nested archives, up to four levels including the outermost.
+    pub unpack_archives: bool,
     /// Omit video files with a separate sample token in the name.
     pub ignore_samples: bool,
     /// Omit these file extensions, compared without case.

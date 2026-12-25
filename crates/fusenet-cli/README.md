@@ -23,6 +23,7 @@ The `fusenet` command. It reads a TOML config file, hands an NZB to the [`fusene
 | `-o, --output <DIR>` | The directory the job's own directory is made in. Default: the current directory |
 | `--password <PW>` | The archive password. The NZB's `password` metas, then a `{{password}}` in its file name, are tried after it |
 | `--config <FILE>` | The config file to read instead of the default |
+| `--unpack-archives` | Enable [extended unpacking](#extended-unpacking) for this download |
 | `--no-unpack` | Verify and repair, but leave archives packed |
 | `--download-only` | Fetch every file, PAR2 recovery volumes included, and stop. Nothing is verified, repaired or unpacked |
 | `--no-direct-unpack` | Unpack only after the download, not while the last volumes arrive |
@@ -124,7 +125,7 @@ From `crates/fusenet-cli/src/exit.rs`:
 | 3 | `server_failure` | No server could be used: unreachable, login refused, TLS failed. Also a server that let the job in and then failed to deliver the articles it needed, so that the post would otherwise read as incomplete. `config check` also exits 3 when a server is unusable |
 | 4 | `incomplete`, `damaged`, `unrepairable`, `repair_failed`, `extract_failed` | Articles are missing and PAR2 cannot cover them, or repair or extraction failed. The files stay in the work directory. With `--download-only`, a job that lacks segments still writes its files and ends with `completed` and exit 4 |
 | 5 | `password_required`, `wrong_password` | The archive needs a password, or none of the passwords tried worked |
-| 6 | `unsupported_archive` | The RAR set uses something fusenet cannot unpack, such as a symbolic link or RAR 4 encryption |
+| 6 | `unsupported_archive` | The RAR set uses something fusenet cannot unpack, such as a symbolic link or an encrypted multi-volume RAR 4 set |
 | 7 | `io`, `disk_full` | A file system error, or not enough free space for the job |
 | 75 | | `fusenet serve` only: it stopped because the SABnzbd API asked for a restart, and expects a supervisor to start it again. Not a failure |
 | 130 | `interrupted` | Ctrl-C. Run the same command again to resume |
@@ -185,3 +186,13 @@ The `crash-points` feature builds the binary with the crash points of the engine
 - `serve_ui_prose.rs` reads every sentence the UI shows a reader (each hint, note, empty state, paragraph, placeholder and tooltip, on every page with nothing set up and with a server, an indexer, a category and jobs) and compares the list with `tests/ui_prose.txt`. Set `FUSENET_BLESS=1` to rewrite the file after a deliberate change, and review its diff: the UI has no usage text where the page already makes things obvious.
 
 Run them with `cargo test -p fusenet-cli`. The [`verify`](../../.claude/skills/verify/SKILL.md) skill drives the same binary from the shell and keeps the evidence.
+
+## Extended unpacking
+
+On Linux, install 7-Zip at `/usr/bin/7z` and the util-linux `prlimit` at `/usr/bin/prlimit`. Use a build of 7-Zip with RAR support for encrypted RAR 4. The standard distroless image lacks both tools. For a custom container, install the tools and their runtime libraries in the final image and run fusenet as an unprivileged user.
+
+Enable **Unpack ZIP, 7z and nested archives with 7-Zip** in **Settings > Downloads**, set `unpack_archives = true` under `[downloads]`, or pass `--unpack-archives` to `fusenet download`. This setting only affects jobs that unpack. The native RAR reader still handles ordinary top-level RAR sets. Extra formats and nested archives must fit in one volume. Encrypted RAR 4 requires a password just as encrypted RAR 5 does.
+
+7-Zip sends the listing and file contents to fusenet through pipes. It receives passwords on standard input. Fusenet checks relative paths, declared lengths, available CRCs and the decoder exit status before it publishes anything. It refuses links, split entries and ZIP entry comments. Nested files land beside their archive. The job counts extracted archives as well as their contents, and `--keep` keeps both.
+
+One job can open up to 128 extra archives over four levels, with up to 16,384 files. The decoder has a 1 GiB address space and each listing must fit in 8 MiB. Expanded data across all extra layers must fit in 256 GiB and in 64 MiB plus 256 times the size of the archives passed to this stage. A failure leaves the original downloads in the work directory for a retry.

@@ -151,6 +151,8 @@ struct RawWeb {
 #[serde(deny_unknown_fields)]
 struct RawDownloads {
     #[serde(default)]
+    unpack_archives: bool,
+    #[serde(default)]
     ignore_samples: bool,
     #[serde(default)]
     cleanup_list: Vec<String>,
@@ -728,6 +730,7 @@ fn downloads_of(raw: RawDownloads) -> Result<Downloads, ConfigError> {
     }
     Ok(Downloads {
         output_policy: fusenet::OutputPolicy {
+            unpack_archives: raw.unpack_archives,
             cleanup_list: raw.cleanup_list,
             unwanted_extensions: raw.unwanted_extensions,
             ignore_samples: raw.ignore_samples,

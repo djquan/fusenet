@@ -35,7 +35,8 @@ use crate::http::pages::render;
 use crate::http::reply;
 use crate::http::ui::{Chrome, Visit};
 
-const KEYS: [(&str, &str); 12] = [
+const KEYS: [(&str, &str); 13] = [
+    ("unpack_archives", "unpack_archives"),
     ("ignore_samples", "ignore_samples"),
     ("cleanup_list", "cleanup_list"),
     ("unwanted_extensions", "unwanted_extensions"),
@@ -82,6 +83,7 @@ fn path_text(path: &Option<PathBuf>) -> String {
 
 #[derive(Debug, Clone)]
 pub struct Values {
+    unpack_archives: bool,
     ignore_samples: bool,
     cleanup_list: String,
     unwanted_extensions: String,
@@ -106,6 +108,7 @@ impl Values {
             HistoryRetention::Number(n) => ("number", n.to_string()),
         };
         Self {
+            unpack_archives: downloads.output_policy.unpack_archives,
             ignore_samples: downloads.output_policy.ignore_samples,
             cleanup_list: downloads.output_policy.cleanup_list.join(", "),
             unwanted_extensions: downloads.output_policy.unwanted_extensions.join(", "),
@@ -132,6 +135,7 @@ impl Values {
     fn from_form(fields: &[(String, String)], prefix: &str) -> Self {
         let text = |name| field(fields, &format!("{prefix}{name}")).trim().to_owned();
         Self {
+            unpack_archives: text("unpack_archives") == "on",
             ignore_samples: text("ignore_samples") == "on",
             cleanup_list: text("cleanup_list"),
             unwanted_extensions: text("unwanted_extensions"),
@@ -304,6 +308,13 @@ fn apply(document: &mut DocumentMut, change: &Change, now: &Settings, unchanged:
     let edits = [
         (
             edited(
+                values.unpack_archives != was.output_policy.unpack_archives,
+                &["unpack_archives"],
+            ),
+            "unpack_archives",
+        ),
+        (
+            edited(
                 values.ignore_samples != was.output_policy.ignore_samples,
                 &["ignore_samples"],
             ),
@@ -375,6 +386,7 @@ fn apply(document: &mut DocumentMut, change: &Change, now: &Settings, unchanged:
     };
     for (_, key) in edits.iter().filter(|(edited, _)| *edited) {
         match *key {
+            "unpack_archives" => put(table, key, Value::from(values.unpack_archives)),
             "ignore_samples" => put(table, key, Value::from(values.ignore_samples)),
             "cleanup_list" => super::form::list_key(table, key, &cleanup),
             "unwanted_extensions" => super::form::list_key(table, key, &unwanted),
@@ -449,6 +461,12 @@ fn draw(values: &Values, errors: &Errors) -> Fields {
                 .hint("Empty: never pause. For example 10GB."),
         ]),
         jobs: all(vec![
+            Field::check(
+                p,
+                "unpack_archives",
+                "Unpack ZIP, 7z and nested archives with 7-Zip",
+                values.unpack_archives,
+            ),
             Field::text(
                 p,
                 "cleanup_list",
