@@ -358,6 +358,32 @@ mod tests {
     }
 
     #[test]
+    fn resuming_a_sorted_job_checks_the_source_even_when_names_and_sizes_match() {
+        let base = scratch("sort-renumber");
+        let (work, sources, target) =
+            after_a_crash(&base, &[("sample.mkv", b"clip"), ("movie.mkv", b"film")]);
+        let first = target.join("01.mkv");
+        fs::hard_link(&sources[0], &first).unwrap();
+        work.record_placed(Path::new("01.mkv")).unwrap();
+        let sorted = |i: usize, name: &str| ResultFile {
+            file: None,
+            path: sources[i].clone(),
+            relative: name.into(),
+        };
+        // Ignoring samples on restart leaves only the movie, now numbered 01.
+        let changed = [sorted(1, "01.mkv")];
+        let resume = |files: &[ResultFile]| {
+            publish_results(&work, &target, files, true, &|| false, &|| false)
+        };
+        assert!(resume(&changed).is_err());
+        assert_eq!(fs::read(&first).unwrap(), b"clip");
+        assert_eq!(fs::read(&sources[1]).unwrap(), b"film");
+        resume(&[sorted(0, "01.mkv"), sorted(1, "02.mkv")]).unwrap();
+        assert_eq!(fs::read(target.join("02.mkv")).unwrap(), b"film");
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
     fn a_changed_sort_rule_cannot_mix_two_layouts_after_a_crash() {
         let base = scratch("sort-restart");
         let (work, sources) = job(&base, &[("a", b"1"), ("b", b"2")]);
