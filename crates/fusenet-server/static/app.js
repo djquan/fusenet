@@ -75,7 +75,9 @@
   });
   if (picker) {
     picker.value = spanish ? 'es' : 'en';
-    document.getElementById('language-choice').hidden = false;
+    const languages = document.getElementById('language-choice');
+    document.getElementById('content').append(languages);
+    languages.hidden = false;
     picker.addEventListener('change', () => {
       spanish = picker.value === 'es';
       try {

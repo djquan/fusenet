@@ -2,9 +2,9 @@
 {% import "series_macros.html" as s %}
 {% block title %}{{ show.heading }} - Series - fusenet{% endblock %}
 {% block content %}
-{% if let Some(folder) = root %}<div class="count root-path">{{ folder }}</div>{% endif %}
 {% call s::show_body(chrome.base, show, chrome.csrf, titles, profiles) %}{% endcall %}
 <section class="movie-more">
+{% if let Some(folder) = root %}<div class="count root-path">{{ folder }}</div>{% endif %}
 {% if let Some(summary) = details.overview %}<blockquote cite="{{ show.link }}">{{ summary }}</blockquote>{% endif %}
 {% if !details.cast.is_empty() %}<div>Cast · {{ details.cast|join(", ") }}</div>{% endif %}
 <div><a class="btn" href="{{ chrome.base }}/series/{{ show.id }}/tvshow.nfo" download>Download NFO</a></div>

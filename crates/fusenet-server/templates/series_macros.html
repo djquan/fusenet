@@ -44,7 +44,11 @@
     row and have its Replace, or for a special nobody can monitor a search by name. -#}
 {%- macro episode_act(base, e) -%}
 {%- if let Some(search) = e.search -%}{% call search_button(base, search, false) %}{% endcall %}
-{%- else if e.file.is_some() -%}<details class="episode-panel" id="details-{{ e.id }}"{% if e.open %} open{% endif %}><summary class="btn btn--quiet">Details<span class="sr-only"> {{ e.name }}</span></summary><dl class="facts episode-detail"><div><dt>File</dt><dd>{{ e.file_breaks() }}</dd></div></dl><button class="btn btn--quiet" type="button" hx-post="{{ base }}/series/{{ e.show }}/episode/{{ e.id }}/media" hx-swap="outerHTML">Media info</button>{% if let Some(replacing) = e.replacing %}<button id="replace-{{ e.id }}" class="btn btn--quiet episode-replace" type="button" hx-post="{{ base }}/series/{{ e.show }}/episode/{{ e.id }}/{% if replacing %}keep{% else %}replace{% endif %}" hx-target="closest tr" hx-swap="outerHTML">{% if replacing %}Keep{% else %}Replace{% endif %}<span class="sr-only"> {{ e.name }}</span></button>{% endif %}</details>
+{%- else if e.file.is_some() -%}<details class="episode-panel" id="details-{{ e.id }}"{% if e.open %} open{% endif %}><summary class="btn btn--quiet">Details<span class="sr-only"> {{ e.name }}</span></summary><dl class="facts episode-detail"><div><dt>File</dt><dd>{{ e.file_breaks() }}</dd></div></dl>
+<div hx-post="{{ base }}/series/{{ e.show }}/episode/{{ e.id }}/media"
+     hx-trigger="{% if e.open %}load{% else %}toggle once from:closest details{% endif %}"
+     hx-target="this" hx-swap="outerHTML"></div>
+{% if let Some(replacing) = e.replacing %}<button id="replace-{{ e.id }}" class="btn btn--quiet episode-replace" type="button" hx-post="{{ base }}/series/{{ e.show }}/episode/{{ e.id }}/{% if replacing %}keep{% else %}replace{% endif %}" hx-target="closest tr" hx-swap="outerHTML">{% if replacing %}Keep{% else %}Replace{% endif %}<span class="sr-only"> {{ e.name }}</span></button>{% endif %}</details>
 {%- else if let Some(query) = e.by_name -%}<a class="btn btn--quiet" href="{{ base }}/search?{{ query }}">Search<span class="sr-only"> {{ e.title }}</span></a>
 {%- endif -%}
 {%- endmacro -%}
@@ -109,12 +113,12 @@
 {%- macro season_section(base, season, show) -%}
 <details class="season" id="season-{{ season.number }}"{% if !season.folded %} open{% endif %}>
 {% call season_head(base, season, false) %}{% endcall %}
-{% for source in show.release_seasons(season) %}<a class="compare-link" href="{{ base }}/search?{{ show.compare(source) }}">Compare releases{% if show.scene.maps_seasons() %} · S{{ source }}{% endif %}</a>{% endfor %}
 {% if season.later %}<noscript><a href="{{ base }}/series/{{ season.show }}?season={{ season.number }}#season-{{ season.number }}">{{ season.name }}</a></noscript>
 {% endif %}<table class="series-table episodes{{ season.numbers_class() }}">
 <thead><tr><th scope="col" class="col-number">#</th><th scope="col" class="col-title">Title</th><th scope="col" class="col-aired">Air date</th><th scope="col" class="col-state">State</th><th scope="col" class="col-monitor"><span class="sr-only">Monitored</span></th><th scope="col" class="col-act"><span class="sr-only">Search</span></th></tr></thead>
 {% if season.later %}{% call season_later(season) %}{% endcall %}{% else %}{% call season_rows(base, season, false) %}{% endcall %}{% endif %}
 </table>
+{% for source in show.release_seasons(season) %}<a class="compare-link" href="{{ base }}/search?{{ show.compare(source) }}">Compare releases{% if show.scene.maps_seasons() %} · S{{ source }}{% endif %}</a>{% endfor %}
 </details>
 {%- endmacro -%}
 
@@ -204,7 +208,7 @@
 {%- macro show_body(base, show, csrf, titles, profiles) -%}
 <div id="show" class="show" hx-include="#series-asked">
 <header class="show-head">
-<h1>{{ show.heading }}</h1>
+<div class="show-heading"><h1>{{ show.heading }}</h1><a href="#show-rules">Options</a></div>
 {% call show_facts(show) %}{% endcall %}
 <div class="show-tools">
 <div class="show-options">
@@ -217,6 +221,9 @@
 <button class="btn btn--quiet btn--danger" type="button" hx-post="{{ base }}/series/{{ show.id }}/remove" hx-swap="none" hx-confirm="Remove {{ show.title }}? Its files stay.">Remove</button>
 </div></div>
 </header>
+{% call poller(base, show.poller(), false) %}{% endcall %}
+{% call seasons(base, show) %}{% endcall %}
+<section id="show-rules" aria-label="Show options">
 {% call rules::edit(show.resolution.rules(), false) %}{% endcall %}
 {% call rules::saved(profiles, base, csrf, "series", show.id, "resolution") %}{% endcall %}
 <details class="release-rules">
@@ -229,8 +236,7 @@
 <button class="btn" type="submit">Save numbering</button>
 </form>
 </details>
-{% call poller(base, show.poller(), false) %}{% endcall %}
-{% call seasons(base, show) %}{% endcall %}
+</section>
 {% call show_titles(base, show.id, titles, csrf) %}{% endcall %}
 </div>
 {%- endmacro -%}
