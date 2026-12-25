@@ -3173,3 +3173,26 @@ async fn the_pages_keep_every_address_they_write_under_the_url_base() {
         .await;
     assert_eq!(remove.header("hx-redirect"), Some("/fusenet/series"));
 }
+
+#[tokio::test]
+async fn the_series_gallery_shows_the_cast_and_exports_a_tvshow_nfo() {
+    let world = World::start("series-gallery").await;
+    world.tvmaze.set_shows(vec![
+        FakeShow::new(8, "Abroad", Some("2021-01-01"))
+            .actor("Miriam")
+            .tvdb(901)
+            .episode(1, 1, "Pilot", Some(now() - DAY)),
+    ]);
+    let id = world.add(8, "any", "none").await;
+    let before = world.tvmaze.requests();
+    let grid = world.get("/series?view=posters").await.text();
+    assert!(grid.contains("id=\"media-preview\"") && grid.contains("Miriam"));
+    assert!(grid.contains(&format!("/series/{id}/poster")));
+    let detail = world.get(&format!("/series/{id}")).await.text();
+    assert!(detail.contains("Miriam") && detail.contains("/tvshow.nfo"));
+    let nfo = world.get(&format!("/series/{id}/tvshow.nfo")).await;
+    assert_eq!(nfo.status, 200);
+    assert!(nfo.text().contains("<tvshow>") && nfo.text().contains("<name>Miriam</name>"));
+    assert!(nfo.text().contains("901"));
+    assert_eq!(world.tvmaze.requests(), before);
+}
