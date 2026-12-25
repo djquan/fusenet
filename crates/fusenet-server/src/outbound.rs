@@ -413,6 +413,25 @@ impl Outbound {
         result
     }
 
+    /// A notification URL may itself be a secret, including a token submitted for a test
+    /// that the settings redactor has never seen. Never log the URL or the response.
+    pub(crate) async fn send_notification(
+        &self,
+        method: Method,
+        url: Url,
+        payload: Option<Payload>,
+    ) -> Result<Reply, Error> {
+        self.fetch(
+            &method,
+            url,
+            payload,
+            BodyCap::Notify,
+            Instant::now(),
+            HeaderMap::new(),
+        )
+        .await
+    }
+
     async fn fetch(
         &self,
         method: &Method,

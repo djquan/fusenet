@@ -1200,7 +1200,11 @@ flowchart LR
 
 ## Notifications
 
-fusenet tells a phone what happened. [`docs/features/plan.md`](../../docs/features/plan.md#notifications) is the plan. An *event* says what happened, a *rule* is the kinds a `[[notify]]` lists, and a *transport* reaches the phone. None of the three knows another.
+Settings, Notifications sends messages through Pushover, generic webhooks, Discord and Telegram. Each destination chooses its events. Plex refreshes one library when a new episode or movie is filed. Configure one destination per section and select the matching media type. A test reads the section without triggering a refresh.
+
+A generic webhook receives an HTTP POST with JSON fields `kind`, `title`, `body`, `link` and `timestamp` (Unix seconds). The link is null unless `[web] public_url` is set. Discord disables mentions and Telegram sends plain text. Webhooks and Discord require an explicit opt-in for private addresses. The [settings reference](../fusenet-config/README.md) lists each service's credentials and how to load them from the environment or a file.
+
+[`docs/features/plan.md`](../../docs/features/plan.md#notifications) is the plan. An *event* says what happened, a *rule* is the kinds a `[[notify]]` lists, and a *transport* reaches the phone. None of the three knows another.
 
 | Module | Owns |
 | --- | --- |
@@ -1209,18 +1213,19 @@ fusenet tells a phone what happened. [`docs/features/plan.md`](../../docs/featur
 | `notify/window.rs` | `judge`: when a topic is told of, and whether it is news. Pure |
 | `notify/health.rs` | What no commit tells of, read every 30 seconds: a news server or an indexer that stops or works again, a full disk, refused settings, an app out of step |
 | `notify/mod.rs` | `Notify`, the task: events to messages by the rules, and each message out, five times at most |
-| `notify/transport.rs`, `notify/pushover.rs` | `Transport`, one variant for each service, and Pushover |
+| `notify/transport.rs` | `Transport`, one variant for each service, and the HTTP client shared by each destination |
 | `notify_edit.rs`, `http/ui/settings/notifications.rs` | What Settings, Notifications may change in the file, and the page |
 
 What a message holds:
 
 - **Names are hostile.** `Told::new` is the one way to make a message. It puts each line on one line and takes out control characters, marks that turn the direction of text and characters with no width. A listed name is cut to 140 characters, so that five of them leave room for "and 35 more".
 - **A service counts for itself.** Pushover takes 250 characters of title, 1,024 of message and 512 of link, and counts characters, not bytes. A text is cut with `…`. A link that is too long is left out.
-- **No key.** The title and the body go through the redactor of the log. The keys are in the form body, which is never logged, and no redirect is followed. The link is `[web] public_url` and a path of numbers.
+- **No key.** The title and the body go through the redactor of the log. The notification clients omit sensitive URLs and request bodies from logs and refuse redirects. The link is `[web] public_url` and a path of numbers.
 
 What is sent again, and what is not:
 
-- A 4xx is given up at once, a used-up month (429) included: Pushover blocks an address that repeats them. A 5xx, no answer, and an answer that is not Pushover's are tried again after 1 minute, 5, 30 and 2 hours.
+- Webhook, Discord, Telegram and Plex retry a timeout, HTTP 429 or a server error. Other refusals, including redirects, end the delivery.
+- Pushover gives up a 4xx at once, a used-up month (429) included: Pushover blocks an address that repeats them. A 5xx, no answer, and an answer that is not Pushover's are tried again after 1 minute, 5, 30 and 2 hours.
 - A destination that does not answer is left until the next step. The others are not kept waiting, and its other messages spend no try.
 - A destination is sent what is routed while it is on. What waits for it when it is turned off is forgotten, and so is a message about something more than a day ago, which waits only when fusenet did not run. So a destination that is turned on after a week is not sent the week.
 - A message that was given up shows on the destination's row and under Needs attention, until one arrives, a row's Test arrives, or the destination is changed.
@@ -1234,13 +1239,18 @@ What counts as stopped:
 
 ### A second service
 
-These files know Pushover, and a second service touches the same ones. `tests/notify_seam.rs` fails when another file does, or when this list is out of date. Whatever writes an event, the rules, the outbox and the windows stay as they are.
+These files know the names of notification services. `tests/notify_seam.rs` fails when another file does, or when this list is out of date. Whatever writes an event, the rules, the outbox and the windows stay as they are.
 
 | File | What a service adds | Who asks for it |
 | --- | --- | --- |
 | `crates/fusenet-config/src/settings.rs` | A variant of `TransportKind`, and one of `Transport` with the service's settings and its arm of `secrets`, which gives the redactor and the snapshot its keys | You start here. The compiler then asks for each `match` below |
 | `crates/fusenet-config/src/raw.rs` | The keys of `[[notify]]` the service has, and the arm that checks them | The compiler, for the arm |
 | `crates/fusenet-config/src/lib.rs` | The export of its settings | The compiler |
+| `crates/fusenet-server/src/notify/webhook.rs` | JSON payload | The outbox |
+| `crates/fusenet-server/src/notify/discord.rs` | [Discord webhook](https://docs.discord.com/developers/resources/webhook) | The outbox |
+| `crates/fusenet-server/src/notify/telegram.rs` | [Telegram sendMessage](https://core.telegram.org/bots/api#sendmessage) | The outbox |
+| `crates/fusenet-server/src/notify/plex.rs` | [Plex section refresh](https://developer.plex.tv/pms/) | The outbox |
+| `crates/fusenet-testserver/src/notification.rs` | A loopback receiver with faults and request capture | Delivery and UI tests |
 | `crates/fusenet-server/src/notify/pushover.rs` | A file like this one: `send`, `check`, its limits, and which answers are `Refused` and which `Later` | `tests/notify_seam.rs` |
 | `crates/fusenet-server/src/notify/mod.rs` | `pub mod` of the file | The compiler |
 | `crates/fusenet-server/src/notify/transport.rs` | A variant of `Transport`, and its arm in `of`, `of_form`, `send` and `check` | The compiler |

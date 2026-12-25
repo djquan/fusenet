@@ -2,12 +2,12 @@
 //! [`Transport`], made of its variant in the settings (`fusenet_config::Transport`). The README of
 //! this crate lists every place a second service touches ("A second service").
 
-use fusenet_config::Destination;
+use fusenet_config::{DEFAULT_TELEGRAM_URL, Destination, Secret, Transport as Saved};
 
 use super::pushover::Pushover;
 use crate::domain::Timestamp;
 use crate::notify_edit::Service;
-use crate::outbound::{BuildError, Outbound, Purpose, Timeouts};
+use crate::outbound::{self, BuildError, Method, Outbound, Payload, Purpose, Reply, Timeouts, Url};
 use crate::redact::Redactor;
 use crate::settings::Snapshot;
 
@@ -15,6 +15,8 @@ use crate::settings::Snapshot;
 /// is the service's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outgoing {
+    /// The wire name of the notification, or `test`.
+    pub kind: &'static str,
     /// Its first line.
     pub title: String,
     /// What follows.
@@ -83,6 +85,14 @@ impl Clients {
 pub enum Transport {
     /// Pushover.
     Pushover(Pushover),
+    /// A JSON webhook.
+    Webhook(Outbound, Secret),
+    /// A Discord channel webhook.
+    Discord(Outbound, Secret),
+    /// A bot and its chat.
+    Telegram(Outbound, String, Secret, Secret),
+    /// A library section and its access token.
+    Plex(Outbound, String, u32, Secret),
 }
 
 impl Transport {
@@ -93,21 +103,36 @@ impl Transport {
         snap: &Snapshot,
         destination: &Destination,
     ) -> Result<Self, SendError> {
-        let secret = |key| {
-            let name = destination.name.clone();
-            snap.notify_secrets.get(&(name, key)).cloned()
+        let form = match &destination.transport {
+            Saved::Pushover(to) => Service::Pushover {
+                user_key: None,
+                app_token: None,
+                device: to.device.clone().unwrap_or_default(),
+                sound: to.sound.clone().unwrap_or_default(),
+            },
+            Saved::Discord { allow_private, .. } => Service::Discord {
+                endpoint: None,
+                allow_private: *allow_private,
+            },
+            Saved::Webhook { allow_private, .. } => Service::Webhook {
+                endpoint: None,
+                allow_private: *allow_private,
+            },
+            Saved::Telegram { .. } => Service::Telegram {
+                bot_token: None,
+                chat_id: None,
+            },
+            Saved::Plex {
+                server_url,
+                section,
+                ..
+            } => Service::Plex {
+                server_url: server_url.as_str().to_owned(),
+                section: *section,
+                plex_token: None,
+            },
         };
-        match &destination.transport {
-            fusenet_config::Transport::Pushover(to) => Pushover::new(
-                clients,
-                &snap.settings.pushover,
-                secret("user_key"),
-                secret("app_token"),
-                to.device.clone(),
-                to.sound.clone(),
-            )
-            .map(Self::Pushover),
-        }
+        Self::of_form(clients, snap, Some(destination), &form)
     }
 
     /// The service as a form describes it, for its Test. A key the form does not give is the one
@@ -126,7 +151,56 @@ impl Transport {
             }
         };
         let given = |text: &String| (!text.is_empty()).then(|| text.clone());
+        let required = |typed: &Option<String>, key| {
+            secret(typed, key).ok_or_else(|| SendError::Refused(format!("Missing {key}")))
+        };
+        if saved.is_some_and(|to| to.transport.kind() != form.kind()) {
+            return Err(SendError::Refused("Service changed".to_owned()));
+        }
         match form {
+            Service::Webhook {
+                endpoint,
+                allow_private,
+            } => Ok(Self::Webhook(
+                clients.of(*allow_private),
+                required(endpoint, "endpoint")?,
+            )),
+            Service::Discord {
+                endpoint,
+                allow_private,
+            } => Ok(Self::Discord(
+                clients.of(*allow_private),
+                required(endpoint, "endpoint")?,
+            )),
+            Service::Telegram { bot_token, chat_id } => {
+                let api = match saved.map(|to| &to.transport) {
+                    Some(Saved::Telegram { api_url, .. }) => api_url.as_str(),
+                    _ => DEFAULT_TELEGRAM_URL,
+                };
+                Ok(Self::Telegram(
+                    clients.of(api != DEFAULT_TELEGRAM_URL),
+                    api.to_owned(),
+                    required(bot_token, "bot_token")?,
+                    required(chat_id, "chat_id")?,
+                ))
+            }
+            Service::Plex {
+                server_url,
+                section,
+                plex_token,
+            } => {
+                if !form.keeps_token_scope(saved) {
+                    return Err(SendError::Refused(
+                        "A new server needs its own token".to_owned(),
+                    ));
+                }
+                Ok(Self::Plex(
+                    clients.of(true),
+                    server_url.clone(),
+                    *section,
+                    required(plex_token, "plex_token")?,
+                ))
+            }
             Service::Pushover {
                 user_key,
                 app_token,
@@ -148,6 +222,14 @@ impl Transport {
     pub async fn send(&self, message: &Outgoing) -> Result<(), SendError> {
         match self {
             Self::Pushover(to) => to.send(message).await,
+            Self::Webhook(client, url) => super::webhook::send(client, url, message).await,
+            Self::Discord(client, url) => super::discord::send(client, url, message).await,
+            Self::Telegram(client, api, token, chat) => {
+                super::telegram::send(client, api, token, chat, message).await
+            }
+            Self::Plex(client, url, section, token) => {
+                super::plex::send(client, url, *section, token, message.kind == "test").await
+            }
         }
     }
 
@@ -155,6 +237,80 @@ impl Transport {
     pub async fn check(&self) -> Result<(), SendError> {
         match self {
             Self::Pushover(to) => to.check().await,
+            _ => Ok(()),
         }
+    }
+}
+
+impl Outgoing {
+    pub(super) fn text(&self, limit: usize) -> String {
+        let mut text = format!("{}\n{}", self.title, self.body);
+        if let Some(link) = &self.link {
+            text.push('\n');
+            text.push_str(link);
+        }
+        // UTF-16 units also bound the character count for clients that count scalar values.
+        let mut left = limit;
+        text.chars()
+            .take_while(|c| {
+                let Some(rem) = left.checked_sub(c.len_utf16()) else {
+                    return false;
+                };
+                left = rem;
+                true
+            })
+            .collect()
+    }
+}
+
+pub(super) fn endpoint(text: &str) -> Result<Url, SendError> {
+    Url::parse(text)
+        .ok()
+        .filter(|url| {
+            matches!(url.scheme(), "http" | "https")
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.fragment().is_none()
+                && !text.chars().any(char::is_whitespace)
+        })
+        .ok_or_else(|| SendError::Refused("Invalid notification URL".to_owned()))
+}
+
+pub(super) async fn post(
+    client: &Outbound,
+    url: Url,
+    body: serde_json::Value,
+) -> Result<Reply, SendError> {
+    let payload = Payload {
+        content_type: "application/json",
+        bytes: body.to_string().into_bytes(),
+    };
+    deliver(client, Method::POST, url, Some(payload)).await
+}
+
+pub(super) async fn deliver(
+    client: &Outbound,
+    method: Method,
+    url: Url,
+    body: Option<Payload>,
+) -> Result<Reply, SendError> {
+    let reply = client
+        .send_notification(method, url, body)
+        .await
+        .map_err(|error| match error {
+            outbound::Error::Refused(_) | outbound::Error::BadUrl(_) => {
+                SendError::Refused("Notification URL refused".to_owned())
+            }
+            _ => SendError::Later("The notification service did not answer".to_owned()),
+        })?;
+    let status = reply.status;
+    if status.is_success() {
+        return Ok(reply);
+    }
+    let why = format!("Notification service returned HTTP {}", status.as_u16());
+    if status.is_server_error() || matches!(status.as_u16(), 408 | 429) {
+        Err(SendError::Later(why))
+    } else {
+        Err(SendError::Refused(why))
     }
 }
