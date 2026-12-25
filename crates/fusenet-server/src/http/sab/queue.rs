@@ -288,7 +288,7 @@ pub fn answer(facts: &Facts<'_>, query: &QueueQuery, view: &QueueView<'_>) -> Sa
     } else {
         "Idle"
     };
-    let (speedlimit, speedlimit_abs) = speed_limit(facts.settings);
+    let (speedlimit, speedlimit_abs) = speed_limit(facts);
     let disks = disk_fields(facts.status);
     SabAnswer::json(&Reply {
         queue: Header {

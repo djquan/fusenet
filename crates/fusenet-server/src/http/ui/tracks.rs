@@ -39,10 +39,14 @@ struct Details {
 pub(super) async fn details(
     visit: &Visit,
     library: Library,
+    title: i64,
     path: Option<PathBuf>,
 ) -> Response<Body> {
     let Ok(_reader) = READERS.try_acquire() else {
         return reply::text(StatusCode::OK, "Media reader busy");
+    };
+    let Ok(library) = library.for_title(visit.app.store(), title).await else {
+        return reply::empty(StatusCode::SERVICE_UNAVAILABLE);
     };
     let mut facts = Vec::new();
     if let Some(path) = path

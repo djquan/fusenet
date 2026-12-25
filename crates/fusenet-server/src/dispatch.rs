@@ -532,13 +532,8 @@ impl Actor {
                 continue;
             }
             let policy = self.slot.policy();
-            let no_servers = !policy.blocked.is_empty()
-                && self
-                    .status
-                    .usable()
-                    .iter()
-                    .all(|s| policy.blocked.contains(&s.name));
-            if policy.paused || policy.quota || no_servers {
+            let exhausted = policy.exhausted(&self.status);
+            if policy.paused || exhausted {
                 pause.pause_user(None);
             }
             let rows = self.queue().await?;
@@ -559,7 +554,7 @@ impl Actor {
             let world = World {
                 rows: &rows,
                 pause: &pause,
-                engine: engine.is_some() && !no_servers && !policy.quota,
+                engine: engine.is_some() && !exhausted,
                 owned: &owned,
                 running: &running,
                 preemption: self.timing.preemption,

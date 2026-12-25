@@ -42,10 +42,12 @@ pub async fn status(app: &AppState, dirs: &Dirs) -> StatusInput {
     let (disks, warnings, pause) = tokio::join!(disks, warnings, pause);
     let (download_disk, complete_disk) = disks.unwrap_or_default();
     let (paused, pause_left) = user_pause(&pause.unwrap_or_default(), Timestamp::now());
+    let policy = app.live().engine().policy();
     StatusInput {
+        scheduled_rate: policy.rate,
         uptime: app.startup().started.elapsed(),
         pid: std::process::id(),
-        paused,
+        paused: paused || policy.stops_queue(app.server_status()),
         pause_left,
         download_disk,
         complete_disk,

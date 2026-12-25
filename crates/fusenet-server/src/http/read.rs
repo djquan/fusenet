@@ -245,6 +245,7 @@ pub(crate) mod tests {
     pub(crate) async fn history_of(store: &Store, query: &str, live: &LiveProgress) -> Value {
         let settings = Settings::parse("").unwrap();
         let status = StatusInput {
+            scheduled_rate: None,
             uptime: Duration::ZERO,
             pid: 1,
             paused: false,

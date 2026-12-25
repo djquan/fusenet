@@ -81,6 +81,19 @@ pub(crate) struct Policy {
 }
 
 impl Policy {
+    pub fn exhausted(&self, servers: &crate::server_status::ServerStatus) -> bool {
+        self.quota
+            || (!self.blocked.is_empty()
+                && servers
+                    .usable()
+                    .iter()
+                    .all(|s| self.blocked.contains(&s.name)))
+    }
+
+    pub fn stops_queue(&self, servers: &crate::server_status::ServerStatus) -> bool {
+        self.paused || self.exhausted(servers)
+    }
+
     pub fn limit(&self, manual: Option<ByteRate>) -> Option<ByteRate> {
         self.rate.into_iter().chain(manual).min()
     }

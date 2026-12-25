@@ -758,7 +758,7 @@ pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> 
                 .and_then(|rows| rows.episodes.into_iter().find(|row| row.id == episode))
                 .and_then(|row| row.file)
                 .map(|file| file.path);
-            super::tracks::details(visit, visit.app.series().library(), path).await
+            super::tracks::details(visit, visit.app.series().library(), id.get(), path).await
         }
         Action::Replace(id, episode, on) => replace(visit, id, episode, on, fields).await,
     }

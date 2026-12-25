@@ -547,7 +547,7 @@ pub async fn run(
                 .flatten()
                 .and_then(|row| row.file)
                 .map(|file| file.path);
-            return super::tracks::details(visit, movies.library(), path).await;
+            return super::tracks::details(visit, movies.library(), id.get(), path).await;
         }
         Action::Replace(id, on) => replace(visit, id, on).await,
     };

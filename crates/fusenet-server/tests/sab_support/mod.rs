@@ -112,6 +112,7 @@ impl World {
             settings: settings(config),
             password_set: false,
             status: StatusInput {
+                scheduled_rate: None,
                 uptime: Duration::from_secs(4 * 60 + 9),
                 pid: 4242,
                 paused: false,

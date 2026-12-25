@@ -53,7 +53,12 @@ impl Jobs {
         Ok(Self {
             rows,
             live: live(&Call::inside(app, &app.snapshot())),
-            paused: user_pause(&store.pause_state().await?, now).0,
+            paused: user_pause(&store.pause_state().await?, now).0
+                || app
+                    .live()
+                    .engine()
+                    .policy()
+                    .stops_queue(app.server_status()),
             now,
         })
     }
