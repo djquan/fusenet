@@ -3578,3 +3578,60 @@ async fn a_scene_exception_cannot_reassign_a_download_in_progress() {
         409
     );
 }
+
+#[tokio::test]
+async fn a_partial_sonarr_copy_cannot_enable_monitoring_of_lost_files() {
+    use support::origin::{Origin, Page};
+    let source = Origin::start().await;
+    source.set("/api/v3/qualityprofile", Page::ok(b"[]".to_vec()));
+    let w = World::start("sonarr-partial").await;
+    let dir = w.library.root.join("tv/The Office (2005)");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("Office.S01E01.mkv"), b"one").unwrap();
+    let config = &w.stack.serve.config;
+    let original = std::fs::read_to_string(config).unwrap();
+    let new = format!(
+        r#"{original}
+[[app]]
+name="Old shows"
+kind="sonarr"
+url="{}"
+api_key="00112233445566778899aabbccddeeff"
+fusenet_url="http://fusenet:7272"
+category="tv"
+sync="off"
+"#,
+        source.url("")
+    );
+    std::fs::write(config, new).unwrap();
+    assert_eq!(w.form("/settings/reload/import", &[]).await.status, 303);
+    let app = ("app", "Old shows");
+    let catalog = serde_json::json!([{"tvdbId":73244,"path":"/remote/The Office (2005)","title":"The Office","monitored":true,"statistics":{"episodeFileCount":3},"seasons":[{"seasonNumber":1,"monitored":true}]}]);
+    source.set(
+        "/api/v3/series",
+        Page::ok(serde_json::to_vec(&catalog).unwrap()),
+    );
+    let preview = w.form("/settings/library/catalogue", &[app]).await;
+    assert_eq!(preview.status, 200, "{}", preview.text());
+    let html = preview.text();
+    let stamp = html
+        .split_once("name=\"stamp\" value=\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    let answer = w
+        .form(
+            "/settings/library/migrate",
+            &[app, ("pick", "0"), ("stamp", stamp), ("monitor", "yes")],
+        )
+        .await;
+    assert!(answer.text().contains("Files missing"), "{}", answer.text());
+    assert_eq!(
+        w.db()
+            .query_row("SELECT count(*) FROM series", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}

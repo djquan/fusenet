@@ -1572,3 +1572,91 @@ async fn clearing_a_watchlist_stops_the_movie_that_tmdb_is_still_reading() {
         .await;
     assert!(!list.contains("Low Tide"));
 }
+
+#[tokio::test]
+async fn radarr_migration_keeps_the_local_file_and_the_release_window() {
+    use support::origin::{Origin, Page};
+    let source = Origin::start().await;
+    source.set(
+        "/api/v3/qualityprofile",
+        Page::ok(
+            serde_json::to_vec(&json!([{"id":7,"name":"HD-1080p","upgradeAllowed":true}])).unwrap(),
+        ),
+    );
+    source.set("/api/v3/movie",Page::ok(serde_json::to_vec(&json!([{"tmdbId":603,"path":"/remote/Quiet Harbor","title":"Quiet Harbor","hasFile":true,"minimumAvailability":"inCinemas","qualityProfileId":7,"monitored":true}])).unwrap()));
+    let w = World::start("radarr-migration", Some(TMDB_KEY)).await;
+    let folder = w.library.root.join("Quiet Harbor");
+    std::fs::create_dir_all(&folder).unwrap();
+    let movie = folder.join("movie.mkv");
+    std::fs::write(&movie, b"local film").unwrap();
+    let config = &w.stack.serve.config;
+    let original = std::fs::read_to_string(config).unwrap();
+    let new = format!(
+        r#"{original}
+[[app]]
+name="Old library"
+kind="radarr"
+url="{}"
+api_key="{INDEXER_KEY}"
+fusenet_url="http://fusenet:7272"
+category="films"
+sync="off"
+"#,
+        source.url("")
+    );
+    std::fs::write(config, new).unwrap();
+    assert_eq!(w.form("/settings/reload/import", &[]).await.status, 303);
+    let app = ("app", "Old library");
+    let preview = w.form("/settings/library/catalogue", &[app]).await;
+    assert_eq!(preview.status, 200, "{}", preview.text());
+    let html = preview.text();
+    let stamp = html
+        .split_once("name=\"stamp\" value=\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    let migrated = w
+        .form(
+            "/settings/library/migrate",
+            &[app, ("stamp", stamp), ("pick", "0"), ("monitor", "yes")],
+        )
+        .await;
+    assert_eq!(migrated.status, 200, "{}", migrated.text());
+    let result: (i64, String, bool, bool, String, String) = w
+        .db()
+        .query_row(
+            "SELECT tmdb,resolution,upgrade,monitored,availability,file FROM movie",
+            [],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        (
+            603,
+            "1080p".into(),
+            true,
+            true,
+            "inCinemas".into(),
+            "Quiet Harbor/movie.mkv".into()
+        )
+    );
+    assert_eq!(std::fs::read(movie).unwrap(), b"local film");
+    assert!(
+        source
+            .requests()
+            .iter()
+            .all(|line| line.starts_with("GET "))
+    );
+}
