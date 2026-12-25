@@ -4,6 +4,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
@@ -39,11 +40,9 @@ pub(crate) enum PublishError {
 /// Once `target` is known to be this job's, made here or found empty, and before the first file
 /// is placed, the work directory is marked as publishing into `target`, and each file placed is
 /// recorded. A refused `target` is never marked. A run that dies half way leaves the marker, and
-/// the next run of the same job finds `target` part full and carries on. A result whose file is
-/// already there is taken as placed by an earlier run if the record lists it at the result's
-/// size, or if it holds the result's bytes: a run killed between placing a file and recording
-/// it leaves such a file, and the rerun may have made the result again, so only its bytes tell.
-/// Anything else in the way is refused.
+/// the next run of the same job finds `target` part full and carries on. An existing
+/// result must contain the same bytes. A changed cleanup rule can give the original
+/// name to another file of the same size, even when the name was recorded.
 ///
 /// With `whole`, the results are the post as it was posted, and once they are all in place the
 /// work directory records them before it goes, and the record stays: the next run of the job
@@ -138,9 +137,8 @@ pub(crate) fn publish_results(
         } else {
             let (dir, name) = make_dirs(folder.as_fd(), target, &result.relative)
                 .map_err(|(dir, error)| fail(&dir)(error))?;
-            let listed = recorded.contains(result.relative.as_os_str().as_encoded_bytes());
             let found = if continuing {
-                already_placed(&result.path, dir.as_fd(), name, listed, &cut)
+                already_placed(&result.path, dir.as_fd(), name, &cut)
             } else {
                 Ok(false)
             };
@@ -208,12 +206,11 @@ fn size_of(dir: BorrowedFd<'_>, name: &OsStr) -> io::Result<u64> {
 }
 
 /// Whether an earlier run of the job put the result `from` in place as `name` in `dir`: a file of
-/// its size that the run `recorded` placing, or one that holds its bytes.
+/// the same size with identical contents.
 fn already_placed(
     from: &Path,
     dir: BorrowedFd<'_>,
     name: &OsStr,
-    recorded: bool,
     cancelled: &dyn Fn() -> bool,
 ) -> io::Result<bool> {
     let placed = rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW);
@@ -222,16 +219,18 @@ fn already_placed(
             if FileType::from_raw_mode(placed.st_mode) == FileType::RegularFile
                 && u64::try_from(placed.st_size).ok() == Some(source.len()) =>
         {
-            if recorded {
-                return Ok(true);
-            }
             let to = rustix::fs::openat(
                 dir,
                 name,
                 OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
                 Mode::empty(),
             )?;
-            same_bytes(fs::File::open(from)?, fs::File::from(to), cancelled)
+            let to = fs::File::from(to);
+            let placed = to.metadata()?;
+            if placed.is_file() && source.dev() == placed.dev() && source.ino() == placed.ino() {
+                return Ok(true);
+            }
+            same_bytes(fs::File::open(from)?, to, cancelled)
         }
         _ => Ok(false),
     }
