@@ -120,6 +120,68 @@ pub(crate) fn job_name(
         .unwrap_or_else(|| format!("job-{}", &id.to_string()[..12]))
 }
 
+/// A checked path pattern. Substitutions supply one component each, never separators or more
+/// placeholders. The final component is a file stem, so callers can keep the real extension.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NamePattern(String);
+
+impl NamePattern {
+    /// Checks the field names, separators, depth and length before a pattern becomes a setting.
+    /// When `directories` is false the pattern must describe one file stem.
+    pub fn parse(text: &str, fields: &[&str], directories: bool) -> Option<Self> {
+        if text.len() > 512
+            || text.contains(['\\', ':'])
+            || text.chars().any(char::is_control)
+            || !directories && text.contains('/')
+            || text.split('/').count() > 8
+            || text
+                .split('/')
+                .any(|p| folder_name(p).as_deref() != Some(p))
+        {
+            return None;
+        }
+        let mut rest = text;
+        let mut count = 0;
+        while let Some((literal, tail)) = rest.split_once('{') {
+            let (key, after) = tail.split_once('}')?;
+            if literal.contains('}') || !fields.contains(&key) {
+                return None;
+            }
+            count += 1;
+            rest = after;
+        }
+        (count <= 16 && !rest.contains('}')).then(|| Self(text.to_owned()))
+    }
+
+    /// The expression as written in the settings.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Substitutes each field once and checks the resulting relative path, or returns `None` if a
+    /// field was missing, a component was empty or a name could leave the destination.
+    pub fn render(&self, values: &[(&str, &str)]) -> Option<String> {
+        let mut path = String::new();
+        for part in self.0.split('/') {
+            let mut rest = part;
+            let mut name = String::new();
+            while let Some((literal, tail)) = rest.split_once('{') {
+                let (key, after) = tail.split_once('}')?;
+                let (_, value) = values.iter().find(|(field, _)| *field == key)?;
+                name.push_str(literal);
+                name.push_str(&folder_name(value)?);
+                rest = after;
+            }
+            name.push_str(rest);
+            if !path.is_empty() {
+                path.push('/');
+            }
+            path.push_str(&folder_name(&name)?);
+        }
+        fusenet_rar::EntryPath::new(&path).map(|_| path)
+    }
+}
+
 /// Hands out file names without repeats, comparing the way a case-insensitive filesystem does.
 #[derive(Debug, Default)]
 pub(crate) struct NameRegistry {

@@ -112,6 +112,23 @@ pub(crate) fn publish_results(
         return Err(fail(&work.root)(error));
     }
     let recorded = work.placed();
+    if continuing && !recorded.is_empty() {
+        // A new sorting or cleanup rule must not silently leave the first run's files behind.
+        let planned: std::collections::HashSet<_> = results
+            .iter()
+            .map(|result| result.relative.as_os_str().as_encoded_bytes())
+            .collect();
+        if recorded
+            .iter()
+            .any(|path| !planned.contains(path.as_slice()))
+            && !is_empty(folder.as_fd()).map_err(fail(target))?
+        {
+            return Err(fail(target)(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the output names changed during publication. Restore the previous output rules and retry",
+            )));
+        }
+    }
     let mut placed: Vec<(PathBuf, u64)> = Vec::with_capacity(results.len());
     let mut ours: Vec<&Path> = Vec::with_capacity(results.len());
     for result in results {
