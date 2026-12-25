@@ -387,7 +387,7 @@ fn a_leak_is_never_taken_whatever_its_id_picture_or_wish_says() {
                 ResolutionFilter::Only(Resolution::Unknown),
             ] {
                 movie.wish = Wish {
-                    resolution,
+                    resolution: resolution.clone(),
                     upgrade: true,
                 };
                 let is = parse(name).unwrap();

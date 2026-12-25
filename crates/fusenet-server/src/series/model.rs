@@ -455,7 +455,7 @@ pub(super) fn choose_show(series: &SeriesRow, titles: Titles) -> Show {
 /// What the show is wanted in.
 pub fn wish(series: &SeriesRow) -> Wish {
     Wish {
-        resolution: series.resolution,
+        resolution: series.resolution.clone(),
         upgrade: series.upgrade,
     }
 }

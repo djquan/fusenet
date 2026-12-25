@@ -488,10 +488,10 @@ async fn a_changed_resolution_is_that_of_later_grabs_and_searches_for_nothing_by
     let series = w.app.series().clone();
     let wanted = ResolutionFilter::Only(Resolution::R720);
     let wish = Wish {
-        resolution: wanted,
+        resolution: wanted.clone(),
         upgrade: false,
     };
-    series.set_wish(id, wish).await.unwrap();
+    series.set_wish(id, wish.clone()).await.unwrap();
 
     let detail = series.detail(id).await.unwrap().unwrap();
     assert_eq!(detail.show.resolution, wanted);

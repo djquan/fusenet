@@ -205,7 +205,20 @@ The default `Any` keeps the order above. Both pickers also take the following pr
 | 4K | `uhd` | 2160p | HDR or Dolby Vision, then WEB-DL |
 | Maximum | `maximum` | 2160p | Remux |
 
-`upgrade::Wish` is the resolution wanted and whether a lower one is taken until it is found. `takes(resolution)` says what may be taken, `rank(picture)` in which order, and `beats(offer, held, now)` whether an offer replaces the file that is here: within 14 days of the first file a higher resolution up to the wanted one or a `PROPER` of the same quality, and at any time any release of at least the file's resolution once a person asked for another. `may_give_way(held, now)` says whether anything could replace the file, and `seeks(held, now)` whether a better one is searched for and not only taken from a feed: it is below the wanted resolution, or a person asked. Series and movies both ask it.
+The Release rules panel on a show or movie sets an upgrade window of 1 to 90 days, a delay of 0 to 10,080 minutes from posting, whole-release size limits in MiB, and a minimum format score. A delay requires a posting date and a size limit requires a known size. Zero disables a size limit. The watcher checks age again when the release appears in another feed or search. It does not reserve a delayed release.
+
+Each custom format line starts with `require`, `reject`, or a signed weight, followed by alternatives separated by `|`. Each matching line counts once. The score breaks ties within a resolution before the profile preferences. The default minimum score is zero. Lower it to allow negative scores. Matching ignores case and treats punctuation as spaces. A `group:` term matches the final group after a hyphen. A required or positively weighted language allows a matching movie dub.
+
+```text
+require English|ENG|MULTI
++10 HEVC|x265
++5 HDR10|DV
++3 Atmos
+-2 Director's Cut
+reject group:BAD
+```
+
+`upgrade::Wish` is the resolution wanted and whether a lower one is taken until it is found. `takes(resolution)` says what may be taken, `rank(picture)` in which order, and `beats(offer, held, now)` whether an offer replaces the file that is here: within the window after the first file (14 days by default) a higher resolution up to the wanted one or a `PROPER` of the same quality, and at any time any release of at least the file's resolution once a person asked for another. `may_give_way(held, now)` says whether anything could replace the file, and `seeks(held, now)` whether a better one is searched for and not only taken from a feed: it is below the wanted resolution, or a person asked. Series and movies both ask it.
 
 ## Tests
 

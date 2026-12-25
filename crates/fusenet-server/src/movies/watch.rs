@@ -288,7 +288,7 @@ impl Watch {
                 file.size,
                 &held,
                 placed,
-                movie.wish,
+                &movie.wish,
                 grab.picture,
                 grab.grabbed,
             )

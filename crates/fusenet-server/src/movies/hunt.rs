@@ -55,7 +55,7 @@ pub(super) fn wanted(row: &MovieRow) -> Wanted {
         year: row.year,
         year_was: row.year_was,
         foreign: row.original.is_some(),
-        wish: row.wish,
+        wish: row.wish.clone(),
     }
 }
 
@@ -420,7 +420,7 @@ impl<'a> Hunter<'a> {
             posts.extend(found.posts);
             let listed = offers(&posts, |_| false);
             let pick = self.pick(hunt, &movie::read(&listed), &posts, &HashSet::new());
-            let wanted = hunt.wanted.wish.resolution;
+            let wanted = &hunt.wanted.wish.resolution;
             let as_wanted = |pick: Pick| !wanted.below(pick.picture.quality.resolution);
             if !more || pick.is_some_and(as_wanted) {
                 break;

@@ -90,6 +90,7 @@ pub fn heading(title: &str, year: Option<u16>) -> String {
 pub fn resolution_label(filter: ResolutionFilter) -> String {
     match filter {
         ResolutionFilter::Any => "Any".to_owned(),
+        ResolutionFilter::Custom(_) => resolution_label(filter.base().clone()),
         ResolutionFilter::Profile(profile) => profile.label().to_owned(),
         ResolutionFilter::Only(resolution) => resolution.to_string(),
     }
@@ -1097,7 +1098,10 @@ impl Show {
     /// The choices of the resolution select, each with whether it is the show's.
     pub fn resolutions(&self) -> impl Iterator<Item = (Choice<ResolutionFilter>, bool)> {
         RESOLUTIONS
-            .map(|choice| (choice, choice.means == self.resolution))
+            .map(|choice| {
+                let selected = &choice.means == self.resolution.base();
+                (choice, selected)
+            })
             .into_iter()
     }
 
@@ -1502,7 +1506,7 @@ mod tests {
         for choice in RESOLUTIONS {
             assert_eq!(
                 choice.value.parse::<ResolutionFilter>().ok(),
-                Some(choice.means),
+                Some(choice.means.clone()),
                 "{} is the filter's own spelling",
                 choice.value
             );

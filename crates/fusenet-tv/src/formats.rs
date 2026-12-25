@@ -1,0 +1,283 @@
+//! Per-title custom formats. Each line requires, rejects or scores one of several phrases.
+
+use crate::choose::{Offer, ResolutionFilter};
+use std::fmt;
+use std::sync::Arc;
+
+/// Upper bound for indexed searches for recent files.
+pub const MAX_DAYS: u16 = 90;
+
+/// One title's profile with additional filters.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Custom {
+    pub(crate) base: ResolutionFilter,
+    pub(crate) rules: Rules,
+}
+
+/// Checked limits and weighted alternatives. Sizes are whole MiB, zero for no limit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rules {
+    days: u16,
+    delay: u16,
+    smallest: u32,
+    largest: u32,
+    minimum: i32,
+    text: String,
+    lines: Vec<Line>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Line {
+    action: Action,
+    terms: Vec<Term>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Action {
+    Require,
+    Reject,
+    Score(i16),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Term {
+    Group(String),
+    Phrase(String),
+}
+
+/// What disqualifies the release. Line numbers start at one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// The delay has not elapsed, or the release has no posting date.
+    Delay,
+    /// A size limit is set and the size is missing or outside it.
+    Size,
+    /// A required line did not match.
+    Missing(usize),
+    /// A rejected line matched.
+    Rejected(usize),
+    /// The score failed to reach the minimum.
+    Score(i32),
+}
+
+/// Settings that leave a release alone.
+pub static DEFAULT: Rules = Rules {
+    days: 14,
+    delay: 0,
+    smallest: 0,
+    largest: 0,
+    minimum: 0,
+    text: String::new(),
+    lines: Vec::new(),
+};
+
+impl ResolutionFilter {
+    /// The underlying named choice or resolution.
+    pub fn base(&self) -> &Self {
+        match self {
+            Self::Custom(custom) => &custom.base,
+            _ => self,
+        }
+    }
+
+    /// The extra limits on releases, including the default 14-day upgrade window.
+    pub fn rules(&self) -> &Rules {
+        match self {
+            Self::Custom(custom) => &custom.rules,
+            _ => &DEFAULT,
+        }
+    }
+
+    /// Replaces the extra limits without changing the cutoff.
+    pub fn with_rules(&self, rules: Rules) -> Self {
+        let base = self.base().clone();
+        if rules == DEFAULT {
+            base
+        } else {
+            Self::Custom(Arc::new(Custom { base, rules }))
+        }
+    }
+}
+
+impl Rules {
+    /// Reads the six fields of the form. The first field also bounds the scan of recent files.
+    pub fn read(
+        days: u16,
+        delay: u16,
+        smallest: u32,
+        largest: u32,
+        minimum: i32,
+        text: &str,
+    ) -> Option<Self> {
+        if !(1..=MAX_DAYS).contains(&days)
+            || delay > 10080
+            || (largest > 0 && largest < smallest)
+            || text.len() > 4096
+            || text.lines().count() > 64
+            || text.contains('\0')
+        {
+            return None;
+        }
+        let text = text.trim().replace("\r\n", "\n");
+        let lines = text.lines().map(Line::read).collect::<Option<_>>()?;
+        Some(Self {
+            days,
+            delay,
+            smallest,
+            largest,
+            minimum,
+            text,
+            lines,
+        })
+    }
+
+    pub(crate) fn parse(text: &str) -> Option<Self> {
+        let mut values = text.splitn(6, '|');
+        Self::read(
+            values.next()?.parse().ok()?,
+            values.next()?.parse().ok()?,
+            values.next()?.parse().ok()?,
+            values.next()?.parse().ok()?,
+            values.next()?.parse().ok()?,
+            values.next()?,
+        )
+    }
+
+    /// Days after the first file during which an upgrade may replace it.
+    pub fn days(&self) -> u16 {
+        self.days
+    }
+    /// Minimum posting age in minutes.
+    pub fn delay(&self) -> u16 {
+        self.delay
+    }
+    /// Smallest acceptable release in MiB.
+    pub fn smallest(&self) -> u32 {
+        self.smallest
+    }
+    /// Largest acceptable release in MiB.
+    pub fn largest(&self) -> u32 {
+        self.largest
+    }
+    /// Lowest acceptable score.
+    pub fn minimum(&self) -> i32 {
+        self.minimum
+    }
+    /// The rules as entered, with normalized line endings.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// The sum of the matching weighted lines, or the reason this release must wait or be refused.
+    pub fn score(&self, offer: &Offer, now: i64) -> Result<i32, Refusal> {
+        if self.delay > 0
+            && offer
+                .posted
+                .is_none_or(|at| now.saturating_sub(at) < i64::from(self.delay) * 60)
+        {
+            return Err(Refusal::Delay);
+        }
+        let bytes = |mib| u64::from(mib) * 1024 * 1024;
+        if offer.size < bytes(self.smallest)
+            || (self.largest > 0 && (offer.size == 0 || offer.size > bytes(self.largest)))
+        {
+            return Err(Refusal::Size);
+        }
+        let name = if self.lines.is_empty() {
+            String::new()
+        } else {
+            phrase(&offer.title)
+        };
+        let mut score = 0;
+        for (index, line) in self.lines.iter().enumerate() {
+            let matches = line
+                .terms
+                .iter()
+                .any(|term| term.matches(&name, &offer.title));
+            match line.action {
+                Action::Require if !matches => return Err(Refusal::Missing(index + 1)),
+                Action::Reject if matches => return Err(Refusal::Rejected(index + 1)),
+                Action::Score(weight) if matches => score += i32::from(weight),
+                _ => {}
+            }
+        }
+        if score < self.minimum {
+            Err(Refusal::Score(score))
+        } else {
+            Ok(score)
+        }
+    }
+
+    pub(crate) fn permits_dub(&self, title: &str) -> bool {
+        self.lines.iter().any(|line| {
+            matches!(line.action, Action::Require | Action::Score(1..))
+                && line.terms.iter().any(|term| match term {
+                    Term::Phrase(word) => {
+                        crate::movie::LANGUAGES.contains(&word.trim())
+                            && phrase(title).contains(word)
+                    }
+                    Term::Group(_) => false,
+                })
+        })
+    }
+}
+
+impl fmt::Display for Rules {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{}|{}|{}|{}|{}|{}",
+            self.days, self.delay, self.smallest, self.largest, self.minimum, self.text
+        )
+    }
+}
+
+impl Line {
+    fn read(line: &str) -> Option<Self> {
+        let (action, alternatives) = line.trim().split_once(char::is_whitespace)?;
+        let action = match action {
+            "require" => Action::Require,
+            "reject" => Action::Reject,
+            weight => Action::Score(weight.parse().ok()?),
+        };
+        let terms = alternatives
+            .split('|')
+            .map(|term| {
+                let term = term.trim();
+                if term.len() > 128 || !term.contains(char::is_alphanumeric) {
+                    return None;
+                }
+                if let Some(group) = term.strip_prefix("group:") {
+                    return group
+                        .contains(char::is_alphanumeric)
+                        .then(|| Term::Group(group.to_owned()));
+                }
+                Some(Term::Phrase(phrase(term)))
+            })
+            .collect::<Option<_>>()?;
+        Some(Self { action, terms })
+    }
+}
+
+impl Term {
+    fn matches(&self, name: &str, title: &str) -> bool {
+        match self {
+            Self::Phrase(words) => name.contains(words),
+            Self::Group(group) => title
+                .rsplit_once('-')
+                .is_some_and(|(_, suffix)| suffix.eq_ignore_ascii_case(group)),
+        }
+    }
+}
+
+fn phrase(text: &str) -> String {
+    let mut words = String::from(" ");
+    for word in text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+    {
+        words.push_str(&word.to_lowercase());
+        words.push(' ');
+    }
+    words
+}

@@ -16,10 +16,10 @@
 pub mod model;
 pub mod view;
 
+use super::series::wish_of;
 use axum::body::Body;
 use axum::http::{HeaderValue, Response, StatusCode};
 use fusenet_tv::choose::ResolutionFilter;
-use fusenet_tv::upgrade::Wish;
 
 use super::notice::{Kind, with_notice};
 use super::series::model::{Job, Jobs, resolution, upcoming_count, wanted_count, wish_label};
@@ -454,23 +454,17 @@ async fn add(
             None => return Ok(not_valid()),
         },
     };
+    let Some(wish) = wish_of(resolution, fields) else {
+        return Ok(not_valid());
+    };
     let how = AddMovie {
-        wish: wish_of(resolution, fields),
+        wish,
         monitored: true,
     };
     match visit.app.movies().add(tmdb, how).await {
         Ok(id) | Err(MovieError::Already(id)) => Ok(go(visit, &format!("/movies/{id}"))),
         Err(MovieError::Tmdb(TmdbError::NoKey)) => Ok(go(visit, NO_KEY)),
         Err(error) => Err(error),
-    }
-}
-
-/// `resolution`, with a lower one until it is found when the form says so. The tick is of a
-/// resolution, so with any it says nothing.
-fn wish_of(resolution: ResolutionFilter, fields: &[(String, String)]) -> Wish {
-    Wish {
-        resolution,
-        upgrade: resolution != ResolutionFilter::Any && !field(fields, "upgrade").is_empty(),
     }
 }
 
@@ -538,8 +532,13 @@ async fn wish(
     let Some(resolution) = resolution(field(fields, "resolution")) else {
         return Ok(not_valid());
     };
-    let wish = wish_of(resolution, fields);
-    visit.app.movies().set_wish(id, wish).await?;
+    let Some(wish) = wish_of(resolution, fields) else {
+        return Ok(reply::text(
+            StatusCode::BAD_REQUEST,
+            "Invalid release rules",
+        ));
+    };
+    visit.app.movies().set_wish(id, wish.clone()).await?;
     if !visit.htmx {
         return Ok(go(visit, &format!("/movies/{id}")));
     }

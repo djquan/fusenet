@@ -78,7 +78,7 @@ pub(super) fn parts(rows: &SeriesEpisodes, grab: &SeriesGrab) -> Vec<Part> {
                 file.size,
                 &held,
                 episode.age.placed,
-                wish,
+                &wish,
                 picture,
                 grab.grabbed,
             )

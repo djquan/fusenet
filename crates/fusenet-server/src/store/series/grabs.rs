@@ -3,11 +3,12 @@
 use std::collections::HashSet;
 
 use fusenet_tv::Quality;
-use fusenet_tv::upgrade::WINDOW_SECS;
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::super::library::{Placing, SEARCH_AFTER_FILE, due_sql, rename_grab, resolution_sql};
+use super::super::library::{
+    MAX_WINDOW, Placing, SEARCH_AFTER_FILE, due_sql, rename_grab, resolution_sql, window_sql,
+};
 use super::super::notices;
 use super::super::replaced::{GaveWay, gave_way};
 use super::{
@@ -467,6 +468,7 @@ impl Store {
 }
 
 fn queue_due(conn: &Connection, now: Timestamp, limit: u32) -> Result<usize, StoreError> {
+    let window = window_sql("s.resolution");
     let due = |since: &str, after: &[i64], every| due_sql("e.searched", "?1", since, after, every);
     Ok(conn
         .prepare(&format!(
@@ -478,8 +480,8 @@ fn queue_due(conn: &Connection, now: Timestamp, limit: u32) -> Result<usize, Sto
                UNION ALL SELECT e.id, e.series, e.season, {better} \
                  FROM episode e INDEXED BY episode_arrived CROSS JOIN series s ON s.id = e.series \
                  WHERE s.monitored = 1 AND e.monitored = 1 AND e.number IS NOT NULL \
-                   AND s.upgrade = 1 AND e.file_at > ?1 - {WINDOW_SECS} \
-                   AND e.file_first > ?1 - {WINDOW_SECS} AND e.replace_asked IS NULL \
+                   AND s.upgrade = 1 AND e.file_at > ?1 - {MAX_WINDOW} \
+                   AND e.file_first > ?1 - {window} AND e.replace_asked IS NULL \
                    AND {had} < {wish} AND {free} \
                UNION ALL SELECT e.id, e.series, e.season, {another} \
                  FROM episode e INDEXED BY episode_replace \
@@ -504,6 +506,7 @@ fn queue_due(conn: &Connection, now: Timestamp, limit: u32) -> Result<usize, Sto
 }
 
 fn with_openings(conn: &Connection, now: Timestamp) -> Result<Vec<SeriesId>, StoreError> {
+    let window = window_sql("s.resolution");
     let mut statement = conn.prepare(&format!(
         "SELECT id FROM series WHERE id IN ( \
            SELECT e.series FROM episode e INDEXED BY episode_missing \
@@ -513,8 +516,8 @@ fn with_openings(conn: &Connection, now: Timestamp) -> Result<Vec<SeriesId>, Sto
            UNION ALL SELECT e.series FROM episode e INDEXED BY episode_arrived \
              CROSS JOIN series s ON s.id = e.series \
              WHERE s.monitored = 1 AND e.monitored = 1 AND e.number IS NOT NULL \
-               AND s.upgrade = 1 AND e.file_at > ?1 - {WINDOW_SECS} \
-               AND e.file_first > ?1 - {WINDOW_SECS} AND {open} \
+               AND s.upgrade = 1 AND e.file_at > ?1 - {MAX_WINDOW} \
+               AND e.file_first > ?1 - {window} AND {open} \
            UNION ALL SELECT e.series FROM episode e INDEXED BY episode_replace \
              WHERE e.replace_asked IS NOT NULL AND e.number IS NOT NULL AND {open}) \
          ORDER BY title COLLATE NOCASE, id",

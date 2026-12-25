@@ -415,7 +415,7 @@ impl World {
     /// until it is found.
     pub async fn add_up_to(&self, tvmaze: u32, resolution: Resolution) -> SeriesId {
         let resolution = ResolutionFilter::Only(resolution);
-        let id = self.add(tvmaze, resolution, Monitor::All).await;
+        let id = self.add(tvmaze, resolution.clone(), Monitor::All).await;
         let wish = Wish {
             resolution,
             upgrade: true,

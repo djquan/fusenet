@@ -1141,7 +1141,11 @@ async fn a_movies_rules_round_trip_and_choose_the_preferred_release() {
     let invalid = [("resolution", "any"), ("formats", "require ...")];
     assert_eq!(world.htmx("/movies/1/wish", &invalid).await.status, 400);
     assert_eq!(world.stored("resolution"), saved);
-    world.until("/movies/1", |page| has(page, "1080p")).await;
+    world
+        .until("/movies/1", |page| {
+            page.contains("<span class=\"state-quality\">1080p<")
+        })
+        .await;
     assert!(
         world
             .stored("(SELECT title FROM movie_grab LIMIT 1)")

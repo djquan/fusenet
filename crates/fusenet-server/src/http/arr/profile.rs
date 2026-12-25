@@ -66,14 +66,16 @@ pub fn wish(id: Option<i64>) -> Option<Wish> {
     PROFILES
         .iter()
         .find(|(known, ..)| Some(*known) == id)
-        .map(|(_, _, wish)| *wish)
+        .map(|(_, _, wish)| wish.clone())
 }
 
 /// The profile of a wish.
-pub fn of(wish: Wish) -> i64 {
+pub fn of(wish: &Wish) -> i64 {
     PROFILES
         .iter()
-        .find(|(_, _, known)| *known == wish)
+        .find(|(_, _, known)| {
+            known.resolution == *wish.resolution.base() && known.upgrade == wish.upgrade
+        })
         .map_or(ANY, |(id, ..)| *id)
 }
 
@@ -114,7 +116,7 @@ mod tests {
             ]
         );
         for (id, _, wanted) in PROFILES {
-            assert_eq!((of(wanted), wish(Some(id))), (id, Some(wanted)));
+            assert_eq!((of(&wanted), wish(Some(id))), (id, Some(wanted)));
         }
         assert_eq!(
             (wish(Some(22)), wish(Some(0)), wish(None)),

@@ -1,0 +1,16 @@
+{% macro edit(rules) %}
+<details class="release-rules">
+<summary>Release rules</summary>
+<div class="rule-fields">
+<label>Upgrade window (days)<input form="resolution-form" type="number" name="window" value="{{ rules.days() }}" min="1" max="90" required></label>
+<label>Delay (minutes)<input form="resolution-form" type="number" name="delay" value="{{ rules.delay() }}" min="0" max="10080"></label>
+<label>Min size (MiB)<input form="resolution-form" type="number" name="min_size" value="{{ rules.smallest() }}" min="0"></label>
+<label>Max size (MiB, 0 for any)<input form="resolution-form" type="number" name="max_size" value="{{ rules.largest() }}" min="0"></label>
+<label>Minimum score<input form="resolution-form" type="number" name="minimum" value="{{ rules.minimum() }}"></label>
+</div>
+<label for="formats">Custom formats, one per line</label>
+<textarea id="formats" rows="4" form="resolution-form" name="formats" maxlength="4096" spellcheck="false" aria-describedby="format-examples">{{ rules.text() }}</textarea>
+<div id="format-examples"><code>require ENG|MULTI</code> <code>+10 HEVC|x265</code> <code>+5 HDR10</code> <code>+4 Atmos</code> <code>-5 Extended</code> <code>reject group:BAD</code></div>
+<button class="btn" form="resolution-form" type="submit">Save rules</button>
+</details>
+{% endmacro %}

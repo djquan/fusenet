@@ -9,7 +9,7 @@ use crate::{Quality, Resolution, Source};
 pub const WINDOW_SECS: i64 = 14 * 86_400;
 
 /// What a show or a movie is wanted in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Wish {
     /// The resolution wanted.
     pub resolution: ResolutionFilter,
@@ -42,7 +42,7 @@ pub struct Held {
 impl Wish {
     /// Whether a release of `resolution` may be taken: the wanted one, and with upgrades every
     /// lower one too. A release that states none may be of any, so it is not a lower one.
-    pub fn takes(self, resolution: Resolution) -> bool {
+    pub fn takes(&self, resolution: Resolution) -> bool {
         match self.resolution.cutoff() {
             None => true,
             Some(wanted) => {
@@ -62,7 +62,7 @@ impl Wish {
     ///
     /// A better source of the same resolution replaces nothing: the wanted resolution is where an
     /// upgrade ends.
-    pub fn beats(self, offer: Picture, held: &Held, now: i64) -> bool {
+    pub fn beats(&self, offer: Picture, held: &Held, now: i64) -> bool {
         let (new, old) = (offer.quality.resolution, held.picture.quality.resolution);
         if !self.takes(new) {
             return false;
@@ -80,17 +80,17 @@ impl Wish {
 
     /// Whether some release could replace the file `held` at `now`: a person asked for another, or
     /// the wish has upgrades and the file's window is open.
-    pub fn may_give_way(self, held: &Held, now: i64) -> bool {
-        let open = held
-            .first
-            .is_some_and(|first| now < first.saturating_add(WINDOW_SECS));
+    pub fn may_give_way(&self, held: &Held, now: i64) -> bool {
+        let open = held.first.is_some_and(|first| {
+            now < first.saturating_add(i64::from(self.resolution.rules().days()) * 86_400)
+        });
         held.replace || (self.upgrade && open)
     }
 
     /// Whether a better file than `held` is searched for, and not only taken when a feed lists it:
     /// a person asked for another, or the file [may give way](Self::may_give_way) and is below the
     /// wanted resolution.
-    pub fn seeks(self, held: &Held, now: i64) -> bool {
+    pub fn seeks(&self, held: &Held, now: i64) -> bool {
         let below = self.resolution.below(held.picture.quality.resolution);
         self.may_give_way(held, now) && (held.replace || below)
     }
@@ -98,24 +98,34 @@ impl Wish {
     /// The order releases are taken in, the smallest first: by resolution (from the wanted one
     /// down, or for any 1080p, 720p, 2160p, 576p, 480p, none stated), then source (remux,
     /// Blu-ray, WEB-DL, WEBRip, TV, none stated), then revision.
-    pub fn rank(self, picture: Picture) -> impl Ord + use<> {
-        self.offer_rank(picture, (false, 0))
+    pub fn rank(&self, picture: Picture) -> impl Ord + use<> {
+        self.offer_rank(picture, (Reverse(0), false, 0))
     }
 
-    pub(crate) fn format(self, offer: &Offer) -> (bool, u64) {
-        match self.resolution {
+    pub(crate) fn format(
+        &self,
+        offer: &Offer,
+        now: i64,
+    ) -> Result<(Reverse<i32>, bool, u64), crate::formats::Refusal> {
+        let score = self.resolution.rules().score(offer, now)?;
+        let (fallback, size) = match self.resolution.base() {
             ResolutionFilter::Profile(profile) => profile.format(offer),
             _ => (false, 0),
-        }
+        };
+        Ok((Reverse(score), fallback, size))
     }
 
-    pub(crate) fn offer_rank(self, picture: Picture, format: (bool, u64)) -> impl Ord + use<> {
+    pub(crate) fn offer_rank(
+        &self,
+        picture: Picture,
+        format: (Reverse<i32>, bool, u64),
+    ) -> impl Ord + use<> {
         let Picture { quality, revision } = picture;
-        let resolution = match self.resolution {
+        let resolution = match self.resolution.base() {
             ResolutionFilter::Any => liked(quality.resolution),
             _ => Reverse(quality.resolution as u8),
         };
-        let fallback = matches!(self.resolution, ResolutionFilter::Profile(profile) if !profile.prefers(quality.source));
+        let fallback = matches!(self.resolution.base(), ResolutionFilter::Profile(profile) if !profile.prefers(quality.source));
         (
             resolution,
             format,

@@ -42,7 +42,7 @@ impl Movies {
                 if !library.is_there(&self.inner.store).await? {
                     return Err(MovieError::LibraryAway(library.root().to_owned()));
                 }
-                self.watch(*movie, how).await
+                self.watch(*movie, &how).await
             }
         };
         match added {
