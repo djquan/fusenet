@@ -73,6 +73,9 @@ async fn download(visit: &Visit, item: Resource) -> Result<Option<Response<Body>
             if let Some(set) = details.collection {
                 xml.push_str(&format!("<set><name>{}</name></set>", escape(set.name)));
             }
+            for director in details.directors {
+                xml.push_str(&format!("<director>{}</director>", escape(director.name)));
+            }
             if let Some(minutes) = movie.runtime {
                 xml.push_str(&format!("<runtime>{minutes}</runtime>"));
             }

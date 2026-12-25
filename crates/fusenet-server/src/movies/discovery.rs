@@ -1,6 +1,8 @@
 //! The public TMDB feeds. Only a collection, a list or a person has a stable membership.
 
-use super::{Movies, TmdbError};
+use super::{AddMovie, MovieError, Movies, TmdbError, add::RETRY_AFTER_SECS};
+use crate::collect::step::has_passed;
+use crate::domain::Timestamp;
 use fusenet_tv::tmdb::{Group, Selection, read_group, read_search};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,7 +29,7 @@ impl Movies {
                 let (path, query) = match group {
                     Group::Collection(id) => (format!("/3/collection/{id}"), vec![]),
                     Group::List(id) => (format!("/3/list/{id}"), vec![("page", number.as_str())]),
-                    Group::Person(id) => (
+                    Group::Person(id) | Group::Director(id) => (
                         format!("/3/person/{id}"),
                         vec![("append_to_response", "movie_credits")],
                     ),
@@ -44,14 +46,8 @@ impl Movies {
             movies,
         })
     }
-}
 
-use super::{AddMovie, MovieError, add::RETRY_AFTER_SECS};
-use crate::collect::step::has_passed;
-use crate::domain::Timestamp;
-
-impl Movies {
-    /// Follow a collection, list or actor. With `all` off the first pass just remembers the membership.
+    /// Follow a collection, list, director or actor. With `all` off the first pass just remembers the membership.
     pub async fn follow(&self, group: Group, all: bool, how: AddMovie) -> Result<(), MovieError> {
         let selection = self.discover(Source::Group(group), 1).await?;
         self.inner

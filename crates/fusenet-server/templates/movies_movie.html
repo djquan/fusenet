@@ -32,6 +32,7 @@
 {% call v::file(chrome.base, movie, false) %}{% endcall %}
 <section class="movie-more">
 {% if let Some(summary) = details.overview %}<blockquote cite="{{ movie.link }}">{{ summary }}</blockquote>{% endif %}
+{% if !details.directors.is_empty() %}<div class="actions"><span>Directed by</span>{% for director in details.directors %}<a href="{{ chrome.base }}/movies/discover/director/{{ director.id }}">{{ director.name }}</a>{% endfor %}</div>{% endif %}
 {% if !details.cast.is_empty() %}<div class="actions"><span>Cast</span>{% for actor in details.cast %}<a href="{{ chrome.base }}/movies/discover/person/{{ actor.id }}">{{ actor.name }}</a>{% endfor %}</div>{% endif %}
 <div class="actions">
 {% if let Some(group) = details.collection %}<a class="btn" href="{{ chrome.base }}/movies/discover/collection/{{ group.id }}">{{ group.name }}</a>{% endif %}

@@ -2,7 +2,7 @@
 -- add movies for the next one, even when it follows the same list.
 CREATE TABLE movie_follow (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    kind TEXT NOT NULL CHECK (kind IN ('collection', 'person', 'list')),
+    kind TEXT NOT NULL CHECK (kind IN ('collection', 'person', 'director', 'list')),
     tmdb INTEGER NOT NULL,
     name TEXT NOT NULL,
     resolution TEXT NOT NULL,

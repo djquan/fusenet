@@ -1025,9 +1025,9 @@ Settings, Apps connects Sonarr, Radarr and Lidarr in one step: fusenet becomes t
 
 ## Discover and browse titles
 
-Open **Movies** and choose **Discover**. Browse popular, top rated or upcoming movies, or enter a public TMDB list, collection or actor ID. A movie page links to its collection, cast and recommendations. The count on a collection shows how many of its movies have files in the library.
+Open **Movies** and choose **Discover**. Browse popular, top rated or upcoming movies, or enter a public TMDB list, collection, actor or director ID. A movie page links to its collection, directors, cast and recommendations. The count on a collection shows how many of its movies have files in the library.
 
-Choose **Follow** on a collection, actor or public list to watch for new movies each day. The default records existing entries without adding them. Choose **All movies and future additions** to add missing titles too. The watcher reads one page and adds at most one movie per step. Each add wakes the next step. An existing movie keeps its settings, and removing a movie keeps that follow from adding it again. **Unfollow** cancels pending additions and keeps the movies already added.
+Choose **Follow** on a collection, director, actor or public list to watch for new movies each day. The default records existing entries without adding them. Choose **All movies and future additions** to add missing titles too. The watcher reads one page and adds at most one movie per step. Each add wakes the next step. An existing movie keeps its settings, and removing a movie keeps that follow from adding it again. **Unfollow** cancels pending additions and keeps the movies already added.
 
 **Search from** controls automatic searches on each movie. **At home** uses the first digital or disc release in the configured region. When neither is known it waits 90 days after the cinema release. **In cinemas** accepts the first cinema or home release. **Announced** starts immediately. A manual search can run at any time.
 
