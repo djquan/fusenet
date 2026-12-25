@@ -23,6 +23,11 @@ for part in $PARTS; do
   check "$(unit_of "$part") is active" systemctl --user is-active --quiet "$(unit_of "$part")"
 done
 
+check "the demo web service owns its port" owns_port web "$PORT"
+check "the demo phone service owns its port" owns_port phone "$PHONE_PORT"
+# Another demo may have answered on this address. Send it no credentials.
+if [ "$failed" != 0 ]; then echo "RESULT: FAIL"; exit 1; fi
+
 login_form() { curl -s -m 20 "$url/login" | grep_all 'name="password"'; }
 check "GET /login shows the password form" login_form
 # Follow the login redirect with curl's cookie rules. Sending the token by hand
