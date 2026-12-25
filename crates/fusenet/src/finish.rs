@@ -778,6 +778,35 @@ mod tests {
     }
 
     #[test]
+    fn a_fresh_publish_refuses_a_source_replaced_by_a_link() {
+        let base = scratch("source-link");
+        let (work, sources) = job(&base, &[("a", b"ours")]);
+        let target = base.join("out/release");
+        let other = base.join("other");
+        fs::write(&other, b"other").unwrap();
+        fs::remove_file(&sources[0]).unwrap();
+        std::os::unix::fs::symlink(&other, &sources[0]).unwrap();
+        assert!(publish(&work, &target, &sources, &|| false).is_err());
+        assert!(fs::symlink_metadata(target.join("a")).is_err());
+        assert_eq!(fs::read(other).unwrap(), b"other");
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_rerun_does_not_vouch_for_a_file_through_a_link_in_the_work_folder() {
+        let base = scratch("crashed-source-link");
+        let (work, sources, target) = after_a_crash(&base, &[("a", b"ours")]);
+        let other = target.join("a");
+        fs::write(&other, b"other").unwrap();
+        fs::remove_file(&sources[0]).unwrap();
+        std::os::unix::fs::symlink(&other, &sources[0]).unwrap();
+        assert!(publish(&work, &target, &sources, &|| false).is_err());
+        assert_eq!(fs::read(other).unwrap(), b"other");
+        assert!(work.root.is_dir());
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
     fn a_run_that_died_half_way_is_finished_by_the_next_without_overwriting() {
         let base = scratch("crashed");
         let (work, sources, target) =

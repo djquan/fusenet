@@ -479,6 +479,18 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_from_a_link_leaves_the_destination_alone() {
+        let dir = scratch("copy-link");
+        fs::write(dir.join("original"), b"other").unwrap();
+        std::os::unix::fs::symlink(dir.join("original"), dir.join("a")).unwrap();
+        assert!(
+            copy_into_place(&dir.join("a"), at(&dir).as_fd(), OsStr::new("b"), &|| false).is_err()
+        );
+        assert_eq!(listed(&dir), ["a", "original"]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn a_copy_takes_the_longest_name_a_filesystem_allows() {
         let dir = scratch("long");
         fs::write(dir.join("a"), b"data").unwrap();
