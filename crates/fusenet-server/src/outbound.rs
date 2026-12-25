@@ -342,15 +342,8 @@ impl Outbound {
         url: Url,
         payload: Option<Payload>,
     ) -> Result<Reply, Error> {
-        self.fetch(
-            &method,
-            url,
-            payload,
-            BodyCap::Notify,
-            Instant::now(),
-            HeaderMap::new(),
-        )
-        .await
+        self.fetch(&method, url, payload, BodyCap::Notify, Instant::now())
+            .await
     }
 
     async fn fetch(
