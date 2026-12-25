@@ -1332,4 +1332,21 @@ mod tests {
             (None, None, None, None)
         );
     }
+
+    #[test]
+    fn each_part_of_a_split_season_is_asked_for_under_its_scene_number() {
+        let wanted = [(1, 1), (1, 2), (1, 3)];
+        let mut hunt = hunting(&wanted, &wanted, &[(1, 3, true)]);
+        hunt.wants.numbers =
+            Numbers::with_scene(Scheme::Seasons, [], "S02E01-02 = S01E02".parse().unwrap());
+        let mapped = |ask| request(&hunt.show, &hunt.title, ask);
+        assert_eq!(
+            requests(&hunt, Ask::Season(1), &wanted),
+            (vec![mapped(Ask::Season(1)), mapped(Ask::Season(2))], false)
+        );
+        assert_eq!(
+            requests(&hunt, Ask::Episode(1, 3), &[(1, 3)]),
+            (vec![mapped(Ask::Episode(2, 2))], false)
+        );
+    }
 }
