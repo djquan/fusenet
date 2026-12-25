@@ -40,10 +40,10 @@ expect "one warning event per archive, each of kind archive_left_packed and nami
   jq -es '[.[] | select(.event == "warning")] as $w
     | ($w | length) == 4 and all($w[]; .kind == "archive_left_packed")
     and ([$w[].message] | sort) == [
-      "locked.7z is a 7z archive; fusenet does not unpack that format, so it is in the output as it was posted",
-      "locked.zip is a zip archive; fusenet does not unpack that format, so it is in the output as it was posted",
-      "post.7z is a 7z archive; fusenet does not unpack that format, so it is in the output as it was posted",
-      "post.zip is a zip archive; fusenet does not unpack that format, so it is in the output as it was posted"]' "$d/stdout.txt"
+      "locked.7z is a 7z archive; it stays packed by default. Use --unpack-archives to extract it",
+      "locked.zip is a zip archive; it stays packed by default. Use --unpack-archives to extract it",
+      "post.7z is a 7z archive; it stays packed by default. Use --unpack-archives to extract it",
+      "post.zip is a zip archive; it stays packed by default. Use --unpack-archives to extract it"]' "$d/stdout.txt"
 expect "completed lists the four archives as left packed, with their formats, and extracted nothing" \
   jq -es '.[-1] | ([.left_packed[] | "\(.name) \(.format)"] | sort) == ["locked.7z 7z", "locked.zip zip", "post.7z 7z", "post.zip zip"]
     and .extracted_files == 0 and .extracted_bytes == 0' "$d/stdout.txt"
@@ -55,9 +55,9 @@ expect "text: exit 0" exit_is "$d" 0
 expect "text: stderr has one warning line per archive and nothing else with the word warning" \
   test "$(grep -c '^warning: ' "$d/stderr.txt")" = 4 -a "$(grep -c warning "$d/stderr.txt")" = 4
 expect "text: stderr warns about post.7z in one line" \
-  grep -qx 'warning: post.7z is a 7z archive; fusenet does not unpack that format, so it is in the output as it was posted' "$d/stderr.txt"
+  grep -qx 'warning: post.7z is a 7z archive; it stays packed by default. Use --unpack-archives to extract it' "$d/stderr.txt"
 expect "text: stdout says what was left packed" \
-  grep -qx 'Left post.zip packed: fusenet does not unpack zip archives' "$d/stdout.txt"
+  grep -qx 'Left post.zip packed: use --unpack-archives to extract zip archives' "$d/stdout.txt"
 
 run passthrough-no-unpack --json --no-unpack
 d=$RUN/evidence/passthrough-no-unpack

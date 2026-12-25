@@ -62,6 +62,7 @@ Every key is optional unless it says required. `x`, `x_env` and `x_file` are one
 | `default_pp` | 3 | 0 to 3 |
 | `permissions` | none | Octal like `0775`, with read, write and execute for the owner |
 | `no_dupes` | `off` | `off`, `discard`, `pause`, `fail`, `tag` |
+| `unpack_archives` | `false` | [Unpack ZIP, 7z, encrypted single-volume RAR 4 and nested archives](../fusenet-cli/README.md#extended-unpacking) with the system 7-Zip decoder |
 | `cleanup_list` | `[]` | Omit files with these extensions from unpacked jobs, for example `["nfo", "sfv"]`. If every file matches, the job fails and keeps its work directory |
 | `unwanted_extensions` | `[]` | Refuse the whole unpacked job before publication if a file has one of these extensions, for example `["exe", "scr"]`. This takes precedence over cleanup. Both lists ignore case and accept one leading dot |
 | `ignore_samples` | `false` | Omit sample videos from unpacked jobs. A separate word in the file name matches, as in `film.sample.mkv` or `Sample-1.mp4`. `resampled.mkv` stays |

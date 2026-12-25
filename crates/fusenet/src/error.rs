@@ -304,6 +304,18 @@ pub enum RepairFailure {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ExtractFailure {
+    /// The optional system decoder or its resource limiter is missing.
+    #[error("extended unpacking needs /usr/bin/7z and /usr/bin/prlimit")]
+    DecoderUnavailable,
+    /// The decoder refused the archive, or the listing did not describe its output.
+    #[error("7-Zip could not read the archive or verify its contents")]
+    DecoderFailed,
+    /// An archive exceeded a limit on expanded bytes, entries, nesting or processing time.
+    #[error("the archive exceeds the limits for extended unpacking")]
+    ArchiveLimit,
+    /// An archive contains a link or another special file.
+    #[error("the archive contains a link or a special file")]
+    SpecialFile,
     /// A volume of the set is not in the job.
     #[error("volume {volume} is missing")]
     MissingVolume {

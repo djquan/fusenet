@@ -90,6 +90,7 @@ Journey scripts, one per mapped feature, each ending in `RESULT: pass` or `RESUL
 | `scripts/direct-unpack-sets-damaged.sh [run]` | `FIXTURE=dod4-stored-multivolume ALSO_FIXTURE=dod9-rar5-compressed launch.sh --slow 40000 --missing 3.3@fusenet.test` | [direct-unpack](features/direct-unpack.md) |
 | `scripts/direct-unpack-obfuscated.sh [run]` | `FIXTURE=dod3-obfuscated-rar launch.sh --slow 40000` | [direct-unpack](features/direct-unpack.md) |
 | `scripts/direct-unpack-obfuscated-damaged.sh [run]` | `FIXTURE=dod3-obfuscated-rar launch.sh --slow 40000 --missing 2.3@fusenet.test` | [direct-unpack](features/direct-unpack.md) |
+| `scripts/archives.sh [run]` | `FIXTURE=archives launch.sh` (Linux with 7z and prlimit) | [archives](features/passthrough.md) |
 | `scripts/passthrough.sh [run]` | `PAYLOAD="post.7z:300000 post.zip:150000 locked.7z:60000 locked.zip:60000 c.bin:12345" launch.sh` (needs `7z` and `zip`) | [passthrough](features/passthrough.md) |
 | `scripts/password.sh [run]` | `FIXTURE=dod5-password-data launch.sh`, then again with `FIXTURE=dod5-password-headers` | [password](features/password.md) |
 | `scripts/unrepairable.sh [run]` | `FIXTURE=dod2-repair PAYLOAD="tail.bin:800000" launch.sh --slow 2000000` plus `--missing 0.N@fusenet.test` for N from 1 to 15 | [unrepairable](features/unrepairable.md) |
