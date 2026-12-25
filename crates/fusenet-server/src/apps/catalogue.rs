@@ -19,7 +19,8 @@ pub(crate) struct Entry {
     pub wish: Wish,
     pub monitored: bool,
     pub seasons: SeasonsAsked,
-    pub expects_files: bool,
+    pub expected_files: u64,
+    pub availability: crate::domain::Availability,
 }
 
 fn profile(row: &Value) -> Wish {
@@ -62,13 +63,17 @@ fn entry(row: &Value, movies: bool, profiles: &HashMap<i64, &Value>) -> Option<E
         .filter_map(|s| u16::try_from(s["seasonNumber"].as_u64()?).ok())
         .collect();
     let monitored = row["monitored"].as_bool().unwrap_or_default();
-    let expects_files = if movies {
-        row["hasFile"] == true || row["movieFile"]["id"].as_u64().is_some_and(|i| i > 0)
+    let expected_files = if movies {
+        u64::from(row["hasFile"] == true || row["movieFile"]["id"].as_u64().is_some_and(|i| i > 0))
     } else {
         row["statistics"]["episodeFileCount"]
             .as_u64()
-            .is_some_and(|n| n > 0)
+            .unwrap_or_default()
     };
+    let availability = row["minimumAvailability"]
+        .as_str()
+        .and_then(crate::domain::Availability::parse)
+        .unwrap_or_default();
     Some(Entry {
         id,
         title,
@@ -81,7 +86,8 @@ fn entry(row: &Value, movies: bool, profiles: &HashMap<i64, &Value>) -> Option<E
             new_seasons: row["monitorNewItems"] == "all",
             search: false,
         },
-        expects_files,
+        expected_files,
+        availability,
     })
 }
 

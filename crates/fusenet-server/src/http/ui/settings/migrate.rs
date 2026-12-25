@@ -56,7 +56,7 @@ async fn take(
         let how = AddMovie {
             wish,
             monitored,
-            availability: Default::default(),
+            availability: entry.availability,
         };
         v.app
             .movies()
@@ -83,12 +83,15 @@ async fn take(
         {
             return Err("Season numbers differ".into());
         }
-        if entry.expects_files
-            && !show.episodes.iter().any(|ep| {
+        let recognised = show
+            .episodes
+            .iter()
+            .filter(|ep| {
                 ep.number
                     .is_some_and(|n| files.contains_key(&(ep.season, n)))
             })
-        {
+            .count();
+        if (recognised as u64) < entry.expected_files {
             return Err("Check episode numbers".into());
         }
         let disk = OnDisk {
@@ -158,7 +161,14 @@ pub(super) async fn run(
     let mut rows = vec![];
     for (index, (entry, folder)) in page.into_iter().zip(scan.folders).enumerate() {
         let videos = folder.videos.len();
-        let message = if entry.expects_files && videos == 0 {
+        // Sonarr counts episodes in a multi-episode file separately. Count identified
+        // episodes here and check them against the fresh series details before adoption.
+        let local = if movies {
+            videos
+        } else {
+            folder.episodes().len()
+        };
+        let message = if (local as u64) < entry.expected_files {
             "Files missing".into()
         } else if movies && videos > 1 {
             "Choose a file in Preview movies".into()
