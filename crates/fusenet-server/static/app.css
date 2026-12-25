@@ -2486,7 +2486,8 @@ a.chip {
 .job {
   --wire: var(--ink-soft);
   display: grid;
-  grid-template-columns: 1.5rem minmax(0, 1fr) 8rem 8.5rem 5rem 9rem;
+  --meter-columns: 8rem 8.5rem 5rem;
+  grid-template-columns: 1.5rem minmax(0, 1fr) var(--meter-columns) 9rem;
   grid-template-areas: "pick id wire size rate actions";
   gap: var(--space-1) var(--space-4);
   align-items: baseline;
@@ -2498,7 +2499,43 @@ a.chip {
 
 @media (min-width: 90rem) {
   .job {
-    grid-template-columns: 1.5rem minmax(20rem, 1fr) 14rem 10rem 7rem 9rem;
+    --meter-columns: 14rem 10rem 7rem;
+    grid-template-columns: 1.5rem minmax(20rem, 1fr) var(--meter-columns) 9rem;
+  }
+}
+
+/* On wide screens the live columns have fixed widths and two lines. A block
+   inside the grid cell gives the browser a layout boundary for each tick.
+   The name and facts still set the height of the row when they wrap. */
+@media (width > 72rem) {
+  .job-live {
+    grid-area: 1 / wire-start / 2 / rate-end;
+    align-self: start;
+  }
+
+  .job-meters {
+    display: grid;
+    grid-template-columns: var(--meter-columns);
+    grid-template-areas: "wire size rate";
+    column-gap: var(--space-4);
+    align-items: baseline;
+  }
+
+  .job-meters.fixed-lines {
+    contain: layout size;
+    height: calc(1lh + 1.45 * var(--text-small));
+  }
+
+  #queue-readouts.fixed-lines dd {
+    contain: layout size;
+    height: 1lh;
+  }
+}
+
+@media (width <= 72rem) {
+  .job-live,
+  .job-meters {
+    display: contents;
   }
 }
 
@@ -2507,6 +2544,11 @@ a.chip {
 :is(.job, .entry) > .row-actions,
 .entry-panel > summary {
   margin-block: calc(-1 * var(--space-2));
+}
+
+.job--promoted {
+  content-visibility: visible;
+  contain: layout style paint;
 }
 
 .job--run {

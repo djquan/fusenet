@@ -1,5 +1,5 @@
-// fusenet's page script. It writes text with textContent and numbers into <progress>, and never
-// builds markup: markup comes from the server, escaped by askama, and htmx swaps it in. The one
+// fusenet's page script. It updates plain text and <progress> values. Markup comes from the
+// server, escaped by askama. The live queue applies its own edits, htmx the rest. The one
 // thing it makes itself is a line of text for each file it sends (<li>, text only).
 //
 // The first part is the frame every page shares, and a page applies it with attributes:
@@ -147,6 +147,10 @@
     const owner = document.getElementById(id);
     return at < 0 ? owner : owner?.getElementsByTagName(tag)[at];
   };
+  // Reading scrollY between a streamed replacement and a move forces the browser
+  // to lay out the intermediate list, even at the top where there is no anchor.
+  let seenAt = scrollY;
+  window.addEventListener('scroll', () => { seenAt = scrollY; }, { passive: true });
   // A list the page scrolled into keeps its place: of the rows on the screen, the first that is
   // still there after a change goes back to the height it had. `moved` are ids of rows that the
   // change itself moves. At the very top nothing is held, so what is new comes into view.
@@ -154,7 +158,7 @@
   // makes up for it (`off`), or a list that grows by a job at a time creeps away.
   let off = 0;
   const hold = (moved = new Set()) => {
-    if (window.scrollY <= 0) return () => {};
+    if (seenAt <= 0) return () => {};
     const long = document.querySelector('#queue, #history');
     const rows = long
       ? [...long.children].filter((row) => !row.hidden)
@@ -1328,8 +1332,6 @@
   // again, and it goes to where it was left, which the browser forgets when the list it leaves is
   // the shorter one.
   const stored = (key) => JSON.parse(sessionStorage.getItem(key) ?? 'null');
-  let seenAt = scrollY;
-  window.addEventListener('scroll', () => { seenAt = scrollY; }, { passive: true });
   body.addEventListener('htmx:beforeHistorySave', (event) => {
     sessionStorage.setItem('places', JSON.stringify({ ...stored('places'), [event.detail.path]: seenAt }));
   });
@@ -1357,7 +1359,11 @@
   // The numbers of the live stream: a message a second at most, naming only what moved.
   const write = (root, field, text) => {
     const element = root.querySelector(`[data-f="${field}"]`);
-    if (element && element.textContent !== text) element.textContent = text;
+    if (!element || element.textContent === text) return;
+    // Keep the text node (and its layout object) across ticks. Empty fields
+    // must have no children because the compact layout uses :empty.
+    if (text && element.firstChild instanceof Text) element.firstChild.data = text;
+    else element.textContent = text;
   };
 
   const readouts = document.getElementById('queue-readouts');
@@ -1379,6 +1385,8 @@
 
   const apply = (numbers) => {
     if (readouts) {
+      // A limit or an estimate with a day count may need an extra line.
+      readouts.classList.toggle('fixed-lines', !numbers.limit && !numbers.left.includes(' '));
       for (const field of ['speed', 'left', 'size_left', 'free', 'limit']) write(readouts, field, numbers[field]);
       retitle();
     }
@@ -1392,6 +1400,7 @@
       write(row, 'done', done);
       write(row, 'speed', speed);
       write(row, 'eta', eta);
+      row.querySelector('.job-meters')?.classList.toggle('fixed-lines', !eta.includes(' '));
     }
   };
 
@@ -1425,6 +1434,30 @@
     });
     if (pinned.size === 0) order = null;
   };
+  // Queue rows have delegated buttons and checkboxes. A streamed edit only needs
+  // the changed rows, not htmx setup or a snapshot of every input in the list.
+  const editRows = (sent) => {
+    const settle = hold();
+    let focus;
+    for (const part of [...sent.children]) {
+      if (part.matches('div[hx-swap-oob="beforeend:#queue"]')) {
+        for (const row of [...part.children]) {
+          if (!document.getElementById(row.id)) queueList.append(row);
+        }
+        continue;
+      }
+      const old = document.getElementById(part.id);
+      if (!old || old.parentElement !== queueList) continue;
+      if (old.contains(document.activeElement)) {
+        focus = keyOf(document.activeElement);
+        document.activeElement.blur();
+      }
+      part.removeAttribute('hx-swap-oob');
+      old.replaceWith(part);
+    }
+    settle();
+    findKey(focus)?.focus({ preventScroll: true });
+  };
   // Makes the list the one the server sent whole, whatever the page missed. A row that is the same
   // stays the element it was, and a held one stays where it is.
   const merge = (sent) => {
@@ -1441,6 +1474,7 @@
     }
     arrange(list);
   };
+  let promoted = null;
   const place = (steps) => {
     const list = document.getElementById('queue');
     if (!list) return;
@@ -1468,6 +1502,13 @@
         if (after !== null && !anchor) {
           openAnew();
           return;
+        }
+        // A job brought to the front from far off screen otherwise gets laid out
+        // twice, first as a placeholder. Keep at most one such row eager.
+        if (!anchor || anchor === list.firstElementChild) {
+          promoted?.classList.remove('job--promoted');
+          row.classList.add('job--promoted');
+          promoted = row;
         }
         list.insertBefore(row, anchor ? anchor.nextSibling : list.firstChild);
       }
@@ -1514,9 +1555,12 @@
   body.addEventListener('htmx:sseBeforeMessage', (event) => {
     const { type, data } = event.detail;
     queueMicrotask(recheck);
-    if (type === 'queue' && data.startsWith('<ol')) {
+    if (type === 'queue' && queueList) {
       event.preventDefault();
-      merge(new DOMParser().parseFromString(data, 'text/html').getElementById('queue'));
+      const sent = new DOMParser().parseFromString(data, 'text/html');
+      const list = sent.getElementById('queue');
+      if (list) merge(list);
+      else editRows(sent.body);
       return;
     }
     const same = type === 'controls' && /data-rev="(\w+)"/.exec(data)?.[1] === document.getElementById('queue-controls').dataset.rev;
