@@ -35,7 +35,10 @@ use crate::http::pages::render;
 use crate::http::reply;
 use crate::http::ui::{Chrome, Visit};
 
-const KEYS: [(&str, &str); 9] = [
+const KEYS: [(&str, &str); 12] = [
+    ("ignore_samples", "ignore_samples"),
+    ("cleanup_list", "cleanup_list"),
+    ("unwanted_extensions", "unwanted_extensions"),
     ("work_dir", "work_dir"),
     ("rate_limit", "rate_limit"),
     ("complete_dir", "complete_dir"),
@@ -79,6 +82,9 @@ fn path_text(path: &Option<PathBuf>) -> String {
 
 #[derive(Debug, Clone)]
 pub struct Values {
+    ignore_samples: bool,
+    cleanup_list: String,
+    unwanted_extensions: String,
     work_dir: String,
     rate_limit: String,
     complete_dir: String,
@@ -100,6 +106,9 @@ impl Values {
             HistoryRetention::Number(n) => ("number", n.to_string()),
         };
         Self {
+            ignore_samples: downloads.output_policy.ignore_samples,
+            cleanup_list: downloads.output_policy.cleanup_list.join(", "),
+            unwanted_extensions: downloads.output_policy.unwanted_extensions.join(", "),
             work_dir: path_text(&settings.work_dir),
             rate_limit: rate_text(settings.rate_limit),
             complete_dir: path_text(&downloads.complete_dir),
@@ -123,6 +132,9 @@ impl Values {
     fn from_form(fields: &[(String, String)], prefix: &str) -> Self {
         let text = |name| field(fields, &format!("{prefix}{name}")).trim().to_owned();
         Self {
+            ignore_samples: text("ignore_samples") == "on",
+            cleanup_list: text("cleanup_list"),
+            unwanted_extensions: text("unwanted_extensions"),
             work_dir: text("work_dir"),
             rate_limit: text("rate_limit"),
             complete_dir: text("complete_dir"),
@@ -287,7 +299,27 @@ fn apply(document: &mut DocumentMut, change: &Change, now: &Settings, unchanged:
     if edited(change.rate_limit != now.rate_limit, &["rate_limit"]) {
         text_key(root, "rate_limit", &values.rate_limit);
     }
+    let cleanup = super::form::entries(&values.cleanup_list);
+    let unwanted = super::form::entries(&values.unwanted_extensions);
     let edits = [
+        (
+            edited(
+                values.ignore_samples != was.output_policy.ignore_samples,
+                &["ignore_samples"],
+            ),
+            "ignore_samples",
+        ),
+        (
+            edited(cleanup != was.output_policy.cleanup_list, &["cleanup_list"]),
+            "cleanup_list",
+        ),
+        (
+            edited(
+                unwanted != was.output_policy.unwanted_extensions,
+                &["unwanted_extensions"],
+            ),
+            "unwanted_extensions",
+        ),
         (
             edited(
                 values.complete_dir != path_text(&was.complete_dir),
@@ -343,6 +375,9 @@ fn apply(document: &mut DocumentMut, change: &Change, now: &Settings, unchanged:
     };
     for (_, key) in edits.iter().filter(|(edited, _)| *edited) {
         match *key {
+            "ignore_samples" => put(table, key, Value::from(values.ignore_samples)),
+            "cleanup_list" => super::form::list_key(table, key, &cleanup),
+            "unwanted_extensions" => super::form::list_key(table, key, &unwanted),
             "complete_dir" => text_key(table, key, &values.complete_dir),
             "watch_dir" => text_key(table, key, &values.watch_dir),
             "download_free" => text_key(table, key, &values.download_free),
@@ -414,6 +449,24 @@ fn draw(values: &Values, errors: &Errors) -> Fields {
                 .hint("Empty: never pause. For example 10GB."),
         ]),
         jobs: all(vec![
+            Field::text(
+                p,
+                "cleanup_list",
+                "Remove extensions (nfo, sfv)",
+                &values.cleanup_list,
+            ),
+            Field::text(
+                p,
+                "unwanted_extensions",
+                "Reject jobs with extensions (exe, scr)",
+                &values.unwanted_extensions,
+            ),
+            Field::check(
+                p,
+                "ignore_samples",
+                "Remove sample videos",
+                values.ignore_samples,
+            ),
             Field::text(
                 p,
                 "permissions",

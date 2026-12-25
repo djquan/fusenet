@@ -219,6 +219,15 @@ pub enum JobError {
         /// What went wrong.
         reason: ExtractFailure,
     },
+    /// A file matched the job's list of unwanted extensions.
+    #[error("the download contains an unwanted file: {file}")]
+    UnwantedFile {
+        /// Its path in the output.
+        file: String,
+    },
+    /// Cleanup would leave the job with no files.
+    #[error("cleanup would remove every file in the download")]
+    EmptyOutput,
     /// The caller cancelled the job. Its work directory is gone.
     #[error("the job was cancelled")]
     Cancelled,
@@ -407,7 +416,7 @@ pub enum FailureKind {
     /// Repair could not be completed, or its result does not verify
     /// ([`JobError::RepairFailed`]).
     RepairFailed,
-    /// An archive could not be unpacked ([`JobError::ExtractFailed`]).
+    /// An archive could not be unpacked, or a cleanup rule refused the output.
     ExtractFailed,
     /// An archive is encrypted and the job has no password ([`JobError::PasswordRequired`]).
     PasswordRequired,
@@ -537,7 +546,9 @@ impl JobError {
             Self::PasswordRequired => FailureKind::PasswordRequired,
             Self::WrongPassword => FailureKind::WrongPassword,
             Self::UnsupportedArchive { .. } => FailureKind::UnsupportedArchive,
-            Self::ExtractFailed { .. } => FailureKind::ExtractFailed,
+            Self::ExtractFailed { .. } | Self::EmptyOutput | Self::UnwantedFile { .. } => {
+                FailureKind::ExtractFailed
+            }
             Self::Cancelled => FailureKind::Cancelled,
             Self::Interrupted { .. } => FailureKind::Interrupted,
             Self::Suspended { .. } => FailureKind::Suspended,
@@ -863,6 +874,18 @@ mod tests {
                 },
                 FailureKind::UnsupportedArchive,
                 "unsupported_archive",
+            ),
+            (
+                JobError::EmptyOutput,
+                FailureKind::ExtractFailed,
+                "extract_failed",
+            ),
+            (
+                JobError::UnwantedFile {
+                    file: "setup.exe".into(),
+                },
+                FailureKind::ExtractFailed,
+                "extract_failed",
             ),
             (
                 JobError::ExtractFailed {

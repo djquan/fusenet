@@ -62,7 +62,7 @@ pub use fusenet_nzb::FileKind;
 pub use ids::{FileIndex, JobId, SegmentIndex, ServerId};
 pub use job::{EventReceiver, JobControl, JobHandle, Suspension};
 pub use names::{MAX_FOLDER_BYTES, folder_name};
-pub use options::{JobOptions, PostProcess};
+pub use options::{JobOptions, OutputPolicy, PostProcess};
 pub use report::{
     ArchiveFormat, ArticleCheck, BufferStats, JobReport, MissingSegment, OutputFile, PackedArchive,
     RepairReport, ServerCheck, ServerReport, SkippedFile, StageTimings, UncoveredMissing,

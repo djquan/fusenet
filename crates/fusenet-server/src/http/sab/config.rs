@@ -148,6 +148,11 @@ impl Setting {
                     .collect(),
             ),
             Self::LogDir => text(path_text(&facts.data_dir.join("logs"))),
+            Self::CleanupList => Scalar::List(downloads.output_policy.cleanup_list.clone()),
+            Self::UnwantedExtensions => {
+                Scalar::List(downloads.output_policy.unwanted_extensions.clone())
+            }
+            Self::IgnoreSamples => Scalar::Int(i64::from(downloads.output_policy.ignore_samples)),
             Self::NoDupes => Scalar::Int(match downloads.no_dupes {
                 NoDupes::Off => 0,
                 NoDupes::Discard => 1,

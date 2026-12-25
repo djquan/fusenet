@@ -798,6 +798,7 @@ fn rules_of(live: &Arc<Live>) -> Rules {
             permissions: snapshot.settings.downloads.permissions,
             download_free: None,
             history_retention: snapshot.settings.downloads.history_retention,
+            output_policy: fusenet::OutputPolicy::default(),
             scripts: ScriptRules {
                 dir: snapshot.dirs.scripts.clone(),
                 timeout: snapshot.settings.downloads.script_timeout,

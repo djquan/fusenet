@@ -302,6 +302,7 @@ impl Engine {
                 post_process,
                 passwords,
                 keep_intermediates: options.keep_intermediates,
+                output_policy: options.output_policy,
                 direct_unpack: options.direct_unpack,
                 plan,
                 work,

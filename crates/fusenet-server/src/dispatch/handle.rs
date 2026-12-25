@@ -24,6 +24,8 @@ const STOP_DEADLINE: Duration = Duration::from_secs(2);
 /// the server runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DownloadRules {
+    /// Output rules to use when submitting a job.
+    pub output_policy: fusenet::OutputPolicy,
     /// `[downloads] complete_dir`: a folder is deleted only from inside it or from inside one of
     /// `category_dirs`.
     pub complete_dir: PathBuf,

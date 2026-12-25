@@ -102,6 +102,7 @@ async fn a_job_the_engine_fails_has_its_outcome_in_history_when_the_board_lets_i
             permissions: None,
             download_free: None,
             history_retention: fusenet_config::HistoryRetention::All,
+            output_policy: fusenet::OutputPolicy::default(),
             scripts: ScriptRules {
                 dir: None,
                 timeout: std::time::Duration::from_secs(60),
@@ -253,6 +254,7 @@ async fn a_cancel_of_post_processing_stops_the_job_fails_it_cancelled_and_a_retr
             permissions: None,
             download_free: None,
             history_retention: fusenet_config::HistoryRetention::All,
+            output_policy: fusenet::OutputPolicy::default(),
             scripts: ScriptRules {
                 dir: None,
                 timeout: std::time::Duration::from_secs(60),
@@ -459,6 +461,7 @@ async fn a_delete_after_a_cancel_of_post_processing_takes_the_folder_of_a_job_th
             permissions: None,
             download_free: None,
             history_retention: fusenet_config::HistoryRetention::All,
+            output_policy: fusenet::OutputPolicy::default(),
             scripts: ScriptRules {
                 dir: None,
                 timeout: Duration::from_secs(60),
@@ -573,6 +576,7 @@ async fn a_burst_of_adds_is_read_a_few_times_and_not_once_for_each() {
             permissions: None,
             download_free: None,
             history_retention: fusenet_config::HistoryRetention::All,
+            output_policy: fusenet::OutputPolicy::default(),
             scripts: ScriptRules {
                 dir: None,
                 timeout: Duration::from_secs(60),

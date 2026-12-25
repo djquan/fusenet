@@ -1,6 +1,8 @@
 //! What every settings form shares: a field as a template prints it, the errors of a submit
 //! sorted by the field they belong to, and how a refused edit of the file becomes one.
 
+use crate::config_edit::put;
+use fusenet_config::toml_edit::{Array, Value};
 use fusenet_config::{ConfigError, MASK, SecretSource, WriteError};
 
 use crate::config_writer::ConfigWriterError;
@@ -510,6 +512,22 @@ pub fn settle(
         }
         Err(error @ ConfigWriterError::Apply(_)) => Saved::Failed(Errors::one(error.to_string())),
         Err(error) => Saved::Failed(Errors::one(error.to_string())),
+    }
+}
+
+pub(super) fn list_key(
+    table: &mut dyn fusenet_config::toml_edit::TableLike,
+    key: &str,
+    items: &[String],
+) {
+    if items.is_empty() {
+        table.remove(key);
+    } else {
+        put(
+            table,
+            key,
+            Value::from(items.iter().map(String::as_str).collect::<Array>()),
+        );
     }
 }
 

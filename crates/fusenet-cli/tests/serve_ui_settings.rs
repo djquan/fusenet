@@ -4110,3 +4110,31 @@ async fn the_server_form_has_host_first_the_name_last_no_use_this_server_box_and
         "a save leaves a server that is off off"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cleanup_rules_saved_on_downloads_are_visible_to_apps() {
+    let (stack, visit) = signed_in("cleanup", true, "").await;
+    let saved = post(
+        &stack,
+        &visit,
+        "/settings/downloads/save",
+        &[
+            ("no_dupes", "off"),
+            ("retention", "all"),
+            ("ignore_samples", "on"),
+            ("cleanup_list", "nfo, sfv"),
+            ("unwanted_extensions", "exe, scr"),
+        ],
+    )
+    .await;
+    assert_eq!(saved.status, 303, "{}", saved.text());
+    let html = page(&stack, &visit, "/settings/downloads").await;
+    assert_eq!(input_value(&html, "d-cleanup_list"), "nfo, sfv");
+    assert_eq!(input_value(&html, "d-unwanted_extensions"), "exe, scr");
+    assert!(tag_of(&html, "d-ignore_samples").contains("checked"));
+    let api = stack.call("mode=get_config").await;
+    let misc = api.get("config").get("misc");
+    assert_eq!(misc.get("ignore_samples").uint(), 1);
+    assert_eq!(misc.get("cleanup_list").arr()[1].str(), "sfv");
+    assert_eq!(misc.get("unwanted_extensions").arr()[0].str(), "exe");
+}

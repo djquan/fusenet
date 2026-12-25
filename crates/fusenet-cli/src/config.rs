@@ -10,6 +10,7 @@ use crate::exit::{self, Failure};
 
 /// A loaded config and what to tell the user about it.
 pub struct Loaded {
+    pub output_policy: fusenet::OutputPolicy,
     pub path: PathBuf,
     pub config: Config,
     /// For each server of `config`, its position among the file's `[[server]]` tables.
@@ -30,6 +31,7 @@ pub fn load(flag: Option<&Path>, env: &Env) -> Result<Loaded, Failure> {
     let file = ConfigFile::open(&path, env.clone()).map_err(config_failure)?;
     let engine = file.engine_config().map_err(config_failure)?;
     Ok(Loaded {
+        output_policy: file.settings().downloads.output_policy.clone(),
         path,
         config: engine.config,
         servers: engine.servers,
