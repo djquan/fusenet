@@ -199,6 +199,10 @@ expect "the image holds a CA bundle of public roots" \
 docker cp "$a:/usr/share/doc/fusenet/." "$work/image-doc" 2> /dev/null
 expect "the image holds LICENSE and THIRD-PARTY-NOTICES as the repository has them" \
   sh -c "cmp '$work/image-doc/LICENSE' '$root/LICENSE' && cmp '$work/image-doc/THIRD-PARTY-NOTICES' '$root/THIRD-PARTY-NOTICES'"
+for package in 7zip util-linux libsmartcols1 libstdc++6; do
+  expect "the image keeps the $package copyright notice with fusenet" \
+    test -s "$work/image-doc/archive/$package/copyright"
+done
 expect "docker stop (SIGTERM) ends the server with exit 0 and it logs 'stopped'" \
   sh -c "docker stop -t 10 '$a' > /dev/null && [ \"\$(docker inspect --format '{{.State.ExitCode}}' '$a')\" = 0 ] && docker logs '$a' 2>&1 | grep -q 'fusenet_server::serve: stopped'"
 docker start "$a" > /dev/null
