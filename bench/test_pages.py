@@ -42,6 +42,9 @@ class PageComparison(unittest.TestCase):
             for app in apps:
                 self.assertEqual(calendars[app.label]["status"], 200, app.label)
                 self.assertGreater(calendars[app.label]["bytes"], 0)
+        self.assertTrue(fakes.news.process.stdout.closed)
+        for process in fakes.indexers.processes:
+            self.assertTrue(process.stdout.closed)
 
 
 if __name__ == "__main__":
