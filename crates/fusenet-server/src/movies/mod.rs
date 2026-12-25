@@ -235,6 +235,16 @@ impl Movies {
         found(self.inner.store.set_movie_monitored(id, on).await?)
     }
 
+    pub async fn set_availability(
+        &self,
+        id: MovieId,
+        when: crate::domain::Availability,
+    ) -> Result<(), MovieError> {
+        found(self.inner.store.set_movie_availability(id, when).await?)?;
+        self.inner.wake.notify_one();
+        Ok(())
+    }
+
     /// Wants the movie in `wish` from now on, and says whether a better release replaces its file in the
     /// first days: that file stays until one is here, and nothing is searched for because of it.
     pub async fn set_wish(&self, id: MovieId, wish: Wish) -> Result<(), MovieError> {

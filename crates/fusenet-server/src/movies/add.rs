@@ -25,6 +25,7 @@ const MAX_QUERY_BYTES: usize = 200;
 /// What a person chooses when adding a movie.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AddMovie {
+    pub availability: crate::domain::Availability,
     /// What it is wanted in.
     pub wish: Wish,
     /// Whether it is looked for.
@@ -107,6 +108,7 @@ impl Movies {
         loop {
             let file = self.on_disk(looked_in.clone()).await;
             let new = NewMovie {
+                availability: how.availability,
                 movie: movie.clone(),
                 folder: folder.clone(),
                 on_disk: (looked_in, file),

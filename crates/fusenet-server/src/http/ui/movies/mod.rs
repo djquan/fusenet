@@ -25,7 +25,9 @@ use super::notice::{Kind, with_notice};
 use super::series::model::{Job, Jobs, resolution, upcoming_count, wanted_count, wish_label};
 use super::settings::go;
 use super::{Chrome, Visit};
-use crate::domain::{MovieId, MovieState, Outcome, Phase, SearchId, SearchNote, Timestamp};
+use crate::domain::{
+    Availability, MovieId, MovieState, Outcome, Phase, SearchId, SearchNote, Timestamp,
+};
 use crate::http::calendar;
 use crate::http::ctx::field;
 use crate::http::pages::render;
@@ -105,6 +107,7 @@ pub enum Action {
     Monitor(MovieId, bool),
     /// Want it in what the form says from now on: a resolution, and whether a lower one is taken.
     Wish(MovieId),
+    Availability(MovieId),
     /// Ask for another file in the place of the one it has, or keep that one.
     Replace(MovieId, bool),
 }
@@ -122,6 +125,7 @@ pub fn parse(path: &str) -> Option<Action> {
                 "monitor" => Some(Action::Monitor(id, true)),
                 "unmonitor" => Some(Action::Monitor(id, false)),
                 "wish" => Some(Action::Wish(id)),
+                "availability" => Some(Action::Availability(id)),
                 "replace" => Some(Action::Replace(id, true)),
                 "keep" => Some(Action::Replace(id, false)),
                 _ => None,
@@ -432,6 +436,15 @@ pub async fn run(
             Ok(()) => Ok(go(visit, &format!("/movies/{id}"))),
             Err(error) => Err(error),
         },
+        Action::Availability(id) => {
+            let Some(when) = Availability::parse(field(fields, "availability")) else {
+                return not_valid();
+            };
+            movies
+                .set_availability(id, when)
+                .await
+                .map(|()| go(visit, &format!("/movies/{id}")))
+        }
         Action::Wish(id) => wish(visit, id, fields).await,
         Action::Replace(id, on) => replace(visit, id, on).await,
     };
@@ -454,7 +467,15 @@ async fn add(
             None => return Ok(not_valid()),
         },
     };
+    let availability = match field(fields, "availability") {
+        "" => Availability::default(),
+        value => match Availability::parse(value) {
+            Some(when) => when,
+            None => return Ok(not_valid()),
+        },
+    };
     let how = AddMovie {
+        availability,
         wish: wish_of(resolution, fields),
         monitored: true,
     };

@@ -21,8 +21,8 @@ use super::replaced::{GaveWay, gave_way};
 use super::{FileAge, LastSearch, SearchResult, SettledGrab, Store, StoreError, notices};
 use crate::domain::notice::Event;
 use crate::domain::{
-    Asker, BlockReason, GrabOutcome, HOME_AFTER_CINEMAS_SECS, MovieId, NzoId, ReleaseDates,
-    SearchId, SearchNote, Timestamp,
+    Asker, Availability, BlockReason, GrabOutcome, HOME_AFTER_CINEMAS_SECS, MovieId, NzoId,
+    ReleaseDates, SearchId, SearchNote, Timestamp,
 };
 
 /// A watched movie.
@@ -110,6 +110,7 @@ pub struct MovieStanding {
 /// A movie to store.
 #[derive(Debug, Clone)]
 pub struct NewMovie {
+    pub availability: Availability,
     /// What TMDB says of it.
     pub movie: Movie,
     /// The folder it wants in the library. The store gives it the first free one: when another
@@ -264,13 +265,16 @@ const MOVIES_OF_JOBS: &str = "SELECT g.nzo_id, m.id, m.title FROM json_each(?1) 
 const MOVIE_COLUMNS: &str = "id, tmdb, imdb, title, original, year, year_was, status, runtime, \
                              cinemas, digital, physical, folder, resolution, upgrade, monitored, \
                              added, refreshed, file, file_size, file_quality, \
-                             file_revision, file_first, replace_asked, file_placed";
+                             file_revision, file_first, replace_asked, file_placed, availability";
 
 /// The day the movie `m` is sought from, in SQL: `ReleaseDates::sought_from`.
 fn sought_sql() -> String {
     format!(
-        "COALESCE(min(m.digital, m.physical), m.digital, m.physical, \
-         m.cinemas + {HOME_AFTER_CINEMAS_SECS})"
+        "CASE m.availability WHEN 'announced' THEN 0 \
+         WHEN 'inCinemas' THEN min(coalesce(m.cinemas, m.digital, m.physical), \
+             coalesce(m.digital, m.physical, m.cinemas), coalesce(m.physical, m.cinemas, m.digital)) \
+         ELSE COALESCE(min(m.digital, m.physical), m.digital, m.physical, \
+         m.cinemas + {HOME_AFTER_CINEMAS_SECS}) END"
     )
 }
 
@@ -368,6 +372,20 @@ impl Store {
                 .prepare("UPDATE movie SET monitored = ?2 WHERE id = ?1")?
                 .execute(params![id.get(), on])?
                 > 0)
+        })
+        .await
+    }
+
+    pub(crate) async fn set_movie_availability(
+        &self,
+        id: MovieId,
+        when: Availability,
+    ) -> Result<bool, StoreError> {
+        self.sql(move |conn| {
+            Ok(conn.execute(
+                "UPDATE movie SET availability = ?2 WHERE id = ?1",
+                params![id.get(), when.name()],
+            )? > 0)
         })
         .await
     }
@@ -822,9 +840,9 @@ fn add(conn: &Connection, new: &NewMovie) -> Result<MovieAdded, StoreError> {
         .prepare(
             "INSERT INTO movie (tmdb, imdb, title, original, year, status, runtime, cinemas, \
              digital, physical, folder, resolution, upgrade, monitored, added, refreshed, \
-             file, file_size, file_quality) \
+             file, file_size, file_quality, availability) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15, \
-             ?16, ?17, ?18) RETURNING id",
+             ?16, ?17, ?18, ?19) RETURNING id",
         )?
         .query_row(
             params![
@@ -846,6 +864,7 @@ fn add(conn: &Connection, new: &NewMovie) -> Result<MovieAdded, StoreError> {
                 file.as_ref().map(|(path, _, _)| path),
                 file.as_ref().map(|(_, size, _)| size),
                 file.as_ref().map(|(_, _, quality)| quality),
+                new.availability.name(),
             ],
             |row| row.get(0),
         )?;
@@ -1266,6 +1285,11 @@ fn ask_replace(
     Ok(search.map_or(MovieReplace::NoFile, MovieReplace::Asked))
 }
 
+pub(super) fn availability(row: &Row<'_>, column: usize) -> rusqlite::Result<Availability> {
+    let value: String = row.get(column)?;
+    Availability::parse(&value).ok_or(rusqlite::Error::InvalidQuery)
+}
+
 fn movie_row(row: &Row<'_>) -> rusqlite::Result<MovieRow> {
     Ok(MovieRow {
         id: MovieId::new(row.get(0)?),
@@ -1278,6 +1302,7 @@ fn movie_row(row: &Row<'_>) -> rusqlite::Result<MovieRow> {
         status: row.get(7)?,
         runtime: row.get(8)?,
         dates: ReleaseDates {
+            availability: availability(row, 25)?,
             cinemas: time_opt(row, 9)?,
             digital: time_opt(row, 10)?,
             physical: time_opt(row, 11)?,

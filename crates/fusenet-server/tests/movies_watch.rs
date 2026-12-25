@@ -461,6 +461,7 @@ async fn the_resolution_that_is_wanted_is_the_one_that_is_taken() {
         upgrade: false,
     };
     let how = AddMovie {
+        availability: Default::default(),
         wish: only(Resolution::R2160),
         monitored: true,
     };
@@ -931,6 +932,7 @@ async fn a_cached_second_page_still_yields_the_wanted_movie() {
         .add(
             7,
             AddMovie {
+                availability: Default::default(),
                 monitored: true,
                 wish: only(Resolution::R2160),
             },
