@@ -5843,3 +5843,30 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   color: var(--ink-soft);
   white-space: normal;
 }
+
+.library-roots,
+.library-root {
+  margin-block: var(--space-3);
+}
+
+.library-roots form {
+  display: grid;
+  gap: var(--space-3);
+  margin-block: var(--space-3);
+  justify-items: start;
+}
+
+.library-root {
+  flex-wrap: wrap;
+  justify-content: start;
+}
+
+.root-path {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.hits .root-choice {
+  max-width: min(100%, 12rem);
+  text-overflow: ellipsis;
+}

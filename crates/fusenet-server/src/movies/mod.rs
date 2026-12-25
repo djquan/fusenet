@@ -284,7 +284,12 @@ impl Movies {
         let store = &self.inner.store;
         let file = store.movie(id).await?.and_then(|movie| movie.file);
         let path = file.ok_or(MovieError::NotFound)?.path;
-        let at = self.library().root().join(path);
+        let at = self
+            .library()
+            .for_title(store, id.get())
+            .await?
+            .root()
+            .join(path);
         let size = match tokio::task::spawn_blocking(move || look(&at)).await {
             Ok(Ok(Seen::File(size))) => Some(size),
             _ => None,

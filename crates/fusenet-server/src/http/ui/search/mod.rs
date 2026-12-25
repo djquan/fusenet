@@ -1102,7 +1102,10 @@ async fn library_pick(
             let picked = picked.map_err(|error| error.to_string());
             (
                 picked.map(|pick| pick.map(LibraryPick::Movie)),
-                movies.library(),
+                movies
+                    .library()
+                    .for_title(visit.app.store(), id.get())
+                    .await,
             )
         }
         Whose::Show(id) => {
@@ -1111,7 +1114,10 @@ async fn library_pick(
             let picked = picked.map_err(|error| error.to_string());
             (
                 picked.map(|pick| pick.map(LibraryPick::Series)),
-                series.library(),
+                series
+                    .library()
+                    .for_title(visit.app.store(), id.get())
+                    .await,
             )
         }
     };
@@ -1122,6 +1128,7 @@ async fn library_pick(
             "The release could not be read.".to_owned(),
         )
     })?;
+    let library = library.map_err(|_| reply::empty(StatusCode::SERVICE_UNAVAILABLE))?;
     if picked.is_some() && !library.is_there(visit.app.store()).await.unwrap_or(false) {
         let folder = library.root().display();
         return Err(refuse(

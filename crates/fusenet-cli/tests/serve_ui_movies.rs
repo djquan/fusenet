@@ -1728,3 +1728,61 @@ async fn the_movie_rule_editor_fits_a_phone_and_saves_the_edition_and_delay_toge
         .await;
     browser.assert_clean("movie rule editor").await;
 }
+
+#[tokio::test]
+async fn an_additional_movie_root_survives_restart_and_receives_the_download() {
+    let mut world = World::start("extra-root-movie", Some(TMDB_KEY)).await;
+    let extra = Scratch::new("extra-root-films");
+    let roots = "/settings/library/roots";
+    let path = extra.root.to_str().unwrap();
+    assert!(world.page("/settings/import").await.contains(roots));
+    for bad in ["relative", "/", "/does-not-exist-fusenet"] {
+        let answer = world
+            .form(roots, &[("source", "movies"), ("path", bad)])
+            .await;
+        assert_eq!(answer.status, 400, "{bad}");
+    }
+    let add = world
+        .form(roots, &[("source", "movies"), ("path", path)])
+        .await;
+    assert_eq!(add.status, 303, "{}", add.text());
+    assert_eq!(
+        world
+            .form("/movies/add/603", &[("root", "99")])
+            .await
+            .status,
+        400
+    );
+    assert_eq!(
+        world.form("/series/add/526", &[("root", "1")]).await.status,
+        400
+    );
+    assert!(world.page("/movies/add?q=Quiet").await.contains(path));
+    assert!(world.stack.serve.stop().await.success());
+    world.stack.serve.restart().await;
+    world.visit = Visit::of(&world.stack).await;
+    assert!(world.page("/movies/discover/popular").await.contains(path));
+    let answer = world.form("/movies/add/603", &[("root", "1")]).await;
+    assert_eq!(answer.status, 303, "{}", answer.text());
+    let page = world
+        .until("/movies/1", |page| state_of(page) == ["Have"])
+        .await;
+    assert!(page.contains(path));
+    let stored = world.stored("file");
+    assert_eq!(
+        std::fs::metadata(extra.root.join(&stored)).unwrap().len(),
+        300_000
+    );
+    assert!(!world.library.root.join(&stored).exists());
+    assert_eq!(world.stored("root_id"), "1");
+    let incoming: String = world
+        .db()
+        .query_row("SELECT output_dir FROM job", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(std::path::Path::new(&incoming), extra.root.join(".fusenet"));
+    let remove = world
+        .form("/settings/library/roots/remove", &[("root", "1")])
+        .await;
+    assert_eq!(remove.status, 409);
+    assert!(extra.root.join(stored).is_file());
+}

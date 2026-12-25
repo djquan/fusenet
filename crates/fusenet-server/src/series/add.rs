@@ -54,12 +54,21 @@ impl Series {
     ///
     /// Refused with [`SeriesError::Already`] when the show is watched.
     pub async fn add(&self, tvmaze: u32, how: AddHow) -> Result<SeriesId, SeriesError> {
+        self.add_in(tvmaze, how, None).await
+    }
+
+    pub(crate) async fn add_in(
+        &self,
+        tvmaze: u32,
+        how: AddHow,
+        root: Option<crate::store::Root>,
+    ) -> Result<SeriesId, SeriesError> {
         if let Some(have) = self.inner.store.series_by_tvmaze(tvmaze).await? {
             return Err(SeriesError::Already(have.id));
         }
         let show = self.inner.tvmaze.show(tvmaze).await?;
         self.make_category().await?;
-        self.watch(show, how).await
+        self.watch(show, how, root).await
     }
 
     /// Makes the category of the shows' downloads if the file has none.
@@ -82,9 +91,15 @@ impl Series {
     }
 
     /// Stores the show that TVmaze says is `show`, with what the library has of it.
-    pub(super) async fn watch(&self, show: Show, how: AddHow) -> Result<SeriesId, SeriesError> {
+    pub(super) async fn watch(
+        &self,
+        show: Show,
+        how: AddHow,
+        root: Option<crate::store::Root>,
+    ) -> Result<SeriesId, SeriesError> {
+        let library = self.library().at(root.as_ref().map(|r| r.path.as_str()));
         let folder = library_folder(&show);
-        let mut on_disk = self.on_disk(&show, folder.clone()).await;
+        let mut on_disk = self.on_disk(&library, &show, folder.clone()).await;
         loop {
             let new = NewSeries {
                 folder: folder.clone(),
@@ -94,7 +109,12 @@ impl Series {
                 monitor: how.monitor.clone(),
                 now: self.inner.clock.now(),
             };
-            match self.inner.store.add_series(new).await? {
+            match self
+                .inner
+                .store
+                .add_series_in(new, root.as_ref().map(|r| r.id))
+                .await?
+            {
                 SeriesAdded::Created(id) => {
                     self.note_titles(id, &show, self.inner.clock.now());
                     if how.monitor.searches() {
@@ -103,15 +123,22 @@ impl Series {
                     return Ok(id);
                 }
                 SeriesAdded::Existing(id) => return Err(SeriesError::Already(id)),
-                SeriesAdded::Elsewhere(folder) => on_disk = self.on_disk(&show, folder).await,
+                SeriesAdded::Elsewhere(folder) => {
+                    on_disk = self.on_disk(&library, &show, folder).await
+                }
             }
         }
     }
 
     /// The files the library has for the numbered episodes of the show in `folder`, read off the
     /// async runtime.
-    async fn on_disk(&self, show: &Show, folder: String) -> OnDisk {
-        let library = self.library().root().to_owned();
+    async fn on_disk(
+        &self,
+        library: &crate::collect::Library,
+        show: &Show,
+        folder: String,
+    ) -> OnDisk {
+        let library = library.root().to_owned();
         let episodes = show
             .episodes
             .iter()
@@ -270,6 +297,38 @@ pub(super) fn library_folder(show: &Show) -> String {
     fusenet::folder_name(&format!("{}{year}", title.trim_end())).unwrap_or_else(fallback)
 }
 
+impl Series {
+    /// Adopt a reviewed directory verbatim. Never silently switch to a different
+    /// directory if another title won the race for this one.
+    pub(crate) async fn adopt(
+        &self,
+        root_id: Option<i64>,
+        tvmaze: u32,
+        disk: OnDisk,
+        how: AddHow,
+    ) -> Result<SeriesId, SeriesError> {
+        let show = self.inner.tvmaze.show(tvmaze).await?;
+        self.make_category().await?;
+        let now = self.inner.clock.now();
+        let new = NewSeries {
+            folder: disk.folder.clone(),
+            show: show.clone(),
+            on_disk: Some(disk),
+            wish: how.wish,
+            monitor: how.monitor,
+            now,
+        };
+        match self.inner.store.add_series_in(new, root_id).await? {
+            SeriesAdded::Created(id) => {
+                self.note_titles(id, &show, now);
+                Ok(id)
+            }
+            SeriesAdded::Existing(id) => Err(SeriesError::Already(id)),
+            SeriesAdded::Elsewhere(_) => Err(SeriesError::NotFound),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use fusenet_tv::AirDate;
@@ -335,36 +394,5 @@ mod tests {
         assert_eq!(truncated("abcdef", 3), "abc");
         assert_eq!(truncated("aé", 2), "a", "é takes bytes 1 and 2");
         assert_eq!(truncated("é", 0), "");
-    }
-}
-
-impl Series {
-    /// Adopt a reviewed directory verbatim. Never silently switch to a different
-    /// directory if another title won the race for this one.
-    pub(crate) async fn adopt(
-        &self,
-        tvmaze: u32,
-        disk: OnDisk,
-        how: AddHow,
-    ) -> Result<SeriesId, SeriesError> {
-        let show = self.inner.tvmaze.show(tvmaze).await?;
-        self.make_category().await?;
-        let now = self.inner.clock.now();
-        let new = NewSeries {
-            folder: disk.folder.clone(),
-            show: show.clone(),
-            on_disk: Some(disk),
-            wish: how.wish,
-            monitor: how.monitor,
-            now,
-        };
-        match self.inner.store.add_series(new).await? {
-            SeriesAdded::Created(id) => {
-                self.note_titles(id, &show, now);
-                Ok(id)
-            }
-            SeriesAdded::Existing(id) => Err(SeriesError::Already(id)),
-            SeriesAdded::Elsewhere(_) => Err(SeriesError::NotFound),
-        }
     }
 }

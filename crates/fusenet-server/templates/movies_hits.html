@@ -8,6 +8,7 @@
 {% if let Some(id) = hit.watched %}<td class="col-resolution"></td>
 <td class="col-add"><a class="btn" href="{{ chrome.base }}/movies/{{ id }}">Added</a></td>{% else %}<td class="col-resolution"><select name="resolution" form="add-{{ hit.tmdb }}" aria-label="Resolution of {{ hit.title }}">{% for choice in resolutions %}<option value="{{ choice.value }}">{{ choice.label }}</option>{% endfor %}</select>
 <select name="availability" form="add-{{ hit.tmdb }}" aria-label="Start searching for {{ hit.title }}">{% call v::availability("released") %}{% endcall %}</select>
+{% if !roots.is_empty() %}<select class="root-choice" name="root" form="add-{{ hit.tmdb }}" aria-label="Library root of {{ hit.title }}"><option value="">Default root</option>{% for root in roots %}<option value="{{ root.id }}">{{ root.path }}</option>{% endfor %}</select>{% endif %}
 <label class="show-lower"><input type="checkbox" name="upgrade" value="1" form="add-{{ hit.tmdb }}"> Accept lower until it is found</label></td>
 <td class="col-add"><form id="add-{{ hit.tmdb }}" method="post" action="{{ chrome.base }}/movies/add/{{ hit.tmdb }}" hx-post="{{ chrome.base }}/movies/add/{{ hit.tmdb }}" hx-swap="none"><input type="hidden" name="csrf" value="{{ chrome.csrf }}"><button class="btn btn--act" type="submit" data-busy="Adding…" aria-label="Add {{ hit.title }}">Add</button></form></td>{% endif %}
 </tr>

@@ -41,6 +41,7 @@ mod pause;
 mod readers;
 mod replaced;
 pub(crate) mod rescan;
+mod roots;
 mod series;
 mod session;
 mod stats;
@@ -92,6 +93,7 @@ pub use movies::{
 pub use notices::{ClaimedMessage, NoticeTopic, WaitingEvent};
 pub use nzb::StagedNzb;
 pub use replaced::{GaveWay, ReplacedFile};
+pub(crate) use roots::Root;
 pub use series::{
     AcrossRow, EpisodeFile, EpisodeRow, FileAge, LastSearch, NamedShow, NewSeries, NewSeriesGrab,
     OnDisk, Refreshed, ReplaceAsked, SceneSaved, SearchResult, SearchRow, SearchScope,

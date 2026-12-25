@@ -1023,6 +1023,12 @@ Settings, Apps connects Sonarr, Radarr and Lidarr in one step: fusenet becomes t
 
 `fusenet-cli`'s `tests/serve_seerr.rs` makes Seerr's calls in its order and judges the answers as its scanner does; `tests/series_request.rs` holds what a refresh does for such a show.
 
+## Additional library roots
+
+In **Settings → Import**, choose **Add library root**, select Movies or Series and enter an existing absolute folder. The server checks that the folder is writable and separate from its work and data folders. Use the folder’s **Preview** button to match files already there. Applying a preview leaves the files in place and adds unmonitored titles.
+
+When adding a title from search or Discover, select the folder on its row. **Default root** follows the category setting. An additional root stays assigned to the title across restarts. Its downloads go to `.fusenet` inside that folder and the watcher files the video there. An unavailable folder suspends grabs for its titles. **Remove root** unregisters an unused folder and leaves its files alone.
+
 ## Discover and browse titles
 
 Open **Movies** and choose **Discover**. Browse popular, top rated or upcoming movies, or enter a public TMDB list, collection, actor or director ID. A movie page links to its collection, directors, cast and recommendations. The count on a collection shows how many of its movies have files in the library.

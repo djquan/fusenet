@@ -145,7 +145,7 @@ impl Movies {
         let result = async {
             let movie = self.resolve(&pending.movie).await?;
             self.make_category().await?;
-            self.watch(movie, &how, Some(pending.origin)).await
+            self.watch(movie, &how, Some(pending.origin), None).await
         }
         .await;
         match result {

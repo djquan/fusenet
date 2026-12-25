@@ -10,7 +10,7 @@
 //!   └── <Title (Year)>/               the same of a movie
 //! ```
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::io;
@@ -35,12 +35,78 @@ pub struct Library {
     /// The category's folder is a full path, which only the operator writes: it may be a disk
     /// that is not mounted, and fusenet never makes it.
     full_path: bool,
+    additional: bool,
     /// The settings have no category of the name, so nobody says where the library is.
     unnamed: bool,
     kind: LibraryKind,
 }
 
+/// Availability is read once per distinct folder in a watcher step.
+pub(crate) struct Locations {
+    primary: bool,
+    other: HashMap<i64, bool>,
+}
+
+impl Locations {
+    pub(crate) fn any(&self) -> bool {
+        self.primary || self.other.values().any(|there| *there)
+    }
+
+    pub(crate) fn ready(&self, id: i64) -> bool {
+        self.other.get(&id).copied().unwrap_or(self.primary)
+    }
+}
+
 impl Library {
+    pub(crate) fn at(mut self, path: Option<&str>) -> Self {
+        if let Some(path) = path {
+            self.root = PathBuf::from(path);
+            self.full_path = true;
+            self.additional = true;
+            self.unnamed = false;
+        }
+        self
+    }
+
+    pub(crate) async fn for_title(self, store: &Store, id: i64) -> Result<Self, StoreError> {
+        let path = store.title_root(self.kind, id).await?;
+        Ok(self.at(path.as_deref()))
+    }
+
+    pub(crate) async fn locations(&self, store: &Store) -> Result<Locations, StoreError> {
+        let primary = self.is_there(store).await?;
+        let mut seen = HashMap::new();
+        let mut other = HashMap::new();
+        for (id, path) in store.title_roots(self.kind).await? {
+            let there = match seen.get(&path) {
+                Some(&there) => there,
+                None => {
+                    let exists = self.clone().at(Some(&path)).is_there(store).await?;
+                    seen.insert(path, exists);
+                    exists
+                }
+            };
+            other.insert(id, there);
+        }
+        Ok(Locations { primary, other })
+    }
+
+    /// An operator may choose an existing, absolute folder. Recheck it before each use so
+    /// that replacing it with a symlink cannot redirect the next download.
+    pub(crate) fn valid_root(path: &Path) -> bool {
+        path.is_absolute()
+            && path.parent().is_some()
+            && !path.iter().any(|part| part == INCOMING)
+            && fs::canonicalize(path).is_ok_and(|real| real == path)
+            && path.is_dir()
+            && [path.join(INCOMING), path.join(INCOMING).join(REPLACED)]
+                .iter()
+                .all(|dir| match fs::symlink_metadata(dir) {
+                    Ok(meta) => meta.is_dir(),
+                    Err(error) => error.kind() == io::ErrorKind::NotFound,
+                })
+    }
+
     /// The library of `kind`, which is the folder of the category `name`: its `dir` below `complete_dir`, or its full path. One
     /// that the settings do not have, or have no more, is where the first add makes it, and is not
     /// there: the default category's folder, where a job of such a name goes, is no library.
@@ -54,6 +120,7 @@ impl Library {
             } else {
                 output_dir(complete, entry)
             },
+            additional: false,
             full_path: !unnamed && entry.is_some_and(|entry| entry.dir.is_absolute()),
             unnamed,
             kind,
@@ -85,11 +152,24 @@ impl Library {
     /// files of its kind is noted by the look: it is that of the earlier version, or a show was added
     /// with the files its folder held.
     pub async fn is_there(&self, store: &Store) -> Result<bool, StoreError> {
+        self.check(store, true).await
+    }
+
+    /// A preview checks the mount without leaving a library marker on disk.
+    pub(crate) async fn can_scan(&self, store: &Store) -> Result<bool, StoreError> {
+        self.check(store, false).await
+    }
+
+    async fn check(&self, store: &Store, remember: bool) -> Result<bool, StoreError> {
         if self.unnamed || !self.full_path {
             return Ok(!self.unnamed);
         }
         let root = self.root.clone();
+        let additional = self.additional;
         let look = move || {
+            if additional && !Self::valid_root(&root) {
+                return Found::Nothing;
+            }
             held::at(&root);
             look(&root)
         };
@@ -115,7 +195,7 @@ impl Library {
         if is_empty {
             return Ok(!is_noted && !store.has_imported_from(&self.incoming()).await?);
         }
-        if !(is_noted && is_marked) {
+        if remember && !(is_noted && is_marked) {
             self.note(store).await?;
         }
         Ok(true)
@@ -231,6 +311,7 @@ mod tests {
         let library = Library {
             root: dir.path().to_owned(),
             full_path: true,
+            additional: false,
             unnamed: false,
             kind: LibraryKind::Movies,
         };
@@ -255,6 +336,7 @@ mod tests {
         let library = Library {
             root: dir.path().to_owned(),
             full_path: true,
+            additional: false,
             unnamed: false,
             kind: LibraryKind::Series,
         };

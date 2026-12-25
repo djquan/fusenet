@@ -163,11 +163,11 @@ impl Watch {
         self.settle().await?;
         self.refresh().await?;
         let library = self.app.series().library();
-        let there = library.is_there(self.app.store()).await;
+        let there = library.locations(self.app.store()).await;
         let Some(there) = there.reached("read where the libraries are")? else {
             return Ok(());
         };
-        if !there {
+        if !there.any() {
             let text = format!(
                 "The library {} is not a folder that is there, so no episode is grabbed.",
                 library.root().display()
@@ -177,10 +177,10 @@ impl Watch {
             if watches.reached("read whether anything is watched")? == Some(true) {
                 self.say(&text).await?;
             }
-            let hunter = Hunter::new(&self.app, &mut state.gone, &mut state.searching);
+            let hunter = Hunter::new(&self.app, &mut state.gone, &mut state.searching, there);
             return hunter.end_asked(SearchNote::NoLibrary).await;
         }
-        let mut hunter = Hunter::new(&self.app, &mut state.gone, &mut state.searching);
+        let mut hunter = Hunter::new(&self.app, &mut state.gone, &mut state.searching, there);
         hunter.backlog().await?;
         hunter.searches().await?;
         let now = self.app.series().clock().now();
@@ -306,7 +306,13 @@ impl Watch {
         else {
             return Ok(());
         };
-        let library = series.library();
+        let root = series
+            .library()
+            .for_title(self.app.store(), grab.series.get())
+            .await;
+        let Some(library) = root.reached("read the series library")? else {
+            return Ok(());
+        };
         let root = library.root().to_owned();
         let there = library.is_there(self.app.store()).await;
         let Some(there) = there.reached("read where the libraries are")? else {

@@ -612,6 +612,13 @@ async fn a_release_that_cannot_be_had_says_why_adds_no_job_and_keeps_its_button(
 /// with what undoes it.
 const UNDO_AFTER_VERSION_5: &[(&str, &str)] = &[
     (
+        "030_library_roots.sql",
+        "DROP INDEX series_folder; DROP INDEX movie_folder; \
+         ALTER TABLE series DROP COLUMN root_id; ALTER TABLE movie DROP COLUMN root_id; \
+         CREATE UNIQUE INDEX series_folder ON series(folder COLLATE NOCASE); \
+         CREATE UNIQUE INDEX movie_folder ON movie(folder COLLATE NOCASE); DROP TABLE library_root;",
+    ),
+    (
         "029_release_delays.sql",
         "ALTER TABLE movie DROP COLUMN delay_until; ALTER TABLE episode DROP COLUMN delay_until;",
     ),

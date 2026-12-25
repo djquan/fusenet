@@ -317,7 +317,15 @@ impl Store {
     /// monitored, has no file and is out. A movie that is stored already is left as it is and
     /// named, so two adds of one movie make one.
     pub async fn add_movie(&self, new: NewMovie) -> Result<MovieAdded, StoreError> {
-        self.sql(move |conn| add(conn, &new)).await
+        self.add_movie_in(new, None).await
+    }
+
+    pub(crate) async fn add_movie_in(
+        &self,
+        new: NewMovie,
+        root_id: Option<i64>,
+    ) -> Result<MovieAdded, StoreError> {
+        self.sql(move |conn| add(conn, &new, root_id)).await
     }
 
     /// Takes the movie `id` from what TMDB says now, in one commit. A year that moved is kept as
@@ -855,7 +863,7 @@ fn details(movie: &Movie) -> Result<String, StoreError> {
     serde_json::to_string(&movie.details).map_err(|_| StoreError::Unrepresentable("movie details"))
 }
 
-fn add(conn: &Connection, new: &NewMovie) -> Result<MovieAdded, StoreError> {
+fn add(conn: &Connection, new: &NewMovie, root_id: Option<i64>) -> Result<MovieAdded, StoreError> {
     let movie = &new.movie;
     if let Some(origin) = new.origin
         && !origin.pending(conn, movie.id)?
@@ -872,7 +880,7 @@ fn add(conn: &Connection, new: &NewMovie) -> Result<MovieAdded, StoreError> {
         }
         return Ok(MovieAdded::Existing(MovieId::new(id)));
     }
-    let folder = free_folder(conn, &new.folder, movie.id)?;
+    let folder = free_folder(conn, &new.folder, movie.id, root_id)?;
     let (looked_in, file) = &new.on_disk;
     if *looked_in != folder {
         return Ok(MovieAdded::Elsewhere(folder));
@@ -882,9 +890,9 @@ fn add(conn: &Connection, new: &NewMovie) -> Result<MovieAdded, StoreError> {
         .prepare(
             "INSERT INTO movie (tmdb, imdb, title, original, year, status, runtime, cinemas, \
              digital, physical, folder, resolution, upgrade, monitored, added, refreshed, \
-             file, file_size, file_quality, availability, details) \
+             file, file_size, file_quality, availability, details, root_id) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15, \
-             ?16, ?17, ?18, ?19, ?20) RETURNING id",
+             ?16, ?17, ?18, ?19, ?20, ?21) RETURNING id",
         )?
         .query_row(
             params![
@@ -908,6 +916,7 @@ fn add(conn: &Connection, new: &NewMovie) -> Result<MovieAdded, StoreError> {
                 file.as_ref().map(|(_, _, quality)| quality),
                 new.availability.name(),
                 details(movie)?,
+                root_id,
             ],
             |row| row.get(0),
         )?;
@@ -930,12 +939,17 @@ fn add(conn: &Connection, new: &NewMovie) -> Result<MovieAdded, StoreError> {
 
 /// `wanted` when no other movie than the one TMDB knows as `tmdb` has it (in any case), else
 /// `wanted [<tmdb>]`.
-fn free_folder(conn: &Connection, wanted: &str, tmdb: u32) -> Result<String, StoreError> {
+fn free_folder(
+    conn: &Connection,
+    wanted: &str,
+    tmdb: u32,
+    root_id: Option<i64>,
+) -> Result<String, StoreError> {
     let taken: bool = conn
         .prepare(
-            "SELECT EXISTS (SELECT 1 FROM movie WHERE folder = ?1 COLLATE NOCASE AND tmdb <> ?2)",
+            "SELECT EXISTS (SELECT 1 FROM movie WHERE folder = ?1 COLLATE NOCASE AND tmdb <> ?2 AND root_id IS ?3)",
         )?
-        .query_row(params![wanted, tmdb], |row| row.get(0))?;
+        .query_row(params![wanted, tmdb, root_id], |row| row.get(0))?;
     Ok(if taken {
         with_id(wanted, tmdb)
     } else {
@@ -962,7 +976,13 @@ fn refresh(
     let folder = if has_own {
         own
     } else {
-        free_folder(conn, folder, movie.id)?
+        let root_id = conn
+            .query_row("SELECT root_id FROM movie WHERE id=?1", [id.get()], |row| {
+                row.get(0)
+            })
+            .optional()?
+            .flatten();
+        free_folder(conn, folder, movie.id, root_id)?
     };
     Ok(conn
         .prepare(

@@ -244,3 +244,40 @@ fn escape(text: String) -> String {
     crate::http::sab::xml::escape(&mut output, &text);
     String::from_utf8_lossy(&output).into_owned()
 }
+
+/// A title or a scan selects a registered folder by id. No posted path reaches the scanner.
+pub(super) async fn selected_root(
+    visit: &Visit,
+    fields: &[(String, String)],
+    kind: LibraryKind,
+) -> Result<Option<crate::store::Root>, Response<Body>> {
+    let number = crate::http::ctx::field(fields, "root");
+    if number.is_empty() {
+        return Ok(None);
+    }
+    let invalid = || reply::text(StatusCode::BAD_REQUEST, "Unknown library root");
+    let id = number.parse::<i64>().map_err(|_| invalid())?;
+    let roots = visit
+        .app
+        .store()
+        .roots_of(kind)
+        .await
+        .map_err(|_| reply::empty(StatusCode::SERVICE_UNAVAILABLE))?;
+    let chosen = roots
+        .into_iter()
+        .find(|root| root.id == id)
+        .ok_or_else(invalid)?;
+    let base = match kind {
+        LibraryKind::Movies => visit.app.movies().library(),
+        LibraryKind::Series => visit.app.series().library(),
+    };
+    if !base
+        .at(Some(&chosen.path))
+        .can_scan(visit.app.store())
+        .await
+        .unwrap_or(false)
+    {
+        return Err(reply::text(StatusCode::CONFLICT, "Library unavailable"));
+    }
+    Ok(Some(chosen))
+}

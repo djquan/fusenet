@@ -3,6 +3,7 @@
 {% import "release_rules.html" as rules %}
 {% block title %}{{ movie.heading }} - Movies - fusenet{% endblock %}
 {% block content %}
+{% if let Some(folder) = root %}<div class="count root-path">{{ folder }}</div>{% endif %}
 <div id="movie" class="show">
 <header class="show-head">
 <h1>{{ movie.heading }}</h1>
