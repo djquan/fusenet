@@ -4140,3 +4140,88 @@ async fn cleanup_rules_saved_on_downloads_are_visible_to_apps() {
     assert_eq!(misc.get("cleanup_list").arr()[1].str(), "sfv");
     assert_eq!(misc.get("unwanted_extensions").arr()[0].str(), "exe");
 }
+
+#[tokio::test]
+async fn schedules_validate_before_saving_and_back_up_only_once_a_day() {
+    let (stack, visit) = signed_in("schedule", false, "").await;
+    let original = config(&stack);
+    let edit = "/settings/downloads/automation";
+    let save = "/settings/downloads/schedule";
+    let settings = page(&stack, &visit, "/settings/downloads").await;
+    assert!(settings.contains(edit));
+    assert_eq!(post(&stack, &visit, edit, &[]).await.status, 200);
+    let fields = [
+        ("days0", "daily"),
+        ("start0", "00:00"),
+        ("end0", "00:00"),
+        ("rate0", "2MiB/s"),
+        ("period", "month"),
+        ("quota", "800GB"),
+        ("backup", "00:00"),
+    ];
+    for _ in 0..2 {
+        let saved = post(&stack, &visit, save, &fields).await;
+        assert_eq!(saved.status, 200, "{}", saved.text());
+        assert!(saved.text().contains("2MiB/s"));
+        assert!(saved.text().contains("800GB"));
+    }
+    let copies: Vec<_> = std::fs::read_dir(stack.serve.data_dir().join("backups"))
+        .unwrap()
+        .map(|item| item.unwrap().path())
+        .collect();
+    assert_eq!(copies.len(), 1);
+    assert!(copies[0].join("fusenet.db").is_file());
+    assert!(copies[0].join("config.toml").is_file());
+    for (key, bad) in [
+        ("start0", "25:00"),
+        ("rate0", "fast"),
+        ("quota", "-1"),
+        ("backup", "7"),
+    ] {
+        let mut invalid = fields;
+        invalid.iter_mut().find(|field| field.0 == key).unwrap().1 = bad;
+        assert_eq!(post(&stack, &visit, save, &invalid).await.status, 400);
+    }
+    let saved = post(&stack, &visit, edit, &[]).await.text();
+    assert!(saved.contains("2MiB/s") && saved.contains("800GB"));
+    assert_eq!(config(&stack), original);
+}
+
+#[tokio::test]
+async fn a_scheduled_pause_survives_resume_and_clearing_it_preserves_manual_pause() {
+    let (stack, visit) = signed_in("schedule-pause", false, "").await;
+    let save = "/settings/downloads/schedule";
+    let paused = [
+        ("days0", "daily"),
+        ("start0", "00:00"),
+        ("end0", "00:00"),
+        ("rate0", "pause"),
+        ("period", "day"),
+    ];
+    assert_eq!(post(&stack, &visit, save, &paused).await.status, 200);
+    stack.call("mode=resume").await;
+    let id = stack.add("During.Schedule").await;
+    assert!(
+        page(&stack, &visit, "/queue")
+            .await
+            .contains("Scheduled pause")
+    );
+    stack.call("mode=pause").await;
+    assert_eq!(
+        post(&stack, &visit, save, &[("period", "day")])
+            .await
+            .status,
+        200
+    );
+    assert!(
+        stack
+            .call("mode=queue")
+            .await
+            .get("queue")
+            .get("paused")
+            .bool()
+    );
+    assert_eq!(stack.news.stats().body_bytes, 0);
+    stack.call("mode=resume").await;
+    stack.completed(&id).await;
+}
