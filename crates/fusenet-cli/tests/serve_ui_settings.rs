@@ -4396,3 +4396,71 @@ async fn a_fold_keeps_automation_forms_readable_and_shows_one_new_window_at_a_ti
         browser.assert_clean("automation layout").await;
     }
 }
+
+#[tokio::test]
+async fn the_sab_api_reports_the_effective_schedule_and_exhausted_provider_until_it_is_cleared() {
+    let (stack, visit) = signed_in("schedule-status", false, "").await;
+    let path = "/settings/downloads/schedule";
+    let base = [
+        ("days0", "daily"),
+        ("start0", "00:00"),
+        ("end0", "00:00"),
+        ("rate0", "2MiB/s"),
+        ("period", "day"),
+    ];
+    let saved = post(&stack, &visit, path, &base).await;
+    assert_eq!(saved.status, 200);
+    assert_eq!(
+        stack
+            .call("mode=queue")
+            .await
+            .get("queue")
+            .get("speedlimit_abs")
+            .str(),
+        "2097152"
+    );
+    assert_eq!(
+        stack
+            .call("mode=fullstatus&skip_dashboard=1")
+            .await
+            .get("status")
+            .get("speedlimit_abs")
+            .str(),
+        "2097152"
+    );
+    let id = stack.add("Count.These.Bytes").await;
+    stack.completed(&id).await;
+    let fields = [("name0", "news"), ("provider0", "1KB"), ("period", "month")];
+    let response = post(&stack, &visit, path, &fields).await;
+    assert_eq!(response.status, 200);
+    assert!(
+        response.text().contains("Quota reached"),
+        "{}",
+        response.text()
+    );
+    assert!(
+        stack
+            .call("mode=queue")
+            .await
+            .get("queue")
+            .get("paused")
+            .bool()
+    );
+    let another = stack.add("Waiting.For.Quota").await;
+    assert_eq!(stack.find(&another).await.unwrap().0, "queue");
+    assert_eq!(
+        post(&stack, &visit, path, &[("period", "day")])
+            .await
+            .status,
+        200
+    );
+    stack.completed(&another).await;
+    assert!(
+        !stack
+            .call("mode=queue")
+            .await
+            .get("queue")
+            .get("paused")
+            .bool()
+    );
+}

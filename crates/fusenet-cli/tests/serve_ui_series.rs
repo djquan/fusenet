@@ -3736,6 +3736,12 @@ async fn an_additional_series_root_is_the_only_destination_of_the_watched_episod
     .unwrap();
     assert!(world.get("/series/1").await.text().contains(path));
     assert!(extra.root.join(&file).is_file());
+    std::fs::write(extra.root.join(&file).with_extension("fr.srt"), b"Subtitle").unwrap();
+    let episode = world.episode(1, 1, 1);
+    let tracks = world
+        .htmx(&format!("/series/1/episode/{episode}/media"), &[])
+        .await;
+    assert!(tracks.text().contains(".fr.srt"), "{}", tracks.text());
     assert!(!world.library.root.join("tv").join(&file).exists());
 }
 

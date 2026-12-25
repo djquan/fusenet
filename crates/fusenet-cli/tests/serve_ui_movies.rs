@@ -1774,6 +1774,13 @@ async fn an_additional_movie_root_survives_restart_and_receives_the_download() {
         300_000
     );
     assert!(!world.library.root.join(&stored).exists());
+    std::fs::write(
+        extra.root.join(&stored).with_extension("es.srt"),
+        b"Subtitle",
+    )
+    .unwrap();
+    let tracks = world.htmx("/movies/1/media", &[]).await;
+    assert!(tracks.text().contains(".es.srt"), "{}", tracks.text());
     assert_eq!(world.stored("root_id"), "1");
     let incoming: String = world
         .db()
