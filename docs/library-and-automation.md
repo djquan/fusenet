@@ -2,7 +2,9 @@
 
 ## Upgrade an existing server
 
-This version uses database schema 32. On the first start with an older, populated database, the server saves a copy of the database and its settings under `backups/` in the data directory before it migrates. The startup log gives the backup path. Protect these copies because they can contain credentials.
+This version uses database schema 32. On the first start with an older, populated database, the server saves a copy of the database and its settings under `backups/` in the data directory before it migrates. The startup log gives the backup path. Protect these copies because they can contain credentials. Use a real directory for `backups/`. If that path is a symlink, backups and upgrades stop before writing through it.
+
+The migration backup consists of files with one shared prefix, such as `fusenet-v31-1798175419.db`, `fusenet-v31-1798175419.config.toml` and, when present, `fusenet-v31-1798175419.secrets.toml`. The configuration copy always ends in `.config.toml`, even when the source has a different name. Only use a set that includes the database file. Fusenet writes it last.
 
 An older binary refuses a database from a newer schema. To roll back, stop the service, keep the upgraded data directory intact and restore the matching pre-upgrade database and settings in a separate directory. Changes made after that backup will be absent from the restored database. Check the library against disk before resuming downloads.
 

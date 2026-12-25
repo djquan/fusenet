@@ -580,8 +580,10 @@ fn open_writer(layout: &Layout, config: Option<&Path>) -> Result<Connection, Sto
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "cache_size", CACHE_SIZE)?;
     conn.pragma_update_and_check(None, "journal_size_limit", WAL_KEPT, |_| Ok(()))?;
-    let mut settings = vec![layout.data_dir().join("secrets.toml")];
-    settings.extend(config.map(Path::to_owned));
+    let mut settings = vec![("secrets.toml", layout.data_dir().join("secrets.toml"))];
+    if let Some(config) = config {
+        settings.push(("config.toml", config.to_owned()));
+    }
     migrate::migrate_keeping(&mut conn, migrate::MIGRATIONS, &layout.backups(), &settings)?;
     library::register_score(&conn)?;
     count_changes(&conn)?;

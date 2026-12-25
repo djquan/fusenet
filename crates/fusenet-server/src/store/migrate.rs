@@ -57,7 +57,7 @@ pub(super) fn migrate_keeping(
     conn: &mut Connection,
     migrations: &[&str],
     backups: &Path,
-    settings: &[PathBuf],
+    settings: &[(&str, PathBuf)],
 ) -> Result<(), StoreError> {
     let found: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
     let supported = u32::try_from(migrations.len()).unwrap_or(u32::MAX);
@@ -89,6 +89,29 @@ pub(super) fn migrate_keeping(
 /// The next upgrade removes it.
 const UNFINISHED: &str = "unfinished";
 
+/// The store lock serializes upgrades. Reserve the same stem for all three files,
+/// even after a restart between publishing the settings and the database.
+fn unused_stem(dir: &Path, version: u32, now: Timestamp) -> io::Result<String> {
+    let base = format!("fusenet-v{version}-{}", now.secs());
+    'candidate: for n in 0..1000 {
+        let stem = if n == 0 {
+            base.clone()
+        } else {
+            format!("{base}-{n}")
+        };
+        for suffix in ["db", "config.toml", "secrets.toml"] {
+            match dir.join(format!("{stem}.{suffix}")).symlink_metadata() {
+                Ok(meta) if !meta.is_dir() => continue 'candidate,
+                Ok(_) => {} // A directory blocks publication and the upgrade must fail.
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+        return Ok(stem);
+    }
+    Err(io::ErrorKind::AlreadyExists.into())
+}
+
 /// A consistent copy of the database and of the settings files, `fusenet-v13-<time>.db` and
 /// `fusenet-v13-<time>.config.toml`, synced to disk before the migration changes anything. The
 /// database's comes last, so one that is there has its settings beside it.
@@ -96,23 +119,21 @@ fn back_up(
     conn: &Connection,
     dir: &Path,
     version: u32,
-    settings: &[PathBuf],
+    settings: &[(&str, PathBuf)],
     now: Timestamp,
 ) -> Result<PathBuf, StoreError> {
-    files::create_dir_private(dir)?;
-    files::restrict(dir, 0o700)?;
-    let stem = format!("fusenet-v{version}-{}", now.secs());
+    files::prepare_backups(dir)?;
+    let stem = unused_stem(dir, version, now)?;
     let unfinished = dir.join(UNFINISHED);
     match fs::remove_file(&unfinished) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
         _ => {}
     }
-    for file in settings {
+    for (name, file) in settings {
         let text = match fs::read(file) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             read => read?,
         };
-        let name = file.file_name().unwrap_or_default().to_string_lossy();
         let mut copy = files::create_new_private(&unfinished)?;
         copy.write_all(&text)?;
         copy.sync_all()?;
