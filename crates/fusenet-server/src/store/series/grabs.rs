@@ -956,6 +956,22 @@ mod tests {
         shows.into_iter().map(SeriesId::get).collect()
     }
 
+    #[test]
+    fn a_custom_window_applies_to_both_feed_and_scheduled_upgrades() {
+        let (conn, _dir) = with_library(1);
+        let first = LIBRARY_NOW - 20 * 86_400;
+        conn.execute_batch(&format!(
+            "UPDATE series SET upgrade = 1, resolution = 'balanced|30|0|0|0|0|' WHERE id = 1;
+             UPDATE episode SET file_at = {first}, file_first = {first} WHERE id = 1;"
+        ))
+        .unwrap();
+        assert_eq!(openings(&conn), [1]);
+        assert_eq!(queue_due(&conn, NOW, 10).unwrap(), 1);
+        conn.execute_batch("UPDATE series SET resolution = 'balanced|20|0|0|0|0|' WHERE id = 1; DELETE FROM series_search;").unwrap();
+        assert!(openings(&conn).is_empty());
+        assert_eq!(queue_due(&conn, NOW, 10).unwrap(), 0);
+    }
+
     /// The watcher asks both questions every minute, of a library of any size.
     #[test]
     fn what_is_due_and_what_a_feed_is_for_cost_what_is_missing_and_not_what_is_here() {

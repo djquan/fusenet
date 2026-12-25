@@ -1427,6 +1427,22 @@ mod tests {
 
     const NOW: Timestamp = Timestamp::from_secs(LIBRARY_NOW);
 
+    #[test]
+    fn a_custom_window_applies_to_both_feed_and_scheduled_upgrades() {
+        let (conn, _dir) = with_library(1);
+        let first = LIBRARY_NOW - 20 * 86_400;
+        conn.execute_batch(&format!(
+            "UPDATE movie SET upgrade = 1, resolution = 'balanced|30|0|0|0|0|' WHERE id = 1;
+             UPDATE movie SET file_at = {first}, file_first = {first} WHERE id = 1;"
+        ))
+        .unwrap();
+        assert!(have_openings(&conn, NOW).unwrap());
+        assert_eq!(queue_due(&conn, NOW, 10).unwrap(), 1);
+        conn.execute_batch("UPDATE movie SET resolution = 'balanced|20|0|0|0|0|' WHERE id = 1; DELETE FROM movie_search;").unwrap();
+        assert!(!have_openings(&conn, NOW).unwrap());
+        assert_eq!(queue_due(&conn, NOW, 10).unwrap(), 0);
+    }
+
     /// The watcher asks both questions every minute, of a library of any size.
     #[test]
     fn what_is_due_and_whether_a_feed_is_read_cost_what_is_missing_and_not_what_is_here() {

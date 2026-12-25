@@ -1111,3 +1111,40 @@ async fn a_list_that_is_looked_at_again_has_the_movie_that_came_meanwhile() {
     browser.wait_for(have, 15).await;
     browser.assert_clean("a list that is looked at again").await;
 }
+
+#[tokio::test]
+async fn a_movies_rules_round_trip_and_choose_the_preferred_release() {
+    let world = World::start("movies-formats", Some(TMDB_KEY)).await;
+    world.list(&[
+        ("1080p.WEB-DL.x264-PLAIN", 0),
+        ("1080p.BluRay.x265-GOOD", 1),
+    ]);
+    let rules = [
+        ("resolution", "balanced"),
+        ("upgrade", "1"),
+        ("window", "30"),
+        ("delay", "60"),
+        ("formats", "+10 x265\nreject group:BAD"),
+        ("minimum", "5"),
+    ];
+    assert_eq!(world.htmx("/movies/add/603", &rules).await.status, 200);
+    let page = world.page("/movies/1").await;
+    for expected in [
+        "<option value=\"balanced\" selected>",
+        "name=\"window\" value=\"30\"",
+        "name=\"delay\" value=\"60\"",
+        "+10 x265\nreject group:BAD",
+    ] {
+        assert!(page.contains(expected), "{expected}");
+    }
+    let saved = world.stored("resolution");
+    let invalid = [("resolution", "any"), ("formats", "require ...")];
+    assert_eq!(world.htmx("/movies/1/wish", &invalid).await.status, 400);
+    assert_eq!(world.stored("resolution"), saved);
+    world.until("/movies/1", |page| has(page, "1080p")).await;
+    assert!(
+        world
+            .stored("(SELECT title FROM movie_grab LIMIT 1)")
+            .ends_with("x265-GOOD")
+    );
+}

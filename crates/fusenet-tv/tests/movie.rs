@@ -553,3 +553,19 @@ fn efficient_prefers_hevc_and_4k_prefers_hdr() {
         assert_eq!(best(&movie, &[&plain, &better]), Some(better.as_str()));
     }
 }
+
+#[test]
+fn a_preferred_edition_beats_a_better_source_and_an_explicit_language_permits_a_dub() {
+    let mut movie = wanted("Quiet Harbor", 2019);
+    movie.wish.resolution = "1080p|14|0|0|0|0|+10 Director's Cut\nrequire German"
+        .parse()
+        .unwrap();
+    let names = [
+        "Quiet.Harbor.2019.GERMAN.1080p.BluRay.x265-A",
+        "Quiet.Harbor.2019.Director.s.Cut.German.1080p.WEB-DL.x264-B",
+        "Quiet.Harbor.2019.Director.s.Cut.1080p.REMUX.x265-C",
+    ];
+    assert_eq!(best(&movie, &names), Some(names[1]));
+    movie.wish.resolution = "1080p|14|0|0|0|0|+10 x265".parse().unwrap();
+    assert_eq!(best(&movie, &names), Some(names[2]));
+}

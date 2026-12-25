@@ -1575,3 +1575,89 @@ fn profiles_pick_by_resolution_source_and_size_and_accept_lower_only_when_asked(
     show.wish.upgrade = true;
     assert_eq!(picks(&show, &wants, &offers[2..]), [1]);
 }
+
+#[test]
+fn custom_formats_require_or_reject_terms_and_sum_weights_before_source() {
+    let mut show = show();
+    let rules = "balanced|30|60|1|10|5|require ENG|MULTI\nreject CAM\n+10 x265|HEVC\n+4 HDR10\n+3 Atmos\n-30 group:BAD";
+    show.wish.resolution = rules.parse().unwrap();
+    assert_eq!(show.wish.resolution.to_string(), rules);
+    let release = |format: &str| Offer {
+        size: 5 * 1024 * 1024,
+        posted: Some(NOW - 3600),
+        ..offer(&format!("Show.Name.S01E01.1080p.{format}"))
+    };
+    let offers = [
+        release("ENG.x265.WEB-DL-A"),
+        release("MULTI.HEVC.HDR10.Atmos.BluRay-B"),
+        release("MULTI.HEVC.HDR10.Atmos.WEB-DL-BAD"),
+        release("ENG.CAM.x265.HDR10.Atmos.WEB-DL-C"),
+        release("BENGALI.HEVC.HDR10.Atmos.WEB-DL-D"),
+    ];
+    assert_eq!(picks(&show, &one((1, 1)), &offers), [1]);
+    for bad in &offers[2..] {
+        assert!(picks(&show, &one((1, 1)), std::slice::from_ref(bad)).is_empty());
+    }
+    let mut candidate = release("ENG.x265.WEB-DL-A");
+    for (size, age, accepted) in [
+        (1, 3600, true),
+        (10, 3600, true),
+        (11, 3600, false),
+        (0, 3600, false),
+        (5, 3599, false),
+    ] {
+        candidate.size = size * 1024 * 1024;
+        candidate.posted = Some(NOW - age);
+        assert_eq!(
+            !picks(&show, &one((1, 1)), std::slice::from_ref(&candidate)).is_empty(),
+            accepted
+        );
+    }
+    candidate.posted = None;
+    assert!(picks(&show, &one((1, 1)), &[candidate]).is_empty());
+}
+
+#[test]
+fn a_profile_window_is_counted_from_the_first_file() {
+    let mut show = show();
+    show.wish.resolution = "uhd|30|0|0|0|0|".parse().unwrap();
+    show.wish.upgrade = true;
+    let held = Held {
+        first: Some(NOW - 30 * 86_400 + 1),
+        picture: Picture {
+            quality: Quality {
+                resolution: R::R720,
+                source: S::WebDl,
+            },
+            revision: 1,
+        },
+        replace: false,
+    };
+    assert!(show.wish.seeks(&held, NOW));
+    assert!(!show.wish.seeks(&held, NOW + 1));
+    let mut wants = one((1, 1));
+    wants.episodes.clear();
+    wants.held.insert((1, 1), held);
+    assert_eq!(
+        picks(&show, &wants, &[offer("Show.Name.S01E01.2160p.WEB-DL-GRP")]),
+        [0]
+    );
+}
+
+#[test]
+fn malformed_or_excessive_release_rules_are_refused() {
+    for rules in [
+        "any|0|0|0|0|0|",
+        "any|366|0|0|0|0|",
+        "any|1|10081|0|0|0|",
+        "any|1|0|5|4|0|",
+        "any|1|0|0|0|0|require ",
+        "any|1|0|0|0|0|+200000 x265",
+        "any|1|0|0|0|0|+1 WEB||DV",
+        "any|1|0|0|0|0|reject ...",
+        "any|1|0|0|0|0|unknown ENG",
+        &format!("any|1|0|0|0|0|+1 {}", "a".repeat(4097)),
+    ] {
+        assert!(rules.parse::<ResolutionFilter>().is_err(), "{rules}");
+    }
+}
