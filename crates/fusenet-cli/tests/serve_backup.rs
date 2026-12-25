@@ -15,6 +15,7 @@ use fusenet_server::store::{DataDirLock, Store};
 use support::config_edit::{call, call_with};
 use support::sab::{nzb, upload};
 use support::serve::{Opts, Serve, config_text, is_root};
+use support::stack::{Make, Stack};
 
 const KEYS_IN_SECRETS: &str = "api_key_env = \"FUSENET_TEST_API_KEY\"\n";
 const FAILED: &str = r#"{"value":{"result":false,"message":false}}"#;
@@ -165,6 +166,70 @@ async fn the_database_copy_opens_with_the_store_and_holds_the_job() {
     assert_eq!(queue.len(), 1);
     assert_eq!(queue[0].name, "Show.One");
     store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_restored_backup_resumes_the_paused_download_with_its_original_key_and_job_id() {
+    let mut stack = Stack::start(
+        "backup-resume",
+        Make {
+            files: vec![("episode.bin", 600_000)],
+            part_size: 20_000,
+            ..Make::default()
+        },
+    )
+    .await;
+    let last = support::last_article(&stack.source, 0);
+    stack
+        .news
+        .set_faults(support::holding(&Default::default(), [last]));
+    let key = stack.key();
+    let id = stack.add("Show.One").await;
+    stack
+        .until(&id, "partly downloaded", |list, slot| {
+            list == "queue"
+                && slot.get("status").str() == "Downloading"
+                && slot.get("mbleft").str() != slot.get("mb").str()
+        })
+        .await;
+    let pause = stack
+        .call(&format!("mode=queue&name=pause&value={id}"))
+        .await;
+    assert!(pause.get("status").bool());
+    stack
+        .until(&id, "paused", |list, slot| {
+            list == "queue" && slot.get("status").str() == "Paused"
+        })
+        .await;
+    let answer = call(&stack.serve, "mode=config&name=create_backup").await;
+    let copy = made(&answer.text());
+    assert!(stack.serve.stop().await.success());
+
+    // Restore only the backup set into an empty directory. Keep the separate work
+    // directory and bring back the NZBs, which the database references by name.
+    let data = stack.serve.data_dir();
+    let old = stack.serve.scratch.root.join("before-restore");
+    std::fs::rename(&data, &old).unwrap();
+    std::fs::create_dir(&data).unwrap();
+    let saved = old.join(copy.strip_prefix(&data).unwrap());
+    for file in ["fusenet.db", "config.toml"] {
+        std::fs::copy(saved.join(file), data.join(file)).unwrap();
+    }
+    std::fs::rename(old.join("nzb"), data.join("nzb")).unwrap();
+    stack.news.set_faults(Default::default());
+    stack.serve.restart().await;
+    assert!(stack.key() == key);
+    let (list, slot) = stack.find(&id).await.unwrap();
+    assert_eq!((list, slot.get("status").str()), ("queue", "Paused"));
+    let resume = stack
+        .call(&format!("mode=queue&name=resume&value={id}"))
+        .await;
+    assert!(resume.get("status").bool());
+    stack.completed(&id).await;
+    assert_eq!(
+        support::sha256_file(&stack.folder("Show.One").join("episode.bin")),
+        stack.source.expected_sha256(0).unwrap()
+    );
 }
 
 #[tokio::test]
