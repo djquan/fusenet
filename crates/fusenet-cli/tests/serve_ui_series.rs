@@ -3637,6 +3637,12 @@ async fn the_series_gallery_shows_the_cast_and_exports_a_tvshow_nfo() {
     ]);
     let id = world.add(8, "any", "none").await;
     let before = world.tvmaze.requests();
+    let list = support::markup::unescape(&world.get("/series?sort=-missing").await.text());
+    assert!(list.contains("/series?view=posters&sort=-missing"));
+    let sorted =
+        support::markup::unescape(&world.get("/series?view=posters&sort=-missing").await.text());
+    assert!(sorted.contains("/series?sort=-missing"));
+    assert!(sorted.contains(&format!("?view=posters&sort=-missing&preview={id}")));
     let grid = world.get("/series?view=posters").await.text();
     assert!(grid.contains("id=\"media-preview\"") && grid.contains("Miriam"));
     assert!(grid.contains(&format!("/series/{id}/poster")));

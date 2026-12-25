@@ -1372,6 +1372,12 @@ async fn poster_browsing_and_movie_nfo_use_only_the_saved_metadata_and_keyless_a
     let list = world.page("/movies").await;
     assert!(list.contains("/movies?view=posters"));
     assert!(!list.contains("/poster\""));
+    let list = support::markup::unescape(&world.page("/movies?sort=-title").await);
+    assert!(list.contains("/movies?view=posters&sort=-title"));
+    let sorted = support::markup::unescape(&world.page("/movies?view=posters&sort=-title").await);
+    assert!(sorted.contains("/movies?sort=-title"));
+    assert!(sorted.contains("?view=posters&sort=-title&preview=2"));
+    assert!(sorted.contains(r#"<h2>Rain & Sun"#));
     let grid = world.page("/movies?view=posters&preview=1").await;
     assert!(grid.contains(&format!("{at}/poster\"")) && grid.contains("loading=\"lazy\""));
     assert!(!grid.contains("elsewhere") && !grid.contains(TMDB_KEY));
