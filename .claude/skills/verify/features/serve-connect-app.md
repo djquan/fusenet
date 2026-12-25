@@ -34,7 +34,7 @@ Preconditions: `FIXTURE=sonarr-import-video scripts/launch.sh --serve --serve-ne
 
 ## Gotchas
 
-- The apps run on the host network, so they reach fusenet at `127.0.0.1:<port>`, and a port that the script picks is free when it picks it. A host where something else holds the `20000` to `20400` range says so as a failed launch.
+- The apps run on the host network. The journey asks the operating system for a free loopback port for each app and checks that its API answers there.
 - An app lists a key as `********`, so the journey never reads a key back: it shows a key is right by the app's own test passing, and wrong by it failing.
 - Sonarr tests an indexer and a client when it saves them, so each step of the journey that adds or changes one costs the fake indexer a request, and `$RUN/indexer.requests` has them.
 - Radarr and Lidarr refuse an indexer that returns nothing in their categories, even with `forceSave`. The harness's indexer lists episodes, so the journey adds a third indexer (`--movies 3 --albums 3`) and turns the first off, which is what a user with TV-only and movie indexers sees.

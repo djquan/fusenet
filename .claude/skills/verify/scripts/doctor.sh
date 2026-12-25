@@ -55,10 +55,24 @@ if [ "${PUSHOVER_PORT:-0}" != 0 ]; then
   check "the fake Pushover pid $pushover_pid owns port $PUSHOVER_PORT" sh -c "lsof -nP -a -p $pushover_pid -iTCP:$PUSHOVER_PORT -sTCP:LISTEN"
 fi
 check "fusenet binary exists" test -x "$FUSENET"
-check "fusenet is newer than the sources it is built from" sh -c \
-  "! find '$ROOT/crates' -name '*.rs' -not -path '*/fusenet-testserver/*' -not -path '*/tests/*' -not -path '*/benches/*' -newer '$FUSENET' | grep -q ."
-check "serve is newer than the test server and yEnc sources" sh -c \
-  "! find '$ROOT/crates/fusenet-testserver' '$ROOT/crates/fusenet-yenc' -name '*.rs' -not -name serve-indexer.rs -not -name serve-tvmaze.rs -not -name serve-tmdb.rs -not -name serve-pushover.rs -not -path '*/tests/*' -not -path '*/benches/*' -newer '$SERVE' | grep -q ."
+# Cargo lists the inputs of each binary, including embedded templates and assets.
+# A change to an unrelated unit test should not make a fresh build fail the check.
+current_build() {
+  python3 -I - "$1" <<'PYBUILD'
+from pathlib import Path
+import shlex, sys
+binary = Path(sys.argv[1])
+built = binary.stat().st_mtime_ns
+rule = binary.with_suffix(".d").read_text().splitlines()[0]
+target, _, sources = rule.partition(": ")
+inputs = shlex.split(sources)
+if not inputs or Path(shlex.split(target)[0]).resolve() != binary.resolve():
+    sys.exit(1)
+sys.exit(any(Path(source).stat().st_mtime_ns > built for source in inputs))
+PYBUILD
+}
+check "fusenet is newer than the sources it is built from" current_build "$FUSENET"
+check "serve is newer than the sources it is built from" current_build "$SERVE"
 check "the NZB parses" "$FUSENET" inspect "$NZB"
 check "config is not readable by others" sh -c "[ \$(stat -c %a '$CONFIG' 2>/dev/null || stat -f %Lp '$CONFIG') = 600 ]"
 if [ "$TLS" = 1 ]; then
