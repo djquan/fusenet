@@ -19,6 +19,8 @@ python3 -I bench/pages.py --base OLD/fusenet --new target/release/fusenet \
   --examples target/release/examples --scratch ~/fusenet-bench/pages
 ```
 
+Use a dedicated scratch directory for both tools. Give each build in `busy.py` a distinct, single directory name like `old` or `new`. The first build seeds the library. Adding a build copies the first store and leaves earlier stores in place.
+
 `busy.py` measures what the library costs a download and what the work costs a page, on the same stores and with as many builds as you name: the posts of `run.py` through each build with Home open, the pages while a post downloads and repairs, unpacks, a film is copied to another file system, 20 searches run or five phones have Home open, and the server at rest in windows of a minute.
 
 ```sh

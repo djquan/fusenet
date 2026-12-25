@@ -357,22 +357,32 @@ def database(home):
     return next(iter(home.glob("**/fusenet.db")))
 
 
-def prepare(args, base, new, results):
-    """Fills a home for each build, and times the first start of the new one on the base's."""
-    now = int(time.time())
-    for app in (base, new):
-        shutil.rmtree(app.home, ignore_errors=True)
+def seed(base, now):
     base.configure()
     base.start()
     add_queue(base)
     base.stop()
     fill(database(base.home), now)
+
+
+def clone_store(base, new, now):
     shutil.copytree(base.home, new.home)
     new.configure()
     # The settings name the folder of the base; the database's own rows name neither.
     first = new.start()
     new.stop()
     fill(database(new.home), now)
+    return first
+
+
+def prepare(args, base, new, results):
+    """Fills a home for each build, and times the first start of the new one on the base's."""
+    now = int(time.time())
+    for app in (base, new):
+        if app.home.exists():
+            shutil.rmtree(app.home)
+    seed(base, now)
+    first = clone_store(base, new, now)
     results["migrate"] = {"db_mb": database(base.home).stat().st_size / 1e6, "first_s": first,
                           "after_s": [], "base_s": []}
     for _ in range(args.rounds):
@@ -636,9 +646,10 @@ def main():
     parts = args.parts or ["migrate", "pages", "phone", "open"]
     results = {"load": [run.load_average()], "started": time.strftime("%F %T")}
     fakes = Fakes(args.examples.resolve(), args.scratch)
-    apps = (App("base", args.base, args.scratch / "base", 18301, fakes),
-            App("new", args.new, args.scratch / "new", 18302, fakes))
+    apps = []
     try:
+        apps.append(App("base", args.base, args.scratch / "base", 18301, fakes))
+        apps.append(App("new", args.new, args.scratch / "new", 18302, fakes))
         if not args.reuse:
             prepare(args, *apps, results)
         for app in apps:
