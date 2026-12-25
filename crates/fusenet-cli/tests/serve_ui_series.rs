@@ -170,6 +170,16 @@ impl World {
         no_server: bool,
         indexer: Option<IndexerServer>,
     ) -> Self {
+        Self::build_with_file(name, library, no_server, indexer, "a.bin").await
+    }
+
+    async fn build_with_file(
+        name: &str,
+        library: bool,
+        no_server: bool,
+        indexer: Option<IndexerServer>,
+        video: &'static str,
+    ) -> Self {
         let indexer_lines = indexer.as_ref().map_or_else(String::new, |indexer| {
             format!(
                 "\n[[indexer]]\nid = 3\nname = \"Fake\"\nurl = \"{}\"\napi_key = \"{INDEXER_KEY}\"\n\
@@ -193,7 +203,7 @@ impl World {
         let stack = Stack::start(
             name,
             Make {
-                files: vec![("a.bin", 300_000)],
+                files: vec![(video, 300_000)],
                 part_size: 100_000,
                 no_server,
                 downloads: format!(
