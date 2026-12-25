@@ -416,16 +416,33 @@ def part_pages(args, apps, results):
         app.start()
         app.login()
     time.sleep(args.settle)
-    for path in PAGES + polls(apps[-1]):
-        name = re.sub(r"[?&](apikey|key|jobs|seen)=[\w.,]*", "", path) + (
-            " (poll)" if path.startswith("/?") else "")
+    # Calendar links and Home poll cursors belong to a single store. Pair the
+    # requests by their public labels and keep the original paths with each app.
+    requests = {}
+    for app in apps:
+        for path in PAGES + polls(app):
+            parts = urllib.parse.urlsplit(path)
+            query = urllib.parse.urlencode([
+                (key, value) for key, value in urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
+                if key not in ("apikey", "key", "jobs", "seen")
+            ])
+            name = parts.path + ("?" + query if query else "")
+            if path.startswith("/?"):
+                name += " (poll)"
+            requests.setdefault(name, {})[app.label] = path
+    for name, paths in requests.items():
+        if len(paths) != len(apps):
+            print(f"  {name}: skipped, no matching link on both builds")
+            continue
         rows = {app.label: [] for app in apps}
         seen = {}
         loads = []
         for _ in range(args.rounds + 1):
             loads.append(run.load_average()[0])
             for app in apps:
-                took, status, body = app.page(path)
+                took, status, body = app.page(paths[app.label])
+                if status in (401, 403):
+                    raise SystemExit(f"{app.label} {name} refused the benchmark request ({status})")
                 rows[app.label].append(took)
                 seen[app.label] = (status, len(body))
         out[name] = {label: {"ms": took[1:], "status": seen[label][0], "bytes": seen[label][1]}
