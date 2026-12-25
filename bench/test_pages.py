@@ -50,6 +50,27 @@ class PageComparison(unittest.TestCase):
 
 
 class BusyStores(unittest.TestCase):
+    def test_a_run_leaves_unrelated_folders_in_scratch_and_on_the_other_disk_alone(self):
+        release = pages.REPO / "target/release"
+        with contextlib.ExitStack() as stack:
+            scratch = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+            for name in ("base", "fakes", "films-base"):
+                folder = scratch / name
+                folder.mkdir()
+                (folder / "keep").write_text("unrelated")
+            fakes = pages.Fakes(release / "examples", scratch)
+            stack.callback(fakes.stop)
+            with self.subTest(folder="fakes"):
+                self.assertTrue((scratch / "fakes/keep").is_file())
+            with self.subTest(folder="base"), self.assertRaisesRegex(SystemExit, "benchmark"):
+                pages.App("base", release / "fusenet", scratch / "base", 18301, fakes)
+            with busy.film_library(scratch, "base") as library:
+                self.assertNotEqual(Path(library), scratch / "films-base")
+                self.assertTrue(Path(library).is_dir())
+            self.assertFalse(Path(library).exists())
+            for name in ("base", "fakes", "films-base"):
+                self.assertEqual((scratch / name / "keep").read_text(), "unrelated")
+
     def test_build_labels_are_checked_before_starting_helpers(self):
         with tempfile.TemporaryDirectory() as root:
             scratch = Path(root) / "scratch"
