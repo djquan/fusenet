@@ -185,3 +185,83 @@ async fn a_post_with_a_rar_set_and_a_zip_unpacks_the_rar_and_passes_the_zip_thro
     assert_eq!(left[0].get("name").str(), "extras.zip");
     assert_eq!(left[0].get("format").str(), "zip");
 }
+
+async fn with_rules(rig: &Rig, rules: &str, args: &[&str]) -> Run {
+    let config = rig.config(&Setup {
+        extra: format!("\n[downloads]\n{rules}\n"),
+        ..rig.setup()
+    });
+    rig.download_with(&config, args, &[]).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cleanup_skips_samples_and_listed_suffixes_only_after_unpacking() {
+    let mut files = fixture_files("dod4-stored-multivolume");
+    for name in [
+        "Show-SAMPLE.MKV",
+        "Resampled.mkv",
+        "sample.txt",
+        "Notes.NFO",
+    ] {
+        files.push((name.to_owned(), name.as_bytes().to_vec()));
+    }
+    let rig = Rig::plain(ArticleSource::Files {
+        files,
+        part_size: PART,
+    })
+    .await;
+    let rules = "ignore_samples = true\ncleanup_list = ['.nfo', 'BIN']";
+    let run = with_rules(&rig, rules, &["--json"]).await;
+    assert_eq!(run.code(), 0, "{}", run.stdout());
+    let tree = tree_hashes(&rig.out_dir());
+    assert_eq!(
+        tree.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["Resampled.mkv", "readme.txt", "sample.txt"]
+    );
+    let done = run.last_event();
+    let removed = done.get("removed").arr();
+    for name in ["Show-SAMPLE.MKV", "Notes.NFO", "movie.bin", "sub/extra.bin"] {
+        assert!(
+            removed.iter().any(|item| item.get("name").str() == name),
+            "{done:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cleanup_refuses_unwanted_files_and_empty_results_without_discarding_the_download() {
+    for rules in [
+        "unwanted_extensions = ['Bin']",
+        "cleanup_list = ['bin', 'txt']",
+    ] {
+        let rig = Rig::plain(fixture_source("dod4-stored-multivolume", PART)).await;
+        let failed = with_rules(&rig, rules, &["--json"]).await;
+        assert_eq!(failed.code(), 4, "{}", failed.stdout());
+        assert!(!rig.out_dir().exists());
+        assert!(the_work_dir(&rig.scratch).is_some());
+        let retry = rig.download(&["--json"]).await;
+        assert_eq!(retry.code(), 0, "{}", retry.stdout());
+        assert!(retry.last_event().get("resumed_segments").uint() > 0);
+        assert_eq!(
+            tree_hashes(&rig.out_dir()),
+            expected_outputs("dod4-stored-multivolume")
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cleanup_rejects_patterns_and_does_not_apply_to_a_raw_download() {
+    let rig = Rig::plain(post_with(&packed("extras.zip", false))).await;
+    let bad = with_rules(&rig, "cleanup_list = ['*.zip']", &[]).await;
+    assert_eq!(bad.code(), 2);
+    assert!(bad.stderr().contains("cleanup_list"), "{}", bad.stderr());
+    let raw = with_rules(
+        &rig,
+        "cleanup_list = ['nfo']\nunwanted_extensions = ['zip']",
+        &["--download-only"],
+    )
+    .await;
+    assert_eq!(raw.code(), 0, "{}", raw.stderr());
+    assert_eq!(sha256_file(&rig.output("extras.zip")), rig.expected(0));
+    assert_eq!(sha256_file(&rig.output("post.nfo")), rig.expected(1));
+}
