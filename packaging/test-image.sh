@@ -89,6 +89,17 @@ size=$(docker image inspect --format '{{.Size}}' "$image") || die "no image $ima
 echo "image size: $(docker image ls --format '{{.Size}}' "$image") as docker lists it ($size bytes by docker image inspect)"
 expect "the image is under 100 MB" test "$size" -lt 100000000
 
+# Decrypt a real fixture on a read-only filesystem with the decoder limits the engine uses.
+check_decoder() {
+  docker run --rm -i --network none --read-only \
+    -v "$root/fixtures/e2e/archives/post.7z:/post.7z:ro" \
+    --entrypoint /usr/bin/prlimit "$image" \
+    --as=1073741824 --core=0 --fsize=0 --cpu=30 -- /usr/bin/7z x -so -t7z -mmt1 -bse0 -bsp0 -- /post.7z \
+    < "$root/fixtures/e2e/archives/password.txt" > "$work/extracted" &&
+    echo "3684189c5143f2f8dcff58744f504e3e0e510d99e146614df5b5c77d2cfc7711  $work/extracted" | sha256sum -c -
+}
+expect "the non-root image decodes an encrypted archive through a bounded pipe" check_decoder
+
 # --- the test servers
 target=${CARGO_TARGET_DIR:-$root/target}
 (cd "$root" && cargo build -q -p fusenet-testserver --example serve --example serve-indexer) \
