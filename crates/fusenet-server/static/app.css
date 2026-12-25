@@ -5076,8 +5076,10 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
     margin-left: auto;
   }
 
-  /* Only the TVmaze number needs its label in the line of facts. */
+  /* The selected numbering says “By season”, “By air date” or “By absolute number”.
+     Keep the label for assistive technology and leave room for the resolution beside it. */
   .show-facts > div:not(:last-child) > dt,
+  .show-numbering > label[for],
   .show-resolution > label[for]:not([for="movie-availability"]),
   .episodes--wanted .state--wanted {
     position: absolute;
@@ -5091,6 +5093,7 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
     gap: 0 var(--space-3);
   }
 
+  .show-numbering > select,
   .show-resolution > select {
     padding-inline: var(--space-1);
   }
