@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use crate::app::AppState;
 use crate::domain::{
     Timestamp,
-    stats::{self, Calendar, DayCount},
+    stats::{Calendar, DayCount},
 };
 use crate::settings::Live;
 use crate::store::{MetaKey, Store, StoreError};
@@ -162,30 +162,30 @@ impl Plan {
         if !self.backup.is_empty() {
             minute(&self.backup)?;
         }
-        let cal = Calendar::of(now);
-        let reached = |limit: &str, name: Option<&str>| {
-            let bytes = parse_size(limit).ok()?.bytes();
-            if bytes == 0 {
-                return None;
+        if self.quota.is_empty() && self.providers.is_empty() {
+            return Some(state);
+        }
+        let calendar = Calendar::of(now);
+        let period = self.period_start(&calendar)?..=calendar.today.as_str();
+        let mut total = 0u64;
+        let mut by_server = BTreeMap::new();
+        for row in days.iter().filter(|row| period.contains(&row.day.as_str())) {
+            total = total.saturating_add(row.bytes);
+            if !self.providers.is_empty() {
+                let used = by_server.entry(row.server.as_str()).or_insert(0u64);
+                *used = used.saturating_add(row.bytes);
             }
-            let sums = stats::sums(
-                days.iter()
-                    .filter(|d| d.day <= cal.today && name.is_none_or(|s| s == d.server)),
-                &cal,
-            );
-            let used = match self.period.as_str() {
-                "day" => sums.day,
-                "week" => sums.week,
-                "month" => sums.month,
-                _ => return None,
-            };
-            Some(used >= bytes)
+        }
+        let reached = |limit: &str, used: u64| {
+            let bytes = parse_size(limit).ok()?.bytes();
+            (bytes != 0).then_some(used >= bytes)
         };
         if !self.quota.is_empty() {
-            state.quota = reached(&self.quota, None)?;
+            state.quota = reached(&self.quota, total)?;
         }
         for (name, cap) in &self.providers {
-            if reached(cap, Some(name))? {
+            let used = by_server.get(name.as_str()).copied().unwrap_or_default();
+            if reached(cap, used)? {
                 state.blocked.insert(name.clone());
             }
         }

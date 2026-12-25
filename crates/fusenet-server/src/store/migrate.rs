@@ -45,6 +45,7 @@ pub(super) const MIGRATIONS: &[&str] = &[
     include_str!("migrations/030_library_roots.sql"),
     include_str!("migrations/031_release_profiles.sql"),
     include_str!("migrations/032_library_choices.sql"),
+    include_str!("migrations/033_quota_days.sql"),
 ];
 
 /// Takes `conn`'s database to the version of the last of `migrations`, each step in its own
@@ -303,7 +304,8 @@ mod tests {
                 "series_grab_series",
                 "series_search_episode",
                 "series_search_once",
-                "series_search_series"
+                "series_search_series",
+                "server_day_period"
             ]
         );
         assert!(

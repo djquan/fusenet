@@ -43,16 +43,17 @@ pub(super) fn days(conn: &Connection) -> Result<Vec<DayCount>, StoreError> {
         "SELECT server, day, bytes, articles_tried, articles_ok FROM server_day
          ORDER BY day, server",
     )?;
-    let rows = statement.query_map([], |row| {
-        Ok(DayCount {
-            server: row.get(0)?,
-            day: row.get(1)?,
-            bytes: counted(row.get(2)?),
-            tried: counted(row.get(3)?),
-            ok: counted(row.get(4)?),
-        })
-    })?;
-    Ok(rows.collect::<Result<_, _>>()?)
+    Ok(statement.query_map([], day)?.collect::<Result<_, _>>()?)
+}
+
+fn day(row: &rusqlite::Row<'_>) -> rusqlite::Result<DayCount> {
+    Ok(DayCount {
+        server: row.get(0)?,
+        day: row.get(1)?,
+        bytes: counted(row.get(2)?),
+        tried: counted(row.get(3)?),
+        ok: counted(row.get(4)?),
+    })
 }
 
 /// The sums over all servers, in one read: for all time, from the first of the month, from the
@@ -84,10 +85,13 @@ pub(super) fn quota_days(
     from: &str,
     through: &str,
 ) -> Result<Vec<DayCount>, StoreError> {
-    Ok(days(conn)?
-        .into_iter()
-        .filter(|row| (from..=through).contains(&row.day.as_str()))
-        .collect())
+    let mut statement = conn.prepare(
+        "SELECT server, day, bytes, articles_tried, articles_ok FROM server_day
+         WHERE day BETWEEN ?1 AND ?2 ORDER BY day, server",
+    )?;
+    Ok(statement
+        .query_map([from, through], day)?
+        .collect::<Result<_, _>>()?)
 }
 
 #[cfg(test)]
