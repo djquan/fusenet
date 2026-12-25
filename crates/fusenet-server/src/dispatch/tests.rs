@@ -553,6 +553,41 @@ fn waiting_job(n: usize, nzb: crate::store::StagedNzb, complete: &std::path::Pat
     }
 }
 
+#[tokio::test]
+async fn power_loss_recovery_is_still_owed_when_a_journal_cannot_be_discarded() {
+    use crate::store::MetaKey;
+
+    let data = TempDir::new("power-loss-locked");
+    let store = Store::open(DataDirLock::acquire(data.path()).unwrap()).unwrap();
+    let work = data.path().join("work");
+    let engine = Engine::new(Config::new(vec![ServerConfig::new("127.0.0.1", 1)], &work)).unwrap();
+    let nzb = store.stage(b"<nzb/>").await.unwrap();
+    let job = work.join(nzb.content().to_string());
+    store
+        .add_job(waiting_job(1, nzb, data.path()))
+        .await
+        .unwrap();
+    std::fs::create_dir_all(&job).unwrap();
+    let journal = std::fs::File::create(job.join("journal")).unwrap();
+    journal.lock().unwrap();
+    begin_run(&store, Some("before")).await.unwrap();
+    assert!(begin_run(&store, Some("after")).await.unwrap().power_loss);
+
+    let attempt = super::reconcile::power_loss(&store, &engine).await;
+    assert!(
+        store.meta(MetaKey::PowerLoss).await.unwrap().is_some(),
+        "the reboot marker was cleared while the suspect journal was still locked"
+    );
+    assert!(attempt.is_err());
+    assert!(job.join("journal").is_file());
+    journal.unlock().unwrap();
+    super::reconcile::power_loss(&store, &engine).await.unwrap();
+    assert!(!job.exists());
+    assert_eq!(store.meta(MetaKey::PowerLoss).await.unwrap(), None);
+    engine.shutdown().await;
+    store.shutdown().await.unwrap();
+}
+
 /// Each pass reads the whole queue, so a pass for every add of a burst reads it once per add:
 /// 1,000 adds read 500,000 rows, and what the readers allocate for them stays in the process
 /// (HP16: nothing grows with the queue). Woken by a burst, the dispatcher looks at once and then
