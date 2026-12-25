@@ -58,3 +58,58 @@ pub(super) fn apply(policy: &OutputPolicy, done: &mut Finished) -> Result<(), Jo
     done.results = kept;
     Ok(())
 }
+
+pub(super) fn sort(policy: &OutputPolicy, job: &str, done: &mut Finished) -> Result<(), JobError> {
+    use super::extract::{Claims, failed};
+    use crate::error::ExtractFailure;
+    use fusenet_rar::EntryPath;
+
+    let Some(pattern) = &policy.sort_format else {
+        return Ok(());
+    };
+    let mut claims = Claims::default();
+    let category = policy.category.as_deref().unwrap_or("default");
+    for (position, result) in done.results.iter_mut().enumerate() {
+        let original = &result.relative;
+        let invalid = || {
+            failed(
+                job,
+                ExtractFailure::UnsafeName {
+                    name: original.display().to_string(),
+                },
+            )
+        };
+        let stem = original
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .ok_or_else(invalid)?;
+        let extension = original
+            .extension()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty());
+        let mut path = pattern
+            .render(&[
+                ("job", job),
+                ("category", category),
+                ("index", &format!("{:02}", position + 1)),
+                (
+                    "extension",
+                    &extension.unwrap_or("none").to_ascii_lowercase(),
+                ),
+                ("stem", stem),
+            ])
+            .ok_or_else(invalid)?;
+        if let Some(ext) = extension {
+            path.push('.');
+            path.push_str(ext);
+        }
+        let entry = EntryPath::new(&path).ok_or_else(invalid)?;
+        if entry.as_components().any(|part| part.len() > 255) {
+            return Err(invalid());
+        }
+        result.relative = claims
+            .claim(&entry)
+            .map_err(|path| failed(job, ExtractFailure::PathConflict { path }))?;
+    }
+    Ok(())
+}

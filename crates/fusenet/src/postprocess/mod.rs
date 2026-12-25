@@ -144,6 +144,7 @@ pub(crate) struct DownloadedFile {
 /// What post-processing works on.
 #[derive(Debug)]
 pub(crate) struct PostInput {
+    pub(crate) job_name: String,
     /// The job's directory. Files are read from [`WorkDir::files`] and archives are unpacked into
     /// `extracted/` beside it.
     pub(crate) work: WorkDir,
@@ -309,6 +310,7 @@ enum Par2State {
 
 /// One job's post-processing, run in as many calls as it takes.
 pub(crate) struct PostProcessor {
+    job_name: String,
     work: WorkDir,
     mode: PostProcess,
     passwords: Vec<String>,
@@ -344,6 +346,7 @@ impl PostProcessor {
             passwords: input.passwords,
             keep_intermediates: input.keep_intermediates,
             output_policy: input.output_policy,
+            job_name: input.job_name,
             dictionary_cap: input.dictionary_cap,
             total_segments: input.total_segments,
             held: Vec::new(),
@@ -413,6 +416,7 @@ impl PostProcessor {
         let mut done = self.finish(unpacked);
         if self.mode == PostProcess::Unpack {
             cleanup::apply(&self.output_policy, &mut done)?;
+            cleanup::sort(&self.output_policy, &self.job_name, &mut done)?;
         }
         Ok(PostOutcome::Finished(done))
     }

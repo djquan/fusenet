@@ -189,7 +189,7 @@ Run them with `cargo test -p fusenet-cli`. The [`verify`](../../.claude/skills/v
 
 ## Extended unpacking
 
-On Linux, install 7-Zip at `/usr/bin/7z` and the util-linux `prlimit` at `/usr/bin/prlimit`. Use a build of 7-Zip with RAR support for encrypted RAR 4. The standard distroless image lacks both tools. For a custom container, install the tools and their runtime libraries in the final image and run fusenet as an unprivileged user.
+On Linux, install 7-Zip at `/usr/bin/7z` and the util-linux `prlimit` at `/usr/bin/prlimit`. Use a build of 7-Zip with RAR support for encrypted RAR 4. The [container image](../../packaging/README.md#archive-tools) includes both tools for ZIP and 7z. Debian’s decoder omits the RAR codec, so encrypted RAR 4 and RAR archives nested inside other archives need a separate installation with that codec.
 
 Enable **Unpack ZIP, 7z and nested archives with 7-Zip** in **Settings > Downloads**, set `unpack_archives = true` under `[downloads]`, or pass `--unpack-archives` to `fusenet download`. This setting only affects jobs that unpack. The native RAR reader still handles ordinary top-level RAR sets. Extra formats and nested archives must fit in one volume. Encrypted RAR 4 requires a password just as encrypted RAR 5 does.
 

@@ -25,6 +25,10 @@ pub enum PostProcess {
 /// Rules applied to a job's files after a successful unpack, before publication.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct OutputPolicy {
+    /// A relative path and file stem for each payload. By default keep its existing path.
+    pub sort_format: Option<crate::NamePattern>,
+    /// The category to use for the sorting pattern. Missing categories use `default`.
+    pub category: Option<String>,
     /// Use the system 7-Zip decoder for ZIP, 7z and encrypted single-volume RAR 4.
     /// Also unpack nested archives, up to four levels including the outermost.
     pub unpack_archives: bool,

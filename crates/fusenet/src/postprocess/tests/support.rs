@@ -487,6 +487,7 @@ impl Rig {
 
     pub(super) fn input(&self, mode: PostProcess) -> PostInput {
         PostInput {
+            job_name: "post".to_owned(),
             work: self.work.clone(),
             files: self.files.clone(),
             absent: self.absent.clone(),

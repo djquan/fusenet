@@ -814,6 +814,14 @@ impl Actor {
             };
             let mut options = engine_options(&row, &target);
             options.output_policy = (self.rules)().output_policy;
+            // The library importer needs the original video names to match episode numbers.
+            if row.source.is_library_grab() {
+                options.output_policy.sort_format = None;
+            }
+            let category = row.category.as_str();
+            if category != "*" {
+                options.output_policy.category = Some(category.to_owned());
+            }
             match engine.submit_to(configs.clone(), bytes, options).await {
                 Ok(handle) => {
                     return self

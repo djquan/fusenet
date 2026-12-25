@@ -15,6 +15,27 @@
 
 ARG RUST_VERSION=1.100.1
 
+# Debian ships the standalone 7zz binary without the non-free RAR codec. Copy the
+# executable itself, never a shell wrapper. Keep the libraries beside the Debian
+# licence files and source package versions for this particular image.
+FROM rust:${RUST_VERSION}-bookworm AS archive-tools
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends 7zip util-linux libsmartcols1 libstdc++6 \
+ && install -D /usr/bin/7zz /out/usr/bin/7z \
+ && install -D /usr/bin/prlimit /out/usr/bin/prlimit \
+ && for lib in libsmartcols.so.1 libstdc++.so.6; do \
+      install -D "$(ldconfig -p | awk -v lib="$lib" '$1 == lib {print $NF; exit}')" "/out/usr/lib/$lib" || exit 1; \
+    done \
+ && for pkg in 7zip util-linux libsmartcols1 libstdc++6; do \
+      install -Dm644 "/usr/share/doc/$pkg/copyright" "/out/usr/share/doc/$pkg/copyright" || exit 1; \
+    done \
+ && cp -a /usr/share/common-licenses /out/usr/share/ \
+ && dpkg-query -W -f='${source:Package} ${source:Version}\n' 7zip util-linux libsmartcols1 libstdc++6 \
+      > /out/usr/share/doc/archive-sources
+
+FROM gcr.io/distroless/cc-debian12:nonroot AS runtime
+COPY --from=archive-tools /out/ /
+
 FROM rust:${RUST_VERSION}-bookworm AS build
 ARG CARGO_BUILD_JOBS
 WORKDIR /src
@@ -25,7 +46,7 @@ RUN cargo build --release --locked -p fusenet-cli
 RUN install -D target/release/fusenet /out/usr/local/bin/fusenet \
  && install -d -m 0700 /out/config
 
-FROM gcr.io/distroless/cc-debian12:nonroot
+FROM runtime
 COPY --from=build /out/usr/local/bin/fusenet /usr/local/bin/fusenet
 COPY LICENSE THIRD-PARTY-NOTICES /usr/share/doc/fusenet/
 COPY --from=build --chown=65532:65532 /out/config /config

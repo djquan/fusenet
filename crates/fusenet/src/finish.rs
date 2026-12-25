@@ -112,6 +112,23 @@ pub(crate) fn publish_results(
         return Err(fail(&work.root)(error));
     }
     let recorded = work.placed();
+    if continuing && !recorded.is_empty() {
+        // A new sorting or cleanup rule must not silently leave the first run's files behind.
+        let planned: std::collections::HashSet<_> = results
+            .iter()
+            .map(|result| result.relative.as_os_str().as_encoded_bytes())
+            .collect();
+        if recorded
+            .iter()
+            .any(|path| !planned.contains(path.as_slice()))
+            && !is_empty(folder.as_fd()).map_err(fail(target))?
+        {
+            return Err(fail(target)(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the output names changed during publication. Restore the previous output rules and retry",
+            )));
+        }
+    }
     let mut placed: Vec<(PathBuf, u64)> = Vec::with_capacity(results.len());
     let mut ours: Vec<&Path> = Vec::with_capacity(results.len());
     for result in results {
@@ -338,6 +355,29 @@ mod tests {
             })
             .collect();
         (work, sources)
+    }
+
+    #[test]
+    fn a_changed_sort_rule_cannot_mix_two_layouts_after_a_crash() {
+        let base = scratch("sort-restart");
+        let (work, sources) = job(&base, &[("a", b"1"), ("b", b"2")]);
+        let target = base.join("out/release");
+        fs::create_dir_all(&target).unwrap();
+        work.mark_publishing(&target).unwrap();
+        fs::hard_link(&sources[0], target.join("a")).unwrap();
+        work.record_placed(Path::new("a")).unwrap();
+        let renamed = [ResultFile {
+            file: None,
+            path: sources[0].clone(),
+            relative: "other/a".into(),
+        }];
+        assert!(publish_results(&work, &target, &renamed, true, &|| false, &|| false).is_err());
+        assert!(!target.join("other").exists());
+        assert_eq!(
+            publish(&work, &target, &sources, &|| false).unwrap().len(),
+            2
+        );
+        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

@@ -35,7 +35,8 @@ use crate::http::pages::render;
 use crate::http::reply;
 use crate::http::ui::{Chrome, Visit};
 
-const KEYS: [(&str, &str); 13] = [
+const KEYS: [(&str, &str); 14] = [
+    ("sort_format", "sort_format"),
     ("unpack_archives", "unpack_archives"),
     ("ignore_samples", "ignore_samples"),
     ("cleanup_list", "cleanup_list"),
@@ -83,6 +84,7 @@ fn path_text(path: &Option<PathBuf>) -> String {
 
 #[derive(Debug, Clone)]
 pub struct Values {
+    sort_format: String,
     unpack_archives: bool,
     ignore_samples: bool,
     cleanup_list: String,
@@ -108,6 +110,12 @@ impl Values {
             HistoryRetention::Number(n) => ("number", n.to_string()),
         };
         Self {
+            sort_format: downloads
+                .output_policy
+                .sort_format
+                .as_ref()
+                .map_or("", fusenet::NamePattern::as_str)
+                .to_owned(),
             unpack_archives: downloads.output_policy.unpack_archives,
             ignore_samples: downloads.output_policy.ignore_samples,
             cleanup_list: downloads.output_policy.cleanup_list.join(", "),
@@ -135,6 +143,7 @@ impl Values {
     fn from_form(fields: &[(String, String)], prefix: &str) -> Self {
         let text = |name| field(fields, &format!("{prefix}{name}")).trim().to_owned();
         Self {
+            sort_format: text("sort_format"),
             unpack_archives: text("unpack_archives") == "on",
             ignore_samples: text("ignore_samples") == "on",
             cleanup_list: text("cleanup_list"),
@@ -308,6 +317,18 @@ fn apply(document: &mut DocumentMut, change: &Change, now: &Settings, unchanged:
     let edits = [
         (
             edited(
+                values.sort_format
+                    != was
+                        .output_policy
+                        .sort_format
+                        .as_ref()
+                        .map_or("", fusenet::NamePattern::as_str),
+                &["sort_format"],
+            ),
+            "sort_format",
+        ),
+        (
+            edited(
                 values.unpack_archives != was.output_policy.unpack_archives,
                 &["unpack_archives"],
             ),
@@ -386,6 +407,7 @@ fn apply(document: &mut DocumentMut, change: &Change, now: &Settings, unchanged:
     };
     for (_, key) in edits.iter().filter(|(edited, _)| *edited) {
         match *key {
+            "sort_format" => text_key(table, key, &values.sort_format),
             "unpack_archives" => put(table, key, Value::from(values.unpack_archives)),
             "ignore_samples" => put(table, key, Value::from(values.ignore_samples)),
             "cleanup_list" => super::form::list_key(table, key, &cleanup),
@@ -461,6 +483,12 @@ fn draw(values: &Values, errors: &Errors) -> Fields {
                 .hint("Empty: never pause. For example 10GB."),
         ]),
         jobs: all(vec![
+            Field::text(
+                p,
+                "sort_format",
+                "Sort finished files ({extension}/{stem})",
+                &values.sort_format,
+            ),
             Field::check(
                 p,
                 "unpack_archives",

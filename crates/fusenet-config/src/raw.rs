@@ -150,6 +150,7 @@ struct RawWeb {
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct RawDownloads {
+    sort_format: Option<String>,
     #[serde(default)]
     unpack_archives: bool,
     #[serde(default)]
@@ -728,8 +729,23 @@ fn downloads_of(raw: RawDownloads) -> Result<Downloads, ConfigError> {
             );
         }
     }
+    let sort_format = match set(raw.sort_format) {
+        None => None,
+        Some(text) => {
+            let Some(pattern) = fusenet::NamePattern::parse(
+                &text,
+                &["job", "category", "stem", "extension", "index"],
+                true,
+            ) else {
+                return refuse(TABLE, "`sort_format` must be a relative path using {job}, {category}, {stem}, {extension} or {index}".to_owned());
+            };
+            Some(pattern)
+        }
+    };
     Ok(Downloads {
         output_policy: fusenet::OutputPolicy {
+            sort_format,
+            category: None,
             unpack_archives: raw.unpack_archives,
             cleanup_list: raw.cleanup_list,
             unwanted_extensions: raw.unwanted_extensions,

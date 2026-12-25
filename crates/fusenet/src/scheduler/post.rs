@@ -184,6 +184,7 @@ impl Scheduler {
             }
         }
         PostInput {
+            job_name: self.job.name.clone(),
             work: self.job.work.clone(),
             files,
             absent,

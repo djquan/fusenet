@@ -62,6 +62,7 @@ Every key is optional unless it says required. `x`, `x_env` and `x_file` are one
 | `default_pp` | 3 | 0 to 3 |
 | `permissions` | none | Octal like `0775`, with read, write and execute for the owner |
 | `no_dupes` | `off` | `off`, `discard`, `pause`, `fail`, `tag` |
+| `sort_format` | none | Sort unpacked downloads inside the job folder, for example `"{category}/{extension}/{index} - {stem}"`. The original extension is added automatically. [Sorting rules](#sorting-downloads) |
 | `unpack_archives` | `false` | [Unpack ZIP, 7z, encrypted single-volume RAR 4 and nested archives](../fusenet-cli/README.md#extended-unpacking) with the system 7-Zip decoder |
 | `cleanup_list` | `[]` | Omit files with these extensions from unpacked jobs, for example `["nfo", "sfv"]`. If every file matches, the job fails and keeps its work directory |
 | `unwanted_extensions` | `[]` | Refuse the whole unpacked job before publication if a file has one of these extensions, for example `["exe", "scr"]`. This takes precedence over cleanup. Both lists ignore case and accept one leading dot |
@@ -197,3 +198,18 @@ A directory this process cannot write in, or a file that is a mount point (a sin
 - The file and `secrets.toml` are read with a 16 MiB limit.
 - A change made by someone else after the last check and before the rename is still lost. The window is the few microseconds between them, and no lock closes it, because an editor would not honour a lock.
 - The crate is Unix only (Linux, macOS, the BSDs), as `fusenet` is: the writer keeps the file's mode, owner and inode.
+
+
+## Sorting downloads
+
+Set **Sort finished files** in **Settings > Downloads** or set `sort_format` under `[downloads]`. A pattern replaces the original path after cleanup. Leave it empty to keep the original directories and names. Downloads grabbed by the series and movie watchers keep their original names until import so episode numbers stay available.
+
+| Field | Value |
+| --- | --- |
+| `{job}` | Job folder name |
+| `{category}` | Category, or `default` for an uncategorized job or the CLI |
+| `{stem}` | Original file name without its last extension |
+| `{extension}` | Lowercase extension without its dot, or `none` |
+| `{index}` | Position among the remaining files, starting at `01` |
+
+For example, `"{extension}/{job} - {index}"` turns the first file `clip.MKV` of the job `Fjord` into `Fjord/mkv/Fjord - 01.MKV`. Paths use `/` and stay inside the job folder. Patterns allow up to eight components and 16 fields in 512 bytes. Two files with the same name get separate numbers. If a job stopped while publishing, restore the original rules before resuming it.
