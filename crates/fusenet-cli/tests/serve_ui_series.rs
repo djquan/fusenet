@@ -3386,3 +3386,63 @@ async fn library_migration_reads_an_app_again_and_keeps_its_seasons_and_resoluti
     assert_eq!(std::fs::read(file).unwrap(), b"video");
     assert!(w.searches().is_empty());
 }
+
+#[tokio::test]
+async fn bulk_edit_applies_tags_profiles_and_latest_season_to_only_the_selection() {
+    let w = World::start("bulk-edit").await;
+    let a = w.add(526, "any", "none").await.to_string();
+    let b = w.add(4000, "any", "none").await.to_string();
+    let c = w.add(335, "any", "none").await.to_string();
+    let from = ("source", "series");
+    let address = "/settings/library/edit";
+    let response = w
+        .form(
+            address,
+            &[
+                from,
+                ("pick", &a),
+                ("pick", &b),
+                ("resolution", "balanced"),
+                ("monitor", "latest"),
+                ("add_tag", "Family"),
+            ],
+        )
+        .await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    let query = |id: &str| {
+        w.db().query_row("SELECT resolution, tags, (SELECT group_concat(DISTINCT season) FROM episode WHERE series=s.id AND monitored=1) FROM series s WHERE id=?1",[id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,Option<String>>(2)?))).unwrap()
+    };
+    for id in [&a, &b] {
+        assert_eq!(
+            query(id),
+            (
+                "balanced".to_owned(),
+                "Family".to_owned(),
+                Some("2".to_owned())
+            )
+        );
+    }
+    assert_eq!(query(&c), ("any".to_owned(), String::new(), None));
+    let filter = w
+        .form("/settings/library/manage", &[from, ("tag", "Family")])
+        .await
+        .text();
+    assert!(
+        filter.contains("The Office")
+            && filter.contains("Severance")
+            && !filter.contains("Sherlock")
+    );
+    let bad = w
+        .form(
+            address,
+            &[
+                from,
+                ("pick", &a),
+                ("pick", "9999999"),
+                ("remove_tag", "Family"),
+            ],
+        )
+        .await;
+    assert_eq!(bad.status, 409);
+    assert_eq!(query(&a).1, "Family");
+}
