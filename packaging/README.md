@@ -4,7 +4,7 @@ Three ways to run the server, and the tests that run each. The text for a user i
 
 | Path | What it is |
 | --- | --- |
-| [`Dockerfile`](../Dockerfile), [`.dockerignore`](../.dockerignore) | A multi-stage build: the pinned toolchain compiles a release `fusenet`, and the image is distroless `cc-debian12` plus that binary |
+| [`Dockerfile`](../Dockerfile), [`.dockerignore`](../.dockerignore) | A multi-stage build: the pinned toolchain compiles a release `fusenet`, and the image is distroless `cc-debian12` plus that binary and the [archive tools](#archive-tools) |
 | [`systemd/fusenet.service`](systemd/fusenet.service), [`systemd/sysusers.conf`](systemd/sysusers.conf) | A hardened unit and the user it runs as |
 | [`systemd/test-unit.sh`](systemd/test-unit.sh) | Runs the unit's settings on a real post, as root |
 | [`compose.yaml`](compose.yaml) | A sample Docker Compose file for the same image |
@@ -15,11 +15,11 @@ Three ways to run the server, and the tests that run each. The text for a user i
 
 ```text
 rust:1.100.1-bookworm  ──cargo build --release -p fusenet-cli──►  /usr/local/bin/fusenet (stripped)
-gcr.io/distroless/cc-debian12:nonroot  +  that binary  +  /config owned by 65532
+gcr.io/distroless/cc-debian12:nonroot  +  archive tools  +  that binary  +  /config owned by 65532
 ```
 
-- **Size.** 65.3 MB as `docker image ls` lists it, 17.8 MB as the registry would send it (`docker save`). The distroless base is 37.2 MB of that.
-- **What is in it.** glibc, libgcc, the CA bundle (`/etc/ssl/certs/ca-certificates.crt`, which `rustls-platform-verifier` reads, for HTTPS indexers and for TLS news servers that have no `ca_file`), the user `nonroot` (65532), `fusenet`, and `LICENSE` and `THIRD-PARTY-NOTICES` in `/usr/share/doc/fusenet`. No shell, no `curl`, no package manager.
+- **Size.** The image test checks that the built image is under 100 MB.
+- **What is in it.** glibc, libgcc, the CA bundle (`/etc/ssl/certs/ca-certificates.crt`, which `rustls-platform-verifier` reads, for HTTPS indexers and for TLS news servers that have no `ca_file`), the user `nonroot` (65532), `fusenet`, the [archive tools](#archive-tools), and `LICENSE` and `THIRD-PARTY-NOTICES` in `/usr/share/doc/fusenet`. No shell, no `curl`, no package manager.
 - **How it starts.** `ENTRYPOINT ["fusenet"]`, `CMD ["serve"]`, `FUSENET_CONFIG=/config/config.toml`, `VOLUME /config`, `EXPOSE 7272`, `USER 65532:65532`. With no config file, the first run makes `/config/config.toml`, its keys and the default categories, and listens on `0.0.0.0:7272`. Arguments after the image name go to `fusenet`, so `docker run fusenet serve --listen 127.0.0.1:9000` and `docker run fusenet auth rotate-key` work. The image has no shell to set a umask, so Docker's 022 applies unless the command passes one: `serve --umask 002` makes finished downloads group-writable, as Unraid's `nobody:users` shares need.
 - **Health check.** `HEALTHCHECK CMD ["fusenet", "health"]` every 30 s. With no shell there is nothing to run `curl` in, so `fusenet health` reads the config file, asks the server for `/ping`, and for a server with its own certificate trusts that certificate. It exits 0 only on a 200.
 - **Build arguments.** `RUST_VERSION` (default 1.100.1, which `test-image.sh` checks against `rust-toolchain.toml`) and `CARGO_BUILD_JOBS`. The build does not use BuildKit, so it works with the classic builder and with `buildx`. It takes 2 min 26 s from nothing on four pinned cores of the Framework 13 (`docker build --no-cache --cpuset-cpus 0-3 --build-arg CARGO_BUILD_JOBS=4 .`, with other builds running on the machine), plus the first pull of the 2.2 GB Rust image.
@@ -27,6 +27,14 @@ gcr.io/distroless/cc-debian12:nonroot  +  that binary  +  /config owned by 65532
 - **Open files.** Docker 29 starts a container with a soft limit of 1,024 files. `--ulimit nofile=65536:65536` removes the server's warning about it (`compose.yaml` sets it).
 - **Stopping.** `docker stop` sends SIGTERM. The server stops listening (requests in flight get up to 3 s), stops dispatching, gives the engine 8 s and the followers 5 s, writes the clean-exit flag and exits 0. That is about 16 s in the worst case and under a second when idle, so `--stop-timeout 30` (Compose `stop_grace_period: 30s`) keeps Docker's 10 s from killing a stop that has not finished. A kill is a crash by the plan's rules and loses nothing.
 - **Restarting.** The SABnzbd API's `restart` and `restart_repair` end the process with exit code 75, and `shutdown` with 0; the server never starts itself. `--restart on-failure` (Compose `restart: on-failure`) starts the container again after 75 and leaves it down after 0. `unless-stopped` and `always` restart on every exit, so `shutdown` is a restart too. The README and `compose.yaml` use `on-failure`. The Docker side was not run here (there is no Docker on this machine); the exit codes and the systemd side are what `serve_process.rs` and `systemd/test-unit.sh` show.
+
+### Archive tools
+
+The image ships Debian Bookworm’s standalone `7zz` as `/usr/bin/7z`, plus `/usr/bin/prlimit`, libsmartcols and libstdc++. With `unpack_archives = true` in `[downloads]`, the image can unpack ZIP and 7z files, including nested and encrypted files. Debian leaves the RAR codec out of this build. For encrypted RAR 4 or a RAR inside another archive, run fusenet with a [RAR-capable decoder](../crates/fusenet-cli/README.md#extended-unpacking). The native reader still handles ordinary top-level RAR sets, including encrypted RAR 5.
+
+The build installs packages from Debian’s signed repositories. The image keeps their copyright notices in `/usr/share/doc/<package>/copyright`, the licence texts in `/usr/share/common-licenses` and source package names and versions in `/usr/share/doc/archive-sources`. Matching sources are available from [Debian’s snapshot archive](https://snapshot.debian.org/). Rebuild the archive stage without the Docker cache to pick up security updates.
+
+The image test runs the decoder as the image user with a read-only filesystem and no network. It feeds the password on standard input and checks the output against the encrypted fixture’s SHA-256.
 
 ### What `test-image.sh` shows
 
