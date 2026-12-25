@@ -81,6 +81,7 @@ pub struct ReplaceFragment<'a> {
 
 /// The headers of the list, which sort it.
 pub struct Headers {
+    pub sort: String,
     pub title: Header,
     pub cinemas: Header,
     pub home: Header,
@@ -90,6 +91,7 @@ pub struct Headers {
 impl Headers {
     pub fn of(base: &str, sort: Sort) -> Self {
         Self {
+            sort: sort.value(),
             title: sort.header(base, SortKey::Title),
             cinemas: sort.header(base, SortKey::Cinemas),
             home: sort.header(base, SortKey::Home),

@@ -6,7 +6,7 @@
 {% call s::series_head(chrome.base) %}{% endcall %}
 {% call m::tabs(tabs, "Series") %}{% endcall %}
 <div class="list-head" data-list><p class="count" data-f="total">{{ count }}</p>
-{% if !shows.is_empty() %}<a class="btn btn--quiet" href="{{ chrome.base }}/series?view=posters">Posters</a><form method="post" action="{{ chrome.base }}/settings/library/manage"><input type="hidden" name="csrf" value="{{ chrome.csrf }}"><button class="btn" name="source" value="series">Edit</button></form>{% endif %}</div>
+{% if !shows.is_empty() %}<a class="btn btn--quiet" href="{{ chrome.base }}/series?view=posters&amp;sort={{ headers.sort }}">Posters</a><form method="post" action="{{ chrome.base }}/settings/library/manage"><input type="hidden" name="csrf" value="{{ chrome.csrf }}"><button class="btn" name="source" value="series">Edit</button></form>{% endif %}</div>
 {% if !shows.is_empty() %}<table id="shows" class="series-table shows">
 <thead><tr>{% call s::sort_header("col-title", headers.title, "Title") %}{% endcall %}<th scope="col" class="col-network">Network</th>{% call s::sort_header("col-status", headers.status, "Status") %}{% endcall %}{% call s::sort_header("col-count", headers.missing, "Episodes") %}{% endcall %}{% call s::sort_header("col-aired", headers.next, "Next air") %}{% endcall %}</tr></thead>
 <tbody>

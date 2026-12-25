@@ -183,6 +183,7 @@ struct Gallery<'a> {
     heading: &'static str,
     path: &'static str,
     count: String,
+    sort: String,
     preview: Option<&'a Card>,
     summary: Option<String>,
     cast: Vec<String>,
@@ -195,6 +196,7 @@ pub(super) async fn gallery(
     kind: LibraryKind,
     cards: Vec<Card>,
     count: String,
+    sort: String,
 ) -> Result<Response<Body>, StoreError> {
     let store = visit.app.store();
     let selected = visit
@@ -229,6 +231,7 @@ pub(super) async fn gallery(
             chrome,
             cards: &cards,
             count,
+            sort,
             heading,
             path,
             preview,

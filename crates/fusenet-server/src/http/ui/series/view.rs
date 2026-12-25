@@ -68,6 +68,7 @@ pub fn tabs(base: &str, current: &str) -> Vec<Tab> {
 
 /// The headers of the list of shows that sort it.
 pub struct Headers {
+    pub sort: String,
     pub title: Header,
     pub status: Header,
     pub missing: Header,
@@ -77,6 +78,7 @@ pub struct Headers {
 impl Headers {
     pub fn of(base: &str, sort: Sort) -> Self {
         Self {
+            sort: sort.value(),
             title: sort.header(base, SortKey::Title),
             status: sort.header(base, SortKey::Status),
             missing: sort.header(base, SortKey::Missing),

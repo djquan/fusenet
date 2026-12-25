@@ -336,6 +336,7 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
             crate::store::LibraryKind::Series,
             cards,
             count,
+            sort.value(),
         )
         .await
         .unwrap_or_else(|error| read_failed(&SeriesError::Store(error)));

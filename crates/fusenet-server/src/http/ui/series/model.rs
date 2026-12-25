@@ -219,7 +219,7 @@ impl Sort {
     }
 
     /// The value of `?sort=` that names this sort.
-    fn value(self) -> String {
+    pub(super) fn value(self) -> String {
         format!(
             "{}{}",
             if self.descending { "-" } else { "" },

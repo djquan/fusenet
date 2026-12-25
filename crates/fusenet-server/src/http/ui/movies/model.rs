@@ -421,16 +421,24 @@ impl Sort {
         )
     }
 
-    /// The header of `key` while the list is sorted this way: a second click turns the way.
-    pub fn header(self, base: &str, key: SortKey) -> Header {
+    pub(super) fn value(self) -> String {
         let name = Self::KEYS
             .into_iter()
-            .find(|(known, _)| *known == key)
+            .find(|(known, _)| *known == self.key)
             .map_or("title", |(_, name)| name);
+        let turn = if self.descending { "-" } else { "" };
+        format!("{turn}{name}")
+    }
+
+    /// The header of `key` while the list is sorted this way: a second click turns the way.
+    pub fn header(self, base: &str, key: SortKey) -> Header {
         let current = self.key == key;
-        let turn = if current && !self.descending { "-" } else { "" };
+        let next = Self {
+            key,
+            descending: current && !self.descending,
+        };
         Header {
-            href: format!("{base}/movies?sort={turn}{name}"),
+            href: format!("{base}/movies?sort={}", next.value()),
             aria: match (current, self.descending) {
                 (false, _) => "",
                 (true, true) => "descending",

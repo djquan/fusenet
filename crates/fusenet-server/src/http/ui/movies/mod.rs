@@ -276,6 +276,7 @@ async fn list(visit: &Visit, chrome: &Chrome) -> Result<Response<Body>, MovieErr
             crate::store::LibraryKind::Movies,
             cards,
             count,
+            sort.value(),
         )
         .await?);
     }
