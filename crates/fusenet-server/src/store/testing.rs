@@ -89,6 +89,7 @@ pub(crate) const LIBRARY_NOW: i64 = 1_800_000_000;
 pub(crate) fn with_library(shows: u32) -> (Connection, TempDir) {
     let dir = TempDir::new("with-library");
     let mut conn = Connection::open_in_memory().unwrap();
+    super::library::register_score(&conn).unwrap();
     conn.pragma_update(None, "foreign_keys", "ON").unwrap();
     super::migrate::migrate(
         &mut conn,

@@ -17,7 +17,7 @@ use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::library::{
-    MAX_WINDOW, Placing, SEARCH_AFTER_FILE, due_sql, rename_grab, resolution_sql, window_sql,
+    MAX_WINDOW, Placing, SEARCH_AFTER_FILE, below_sql, due_sql, rename_grab, window_sql,
 };
 use super::replaced::{GaveWay, gave_way};
 use super::{FileAge, LastSearch, SearchResult, SettledGrab, Store, StoreError, notices};
@@ -77,6 +77,7 @@ impl MovieRow {
                 quality: file.quality,
                 revision: self.age.revision,
             },
+            score: self.age.score,
             first: self.age.first.map(Timestamp::secs),
             replace: self.age.replace_asked.is_some(),
         })
@@ -266,7 +267,7 @@ const MOVIES_OF_JOBS: &str = "SELECT g.nzo_id, m.id, m.title FROM json_each(?1) 
 const MOVIE_COLUMNS: &str = "id, tmdb, imdb, title, original, year, year_was, status, runtime, \
                              cinemas, digital, physical, folder, resolution, upgrade, monitored, \
                              added, refreshed, file, file_size, file_quality, \
-                             file_revision, file_first, replace_asked, file_placed";
+                             file_revision, file_first, replace_asked, file_placed, file_release";
 
 /// The day the movie `m` is sought from, in SQL: `ReleaseDates::sought_from`.
 fn sought_sql() -> String {
@@ -945,7 +946,7 @@ fn queue_due(conn: &Connection, now: Timestamp, limit: u32) -> Result<usize, Sto
                  WHERE m.monitored = 1 AND m.file IS NOT NULL AND m.upgrade = 1 \
                    AND m.file_at > ?1 - {MAX_WINDOW} \
                    AND m.file_first > ?1 - {window} AND m.replace_asked IS NULL \
-                   AND {had} < {wish} AND {free} \
+                   AND {below} AND {free} \
                UNION ALL SELECT m.id, {another} FROM movie m INDEXED BY movie_replace \
                  WHERE m.replace_asked IS NOT NULL AND {free}) \
              WHERE at <= ?1 ORDER BY at, id LIMIT ?2",
@@ -953,8 +954,7 @@ fn queue_due(conn: &Connection, now: Timestamp, limit: u32) -> Result<usize, Sto
             wanted = due(&sought_sql(), &SEARCH_AFTER_OUT, Some(SEARCH_EVERY)),
             better = due("m.file_first", &SEARCH_AFTER_FILE, None),
             another = due("m.replace_asked", &SEARCH_AFTER_FILE, None),
-            had = resolution_sql("m.file_quality"),
-            wish = resolution_sql("m.resolution"),
+            below = below_sql("m", "m.resolution"),
             free = free_sql("?1"),
         ))?
         .execute(params![now.secs(), limit])?)
@@ -1280,6 +1280,8 @@ fn ask_replace(
 }
 
 fn movie_row(row: &Row<'_>) -> rusqlite::Result<MovieRow> {
+    let resolution = parsed::<ResolutionFilter>(row, 13)?;
+    let score = super::library::held_score(row, 25, &resolution)?;
     Ok(MovieRow {
         id: MovieId::new(row.get(0)?),
         tmdb: row.get(1)?,
@@ -1297,7 +1299,7 @@ fn movie_row(row: &Row<'_>) -> rusqlite::Result<MovieRow> {
         },
         folder: row.get(12)?,
         wish: Wish {
-            resolution: parsed::<ResolutionFilter>(row, 13)?,
+            resolution,
             upgrade: row.get(14)?,
         },
         monitored: row.get(15)?,
@@ -1312,6 +1314,7 @@ fn movie_row(row: &Row<'_>) -> rusqlite::Result<MovieRow> {
             None => None,
         },
         age: FileAge {
+            score,
             revision: row.get(21)?,
             first: time_opt(row, 22)?,
             replace_asked: time_opt(row, 23)?,

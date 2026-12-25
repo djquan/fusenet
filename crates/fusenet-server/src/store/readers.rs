@@ -49,6 +49,7 @@ impl Readers {
             )?;
             conn.busy_timeout(Duration::from_millis(BUSY_TIMEOUT))?;
             conn.pragma_update(None, "cache_size", CACHE_SIZE)?;
+            super::library::register_score(&conn)?;
             conns.push(conn);
         }
         Ok(Self {

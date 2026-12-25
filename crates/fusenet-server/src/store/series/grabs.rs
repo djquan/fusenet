@@ -7,7 +7,7 @@ use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::super::library::{
-    MAX_WINDOW, Placing, SEARCH_AFTER_FILE, due_sql, rename_grab, resolution_sql, window_sql,
+    MAX_WINDOW, Placing, SEARCH_AFTER_FILE, below_sql, due_sql, rename_grab, window_sql,
 };
 use super::super::notices;
 use super::super::replaced::{GaveWay, gave_way};
@@ -499,7 +499,7 @@ fn queue_due(conn: &Connection, now: Timestamp, limit: u32) -> Result<usize, Sto
                  WHERE s.monitored = 1 AND e.monitored = 1 AND e.number IS NOT NULL \
                    AND s.upgrade = 1 AND e.file_at > ?1 - {MAX_WINDOW} \
                    AND e.file_first > ?1 - {window} AND e.replace_asked IS NULL \
-                   AND {had} < {wish} AND {free} \
+                   AND {below} AND {free} \
                UNION ALL SELECT e.id, e.series, e.season, {another} \
                  FROM episode e INDEXED BY episode_replace \
                  WHERE e.replace_asked IS NOT NULL AND e.number IS NOT NULL AND {free}), \
@@ -515,8 +515,7 @@ fn queue_due(conn: &Connection, now: Timestamp, limit: u32) -> Result<usize, Sto
             wanted = due("e.aired", &SEARCH_AFTER_AIRING, Some(SEARCH_EVERY)),
             better = due("e.file_first", &SEARCH_AFTER_FILE, None),
             another = due("e.replace_asked", &SEARCH_AFTER_FILE, None),
-            had = resolution_sql("e.file_quality"),
-            wish = resolution_sql("s.resolution"),
+            below = below_sql("e", "s.resolution"),
             free = free_sql("?1"),
         ))?
         .execute(params![now.secs(), limit])?)

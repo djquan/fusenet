@@ -302,6 +302,7 @@ pub(super) fn held_file(episode: &EpisodeRow) -> Option<Held> {
             quality: file.quality,
             revision: episode.age.revision,
         },
+        score: episode.age.score,
         first: episode.age.first.map(Timestamp::secs),
         replace: episode.age.replace_asked.is_some(),
     })

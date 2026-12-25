@@ -30,6 +30,8 @@ pub struct Picture {
 /// The file an episode or a movie has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Held {
+    /// The original release's current format points, when it is known and scoring upgrades are on.
+    pub score: Option<i32>,
     /// What the release it came from said.
     pub picture: Picture,
     /// When the first file of the episode or the movie arrived, in unix seconds. `None` for a
@@ -78,6 +80,25 @@ impl Wish {
         larger || fixed
     }
 
+    /// Also permits a strictly higher score at the same resolution inside the upgrade
+    /// window. A score cannot undo a revision or start a cycle of equal-score replacements.
+    pub fn beats_scored(&self, offer: Picture, score: Option<i32>, held: &Held, now: i64) -> bool {
+        self.beats(offer, held, now)
+            || (self.may_give_way(held, now)
+                && self.below_score(held)
+                && offer.quality.resolution == held.picture.quality.resolution
+                && offer.revision >= held.picture.revision
+                && score > held.score)
+    }
+
+    fn below_score(&self, held: &Held) -> bool {
+        self.takes(held.picture.quality.resolution)
+            && held
+                .score
+                .zip(self.resolution.rules().score_cutoff())
+                .is_some_and(|(score, target)| score < target)
+    }
+
     /// Whether some release could replace the file `held` at `now`: a person asked for another, or
     /// the wish has upgrades and the file's window is open.
     pub fn may_give_way(&self, held: &Held, now: i64) -> bool {
@@ -89,10 +110,10 @@ impl Wish {
 
     /// Whether a better file than `held` is searched for, and not only taken when a feed lists it:
     /// a person asked for another, or the file [may give way](Self::may_give_way) and is below the
-    /// wanted resolution.
+    /// wanted resolution or format score.
     pub fn seeks(&self, held: &Held, now: i64) -> bool {
         let below = self.resolution.below(held.picture.quality.resolution);
-        self.may_give_way(held, now) && (held.replace || below)
+        self.may_give_way(held, now) && (held.replace || below || self.below_score(held))
     }
 
     /// The order releases are taken in, the smallest first: by resolution (from the wanted one

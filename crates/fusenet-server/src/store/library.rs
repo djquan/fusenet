@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use fusenet_tv::Resolution;
+use fusenet_tv::{Resolution, choose::ResolutionFilter};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
@@ -14,13 +14,13 @@ use super::series::{self, NewSeriesGrab, SeriesPick};
 use super::{Store, StoreError};
 use crate::domain::NzoId;
 
-/// A monitored file below its profile's resolution, even when the upgrade window closed.
+/// A monitored file below its resolution or score target, even after the window closed.
 pub(crate) struct BelowCutoff {
     pub title: String,
     pub series_or_movie: i64,
     pub episode: Option<(i64, u16, u16)>,
     pub quality: String,
-    pub target: Resolution,
+    pub target: String,
     pub open: bool,
     pub count: u32,
 }
@@ -43,11 +43,10 @@ impl Store {
             };
             let query = format!(
                 "SELECT s.title, s.id, {numbers}, {item}.file_quality, s.resolution, \
-                    coalesce({item}.file_first > ?1 - {window}, 0), count(*) OVER () \
+                    coalesce({item}.file_first > ?1 - {window}, 0), count(*) OVER (), {item}.file_release \
                  FROM {table} WHERE s.monitored AND s.upgrade AND {item}.file IS NOT NULL \
-                    AND {quality} < {cutoff} ORDER BY s.title COLLATE NOCASE, s.id, 4, 5 LIMIT ?2 OFFSET ?3",
-                quality = resolution_sql(&format!("{item}.file_quality")),
-                cutoff = resolution_sql("s.resolution"), window = window_sql("s.resolution"),
+                    AND {below} ORDER BY s.title COLLATE NOCASE, s.id, 4, 5 LIMIT ?2 OFFSET ?3",
+                below = below_sql(item, "s.resolution"), window = window_sql("s.resolution"),
             );
             let mut statement = conn.prepare(&query)?;
             let results = statement.query_map(params![now, limit, offset], |row| {
@@ -57,9 +56,16 @@ impl Store {
                     Some(id) => Some((id, row.get(3)?, row.get(4)?)),
                     None => None,
                 };
+                let mut quality: String = row.get(5)?;
+                let mut target = filter.cutoff().unwrap_or_default().to_string();
+                if let Some(limit) = filter.rules().score_cutoff()
+                    && let Some(score) = held_score(row, 9, &filter)? {
+                    quality.push_str(&format!(" · Score {score}"));
+                    target.push_str(&format!(" · Score {limit}"));
+                }
                 Ok(BelowCutoff {
                     title: row.get(0)?, series_or_movie: row.get(1)?, episode,
-                    quality: row.get(5)?, target: filter.cutoff().unwrap_or_default(),
+                    quality, target,
                     open: row.get(7)?, count: row.get(8)?,
                 })
             })?;
@@ -312,6 +318,54 @@ pub(super) fn window_sql(column: &str) -> String {
     let default = fusenet_tv::upgrade::WINDOW_SECS;
     format!(
         "(CASE WHEN instr({column}, '|') > 0 THEN CAST(substr({column}, instr({column}, '|') + 1) AS INTEGER) * 86400 ELSE {default} END)"
+    )
+}
+
+/// Fetch the original name only for an item whose rules ask for score upgrades.
+pub(super) fn held_score(
+    row: &rusqlite::Row<'_>,
+    index: usize,
+    filter: &ResolutionFilter,
+) -> rusqlite::Result<Option<i32>> {
+    if filter.rules().score_cutoff().is_none() {
+        return Ok(None);
+    }
+    let title: Option<String> = row.get(index)?;
+    Ok(title.and_then(|title| filter.rules().held_score(&title)))
+}
+
+/// SQL and the chooser use the same weights. A changed profile immediately changes
+/// the score of files already held, without a write or a stale cached score.
+pub(super) fn register_score(conn: &Connection) -> rusqlite::Result<()> {
+    use rusqlite::functions::FunctionFlags as Flags;
+    conn.create_scalar_function(
+        "below_score",
+        2,
+        Flags::SQLITE_UTF8 | Flags::SQLITE_DETERMINISTIC | Flags::SQLITE_DIRECTONLY,
+        |context| {
+            let text: String = context.get(0)?;
+            let Ok(filter) = text.parse::<ResolutionFilter>() else {
+                return Ok(false);
+            };
+            let rules = filter.rules();
+            let Some(target) = rules.score_cutoff() else {
+                return Ok(false);
+            };
+            let title: String = context.get(1)?;
+            Ok(rules.held_score(&title).is_some_and(|score| score < target))
+        },
+    )
+}
+
+/// Only a tagged profile at its resolution cutoff needs to enter Rust.
+/// SQLite evaluates CASE branches lazily, including on the scheduled searches.
+pub(super) fn below_sql(item: &str, filter: &str) -> String {
+    let have = resolution_sql(&format!("{item}.file_quality"));
+    let want = resolution_sql(filter);
+    format!(
+        "({have} < {want} OR CASE WHEN instr({filter}, '|@') > 0 \
+        AND {item}.file_release IS NOT NULL AND {have} = {want} \
+        THEN below_score({filter}, {item}.file_release) ELSE 0 END)"
     )
 }
 

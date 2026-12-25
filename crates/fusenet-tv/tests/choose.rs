@@ -1251,6 +1251,7 @@ fn file(resolution: R) -> Held {
     Held {
         picture: picture(resolution, S::WebDl, 1),
         first: Some(NOW - 3_600),
+        score: None,
         replace: false,
     }
 }
@@ -1386,6 +1387,7 @@ fn whatever_the_feeds_list_an_episode_is_fetched_a_handful_of_times_and_no_more(
                             revision: pick.revision,
                         },
                         first: Some(NOW),
+                        score: None,
                         replace: false,
                     };
                     wants.held.insert((1, 1), held);
@@ -1631,6 +1633,7 @@ fn a_profile_window_is_counted_from_the_first_file() {
             },
             revision: 1,
         },
+        score: None,
         replace: false,
     };
     assert!(show.wish.seeks(&held, NOW));

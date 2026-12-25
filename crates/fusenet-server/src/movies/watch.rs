@@ -289,7 +289,7 @@ impl Watch {
                 &held,
                 placed,
                 &movie.wish,
-                grab.picture,
+                (grab.picture, &grab.title),
                 grab.grabbed,
             )
         });

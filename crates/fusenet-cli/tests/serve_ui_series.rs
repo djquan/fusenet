@@ -3425,6 +3425,13 @@ async fn below_cutoff_includes_only_known_files_scored_below_the_target() {
     let page = world.get(&format!("/series/{id}")).await.text();
     assert!(page.contains("name=\"score_cutoff\" value=\"10\""));
     let below = "/series/wanted?cutoff=1";
+    world
+        .db()
+        .execute(
+            "UPDATE episode SET file_release = NULL WHERE id IN (?1, ?2)",
+            [first, second],
+        )
+        .unwrap();
     assert!(
         world.get(below).await.text().contains("0 below cutoff"),
         "unknown release"

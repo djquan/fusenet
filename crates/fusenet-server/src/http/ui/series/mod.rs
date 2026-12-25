@@ -720,6 +720,10 @@ pub(super) fn wish_of(resolution: ResolutionFilter, fields: &[(String, String)])
         "" => 0,
         value => value.parse().ok()?,
     };
+    let score_cutoff = match field(fields, "score_cutoff") {
+        "" => None,
+        value => Some(value.parse().ok()?),
+    };
     let rules = fusenet_tv::formats::Rules::read(
         read("window", 14)?.try_into().ok()?,
         read("delay", 0)?.try_into().ok()?,
@@ -727,7 +731,8 @@ pub(super) fn wish_of(resolution: ResolutionFilter, fields: &[(String, String)])
         read("max_size", 0)?,
         minimum,
         field(fields, "formats"),
-    )?;
+    )?
+    .with_score_cutoff(score_cutoff);
     Some(Wish {
         upgrade: resolution != ResolutionFilter::Any && !field(fields, "upgrade").is_empty(),
         resolution: resolution.with_rules(rules),

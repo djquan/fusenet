@@ -199,7 +199,7 @@ On a show's page, **Scene numbering** maps release numbers on the left to TVmaze
 
 Each line maps one episode or a contiguous range within one season. Enter every range that changes. A reassigned number no longer names its former episode. In each numbering system, each source and each destination can appear only once. The destination episodes must exist. Clear the field to restore the listing. The form accepts up to 64 lines, 4096 bytes and 1024 mapped episodes. A live download prevents a change until it finishes.
 
-**Compare releases** on a season or movie opens Search with that title's rules. The best choices are relative to the visible page. A rejected release shows the first rule it failed. **Below cutoff** on Wanted includes monitored files below the selected resolution with upgrades enabled, even after their upgrade window closes.
+**Compare releases** on a season or movie opens Search with that title's rules. The best choices are relative to the visible page. A rejected release shows the first rule it failed. **Below cutoff** on Wanted includes monitored files below their resolution or score target with upgrades enabled, even after their upgrade window closes.
 
 ## What replaces a file
 
@@ -240,7 +240,11 @@ Each matching weight adds to the score once, even if two alternatives match. For
 
 ### When a file can change
 
-With upgrades enabled, the picker can take a lower resolution until the selected profile or exact resolution is available. The window starts at the first file and defaults to 14 days. During it, the watcher searches for files below the resolution cutoff and can take a later revision of identical quality from a feed. A better source or a higher format score alone never replaces a file. Use **Replace** to request another release after the window closes or at the same resolution. See `upgrade::Wish` for the shared movie and series rules.
+With upgrades enabled, the picker can take a lower resolution until the selected profile or exact resolution is available. The window starts at the first file and defaults to 14 days. During it, the watcher searches for files below the resolution cutoff and can take a later revision of identical quality from a feed. By default a better source or a higher format score alone leaves the file in place. Use **Replace** to request another release after the window closes or at the same resolution. See `upgrade::Wish` for the shared movie and series rules.
+
+For same-resolution upgrades, select a resolution or quality profile, enable **Accept lower until it is found** and enter an **Upgrade score cutoff**. Leave the field blank to turn these upgrades off. For example, with a target of 10 and rules `+6 HEVC` and `+4 Atmos`, a file at zero points can improve to 6 and then 10. The score must increase and the revision cannot decrease. At 10 points the watcher stops looking for extra points. Resolution upgrades and newer revisions stay eligible under their own rules.
+
+The watcher rescores the original release name under the current rules. A file without a known release name or a file found on disk gets no automatic score upgrade. The minimum score still applies to every new release. When the score target is set, **Below cutoff** shows the known file score and target.
 
 ## Tests
 

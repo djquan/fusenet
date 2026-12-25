@@ -252,16 +252,12 @@ impl Listed<'_> {
         if !movie.wish.takes(picture.quality.resolution) {
             return Err(Rejection::Resolution);
         }
-        if held.is_some_and(|file| !movie.wish.beats(picture, file, now)) {
+        let format = movie.wish.format(self.offer, now);
+        let score = format.as_ref().ok().map(|(Reverse(score), _, _)| *score);
+        if held.is_some_and(|file| !movie.wish.beats_scored(picture, score, file, now)) {
             return Err(Rejection::Held);
         }
-        Ok((
-            picture,
-            movie
-                .wish
-                .format(self.offer, now)
-                .map_err(Rejection::Format)?,
-        ))
+        Ok((picture, format.map_err(Rejection::Format)?))
     }
 }
 

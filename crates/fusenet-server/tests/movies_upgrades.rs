@@ -1384,3 +1384,30 @@ async fn a_score_cutoff_searches_again_then_stops_after_the_preferred_movie_is_f
     assert_eq!(searches(&w), after);
     assert_eq!(fetching(&w).await, None);
 }
+
+#[tokio::test]
+async fn a_score_upgrade_that_lost_its_advantage_during_fetch_leaves_the_file_in_place() {
+    let mut w = world().await;
+    list(&w, &[P1080]);
+    let id = add(&w, up_to(Resolution::R1080)).await;
+    w.step().await;
+    import(&mut w).await;
+    let target = |codec: &str| Wish {
+        resolution: format!("balanced|14|0|0|0|@10:0|+10 {codec}")
+            .parse()
+            .unwrap(),
+        upgrade: true,
+    };
+    w.app.movies().set_wish(id, target("HEVC")).await.unwrap();
+    let name = format!("Quiet.Harbor.{}.1080p.WEB.HEVC-FUSE", w.year(CINEMAS));
+    w.indexer
+        .set_releases(vec![release(&name, Some(TMDB), w.nzb(PROPER))]);
+    feed(&mut w).await;
+    let job = fetching(&w).await.unwrap();
+    w.completed(&job).await;
+    w.app.movies().set_wish(id, target("h264")).await.unwrap();
+    w.step().await;
+    assert!(fetching(&w).await.is_none());
+    assert!(replaced(&w).is_empty());
+    assert_eq!(library_bytes(&w, &path(&w, 1, "1080p")), w.video(P1080));
+}
