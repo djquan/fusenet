@@ -78,12 +78,17 @@ expect "its row is Show (2013), one season of two episodes, both monitored, no f
   test "$(db "SELECT title, year, folder, tvdb, resolution, monitored, (SELECT COUNT(*) FROM episode WHERE series = 1), (SELECT SUM(monitored) FROM episode WHERE series = 1) FROM series")" = 'Show|2013|Show (2013)|81189|1080p|1|2|2'
 indexer_synced "$TVMAZE_URL" "$TVMAZE_REQUESTS"
 cp "$TVMAZE_REQUESTS" "$d/tvmaze-requests.txt"
-expect "TVmaze was asked for the search by the show's name, then for the show with its episodes and its other titles" \
-  test "$(grep -vE '^/(fence-|search/shows\?q=show$)' "$d/tvmaze-requests.txt" | tr '\n' ' ')" = '/search/shows?q=Show /shows/1001 /shows/1001/episodes?specials=1 /shows/1001/akas '
+expect "TVmaze was asked for the search by the show's name, then for the show with its cast, its episodes and its other titles" \
+  test "$(grep -vE '^/(fence-|search/shows\?q=show$)' "$d/tvmaze-requests.txt" | tr '\n' ' ')" = '/search/shows?q=Show /shows/1001?embed=cast /shows/1001/episodes?specials=1 /shows/1001/akas '
 expect "the add made the series category, folder series below complete_dir, with no Newznab category" \
   sh -c "grep -A3 -xF '[[category]]' '$config' | tr '\n' ' ' | grep -qF 'name = \"series\" dir = \"series\" newznab = []'"
 expect "adding it again goes to the same show and changes nothing" \
   test "$(post /series/add/1001 resolution=any monitor=none) $(db 'SELECT COUNT(*) FROM series') $(db 'SELECT resolution FROM series')" = "303 $WEB_URL/series/1 1 1080p"
+
+page "/series?view=posters" > "$d/posters.html"
+expect "the poster view opens a preview of the show" grep -q 'id="media-preview"' "$d/posters.html"
+page /series/1/tvshow.nfo > "$d/tvshow.nfo"
+expect "the metadata names the show and its TVDB id" grep -q '<tvshow><title>Show</title>.*>81189</uniqueid>' "$d/tvshow.nfo"
 
 # --- the watcher searches, grabs, downloads and files the episode
 wait_until 180 test -f "$episode"

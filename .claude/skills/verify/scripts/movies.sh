@@ -126,6 +126,12 @@ expect "and it is the only file in the library" test "$(cat "$d/library-tree.txt
 has_it() { [ "$(state_of /movies/1)" = have ]; }
 wait_until 60 has_it
 expect "its page says Have" has_it
+page "/movies?view=posters&preview=1" > "$d/posters.html"
+expect "the poster view opens a preview of Film" grep -q '<h2>Film (2020)</h2>' "$d/posters.html"
+page /movies/1/movie.nfo > "$d/movie.nfo"
+expect "the metadata names Film and its TMDB id" grep -q '<movie><title>Film</title>.*>603</uniqueid>' "$d/movie.nfo"
+page /movies/discover/recommendations/603 > "$d/recommendations.html"
+expect "the other movie is a recommendation and already watched" grep -q 'href="/movies/2">Added' "$d/recommendations.html"
 requests() { indexer_synced "$url" "$RUN/movies-indexer.requests" && grep -v '^other ' "$RUN/movies-indexer.requests" > "$1"; }
 requests "$d/indexer-requests.txt"
 expect "it was asked for by its ids, in the movies category" \
