@@ -16,6 +16,7 @@ pub mod files;
 mod library;
 pub mod offers;
 pub mod replaced;
+pub(crate) mod scan;
 pub mod stand;
 pub mod step;
 

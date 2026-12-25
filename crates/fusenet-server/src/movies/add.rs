@@ -315,3 +315,29 @@ mod tests {
         }
     }
 }
+
+impl Movies {
+    pub(crate) async fn adopt(
+        &self,
+        tmdb: u32,
+        folder: String,
+        file: Option<MovieFile>,
+        how: AddMovie,
+    ) -> Result<MovieId, MovieError> {
+        let movie = self.inner.tmdb.movie(tmdb).await?;
+        self.make_category().await?;
+        let new = NewMovie {
+            folder: folder.clone(),
+            movie,
+            on_disk: (folder, file),
+            wish: how.wish,
+            monitored: how.monitored,
+            now: self.inner.clock.now(),
+        };
+        match self.inner.store.add_movie(new).await? {
+            MovieAdded::Created(id) => Ok(id),
+            MovieAdded::Existing(id) => Err(MovieError::Already(id)),
+            MovieAdded::Elsewhere(_) => Err(MovieError::NotFound),
+        }
+    }
+}

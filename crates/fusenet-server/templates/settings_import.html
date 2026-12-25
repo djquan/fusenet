@@ -15,4 +15,10 @@
 <p class="actions"><button class="btn btn--primary" type="submit" data-busy="Reading…">Read file</button></p>
 </form>
 <div id="import-result" aria-live="polite"></div>
+<h2>Library</h2>
+<form class="actions" method="post" action="{{ chrome.base }}/settings/library/preview">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+<button class="btn" type="submit" name="source" value="series">Preview series</button>
+<button class="btn" type="submit" name="source" value="movies">Preview movies</button>
+</form>
 {% endblock %}

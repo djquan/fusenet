@@ -327,3 +327,34 @@ mod tests {
         assert_eq!(truncated("é", 0), "");
     }
 }
+
+impl Series {
+    /// Adopt a reviewed directory verbatim. Never silently switch to a different
+    /// directory if another title won the race for this one.
+    pub(crate) async fn adopt(
+        &self,
+        tvmaze: u32,
+        disk: OnDisk,
+        how: AddHow,
+    ) -> Result<SeriesId, SeriesError> {
+        let show = self.inner.tvmaze.show(tvmaze).await?;
+        self.make_category().await?;
+        let now = self.inner.clock.now();
+        let new = NewSeries {
+            folder: disk.folder.clone(),
+            show: show.clone(),
+            on_disk: Some(disk),
+            wish: how.wish,
+            monitor: how.monitor,
+            now,
+        };
+        match self.inner.store.add_series(new).await? {
+            SeriesAdded::Created(id) => {
+                self.note_titles(id, &show, now);
+                Ok(id)
+            }
+            SeriesAdded::Existing(id) => Err(SeriesError::Already(id)),
+            SeriesAdded::Elsewhere(_) => Err(SeriesError::NotFound),
+        }
+    }
+}

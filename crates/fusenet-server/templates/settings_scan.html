@@ -1,0 +1,54 @@
+{% extends "app.html" %}
+{% import "settings_macros.html" as m %}
+{% block title %}Library import - fusenet{% endblock %}
+{% block content %}
+<h1>Settings</h1>
+{% call m::tabs(frame.tabs, "Settings") %}{% endcall %}
+<h2>{% if movies %}Movies{% else %}Series{% endif %} · {{ total }}</h2>
+<form method="post" action="{{ chrome.base }}/settings/library/preview">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+<input type="hidden" name="source" value="{{ source }}">
+<input type="hidden" name="stamp" value="{{ stamp }}">
+<input type="hidden" name="start" value="{{ start }}">
+{% for row in rows %}
+<section class="panel">
+<h3>{{ row.folder.name }}</h3>
+{% if !row.message.is_empty() %}<p role="status">{{ row.message }}</p>{% endif %}
+{% if !applied %}
+<div class="fields">
+<div class="field"><label for="match-{{ row.index }}">{% if movies %}TMDB{% else %}TVmaze{% endif %}</label>
+<select id="match-{{ row.index }}" name="match-{{ row.index }}">
+{% if row.hits.len() != 1 %}<option value="">Choose a title</option>{% endif %}
+{% for (id,title) in row.hits %}<option value="{{ id }}">{{ title }} · {{ id }}</option>{% endfor %}
+</select></div>
+{% if movies %}
+<div class="field"><label for="video-{{ row.index }}">File</label>
+<select id="video-{{ row.index }}" name="video-{{ row.index }}">
+{% if row.folder.videos.len() != 1 %}<option value="">Choose a file</option>{% endif %}
+{% for video in row.folder.videos %}<option value="{{ loop.index0 }}">{{ video.path.display() }}</option>{% endfor %}
+</select></div>
+{% else %}
+<details><summary>Episodes · {{ row.folder.episodes().len() }}</summary>
+{% for video in row.folder.videos %}<div>{{ video.path.display() }}</div>{% endfor %}
+</details>
+{% endif %}
+</div>
+<div class="actions"><label><input type="checkbox" name="pick" value="{{ row.index }}"> Import</label>
+<details><summary>Find another title</summary>
+<div class="field"><label for="query-{{ row.index }}">Title</label><input id="query-{{ row.index }}" name="query-{{ row.index }}" type="search" maxlength="200"></div>
+<button class="btn" type="submit">Find</button></details></div>
+{% endif %}
+</section>
+{% endfor %}
+<p class="actions">
+{% if applied %}<button class="btn" type="submit">Preview again</button>
+{% else if !rows.is_empty() %}<button class="btn btn--primary" type="submit" formaction="{{ chrome.base }}/settings/library/apply" data-busy="Importing…">Import selected</button><span class="hint">Files stay in place · Monitoring off</span>{% endif %}
+<a class="btn" href="{{ chrome.base }}/settings/import">Back</a>
+</p>
+</form>
+<form class="actions" method="post" action="{{ chrome.base }}/settings/library/preview">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}"><input type="hidden" name="source" value="{{ source }}">
+{% if let Some(n) = previous %}<button class="btn" name="start" value="{{ n }}">Previous</button>{% endif %}
+{% if let Some(n) = next %}<button class="btn" name="start" value="{{ n }}">Next</button>{% endif %}
+</form>
+{% endblock %}
