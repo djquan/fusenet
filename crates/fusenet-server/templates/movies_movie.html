@@ -30,5 +30,13 @@
 {% if let Some((href, id)) = movie.imdb %}<div><dt>IMDb</dt><dd><a href="{{ href }}" rel="noreferrer noopener" target="_blank">{{ id }}</a></dd></div>
 {% endif %}</dl>
 {% call v::file(chrome.base, movie, false) %}{% endcall %}
+<section class="movie-more">
+{% if let Some(summary) = details.overview %}<blockquote cite="{{ movie.link }}">{{ summary }}</blockquote>{% endif %}
+{% if !details.cast.is_empty() %}<div class="actions"><span>Cast</span>{% for actor in details.cast %}<a href="{{ chrome.base }}/movies/discover/person/{{ actor.id }}">{{ actor.name }}</a>{% endfor %}</div>{% endif %}
+<div class="actions">
+{% if let Some(group) = details.collection %}<a class="btn" href="{{ chrome.base }}/movies/discover/collection/{{ group.id }}">{{ group.name }}</a>{% endif %}
+<a class="btn" href="{{ chrome.base }}/movies/discover/recommendations/{{ movie.tmdb }}">Recommendations</a>
+</div>
+</section>
 </div>
 {% endblock %}

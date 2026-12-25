@@ -18,6 +18,7 @@ pub fn tabs(base: &str, current: &str) -> Vec<Tab> {
         ("Movies", "/movies"),
         ("Wanted", "/movies/wanted"),
         ("Upcoming", "/movies/upcoming"),
+        ("Discover", "/movies/discover"),
     ]
     .into_iter()
     .map(|(label, path)| Tab {
@@ -158,6 +159,7 @@ impl<'a> AddPage<'a> {
 #[derive(Template)]
 #[template(path = "movies_movie.html")]
 pub struct MoviePage<'a> {
+    pub details: fusenet_tv::tmdb::Details,
     pub chrome: &'a Chrome,
     pub movie: &'a Movie,
     pub poller: Poller,

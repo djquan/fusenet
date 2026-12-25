@@ -135,7 +135,7 @@ impl Tmdb {
     pub async fn movie(&self, id: u32) -> Result<Movie, TmdbError> {
         let region = self.inner.live.snapshot().settings.movies.region.clone();
         let path = format!("/3/movie/{id}");
-        let query = [("append_to_response", "release_dates")];
+        let query = [("append_to_response", "release_dates,credits")];
         let movie = read_movie(&self.get(&self.key()?, &path, &query).await?, &region)?;
         if movie.id != id {
             return Err(TmdbError::Another(movie.id));
@@ -152,6 +152,14 @@ impl Tmdb {
         let snapshot = self.inner.live.snapshot();
         let key = snapshot.movies_key.as_ref().ok_or(TmdbError::NoKey)?;
         Ok(key.expose().to_owned())
+    }
+
+    pub(super) async fn browse(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+    ) -> Result<Vec<u8>, TmdbError> {
+        self.get(&self.key()?, path, query).await
     }
 
     async fn get(

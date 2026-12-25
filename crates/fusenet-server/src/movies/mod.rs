@@ -21,6 +21,7 @@
 //! searches, the feed and the grabs, `import.rs` the files.
 
 mod add;
+mod discovery;
 mod error;
 mod hunt;
 mod import;
@@ -36,6 +37,7 @@ use fusenet_tv::upgrade::{Held, Wish};
 use tokio::sync::Notify;
 
 pub use add::{AddMovie, REFRESH_EVERY_SECS, REFRESH_PER_CALL, RefreshReport};
+pub use discovery::Source;
 pub use error::MovieError;
 pub use request::Found;
 pub use tmdb::{Tmdb, TmdbError};

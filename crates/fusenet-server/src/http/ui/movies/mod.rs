@@ -13,6 +13,7 @@
 //!
 //! With no key of TMDB, Add goes to Settings, Movies, and a save from there comes back.
 
+mod discovery;
 pub mod model;
 pub mod view;
 
@@ -42,6 +43,7 @@ pub enum Place {
     List,
     /// `/movies/add`.
     Add,
+    Discover(Option<crate::movies::Source>),
     /// `/movies/wanted`.
     Wanted,
     /// `/movies/upcoming`.
@@ -84,6 +86,10 @@ pub fn place(rest: &str) -> Option<Place> {
     let parts: Vec<&str> = rest.split('/').collect();
     match parts.as_slice() {
         ["add"] => Some(Place::Add),
+        ["discover"] => Some(Place::Discover(None)),
+        ["discover", path @ ..] => {
+            discovery::source(path).map(|source| Place::Discover(Some(source)))
+        }
         ["wanted"] => Some(Place::Wanted),
         ["upcoming"] => Some(Place::Upcoming),
         ["live"] => Some(Place::Live(Polled::List)),
@@ -224,6 +230,7 @@ pub async fn page(visit: &Visit, chrome: &Chrome, place: Place) -> Response<Body
         Place::Wanted => wanted(visit, chrome).await,
         Place::Upcoming => upcoming(visit, chrome).await,
         Place::Add => add_page(visit, chrome).await,
+        Place::Discover(source) => discovery::page(visit, chrome, source).await,
         Place::Movie(id) => match movie_page(visit, chrome, id).await {
             Ok(Some(page)) => Ok(page),
             Ok(None) => Ok(super::not_found(chrome)),
@@ -321,8 +328,10 @@ async fn movie_page(
     chrome: &Chrome,
     id: MovieId,
 ) -> Result<Option<Response<Body>>, MovieError> {
+    let details = visit.app.store().movie_details(id).await?;
     Ok(open(visit, id).await?.map(|movie| {
         fragment(&view::MoviePage {
+            details,
             chrome,
             poller: view::poller(Polled::Movie(id), [&movie]),
             movie: &movie,

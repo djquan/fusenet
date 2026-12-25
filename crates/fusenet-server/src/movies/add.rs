@@ -276,6 +276,7 @@ mod tests {
 
     fn folder(title: &str, year: Option<u16>) -> String {
         library_folder(&Movie {
+            details: Default::default(),
             id: 7,
             imdb: None,
             title: title.to_owned(),

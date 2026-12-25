@@ -401,6 +401,31 @@ impl Store {
         .await
     }
 
+    pub(crate) async fn movie_details(
+        &self,
+        id: MovieId,
+    ) -> Result<fusenet_tv::tmdb::Details, StoreError> {
+        self.inner
+            .readers
+            .read(move |conn| {
+                let json: Option<String> = conn
+                    .query_row(
+                        "SELECT details FROM movie WHERE id = ?1",
+                        [id.get()],
+                        |row| row.get(0),
+                    )
+                    .optional()?
+                    .flatten();
+                Ok(json
+                    .as_deref()
+                    .map(serde_json::from_str)
+                    .transpose()
+                    .map_err(|e| column_error(0, Type::Text, e))?
+                    .unwrap_or_default())
+            })
+            .await
+    }
+
     /// The movie `id`.
     pub async fn movie(&self, id: MovieId) -> Result<Option<MovieRow>, StoreError> {
         self.inner
@@ -410,6 +435,22 @@ impl Store {
                     .prepare(&format!("SELECT {MOVIE_COLUMNS} FROM movie WHERE id = ?1"))?
                     .query_row([id.get()], movie_row)
                     .optional()?)
+            })
+            .await
+    }
+
+    pub(crate) async fn movie_inventory(
+        &self,
+    ) -> Result<HashMap<u32, (MovieId, bool)>, StoreError> {
+        self.inner
+            .readers
+            .read(|conn| {
+                let mut statement = conn.prepare("SELECT tmdb, id, file IS NOT NULL FROM movie")?;
+                Ok(statement
+                    .query_map([], |row| {
+                        Ok((row.get(0)?, (MovieId::new(row.get(1)?), row.get(2)?)))
+                    })?
+                    .collect::<Result<_, _>>()?)
             })
             .await
     }
@@ -821,6 +862,10 @@ impl Store {
     }
 }
 
+fn details(movie: &Movie) -> Result<String, StoreError> {
+    serde_json::to_string(&movie.details).map_err(|_| StoreError::Unrepresentable("movie details"))
+}
+
 fn add(conn: &Connection, new: &NewMovie) -> Result<MovieAdded, StoreError> {
     let movie = &new.movie;
     if let Some(id) = conn
@@ -840,9 +885,9 @@ fn add(conn: &Connection, new: &NewMovie) -> Result<MovieAdded, StoreError> {
         .prepare(
             "INSERT INTO movie (tmdb, imdb, title, original, year, status, runtime, cinemas, \
              digital, physical, folder, resolution, upgrade, monitored, added, refreshed, \
-             file, file_size, file_quality, availability) \
+             file, file_size, file_quality, availability, details) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15, \
-             ?16, ?17, ?18, ?19) RETURNING id",
+             ?16, ?17, ?18, ?19, ?20) RETURNING id",
         )?
         .query_row(
             params![
@@ -865,6 +910,7 @@ fn add(conn: &Connection, new: &NewMovie) -> Result<MovieAdded, StoreError> {
                 file.as_ref().map(|(_, size, _)| size),
                 file.as_ref().map(|(_, _, quality)| quality),
                 new.availability.name(),
+                details(movie)?,
             ],
             |row| row.get(0),
         )?;
@@ -918,7 +964,7 @@ fn refresh(
             "UPDATE movie SET imdb = ?2, title = ?3, original = ?4, \
                year_was = CASE WHEN ?5 IS NOT NULL AND year IS NOT ?5 THEN year ELSE year_was END, \
                year = COALESCE(?5, year), status = ?6, runtime = ?7, cinemas = ?8, \
-               digital = ?9, physical = ?10, refreshed = ?11, \
+               digital = ?9, physical = ?10, refreshed = ?11, details = ?13, \
                folder = CASE WHEN file IS NULL AND NOT EXISTS \
                  (SELECT 1 FROM movie_grab g WHERE g.movie = movie.id) THEN ?12 ELSE folder END \
              WHERE id = ?1",
@@ -936,6 +982,7 @@ fn refresh(
             movie.physical.map(AirDate::unix),
             now.secs(),
             folder,
+            details(movie)?,
         ])?
         > 0)
 }

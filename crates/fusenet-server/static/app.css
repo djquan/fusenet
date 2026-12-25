@@ -5570,3 +5570,31 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
     order: 3;
   }
 }
+
+.movie-more,
+.discover-tools {
+  display: grid;
+  gap: var(--space-3);
+  margin-block: var(--space-4);
+  overflow-wrap: anywhere;
+}
+
+.movie-more blockquote {
+  max-width: 72ch;
+  margin: 0;
+}
+
+.movie-more .actions,
+.discover-tools .actions {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+}
+
+.discover-tools :is(input, select) {
+  width: auto;
+  max-width: 100%;
+}
+
+.discover-tools input {
+  width: 9rem;
+}

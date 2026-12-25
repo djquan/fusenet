@@ -1,0 +1,30 @@
+{% extends "app.html" %}
+{% import "movies_macros.html" as v %}
+{% import "settings_macros.html" as m %}
+{% block title %}Discover - Movies - fusenet{% endblock %}
+{% block content %}
+{% call v::head(chrome.base) %}{% endcall %}
+{% call m::tabs(tabs, "Movies") %}{% endcall %}
+<div class="discover-tools">
+<nav class="actions" aria-label="Discover movies">
+<a class="btn" href="{{ chrome.base }}/movies/discover/popular">Popular</a>
+<a class="btn" href="{{ chrome.base }}/movies/discover/top-rated">Top rated</a>
+<a class="btn" href="{{ chrome.base }}/movies/discover/upcoming">Coming soon</a>
+</nav>
+<form class="actions" method="get" action="{{ chrome.base }}/movies/discover">
+<select name="kind" aria-label="Source"><option value="list">Public list</option><option value="collection">Collection</option><option value="person">Actor</option></select>
+<label for="tmdb-id">TMDB ID</label><input id="tmdb-id" name="id" inputmode="numeric" pattern="[1-9][0-9]*" maxlength="10" required>
+<button class="btn" type="submit">View</button>
+</form>
+</div>
+{% if let Some(problem) = error %}<div class="alert" role="alert">{{ problem }}</div>{% endif %}
+{% if let Some(title) = name %}
+<h2>{{ title }}</h2>
+<div class="list-head"><p class="count">{{ have }} of {{ hits.len() }} on disk</p></div>
+{% include "movies_hits.html" %}
+<nav class="actions" aria-label="Results">
+{% if let Some(n) = previous %}<a class="btn" href="?page={{ n }}">Previous</a>{% endif %}
+{% if let Some(n) = next %}<a class="btn" href="?page={{ n }}">Next</a>{% endif %}
+</nav>
+{% endif %}
+{% endblock %}
