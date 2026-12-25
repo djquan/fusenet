@@ -13,7 +13,7 @@
 </nav>
 <form class="actions" method="get" action="{{ chrome.base }}/movies/discover">
 <select name="kind" aria-label="Source"><option value="list">Public list</option><option value="collection">Collection</option><option value="person">Actor</option></select>
-<label for="tmdb-id">TMDB ID</label><input id="tmdb-id" name="id" inputmode="numeric" pattern="[1-9][0-9]*" maxlength="10" required>
+<input type="text" aria-label="TMDB ID" placeholder="TMDB ID" name="id" inputmode="numeric" pattern="[1-9][0-9]*" maxlength="10" required>
 <button class="btn" type="submit">View</button>
 </form>
 </div>
@@ -43,9 +43,11 @@
 </form>
 {% endif %}
 {% include "movies_hits.html" %}
+{% if previous.is_some() || next.is_some() %}
 <nav class="actions" aria-label="Results">
 {% if let Some(n) = previous %}<a class="btn" href="?page={{ n }}">Previous</a>{% endif %}
 {% if let Some(n) = next %}<a class="btn" href="?page={{ n }}">Next</a>{% endif %}
 </nav>
+{% endif %}
 {% endif %}
 {% endblock %}

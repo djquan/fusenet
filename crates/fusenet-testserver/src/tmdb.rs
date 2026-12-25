@@ -49,6 +49,7 @@ pub struct FakeMovie {
     collection: Option<(u32, String)>,
     list: Option<(u32, String)>,
     actor: Option<(u32, String)>,
+    poster: Option<String>,
 }
 
 impl FakeMovie {
@@ -70,6 +71,7 @@ impl FakeMovie {
             collection: None,
             list: None,
             actor: None,
+            poster: None,
         }
     }
 
@@ -82,6 +84,12 @@ impl FakeMovie {
     #[must_use]
     pub fn list(mut self, id: u32, name: &str) -> Self {
         self.list = Some((id, name.to_owned()));
+        self
+    }
+
+    #[must_use]
+    pub fn poster(mut self, path: &str) -> Self {
+        self.poster = Some(path.to_owned());
         self
     }
 
@@ -302,6 +310,14 @@ impl TmdbServer {
 
 impl Service for Tmdb {
     fn answer(&self, _origin: &str, asked: &Asked) -> Response<Body> {
+        if asked.path == "/t/p/w342/rain.jpg" && asked.param("api_key").is_none() {
+            let mut image = Response::new(Body::from(vec![0xff, 0xd8, 0xff, 0xd9]));
+            image.headers_mut().insert(
+                "content-type",
+                axum::http::HeaderValue::from_static("image/jpeg"),
+            );
+            return image;
+        }
         if asked.param("api_key") != Some(self.api_key.as_str()) {
             return self.error(401);
         }
@@ -635,7 +651,7 @@ fn hit_json(movie: &FakeMovie) -> Value {
         "original_title": movie.original_title,
         "overview": format!("{} is a movie.", movie.title),
         "popularity": movie.popularity,
-        "poster_path": null,
+        "poster_path": movie.poster,
         "release_date": movie.release_date.clone().unwrap_or_default(),
         "title": movie.title,
         "video": false,

@@ -313,6 +313,25 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
     let sort = Sort::parse(visit.params.get("sort").unwrap_or_default());
     let mut lines: Vec<Line> = shows.into_iter().map(Line::of).collect();
     sort.apply(&mut lines);
+    if visit.params.get("view") == Some("posters") {
+        let cards = lines
+            .into_iter()
+            .map(|show| super::media::Card {
+                id: show.id.get(),
+                title: show.heading,
+                status: format!("{} · {}/{}", show.status, show.had, show.aired),
+            })
+            .collect();
+        return super::media::gallery(
+            visit,
+            chrome,
+            crate::store::LibraryKind::Series,
+            cards,
+            count,
+        )
+        .await
+        .unwrap_or_else(|error| read_failed(&SeriesError::Store(error)));
+    }
     reply::html(
         StatusCode::OK,
         render(&view::ListPage {
@@ -426,6 +445,10 @@ pub async fn show_page(visit: &Visit, chrome: &Chrome, id: SeriesId) -> Option<R
         Err(SeriesError::NotFound) => return None,
         Err(error) => return Some(read_failed(&error)),
     };
+    let details = match visit.app.store().series_details(id).await {
+        Ok(details) => details,
+        Err(error) => return Some(read_failed(&SeriesError::Store(error))),
+    };
     match load(visit, id).await {
         Ok(Some(mut show)) => {
             if let Some(season) = visit.params.get("season") {
@@ -434,6 +457,7 @@ pub async fn show_page(visit: &Visit, chrome: &Chrome, id: SeriesId) -> Option<R
             Some(reply::html(
                 StatusCode::OK,
                 render(&view::ShowPage {
+                    details,
                     chrome,
                     show: &show,
                     titles: titles.into_iter().map(model::Title::of).collect(),

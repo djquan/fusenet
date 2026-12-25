@@ -24,6 +24,7 @@ mod history;
 mod home;
 mod hub;
 mod indexers;
+mod media;
 mod movies;
 pub mod notice;
 mod pages;
@@ -330,6 +331,7 @@ async fn page(ctx: Ctx, entry: Entry) -> Response<Body> {
                 None => not_found(&chrome),
             }
         }
+        Page::Media(resource) => media::serve(&Visit::of(&ctx), resource).await,
         Page::Movies(place) => {
             let chrome = frame(&ctx, &entry, Some(Nav::Movies)).await;
             movies::page(&Visit::of(&ctx), &chrome, place).await

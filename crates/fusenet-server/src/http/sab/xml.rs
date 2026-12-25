@@ -330,7 +330,7 @@ fn is_xml_char(c: char) -> bool {
 
 /// `xml_name` of 4.5.4 (`xml.sax.saxutils.escape`: `&`, `<` and `>`, and no quote), and the two
 /// changes that keep a document well formed.
-fn escape(out: &mut Vec<u8>, text: &str) {
+pub(in crate::http) fn escape(out: &mut Vec<u8>, text: &str) {
     let mut from = 0;
     for (at, c) in text.char_indices() {
         let written: &[u8] = match c {

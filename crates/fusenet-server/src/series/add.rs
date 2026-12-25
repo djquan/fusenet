@@ -269,6 +269,7 @@ mod tests {
 
     fn show(name: &str, premiered: Option<(u16, u8, u8)>) -> Show {
         Show {
+            details: Default::default(),
             id: 7,
             name: name.to_owned(),
             url: None,

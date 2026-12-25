@@ -28,6 +28,7 @@ pub enum Page {
     Series(Place),
     /// The watched movies, the search that adds one, and a movie.
     Movies(movies::Place),
+    Media(super::media::Resource),
     /// A page of Settings.
     Settings(Which),
     /// The System page.
@@ -60,6 +61,9 @@ fn sub_page(nav: Nav, name: &str) -> Page {
 
 /// The page at `path`, which has no `url_base` in front of it.
 pub fn of(path: &str) -> Page {
+    if let Some(resource) = super::media::resource(path) {
+        return Page::Media(resource);
+    }
     match path {
         "/" => Page::Home,
         "/more" => Page::More,
@@ -99,7 +103,7 @@ pub fn moved(path: &str) -> Option<&'static str> {
 /// nothing are not.
 pub fn is_a_place(path: &str) -> bool {
     match of(path) {
-        Page::NotFound | Page::SearchState(_) => false,
+        Page::NotFound | Page::SearchState(_) | Page::Media(_) => false,
         Page::Series(place) => place.is_page(),
         Page::Movies(place) => place.is_page(),
         _ => true,

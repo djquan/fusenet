@@ -1353,3 +1353,99 @@ async fn search_compares_each_release_with_the_movies_rules_without_a_grab() {
         "{page}"
     );
 }
+
+#[tokio::test]
+async fn poster_browsing_and_movie_nfo_use_only_the_saved_metadata_and_keyless_artwork() {
+    let world = World::start("movie-gallery", Some(TMDB_KEY)).await;
+    world.tmdb.set_movies(vec![
+        film(7, "Rain & Sun", 30, None)
+            .poster("/rain.jpg")
+            .actor(11, "Mo <Jo>"),
+        film(8, "Late", 60, None).poster("//elsewhere/evil.jpg"),
+    ]);
+    let at = world.add(7).await;
+    let other = world.add(8).await;
+    let requests = world.tmdb.requests().len();
+    let list = world.page("/movies").await;
+    assert!(list.contains("/movies?view=posters"));
+    assert!(!list.contains("/poster\""));
+    let grid = world.page("/movies?view=posters&preview=1").await;
+    assert!(grid.contains(&format!("{at}/poster\"")) && grid.contains("loading=\"lazy\""));
+    assert!(!grid.contains("elsewhere") && !grid.contains(TMDB_KEY));
+    assert!(grid.contains("id=\"media-preview\"") && grid.contains("Mo &#60;Jo&#62;"));
+    assert!(world.page(&at).await.contains(&format!("{at}/movie.nfo")));
+    let nfo = world.get(&format!("{at}/movie.nfo")).await;
+    assert_eq!(nfo.status, 200);
+    assert_eq!(
+        nfo.header("content-disposition"),
+        Some("attachment; filename=\"movie.nfo\"")
+    );
+    let xml = nfo.text();
+    assert!(
+        xml.contains("<title>Rain &amp; Sun</title>") && xml.contains("<name>Mo &lt;Jo&gt;</name>"),
+        "{xml}"
+    );
+    assert!(!xml.contains(TMDB_KEY));
+    assert_eq!(world.get(&format!("{other}/poster")).await.status, 404);
+    assert_eq!(world.tmdb.requests().len(), requests);
+    let poster = world.get(&format!("{at}/poster")).await;
+    assert_eq!(poster.status, 200);
+    assert_eq!(poster.header("content-type"), Some("image/jpeg"));
+    assert_eq!(world.tmdb.requests()[requests..], ["/t/p/w342/rain.jpg"]);
+}
+
+#[tokio::test]
+async fn the_poster_preview_shares_a_wide_screen_and_stacks_on_a_phone() {
+    let Some(browser) = Browser::start(846, 820, "dark").await else {
+        return;
+    };
+    let world = World::start("poster-fold", Some(TMDB_KEY)).await;
+    world.add(604).await;
+    world.add(605).await;
+    let base = format!("http://{}", world.stack.serve.addr);
+    browser.sign_in(&base, &world.visit.session).await;
+    browser.goto(&format!("{base}/movies?view=posters")).await;
+    browser
+        .wait_for("document.querySelector('#media-preview') !== null", 10)
+        .await;
+    let panes = "(() => {const a = document.querySelector('.poster-grid').getBoundingClientRect(), b = document.querySelector('#media-preview').getBoundingClientRect(); return [a.right <= b.left, document.documentElement.scrollWidth <= innerWidth]})()";
+    assert_eq!(browser.eval(panes).await, json!([true, true]));
+    browser.click("a[href*='preview=1']").await;
+    browser
+        .wait_for(
+            "document.querySelector('#media-preview h2').textContent.includes('Low Tide')",
+            10,
+        )
+        .await;
+    browser
+        .call(json!({"cmd":"viewport","width":360,"height":780,"mobile":true}))
+        .await;
+    for face in support::browser::FACES {
+        browser.face(face).await;
+        assert_eq!(browser.eval(panes).await, json!([false, true]), "{face}");
+    }
+    browser.face("own").await;
+    photograph(&browser, "posters").await;
+    world.tmdb.set_movies(vec![
+        film(604, "Quiet Harbor: Low Tide", -3, Some(30)).collection(8, "Harbor"),
+        film(607, "Harbor Sunrise", 90, None).collection(8, "Harbor"),
+    ]);
+    browser
+        .goto(&format!("{base}/movies/discover/collection/8"))
+        .await;
+    photograph(&browser, "discover").await;
+    browser
+        .call(json!({"cmd":"viewport","width":360,"height":780,"mobile":true}))
+        .await;
+    for face in support::browser::FACES {
+        browser.face(face).await;
+        assert_eq!(
+            browser
+                .eval("document.documentElement.scrollWidth <= innerWidth")
+                .await,
+            true,
+            "{face}"
+        );
+    }
+    browser.assert_clean("poster layout").await;
+}

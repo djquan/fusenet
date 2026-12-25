@@ -65,9 +65,18 @@ pub struct ShowHit {
     pub show: Show,
 }
 
+/// What the show page and metadata export read from the last refresh.
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, Deserialize)]
+pub struct Details {
+    pub cast: Vec<String>,
+    pub poster: Option<String>,
+    pub overview: Option<String>,
+}
+
 /// A show.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Show {
+    pub details: Details,
     /// TVmaze's id.
     pub id: u32,
     /// The title.
@@ -160,7 +169,15 @@ pub fn read_search(bytes: &[u8]) -> Result<Vec<ShowHit>, ReadError> {
 pub fn read_show(bytes: &[u8]) -> Result<Show, ReadError> {
     check_size(bytes)?;
     let mut raw: RawShow = serde_json::from_slice(bytes)?;
-    let episodes = match raw.embedded.take().and_then(|e| e.episodes) {
+    let embedded = raw.embedded.take();
+    let cast = embedded
+        .as_ref()
+        .and_then(|e| e.cast.as_ref())
+        .into_iter()
+        .flat_map(|list| &list.items)
+        .filter_map(|entry| line(entry.person.as_ref()?.name.as_deref()?, MAX_TEXT_BYTES))
+        .collect();
+    let episodes = match embedded.and_then(|e| e.episodes) {
         Some(capped) if capped.overflow => {
             return Err(ReadError::TooMany {
                 what: "episodes",
@@ -170,7 +187,9 @@ pub fn read_show(bytes: &[u8]) -> Result<Show, ReadError> {
         Some(capped) => capped.items,
         None => Vec::new(),
     };
-    Ok(raw.into_show(episodes))
+    let mut show = raw.into_show(episodes);
+    show.details.cast = cast;
+    Ok(show)
 }
 
 /// Reads the answer of `GET /shows/{id}/episodes?specials=1`: the show's episodes and its
@@ -229,6 +248,8 @@ struct RawHit {
 
 #[derive(Deserialize)]
 struct RawShow<Embedded = RawEmbedded> {
+    image: Option<Image>,
+    summary: Option<String>,
     id: u32,
     name: String,
     url: Option<String>,
@@ -278,7 +299,18 @@ struct RawExternals {
 }
 
 #[derive(Deserialize)]
+struct Image {
+    medium: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Credit {
+    person: Option<RawNamed>,
+}
+
+#[derive(Deserialize)]
 struct RawEmbedded {
+    cast: Option<Capped<Credit, 12>>,
     episodes: Option<Capped<RawEpisode, MAX_EPISODES>>,
 }
 
@@ -329,6 +361,14 @@ impl<Embedded> RawShow<Embedded> {
             None => (None, None),
         };
         Show {
+            details: Details {
+                overview: self.summary.as_deref().and_then(summary),
+                cast: Vec::new(),
+                poster: self
+                    .image
+                    .and_then(|image| image.medium)
+                    .and_then(|url| poster_path(&url).map(str::to_owned)),
+            },
             id: self.id,
             name: text(Some(self.name)).unwrap_or_default(),
             url: self
@@ -345,6 +385,45 @@ impl<Embedded> RawShow<Embedded> {
             titles: None,
         }
     }
+}
+
+/// Only a path below TVmaze's portrait directory survives into the store.
+pub fn poster_path(url: &str) -> Option<&str> {
+    let path = url.strip_prefix("https://static.tvmaze.com/uploads/images/medium_portrait/")?;
+    let (folder, image) = path.strip_suffix(".jpg")?.split_once('/')?;
+    let digits = |text: &str| {
+        !text.is_empty() && text.len() <= 12 && text.bytes().all(|b| b.is_ascii_digit())
+    };
+    (digits(folder) && digits(image)).then_some(path)
+}
+
+fn summary(html: &str) -> Option<String> {
+    let mut in_tag = false;
+    let mut plain = String::new();
+    for c in html.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' if in_tag => {
+                in_tag = false;
+                plain.push(' ');
+            }
+            _ if !in_tag => plain.push(c),
+            _ => {}
+        }
+        if plain.len() >= 1500 {
+            break;
+        }
+    }
+    line(
+        &plain
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .replace("&amp;", "&")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'"),
+        1500,
+    )
 }
 
 fn episodes(raw: Vec<RawEpisode>) -> Vec<Episode> {

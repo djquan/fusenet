@@ -190,3 +190,19 @@ impl Tmdb {
         }
     }
 }
+
+impl super::Movies {
+    /// Poster requests carry no TMDB key and only use a stored image name.
+    pub(crate) async fn poster(&self, path: &str) -> Option<Vec<u8>> {
+        let name = fusenet_tv::tmdb::poster_name(path)?;
+        let inner = &self.inner.tmdb.inner;
+        let snapshot = inner.live.snapshot();
+        let base = &snapshot.settings.movies.metadata_url;
+        let (client, origin) = if base == DEFAULT_MOVIE_METADATA_URL {
+            (&inner.public, "https://image.tmdb.org")
+        } else {
+            (&inner.own, base.as_str())
+        };
+        client.poster(&format!("{origin}/t/p/w342/{name}")).await
+    }
+}

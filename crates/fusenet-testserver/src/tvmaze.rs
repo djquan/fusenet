@@ -46,9 +46,16 @@ pub struct FakeShow {
     /// The other titles, each with the country it is of.
     titles: Vec<(String, Option<String>)>,
     episodes: Vec<FakeEpisode>,
+    actor: Option<String>,
 }
 
 impl FakeShow {
+    #[must_use]
+    pub fn actor(mut self, name: &str) -> Self {
+        self.actor = Some(name.to_owned());
+        self
+    }
+
     /// A running show with no network, no TheTVDB id and no episodes. `premiered` is a date
     /// like `2013-09-24`, or `None` for a show that has not been dated.
     pub fn new(id: u32, name: impl Into<String>, premiered: Option<&str>) -> Self {
@@ -68,6 +75,7 @@ impl FakeShow {
             days: Vec::new(),
             titles: Vec::new(),
             episodes: Vec::new(),
+            actor: None,
         }
     }
 
@@ -326,6 +334,9 @@ impl Service for Shows {
                     Some(show) if part == "akas" => json_reply(200, &titles_json(show)),
                     Some(show) => {
                         let mut document = show_json(show);
+                        if asked.param("embed") == Some("cast") {
+                            document["_embedded"] = json!({"cast":show.actor.iter().map(|name| json!({"person":{"name":name}})).collect::<Vec<_>>()});
+                        }
                         if asked.param("embed") == Some("episodes") {
                             document["_embedded"] =
                                 json!({ "episodes": episodes_json(show, false) });
@@ -450,7 +461,7 @@ fn show_json(show: &FakeShow) -> Value {
         "webChannel": channel(2, &show.web_channel),
         "dvdCountry": null,
         "externals": { "tvrage": null, "thetvdb": show.tvdb, "imdb": null },
-        "image": null,
+        "image": show.actor.as_ref().map(|_| json!({"medium":"https://static.tvmaze.com/uploads/images/medium_portrait/1/27.jpg"})),
         "summary": format!("<p>{} is a show.</p>", show.name),
         "updated": show.updated,
         "_links": { "self": { "href": format!("https://api.tvmaze.com/shows/{}", show.id) } },

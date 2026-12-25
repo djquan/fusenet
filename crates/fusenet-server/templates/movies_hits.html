@@ -1,5 +1,5 @@
 {% if !hits.is_empty() %}<table id="hits" class="series-table hits">
-<thead><tr><th scope="col" class="col-title">Title</th><th scope="col" class="col-year">Year</th><th scope="col" class="col-link">TMDB</th><th scope="col" class="col-resolution">Resolution</th><th scope="col" class="col-add"><span class="sr-only">Add</span></th></tr></thead>
+<thead><tr><th scope="col" class="col-title">Title</th><th scope="col" class="col-year">Year</th><th scope="col" class="col-link">TMDB</th><th scope="col" class="col-resolution">Resolution and search start</th><th scope="col" class="col-add"><span class="sr-only">Add</span></th></tr></thead>
 <tbody>
 {% for hit in hits %}<tr class="hit" id="hit-{{ hit.tmdb }}">
 <td class="col-title">{{ hit.title }}</td>
