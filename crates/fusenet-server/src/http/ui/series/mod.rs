@@ -116,6 +116,7 @@ pub enum Action {
     RemoveTitle(SeriesId, TitleId),
     /// Ask for another file in the place of the one the episode has, or keep that one.
     Replace(SeriesId, EpisodeId, bool),
+    Media(SeriesId, EpisodeId),
 }
 
 #[derive(Clone, Copy)]
@@ -184,6 +185,9 @@ pub fn parse(path: &str) -> Option<Action> {
         [id, "season", season, verb] => {
             let season = u16::try_from(number(season)?).ok()?;
             Some(Verb::of(verb)?.on(SeriesTarget::Season(show_id(id)?, season)))
+        }
+        [id, "episode", episode, "media"] => {
+            Some(Action::Media(show_id(id)?, episode_id(episode)?))
         }
         [id, "episode", episode, "replace"] => {
             Some(Action::Replace(show_id(id)?, episode_id(episode)?, true))
@@ -725,6 +729,19 @@ pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> 
         Action::RemoveTitle(id, title) => {
             let done = visit.app.series().remove_title(id, title).await;
             retitled(visit, id, done, false).await
+        }
+        Action::Media(id, episode) => {
+            let path = visit
+                .app
+                .store()
+                .series_episodes(id)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|rows| rows.episodes.into_iter().find(|row| row.id == episode))
+                .and_then(|row| row.file)
+                .map(|file| file.path);
+            super::tracks::details(visit, visit.app.series().library(), path).await
         }
         Action::Replace(id, episode, on) => replace(visit, id, episode, on, fields).await,
     }

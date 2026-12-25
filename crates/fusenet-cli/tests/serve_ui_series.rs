@@ -3635,3 +3635,27 @@ sync="off"
         0
     );
 }
+
+#[tokio::test]
+async fn episode_media_reads_the_recorded_file_and_refuses_a_linked_season() {
+    let world = World::with_news("series-media").await;
+    let id = world.add(526, "any", "all").await;
+    let pilot = world.episode(id, 1, 1);
+    world.give_file(pilot, "1080p WEB-DL");
+    let path = format!("/series/{id}/episode/{pilot}/media");
+    let page = world.get(&format!("/series/{id}")).await.text();
+    assert!(page.contains(&format!("hx-post=\"{path}\"")));
+    let dir = world.library().join("Season 01");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.mkv"), b"not a movie").unwrap();
+    std::fs::write(dir.join("a.de.srt"), b"one").unwrap();
+    std::fs::write(dir.join("another.srt"), b"two").unwrap();
+    std::fs::write(dir.join("a.<b>.vtt"), b"three").unwrap();
+    let info = world.htmx(&path, &[]).await.text();
+    assert!(info.contains("a.de.srt") && info.contains("vtt"), "{info}");
+    assert!(!info.contains("another.srt") && !info.contains("<b>"));
+    let moved = world.library().join("moved");
+    std::fs::rename(&dir, &moved).unwrap();
+    std::os::unix::fs::symlink(moved, &dir).unwrap();
+    assert!(!world.htmx(&path, &[]).await.text().contains("a.de.srt"));
+}

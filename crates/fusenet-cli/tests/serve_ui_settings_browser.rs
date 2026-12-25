@@ -2348,3 +2348,110 @@ async fn on_a_phone_a_list_of_settings_starts_near_the_top_and_a_row_with_nothin
     }
     browser.assert_clean("a phone's lists").await;
 }
+
+#[tokio::test]
+async fn navigation_and_common_actions_can_use_spanish_per_url_base_without_changing_user_text() {
+    let Some(browser) = Browser::start(390, 844, "dark").await else {
+        return;
+    };
+    let serve = Serve::start(
+        "settings-language",
+        Opts {
+            config: Some(config_text(
+                "url_base = \"/desk\"\n[[category]]\nname = 'Pause'\n",
+            )),
+            password: Some(PASSWORD),
+            ..Opts::default()
+        },
+    )
+    .await;
+    let origin = format!("http://{}", serve.addr);
+    let login = Req::post("/desk/login")
+        .header("Origin", &origin)
+        .form(&[("password", PASSWORD)]);
+    let session = serve.send(&login).await.session_cookie().unwrap();
+    let page = serve
+        .send(&Req::get("/desk/settings/servers").cookie(&session))
+        .await
+        .text();
+    assert!(
+        page.contains("id=\"interface-language\""),
+        "the language choice is in Settings"
+    );
+    assert!(
+        page.contains(">Home<") && page.contains("id=\"language-choice\" hidden"),
+        "no script keeps English"
+    );
+    browser.sign_in(&origin, &session).await;
+    let settings = format!("{origin}/desk/settings/servers");
+    browser.goto(&settings).await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#interface-language').value")
+            .await,
+        "en"
+    );
+    enter(&browser, "#interface-language", "es", "change").await;
+    assert_eq!(texts(&browser, "#nav a").await[0], "Inicio");
+    assert_eq!(texts(&browser, ".tabs a").await[0], "Servidores");
+    assert_eq!(texts(&browser, ".logout button").await, ["Cerrar sesión"]);
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#nav a').getAttribute('href')")
+            .await,
+        "/desk/"
+    );
+    for face in FACES {
+        browser.face(face).await;
+        browser
+            .goto(&format!("{origin}/desk/settings/downloads"))
+            .await;
+        assert_eq!(texts(&browser, "#nav a").await[1], "Cola");
+        assert!(
+            texts(&browser, "main button")
+                .await
+                .iter()
+                .any(|word| word == "Guardar")
+        );
+        assert_eq!(
+            browser
+                .eval("document.documentElement.scrollWidth <= innerWidth + 1")
+                .await,
+            true
+        );
+    }
+    browser.eval("htmx.ajax('GET', '/desk/queue', {target:'#nav', select:'#nav', swap:'outerHTML'}); true").await;
+    browser
+        .wait_for(
+            "document.querySelector('#nav a[aria-current=page]')?.textContent.trim() === 'Cola'",
+            15,
+        )
+        .await;
+    browser.goto(&format!("{origin}/desk/queue")).await;
+    assert_eq!(
+        texts(&browser, "button[data-bulk=category][data-value=Pause]").await,
+        ["Pause"]
+    );
+    assert_eq!(texts(&browser, "button[data-bulk=pause]").await, ["Pausar"]);
+    browser.goto(&format!("{origin}/settings/servers")).await;
+    assert_eq!(
+        texts(&browser, "#nav a").await[0],
+        "Home",
+        "the unprefixed site has its own preference"
+    );
+    browser.goto(&settings).await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#interface-language').value")
+            .await,
+        "es"
+    );
+    enter(&browser, "#interface-language", "en", "change").await;
+    assert_eq!(texts(&browser, "#nav a").await[0], "Home");
+    browser
+        .eval("localStorage.setItem('fusenet.language:/desk', 'obsolete')")
+        .await;
+    browser.goto(&settings).await;
+    assert_eq!(texts(&browser, "#nav a").await[0], "Home");
+    browser.assert_clean("language preference").await;
+}

@@ -16,6 +16,75 @@
   const body = document.body;
   const base = body.dataset.base || '';
 
+  // Only translate the navigation and the direct text of known controls. Names in
+  // menu choices, content, form values and details for screen readers stay intact.
+  const preference = `fusenet.language:${base}`;
+  const picker = document.getElementById('interface-language');
+  let spanish = false;
+  try {
+    spanish = localStorage.getItem(preference) === 'es';
+  } catch { /* Storage is optional. The page starts in English. */ }
+  const labels = new Map(Object.entries({
+    Home: 'Inicio', Queue: 'Cola', History: 'Historial', Search: 'Buscar',
+    Series: 'Series', Movies: 'Películas', Settings: 'Ajustes', System: 'Sistema', More: 'Más',
+    Servers: 'Servidores', Indexers: 'Indexadores', Categories: 'Categorías',
+    Downloads: 'Descargas', Security: 'Seguridad', Apps: 'Aplicaciones', Import: 'Importar',
+    Notifications: 'Notificaciones', Status: 'Estado', Log: 'Registro', Orphans: 'Huérfanos',
+    Wanted: 'Pendientes', Upcoming: 'Próximos', Library: 'Biblioteca', Calendar: 'Calendario',
+    Save: 'Guardar', Cancel: 'Cancelar', Add: 'Añadir', Remove: 'Quitar', Edit: 'Editar',
+    Delete: 'Eliminar', Close: 'Cerrar', Yes: 'Sí', No: 'No', Back: 'Volver',
+    Pause: 'Pausar', Resume: 'Reanudar', Retry: 'Reintentar', Refresh: 'Actualizar',
+    Details: 'Detalles', Keep: 'Conservar', Replace: 'Reemplazar', Grab: 'Descargar',
+    Copy: 'Copiar', Clear: 'Borrar', Test: 'Probar', Restart: 'Reiniciar', Filters: 'Filtros',
+    'Media info': 'Información multimedia', 'Log out': 'Cerrar sesión',
+    'Add server': 'Añadir servidor', 'Add indexer': 'Añadir indexador',
+    'Add category': 'Añadir categoría', 'Add movie': 'Añadir película', 'Add series': 'Añadir serie',
+    'Test connection': 'Probar conexión', 'Reload config': 'Recargar configuración',
+    'Pause all': 'Pausar todo', 'Resume all': 'Reanudar todo', 'Skip to content': 'Ir al contenido',
+    'Navigation and common actions only': 'Solo navegación y acciones frecuentes',
+  }));
+  const controls = '.nav a, .places a, .tabs a, .skip, .btn:not([data-value]):not([data-grab-into]), #language-scope';
+  const originals = new WeakMap();
+  const translate = (element) => {
+    for (const node of element.childNodes) {
+      if (node.nodeType !== Node.TEXT_NODE) continue;
+      const original = originals.get(node) ?? node.data;
+      const text = original.trim();
+      if (!labels.has(text)) continue;
+      originals.set(node, original);
+      const value = spanish ? original.replace(text, labels.get(text)) : original;
+      if (node.data !== value) node.data = value;
+      if (spanish) element.lang = 'es';
+      else element.removeAttribute('lang');
+    }
+    if (element.matches('.nav a, .places a') && element.querySelector('.nav-badge')) {
+      const count = element.querySelector('.nav-badge').textContent;
+      const name = element.firstChild.textContent;
+      element.setAttribute('aria-label', spanish ? `${name}, ${count} avisos` : `${name}, ${count} need attention`);
+    }
+  };
+  const translateWithin = (root) => {
+    if (root.matches?.(controls)) translate(root);
+    for (const element of root.querySelectorAll(controls)) translate(element);
+    const nav = document.getElementById('nav');
+    if (nav) nav.setAttribute('aria-label', spanish ? 'Principal' : 'Main');
+  };
+  if (spanish) translateWithin(document);
+  body.addEventListener('htmx:load', (event) => {
+    if (spanish && event.target !== body) translateWithin(event.target);
+  });
+  if (picker) {
+    picker.value = spanish ? 'es' : 'en';
+    document.getElementById('language-choice').hidden = false;
+    picker.addEventListener('change', () => {
+      spanish = picker.value === 'es';
+      try {
+        localStorage.setItem(preference, spanish ? 'es' : 'en');
+      } catch { /* A private browser can still switch the current page. */ }
+      translateWithin(document);
+    });
+  }
+
   // Notices. An error is red and stays until it is closed; an ok notice is teal and goes by itself.
   const notice = document.getElementById('notice');
   const noticeText = document.getElementById('notice-text');

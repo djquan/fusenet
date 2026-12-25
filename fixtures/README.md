@@ -738,3 +738,9 @@ openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:prime256v1 -pkeyopt ec_
 
 Made with OpenSSL 3.5.5 on Linux. The window starts in 2024 so a CI clock that is behind the generating
 machine's still accepts the files.
+
+## Library media information
+
+| Case | What it exercises | Command in the case directory | Tool |
+|---|---|---|---|
+| `web/media-info` | One black video frame tagged PQ, a silent French audio track and one English subtitle | `printf '1\n00:00:00,000 --> 00:00:00,200\nFixture\n' > /tmp/fixture.srt` then `ffmpeg -hide_banner -loglevel error -threads 1 -f lavfi -i color=black:s=320x180:r=5:d=0.2 -f lavfi -i anullsrc=r=48000:cl=stereo:d=0.2 -i /tmp/fixture.srt -map 0:v -map 1:a -map 2:s -c:v libx264 -threads:v 1 -pix_fmt yuv420p -color_trc smpte2084 -color_primaries bt2020 -colorspace bt2020nc -c:a aac -metadata:s:a:0 language=fra -c:s srt -metadata:s:s:0 language=eng -f matroska pipe:1 >sample.mkv` | Debian FFmpeg 5.1.9-0+deb12u1 |

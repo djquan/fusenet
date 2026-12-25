@@ -100,6 +100,17 @@ check_decoder() {
 }
 expect "the non-root image decodes an encrypted archive through a bounded pipe" check_decoder
 
+check_probe() {
+  local protocols
+  protocols=$(docker run --rm --network none --read-only --entrypoint /usr/bin/ffprobe "$image" -v error -protocols) || return 1
+  [ "$(printf '%s\n' "$protocols" | awk '/^  / {print $1}' | sort -u)" = pipe ] || return 1
+  docker run --rm -i --network none --read-only --entrypoint /usr/bin/prlimit "$image" \
+    --as=536870912 --core=0 --fsize=0 --cpu=5 -- /usr/bin/ffprobe -v error -protocol_whitelist pipe -f matroska \
+    -show_entries stream=codec_name,color_transfer:stream_tags=language -of json -i pipe:0 \
+    < "$root/fixtures/web/media-info/sample.mkv" | jq -e '.streams[0].color_transfer == "smpte2084" and .streams[1].tags.language == "fra" and .streams[2].tags.language == "eng"'
+}
+expect "the pipe-only media reader recognizes the local HDR fixture and its languages" check_probe
+
 # --- the test servers
 target=${CARGO_TARGET_DIR:-$root/target}
 (cd "$root" && cargo build -q -p fusenet-testserver --example serve --example serve-indexer) \

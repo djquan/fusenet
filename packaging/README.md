@@ -36,6 +36,12 @@ The build installs packages from Debian’s signed repositories. The image keeps
 
 The image test runs the decoder as the image user with a read-only filesystem and no network. It feeds the password on standard input and checks the output against the encrypted fixture’s SHA-256.
 
+### Media inspection
+
+The `media-probe` build stage compiles ffprobe from Debian’s signed FFmpeg source package with automatic dependencies, networking, and every protocol except `pipe` disabled. The binary runs as the same non-root user as the server. The image test checks the protocol list and reads the PQ transfer function and track languages from a real Matroska fixture over standard input.
+
+The image carries the FFmpeg copyright notice, LGPL 2.1 licence and Debian source package version in `/usr/share/doc/ffmpeg/`. Find the matching source at [Debian’s FFmpeg snapshot archive](https://snapshot.debian.org/package/ffmpeg/). The [Dockerfile](../Dockerfile) records the build options. Rebuild without the Docker cache to pick up Debian security updates.
+
 ### What `test-image.sh` shows
 
 `packaging/test-image.sh [--no-build] [--offline]` needs Docker, `cargo` (it builds `fusenet-testserver`'s `serve` and `serve-indexer` examples on the host), `curl`, `jq` and `tar`. On the Framework 13 it takes 3 to 5 minutes with a build (130 s on a quiet machine, 263 s while other builds ran, then about 100 s of checks) and about 100 s with `--no-build`. It prints one `PASS` or `FAIL` line for each of 35 checks and ends with `RESULT: pass`.

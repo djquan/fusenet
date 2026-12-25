@@ -33,6 +33,7 @@ mod search;
 mod series;
 mod settings;
 mod system;
+mod tracks;
 mod watched;
 
 use axum::body::Body;

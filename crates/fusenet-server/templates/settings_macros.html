@@ -4,6 +4,11 @@
     script; htmx only takes the answer of a few buttons in place. -#}
 {%- macro tabs(tabs, name) -%}
 <nav class="tabs" aria-label="{{ name }} pages">{% for tab in tabs %}<a href="{{ tab.href }}"{% if tab.current %} aria-current="page"{% endif %}>{{ tab.label }}</a>{% endfor %}</nav>
+{% if name == "Settings" %}<div id="language-choice" hidden>
+<label for="interface-language">Language / <span lang="es">Idioma</span></label>
+<select id="interface-language" aria-describedby="language-scope"><option lang="en" value="en">English</option><option lang="es" value="es">Español</option></select>
+<span id="language-scope">Navigation and common actions only</span>
+</div>{% endif %}
 {%- endmacro -%}
 
 {%- macro reload(action, csrf) -%}

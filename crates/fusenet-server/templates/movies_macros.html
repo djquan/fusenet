@@ -35,7 +35,7 @@
 {%- endmacro -%}
 
 {%- macro file(base, movie, oob) -%}
-<div id="movie-file" class="movie-file"{% if oob %} hx-swap-oob="true"{% endif %}>{% if movie.file.is_some() %}<dl class="facts-line"><div><dt>File</dt><dd>{{ movie.file_breaks() }}</dd></div></dl>{% if let Some(replacing) = movie.replacing %}<button id="replace-movie" class="btn btn--quiet" type="button" hx-post="{{ base }}/movies/{{ movie.id }}/{% if replacing %}keep{% else %}replace{% endif %}" hx-target="#movie-file" hx-swap="outerHTML">{% if replacing %}Keep{% else %}Replace{% endif %}</button>{% endif %}{% endif %}</div>
+<div id="movie-file" class="movie-file"{% if oob %} hx-swap-oob="true"{% endif %}>{% if movie.file.is_some() %}<dl class="facts-line"><div><dt>File</dt><dd>{{ movie.file_breaks() }}</dd></div></dl><button class="btn btn--quiet" type="button" hx-post="{{ base }}/movies/{{ movie.id }}/media" hx-swap="outerHTML">Media info</button>{% if let Some(replacing) = movie.replacing %}<button id="replace-movie" class="btn btn--quiet" type="button" hx-post="{{ base }}/movies/{{ movie.id }}/{% if replacing %}keep{% else %}replace{% endif %}" hx-target="#movie-file" hx-swap="outerHTML">{% if replacing %}Keep{% else %}Replace{% endif %}</button>{% endif %}{% endif %}</div>
 {%- endmacro -%}
 
 {%- macro search(base, movie, oob) -%}

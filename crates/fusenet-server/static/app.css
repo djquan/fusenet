@@ -3418,6 +3418,24 @@ progress::-moz-progress-bar {
 /* Settings and System: forms and facts in the same rules-not-cards vocabulary as the Queue. A
    section is a rule with a heading over it; the lit fuse is reused for how full a disk is. */
 
+#language-choice {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+  margin-bottom: var(--space-4);
+}
+
+#interface-language {
+  width: auto;
+  max-width: 100%;
+}
+
+#language-scope {
+  color: var(--ink-soft);
+  font-size: var(--text-small);
+}
+
 .tabs {
   display: flex;
   flex-wrap: wrap;
@@ -4628,6 +4646,11 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
 
 .episode-detail > div {
   grid-template-columns: auto minmax(0, 1fr);
+}
+
+.media-info {
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
 }
 
 .episode-detail dd {
