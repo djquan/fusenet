@@ -118,27 +118,32 @@ impl Default for Hasher {
 impl Hasher {
     /// [`hash`], waiting for its turn.
     pub async fn hash(&self, password: String) -> io::Result<String> {
-        let _turn = self.turn().await?;
-        tokio::task::spawn_blocking(move || hash(&password))
-            .await
-            .map_err(io::Error::other)?
+        self.run(move || hash(&password)).await?
     }
 
     /// [`verify`], waiting for its turn.
     pub async fn verify(&self, password: String, stored: String) -> bool {
-        let Ok(_turn) = self.turn().await else {
-            return false;
-        };
-        tokio::task::spawn_blocking(move || verify(&password, &stored))
+        self.run(move || verify(&password, &stored))
             .await
             .unwrap_or(false)
     }
 
-    async fn turn(&self) -> io::Result<tokio::sync::OwnedSemaphorePermit> {
-        Arc::clone(&self.one_at_a_time)
+    async fn run<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> io::Result<T> {
+        let turn = Arc::clone(&self.one_at_a_time)
             .acquire_owned()
             .await
-            .map_err(io::Error::other)
+            .map_err(io::Error::other)?;
+        // Dropping the caller does not stop a blocking task. The worker owns the turn
+        // until the password operation actually finishes.
+        tokio::task::spawn_blocking(move || {
+            let _turn = turn;
+            work()
+        })
+        .await
+        .map_err(io::Error::other)
     }
 }
 
@@ -266,7 +271,7 @@ mod tests {
                 );
                 drop(release);
                 worker.await.unwrap();
-                drop(hasher.turn().await.unwrap());
+                drop(hasher.one_at_a_time.acquire().await.unwrap());
             }
         });
     }
