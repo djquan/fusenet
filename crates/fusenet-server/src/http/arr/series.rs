@@ -105,13 +105,22 @@ pub(super) async fn answer(
 async fn list(app: &AppState, params: &Params) -> Answer {
     let only = number(params, "tvdbId")?;
     let shows = app.series().by_season().await?;
+    let roots = app.store().title_roots(Arr::Sonarr.kind()).await?;
     let library = app.series().library();
     let shows = shows.iter().filter(|show| match only {
         Some(only) => show.series.tvdb == Some(only),
         None => show.series.tvdb.is_some(),
     });
     let shows: Value = shows
-        .map(|show| watched(show, library.root(), is_monitored))
+        .map(|show| {
+            watched(
+                show,
+                roots
+                    .get(&show.series.id.get())
+                    .map_or(library.root(), |path| Path::new(&**path)),
+                is_monitored,
+            )
+        })
         .collect();
     Ok(reply::json(StatusCode::OK, &shows))
 }
@@ -119,7 +128,15 @@ async fn list(app: &AppState, params: &Params) -> Answer {
 async fn resource(app: &AppState, id: SeriesId) -> Result<Value, Refusal> {
     let show = app.series().seasons(id).await?;
     let show = show.ok_or_else(|| Refusal::Gone(format!("Series with ID {id} does not exist")))?;
-    Ok(watched(&show, app.series().library().root(), is_monitored))
+    Ok(watched(
+        &show,
+        app.series()
+            .library()
+            .for_title(app.store(), id.get())
+            .await?
+            .root(),
+        is_monitored,
+    ))
 }
 
 async fn one(app: &AppState, id: SeriesId, status: StatusCode) -> Answer {
@@ -134,7 +151,15 @@ async fn lookup(app: &AppState, term: &str) -> Answer {
             Found::Watched(id) => {
                 let shows = app.series();
                 let show = shows.seasons(id).await?.ok_or(SeriesError::NotFound)?;
-                watched(&show, shows.library().root(), is_asked)
+                watched(
+                    &show,
+                    shows
+                        .library()
+                        .for_title(app.store(), id.get())
+                        .await?
+                        .root(),
+                    is_asked,
+                )
             }
             Found::Unwatched(show) => unwatched(&show),
         }])
@@ -150,7 +175,7 @@ async fn add(app: &AppState, sent: SeriesSent) -> Answer {
     let tvdb = sent.tvdb_id.filter(|id| *id > 0);
     let tvdb = tvdb
         .ok_or_else(|| Refusal::Field("TvdbId", "A show is added by its TheTVDB id.".to_owned()))?;
-    check_folder(app, Arr::Sonarr, sent.root_folder_path.as_deref())?;
+    let root = check_folder(app, Arr::Sonarr, sent.root_folder_path.as_deref(), None).await?;
     let wish = profile::wish(sent.quality_profile_id)
         .ok_or_else(|| unknown_profile(sent.quality_profile_id))?;
     let request = Request {
@@ -159,7 +184,7 @@ async fn add(app: &AppState, sent: SeriesSent) -> Answer {
         numbering: sent.numbering(),
         seasons: sent.asked(),
     };
-    let (id, is_new) = app.series().request(request).await?;
+    let (id, is_new) = app.series().request_in(request, root).await?;
     let status = if is_new {
         StatusCode::CREATED
     } else {
@@ -182,7 +207,13 @@ async fn update(app: &AppState, path: Option<i64>, sent: SeriesSent) -> Answer {
         sent.tvdb_id,
         show.series.tvdb.unwrap_or_default(),
     )?;
-    check_folder(app, Arr::Sonarr, sent.root_folder_path.as_deref())?;
+    check_folder(
+        app,
+        Arr::Sonarr,
+        sent.root_folder_path.as_deref(),
+        Some(id.get()),
+    )
+    .await?;
     if sent.monitored == Some(false) {
         shows.set_monitored(SeriesTarget::Show(id), false).await?;
         return one(app, id, StatusCode::ACCEPTED).await;

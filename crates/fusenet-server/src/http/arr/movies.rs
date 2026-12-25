@@ -63,10 +63,19 @@ async fn list(app: &AppState, params: &Params) -> Answer {
             None => Vec::new(),
         },
     };
+    let roots = app.store().title_roots(Arr::Radarr.kind()).await?;
     let (library, now) = (movies.library(), movies.clock().now());
     let found: Value = found
         .iter()
-        .map(|view| watched(view, library.root(), now))
+        .map(|view| {
+            watched(
+                view,
+                roots
+                    .get(&view.movie.id.get())
+                    .map_or(library.root(), |path| Path::new(&**path)),
+                now,
+            )
+        })
         .collect();
     Ok(reply::json(StatusCode::OK, &found))
 }
@@ -79,6 +88,7 @@ async fn view(app: &AppState, id: MovieId) -> Result<MovieView, Refusal> {
 async fn resource(app: &AppState, id: MovieId) -> Result<Value, Refusal> {
     let movies = app.movies();
     let (library, now) = (movies.library(), movies.clock().now());
+    let library = library.for_title(app.store(), id.get()).await?;
     Ok(watched(&view(app, id).await?, library.root(), now))
 }
 
@@ -104,7 +114,7 @@ async fn add(app: &AppState, sent: MovieSent) -> Answer {
     let tmdb = sent.tmdb_id.filter(|id| *id > 0);
     let tmdb = tmdb
         .ok_or_else(|| Refusal::Field("TmdbId", "A movie is added by its TMDB id.".to_owned()))?;
-    check_folder(app, Arr::Radarr, sent.root_folder_path.as_deref())?;
+    let root = check_folder(app, Arr::Radarr, sent.root_folder_path.as_deref(), None).await?;
     let wish = profile::wish(sent.quality_profile_id)
         .ok_or_else(|| unknown_profile(sent.quality_profile_id))?;
     let how = AddMovie {
@@ -112,7 +122,7 @@ async fn add(app: &AppState, sent: MovieSent) -> Answer {
         wish,
         monitored: sent.monitored.unwrap_or(true),
     };
-    let (id, is_new) = app.movies().request(tmdb, how).await?;
+    let (id, is_new) = app.movies().request_in(tmdb, how, root).await?;
     let status = if is_new {
         StatusCode::CREATED
     } else {
@@ -127,7 +137,13 @@ async fn update(app: &AppState, path: Option<i64>, sent: MovieSent) -> Answer {
     let id = MovieId::new(path.or(sent.id).unwrap_or_default());
     let movie = view(app, id).await?.movie;
     super::check_identity(path, sent.id, sent.tmdb_id, movie.tmdb)?;
-    check_folder(app, Arr::Radarr, sent.root_folder_path.as_deref())?;
+    check_folder(
+        app,
+        Arr::Radarr,
+        sent.root_folder_path.as_deref(),
+        Some(id.get()),
+    )
+    .await?;
     if let Some(when) = sent
         .minimum_availability
         .filter(|when| *when != movie.dates.availability)
