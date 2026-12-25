@@ -316,6 +316,58 @@ mod two_in_one_second {
 mod when_it_cannot_be_made {
     use super::*;
 
+    const CHILD_DIR: &str = "FUSENET_TEST_INTERRUPTED_BACKUP";
+
+    #[test]
+    fn an_interrupted_settings_copy_never_marks_the_backup_complete() {
+        use std::os::unix::process::ExitStatusExt;
+
+        // The database fits. The last byte of the settings hits SIGXFSZ before the
+        // server can clean up, leaving exactly what a restart would see.
+        const LIMIT: usize = 4 * 1024 * 1024;
+        let dir = TempDir::new("interrupted-backup");
+        let mut settings = vec![b'x'; LIMIT + 1];
+        settings[0] = b'#';
+        std::fs::write(dir.path().join("config.toml"), settings).unwrap();
+        let status = std::process::Command::new("prlimit")
+            .arg("--core=0")
+            .arg(format!("--fsize={LIMIT}"))
+            .args(common::child_invocation(
+                "backup::when_it_cannot_be_made::child_copies_the_settings",
+            ))
+            .env(CHILD_DIR, dir.path())
+            .status()
+            .unwrap();
+        assert!(status.signal().is_some(), "child exited with {status}");
+        let copy = dir.path().join("backups").join(STEM);
+        assert!(copy.join("fusenet.db").is_file());
+        assert!(
+            std::fs::read_dir(&copy)
+                .unwrap()
+                .any(|entry| { entry.unwrap().metadata().unwrap().len() == LIMIT as u64 })
+        );
+        assert!(
+            !copy.join("config.toml").exists(),
+            "a truncated config.toml marks the backup complete"
+        );
+    }
+
+    #[tokio::test]
+    async fn child_copies_the_settings() {
+        let Some(dir) = std::env::var_os(CHILD_DIR).map(PathBuf::from) else {
+            return;
+        };
+        let store = Store::open(common::lock(&dir)).unwrap();
+        backup::create(
+            &store,
+            &dir,
+            &dir.join("config.toml"),
+            Timestamp::from_secs(NOW),
+        )
+        .await
+        .unwrap();
+    }
+
     #[tokio::test]
     async fn a_missing_settings_file_fails_and_leaves_no_directory_behind() {
         let rig = rig(true).await;
