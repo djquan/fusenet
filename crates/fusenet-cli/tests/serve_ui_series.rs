@@ -3250,3 +3250,76 @@ async fn library_preview_adopts_selected_files_in_place_and_rejects_a_stale_scan
     assert_eq!(std::fs::read(video).unwrap(), b"new pilot");
     assert!(world.searches().is_empty());
 }
+
+#[tokio::test]
+async fn library_rescan_matches_an_unknown_file_and_only_forgets_a_missing_file_on_request() {
+    let w = World::start("library-rematch").await;
+    w.add(526, "any", "none").await;
+    let folder = w.library.root.join("tv/The Office (2005)");
+    std::fs::create_dir_all(&folder).unwrap();
+    let video = folder.join("wrong.name.mkv");
+    std::fs::write(&video, b"mine").unwrap();
+    let file = || {
+        w.db()
+            .query_row(
+                "SELECT file FROM episode WHERE season=1 AND number=2",
+                [],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .unwrap()
+    };
+    let from = ("source", "series");
+    let scan = || w.form("/settings/library/preview", std::slice::from_ref(&from));
+    let stamp = |html: &str| {
+        html.split_once("name=\"stamp\" value=\"")
+            .unwrap()
+            .1
+            .split('"')
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+    let html = scan().await.text();
+    assert!(html.contains("Rescan") && html.contains("wrong.name.mkv"));
+    assert_eq!(file(), None);
+    let apply = "/settings/library/apply";
+    let done = w
+        .form(
+            apply,
+            &[
+                from,
+                ("stamp", &stamp(&html)),
+                ("pick", "0"),
+                ("episode-0-0", "S01E02"),
+            ],
+        )
+        .await;
+    assert_eq!(done.status, 200, "{}", done.text());
+    assert_eq!(file().as_deref(), Some("The Office (2005)/wrong.name.mkv"));
+    let renamed = folder.join("The.Office.S01E02.1080p.mkv");
+    std::fs::rename(&video, &renamed).unwrap();
+    let html = scan().await.text();
+    let done = w
+        .form(apply, &[from, ("stamp", &stamp(&html)), ("pick", "0")])
+        .await;
+    assert_eq!(done.status, 200, "{}", done.text());
+    assert_eq!(
+        file().as_deref(),
+        Some("The Office (2005)/The.Office.S01E02.1080p.mkv")
+    );
+    std::fs::remove_file(renamed).unwrap();
+    let html = scan().await.text();
+    assert!(html.contains("Missing") && html.contains("The.Office.S01E02.1080p.mkv"));
+    let snap = stamp(&html);
+    w.form(apply, &[from, ("stamp", &snap), ("pick", "0")])
+        .await;
+    assert!(file().is_some());
+    let response = w
+        .form(
+            apply,
+            &[from, ("stamp", &snap), ("pick", "0"), ("forget-0", "yes")],
+        )
+        .await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    assert_eq!(file(), None);
+}
