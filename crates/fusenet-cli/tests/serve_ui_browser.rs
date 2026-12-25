@@ -4454,6 +4454,24 @@ async fn on_a_phone_the_list_is_the_page_and_a_row_is_dense_with_targets_a_finge
         (format!("/series/{id}"), 4),
     ] {
         browser.goto(&format!("{url}{path}")).await;
+        if path == format!("/series/{id}") {
+            for face in ["own", "wide"] {
+                browser.face(face).await;
+                let controls = browser
+                    .eval(
+                        r"(() => {
+                    const box = id => document.getElementById(id).getBoundingClientRect();
+                    const numbering = box('show-numbering'), resolution = box('show-resolution');
+                    return [Math.abs(numbering.top - resolution.top) < 1,
+                            Math.min(numbering.height, resolution.height) >= 44,
+                            numbering.right < resolution.left];
+                })()",
+                    )
+                    .await;
+                assert_eq!(controls, json!([true, true, true]), "{face}: show controls");
+            }
+            browser.face("own").await;
+        }
         let seen = browser.eval(PHONE_ROWS).await;
         assert!(seen["first"].as_f64().unwrap() <= 300.0, "{path}: {seen}");
         assert_eq!(seen["wide"], 0, "{path}: nothing is wider than the phone");
