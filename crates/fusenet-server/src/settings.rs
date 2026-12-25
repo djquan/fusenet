@@ -260,8 +260,6 @@ pub struct Snapshot {
     pub app_inputs: BTreeMap<String, [u8; 32]>,
     /// The operator's key of TMDB, wherever its source puts it.
     pub movies_key: Option<Secret>,
-    pub(crate) torrent_password: Option<Secret>,
-    pub(crate) torznab_key: Option<Secret>,
     /// The secrets of each `[[notify]]` by its name and their keys (`user_key`), wherever their
     /// sources put them. One whose source gives nothing has none.
     pub notify_secrets: BTreeMap<(String, &'static str), Secret>,
@@ -329,16 +327,6 @@ impl Snapshot {
                 (app.name.clone(), inputs)
             })
             .collect();
-        let torrent_password = settings
-            .torrents
-            .as_ref()
-            .and_then(|c| c.password.as_ref())
-            .and_then(|s| file.secret("[torrents]", "password", s).ok());
-        let torznab_key = settings
-            .torrents
-            .as_ref()
-            .and_then(|c| c.api_key.as_ref())
-            .and_then(|s| file.secret("[torrents]", "api_key", s).ok());
         let movies_key = settings
             .movies
             .api_key
@@ -376,8 +364,6 @@ impl Snapshot {
             app_keys,
             app_inputs,
             movies_key,
-            torrent_password,
-            torznab_key,
             notify_secrets,
             server_passwords,
             credentials: digest.finalize().into(),
@@ -868,10 +854,6 @@ fn secret_values(file: &ConfigFile) -> Vec<String> {
         add("[[app]]", "api_key", &app.api_key);
     }
     add("[movies]", "api_key", &settings.movies.api_key);
-    if let Some(config) = &settings.torrents {
-        add("[torrents]", "password", &config.password);
-        add("[torrents]", "api_key", &config.api_key);
-    }
     for to in &settings.notify {
         for (key, source) in to.transport.secrets() {
             add("[[notify]]", key, &Some(source.clone()));

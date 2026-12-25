@@ -157,7 +157,7 @@ The file lands in `/tmp/fusenet-try/out/demo/demo.bin`. `cargo run -p fusenet-te
 
 In **Settings**, choose **Language / Idioma** to use English or Spanish for navigation and common actions. Other text, including help and errors, stays in English. Each browser remembers the choice separately for each URL base. With JavaScript off, the pages stay in English. If browser storage is blocked, a change lasts until you leave the page.
 
-See [Library and download automation](docs/library-and-automation.md) for importing a library, following movies, comparing releases, scheduling downloads and backups, setting quotas, subscribing to RSS and connecting qBittorrent.
+See [Library and download automation](docs/library-and-automation.md) for importing a library, following movies, comparing releases, scheduling downloads and backups, setting quotas and subscribing to RSS.
 
 ### Moving from SABnzbd and Prowlarr
 
@@ -171,7 +171,7 @@ fusenet import prowlarr /path/to/prowlarr_backup_*.zip
 
 - **SABnzbd** gives both its keys (`api_key` and `nzb_key`), the web password (hashed), the news servers (a password SABnzbd stored as `!!!encoded!!!` is decoded), the categories, the folders and the limits.
 - **Prowlarr** (the zip that System, Backup makes, or the folder it was unzipped into) gives the Newznab indexers with the numbers Prowlarr gave them, so the addresses your apps hold for them keep their meaning, its API key as a second full key, and the apps it syncs to, with the address they use for Prowlarr as the address they use for fusenet. Make `[web] listen` that address if you want fusenet to answer there.
-- The importer lists settings it skips, including RSS rules, sorting, schedules, notifications and torrent indexers. Configure these separately after importing. A key or password is never printed.
+- The importer lists settings it skips, including RSS rules, sorting, schedules and notifications. Configure these separately after importing. Torrent indexers are unsupported. A key or password is never printed.
 - A second import changes nothing. What the config holds with other values is left alone and listed until you pass `--replace`. A running server is asked to read the file again.
 
 ### Watching a series

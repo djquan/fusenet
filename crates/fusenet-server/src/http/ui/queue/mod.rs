@@ -170,7 +170,6 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
             rev: format!("{:016x}", frame.state.digest()),
             categories,
             upload_cap: UPLOAD_CAP,
-            torrents: visit.snap.settings.torrents.is_some(),
         }),
     )
 }

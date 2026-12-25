@@ -660,16 +660,6 @@ pub struct App {
     pub sync: SyncMode,
 }
 
-/// An optional qBittorrent Web API with a separate Torznab search endpoint.
-#[derive(Debug, Clone)]
-pub struct Torrents {
-    pub url: HttpUrl,
-    pub username: String,
-    pub password: Option<SecretSource>,
-    pub torznab_url: Option<HttpUrl>,
-    pub api_key: Option<SecretSource>,
-}
-
 /// Everything the settings file says. A parsed `Settings` has passed every check that needs
 /// nothing but its own text; what needs the environment, a file or the network is checked when
 /// it is used. Every table but `[[server]]` is optional, so a file written for `fusenet
@@ -691,8 +681,6 @@ pub struct Settings {
     pub series: Series,
     /// `[movies]`.
     pub movies: Movies,
-    /// Optional external torrent client.
-    pub torrents: Option<Torrents>,
     /// Where notifications go, in the file's order.
     pub notify: Vec<Destination>,
     /// `[pushover]`.

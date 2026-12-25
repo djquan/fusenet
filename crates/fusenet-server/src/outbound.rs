@@ -13,7 +13,7 @@
 //! A client is built for one [`Purpose`], which says what private addresses it may reach, so the
 //! caller states why it is fetching and gets a typed [`Refusal`] that names the setting to
 //! change. Keys travel only in the query string, or in the body of a call that follows no
-//! redirect. Only a fixed-origin WebSession can send a session cookie. A
+//! redirect: the client has no way to set a header, so no key can follow a redirect in one, and a
 //! redirect's `Location` replaces the query.
 
 mod access;
@@ -233,83 +233,6 @@ pub struct Outbound {
     redactor: Redactor,
 }
 
-/// A session on a single configured qBittorrent Web API. No address from the
-/// network can become a request target. Login cookies never follow redirects.
-pub(crate) struct WebSession {
-    client: Outbound,
-    root: String,
-    headers: HeaderMap,
-}
-
-impl WebSession {
-    pub fn new(base: &fusenet_config::HttpUrl, redactor: Redactor) -> Option<Self> {
-        let root = format!("{}/api/v2/", base.as_str());
-        let origin = Url::parse(&root).ok()?.origin().ascii_serialization();
-        let mut headers = HeaderMap::new();
-        headers.insert(reqwest::header::ORIGIN, origin.parse().ok()?);
-        let client = Outbound::with_timeouts(
-            Purpose::App,
-            redactor,
-            Timeouts {
-                total: Duration::from_secs(15),
-                ..Timeouts::default()
-            },
-        )
-        .ok()?;
-        Some(Self {
-            client,
-            root,
-            headers,
-        })
-    }
-
-    pub async fn login(&mut self, path: &'static str, body: Payload) -> Option<()> {
-        let reply = self
-            .call(Method::POST, path, Some(body), BodyCap::Notify)
-            .await?;
-        if reply.body != b"Ok." {
-            return None;
-        }
-        for header in reply.headers.get_all(reqwest::header::SET_COOKIE) {
-            let pair = header.to_str().ok()?.split(';').next()?.trim();
-            let (name, value) = pair.split_once('=')?;
-            if (name == "SID" || name.starts_with("QBT_SID_"))
-                && !value.is_empty()
-                && pair.len() <= 4096
-            {
-                let mut cookie = reqwest::header::HeaderValue::from_str(pair).ok()?;
-                cookie.set_sensitive(true);
-                self.headers.insert(reqwest::header::COOKIE, cookie);
-                return Some(());
-            }
-        }
-        None
-    }
-
-    pub async fn call(
-        &self,
-        method: Method,
-        path: &'static str,
-        payload: Option<Payload>,
-        cap: BodyCap,
-    ) -> Option<Reply> {
-        let url = Url::parse(&format!("{}{path}", self.root)).ok()?;
-        let reply = self
-            .client
-            .fetch(
-                &method,
-                url,
-                payload,
-                cap,
-                Instant::now(),
-                self.headers.clone(),
-            )
-            .await
-            .ok()?;
-        reply.status.is_success().then_some(reply)
-    }
-}
-
 impl Outbound {
     pub(crate) async fn poster(&self, url: &str) -> Option<Vec<u8>> {
         let reply = self.get(url, BodyCap::Poster).await.ok()?;
@@ -394,9 +317,7 @@ impl Outbound {
         };
         let shown = self.shown(&url);
         let started = Instant::now();
-        let result = self
-            .fetch(&method, url, payload, cap, started, HeaderMap::new())
-            .await;
+        let result = self.fetch(&method, url, payload, cap, started).await;
         match &result {
             Ok(reply) => {
                 tracing::debug!(
@@ -439,10 +360,9 @@ impl Outbound {
         payload: Option<Payload>,
         cap: BodyCap,
         started: Instant,
-        headers: HeaderMap,
     ) -> Result<Reply, Error> {
         self.access.check_url(&url)?;
-        let mut request = self.client.request(method.clone(), url).headers(headers);
+        let mut request = self.client.request(method.clone(), url);
         if let Some(payload) = payload {
             request = request
                 .header(CONTENT_TYPE, payload.content_type)

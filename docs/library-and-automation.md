@@ -63,20 +63,3 @@ In **Settings → Notifications**, choose events for each Pushover, Discord, Tel
 Go to **Settings → Downloads → RSS rules**. Choose a configured Newznab indexer or use all enabled indexers. Enter a search or at least one required term. Separate terms with commas. Every included term must occur in the title, and any excluded term rules it out. Matching ignores case. Optional size limits require a known release size.
 
 **Preview** reads the latest 100 results without adding a job. **Subscribe** starts with future matches unless you select **Include current matches**. Each check tries up to ten new matches. The interval is 15 to 1,440 minutes. Up to 32 rules can be active. Each remembers the last 2,048 matching release titles and also checks the job history. Removing a rule leaves existing jobs in place.
-
-## Connect qBittorrent
-
-This optional connection uses the [qBittorrent Web API](https://github.com/qbittorrent/qBittorrent/wiki/WebUI-API-%28qBittorrent-5.0%29). qBittorrent handles transfers, files and seeding. Use a trusted Web UI server and TLS whenever the connection crosses an untrusted network.
-
-Add this table to `config.toml` and reload settings. Set the environment variables for the service, or use `password_file` and `api_key_file` instead. Omit the last two lines for magnet links alone.
-
-```toml
-[torrents]
-url = "https://downloads.example.org/qbt"
-username = "refusenet"
-password_env = "QBT_PASSWORD"
-torznab_url = "https://indexers.example.org/1/api"
-api_key_env = "TORZNAB_KEY"
-```
-
-In **Queue → Torrents**, paste a magnet link or search the configured Torznab endpoint. Search lists results with a usable magnet or info hash. Select **Add** to send a link. **Refresh** lists up to 100 jobs tagged `refusenet`. Torrent files, automatic torrent selection by the watchers and automatic import from the client's download folder are outside this integration. Use the library preview for media already in a library folder.
