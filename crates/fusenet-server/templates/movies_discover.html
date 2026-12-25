@@ -16,6 +16,25 @@
 <input type="text" aria-label="TMDB ID" placeholder="TMDB ID" name="id" inputmode="numeric" pattern="[1-9][0-9]*" maxlength="10" required>
 <button class="btn" type="submit">View</button>
 </form>
+<details class="watchlist"{% if pending > 0 || unmatched > 0 %} open{% endif %}>
+<summary>Import watchlist</summary>
+{% if pending > 0 || unmatched > 0 %}
+<form class="actions" method="post" action="{{ chrome.base }}/movies/discover/clear">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+<span class="count">{{ pending }} pending · {{ unmatched }} unmatched</span>
+<button class="btn btn--quiet" type="submit">Clear queue</button>
+</form>
+{% endif %}
+<form method="post" action="{{ chrome.base }}/movies/discover/import">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+<label class="field">IMDb CSV or Trakt JSON<span class="count">500 rows · 64 KiB per request</span><textarea rows="4" name="watchlist" spellcheck="false" required></textarea></label>
+<div class="show-options">
+<label>Resolution <select name="resolution">{% for choice in resolutions %}<option value="{{ choice.value }}">{{ choice.label }}</option>{% endfor %}</select></label>
+<label>Search from <select name="availability">{% call v::availability("released") %}{% endcall %}</select></label>
+<button class="btn btn--primary" type="submit">Import movies</button>
+</div>
+</form>
+</details>
 </div>
 {% if !follows.is_empty() %}
 <details class="movie-more"{% if name.is_none() %} open{% endif %}><summary>Following ({{ follows.len() }})</summary>

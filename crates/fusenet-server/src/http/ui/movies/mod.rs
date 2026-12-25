@@ -106,6 +106,8 @@ pub enum Action {
     /// Watch the movie TMDB knows as this, as the row's choices say.
     Add(u32),
     Follow(fusenet_tv::tmdb::Group, bool),
+    ImportWatchlist,
+    ClearWatchlist,
     /// Stop watching the movie. Its file stays.
     Remove(MovieId),
     /// Ask the watcher to search for it now.
@@ -124,6 +126,8 @@ pub fn parse(path: &str) -> Option<Action> {
     let parts: Vec<&str> = path.strip_prefix("/movies/")?.split('/').collect();
     match parts.as_slice() {
         ["add", tmdb] => plain_number(tmdb).map(Action::Add),
+        ["discover", "import"] => Some(Action::ImportWatchlist),
+        ["discover", "clear"] => Some(Action::ClearWatchlist),
         ["discover", kind, id, verb @ ("follow" | "unfollow")] => {
             let group = fusenet_tv::tmdb::Group::of(kind, plain_number(id)?)?;
             Some(Action::Follow(group, *verb == "follow"))
@@ -457,6 +461,25 @@ pub async fn run(
     let movies = visit.app.movies();
     let done = match action {
         Action::Add(tmdb) => add(visit, tmdb, fields).await,
+        Action::ImportWatchlist => {
+            let Some(how) = choices(fields) else {
+                return not_valid();
+            };
+            let Some(entries) = fusenet_tv::watchlist::read(field(fields, "watchlist")) else {
+                return reply::text(StatusCode::BAD_REQUEST, "Invalid watchlist");
+            };
+            movies
+                .import_watchlist(entries, how)
+                .await
+                .map(|()| go(visit, "/movies/discover"))
+        }
+        Action::ClearWatchlist => visit
+            .app
+            .store()
+            .clear_watchlist()
+            .await
+            .map(|()| go(visit, "/movies/discover"))
+            .map_err(MovieError::from),
         Action::Follow(group, true) => {
             let all = match field(fields, "mode") {
                 "all" => true,

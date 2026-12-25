@@ -45,6 +45,7 @@ mod stats;
 mod target;
 #[cfg(test)]
 pub(crate) mod testing;
+mod watchlist;
 mod writer;
 
 use std::path::{Path, PathBuf};
@@ -95,6 +96,7 @@ pub use series::{
     SeriesSearch, SeriesSeasons, SettledGrab, Settlement, SpecialRow, TitleRow, WantedShows,
 };
 pub use session::{SessionRow, WarningRow};
+pub(crate) use watchlist::Origin;
 
 use crate::domain::{JobRow, NzoId, Said, Timestamp};
 use files::Layout;

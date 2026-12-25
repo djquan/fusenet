@@ -28,6 +28,8 @@ struct Discover<'a> {
     chrome: &'a Chrome,
     tabs: Vec<Tab>,
     follows: Vec<crate::store::Follow>,
+    pending: u32,
+    unmatched: u32,
     offer: Option<Group>,
     name: Option<String>,
     hits: Vec<Hit>,
@@ -45,12 +47,17 @@ pub(super) async fn page(
 ) -> Result<Response<Body>, MovieError> {
     let movies = visit.app.movies();
     let follows = visit.app.store().movie_follows().await?;
-    if !movies.has_key() && (selected.is_some() || follows.is_empty()) {
+    let (pending, unmatched) = visit.app.store().watchlist_counts().await?;
+    if !movies.has_key()
+        && (selected.is_some() || (follows.is_empty() && pending == 0 && unmatched == 0))
+    {
         return Ok(go(visit, NO_KEY));
     }
     let mut page = Discover {
         chrome,
         follows,
+        pending,
+        unmatched,
         offer: None,
         tabs: view::tabs(&visit.base, "Discover"),
         name: None,

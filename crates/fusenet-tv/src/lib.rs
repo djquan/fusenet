@@ -17,6 +17,7 @@ pub mod title;
 pub mod tmdb;
 pub mod tvmaze;
 pub mod upgrade;
+pub mod watchlist;
 
 pub use date::{AirDate, parse_rfc3339};
 pub use quality::{Quality, Resolution, Source, TextError};

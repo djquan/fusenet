@@ -423,6 +423,22 @@ fn day(text: Option<&str>) -> Option<AirDate> {
     AirDate::parse_iso(text?.get(..10)?)
 }
 
+/// Only one unambiguous movie match can be used for an IMDb lookup.
+pub fn read_find_movie(bytes: &[u8]) -> Result<Option<u32>, ReadError> {
+    #[derive(Deserialize)]
+    struct Matches {
+        movie_results: Capped<RawHit, 1>,
+    }
+    check_size(bytes)?;
+    let found: Matches = serde_json::from_slice(bytes)?;
+    let mut hits = found.movie_results;
+    Ok(if hits.overflow {
+        None
+    } else {
+        hits.items.pop().and_then(|hit| id(hit.id))
+    })
+}
+
 #[cfg(test)]
 mod discovery_tests {
     use super::*;

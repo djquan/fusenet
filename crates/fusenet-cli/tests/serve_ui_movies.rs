@@ -1321,6 +1321,8 @@ async fn the_poster_preview_shares_a_wide_screen_and_stacks_on_a_phone() {
         .goto(&format!("{base}/movies/discover/collection/8"))
         .await;
     photograph(&browser, "discover").await;
+    browser.click(".watchlist summary").await;
+    photograph(&browser, "watchlist").await;
     browser
         .call(json!({"cmd":"viewport","width":360,"height":780,"mobile":true}))
         .await;

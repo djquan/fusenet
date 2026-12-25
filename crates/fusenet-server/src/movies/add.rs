@@ -105,7 +105,7 @@ impl Movies {
         &self,
         movie: Movie,
         how: AddMovie,
-        follow: Option<i64>,
+        origin: Option<crate::store::Origin>,
     ) -> Result<MovieId, MovieError> {
         let store = &self.inner.store;
         let folder = library_folder(&movie);
@@ -113,7 +113,7 @@ impl Movies {
         loop {
             let file = self.on_disk(looked_in.clone()).await;
             let new = NewMovie {
-                follow,
+                origin,
                 availability: how.availability,
                 movie: movie.clone(),
                 folder: folder.clone(),
