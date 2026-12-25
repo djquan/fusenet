@@ -32,7 +32,8 @@ use fusenet_testserver::{ArticleSource, Faults};
 use support::json::Json;
 use support::*;
 
-/// A run that takes longer than this is a hang.
+/// A run with no new journaled segments for a whole window is stuck. The 100,000-part
+/// job can spend several windows backing off when the server closes every few requests.
 const PATIENCE: Duration = Duration::from_secs(300);
 
 #[derive(Clone, Copy)]
@@ -507,8 +508,8 @@ struct Ran {
     stderr: String,
 }
 
-/// Runs the binary, killing it if it outlives [`PATIENCE`]. Blocks.
-fn run(args: &[String]) -> Result<Ran, String> {
+/// Runs the binary, killing it if it stops making progress. Blocks.
+fn run(args: &[String], work: &Path) -> Result<Ran, String> {
     let mut child = Command::new(fusenet_binary())
         .args(args)
         .stdin(Stdio::null())
@@ -528,15 +529,26 @@ fn run(args: &[String]) -> Result<Ran, String> {
         let _ = stderr.read_to_end(&mut text);
         text
     });
-    let started = Instant::now();
+    let mut checkpoint = Instant::now();
+    let mut recorded = 0;
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {
             break status;
         }
-        if started.elapsed() > PATIENCE {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!("still running after {PATIENCE:?}"));
+        if checkpoint.elapsed() > PATIENCE {
+            let segments = std::fs::read_dir(work)
+                .ok()
+                .and_then(|mut dirs| dirs.next()?.ok())
+                .map_or(0, |dir| recorded_segments(&dir.path()));
+            if segments <= recorded {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "no progress past {recorded} segments in {PATIENCE:?}"
+                ));
+            }
+            recorded = segments;
+            checkpoint = Instant::now();
         }
         std::thread::sleep(Duration::from_millis(20));
     };
@@ -731,7 +743,8 @@ async fn soak_case(case: &Case, mode: Mode, rng: &mut Seeded, tally: &mut Tally)
             case.name,
             if json { "json" } else { "text" }
         );
-        let ran = match tokio::task::spawn_blocking(move || run(&args))
+        let work = rig.scratch.work();
+        let ran = match tokio::task::spawn_blocking(move || run(&args, &work))
             .await
             .unwrap()
         {
