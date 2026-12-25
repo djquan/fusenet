@@ -172,9 +172,10 @@ pub(in crate::http::ui) fn refused(error: &MovieError) -> Response<Body> {
     let status = match error {
         MovieError::NotFound | MovieError::Tmdb(TmdbError::NotFound) => StatusCode::NOT_FOUND,
         MovieError::LibraryAway(_) => StatusCode::SERVICE_UNAVAILABLE,
-        MovieError::Already(_) | MovieError::NoIndexer | MovieError::Fetching => {
-            StatusCode::CONFLICT
-        }
+        MovieError::Already(_)
+        | MovieError::NoIndexer
+        | MovieError::LibraryChanged
+        | MovieError::Fetching => StatusCode::CONFLICT,
         MovieError::Tmdb(_) => StatusCode::BAD_GATEWAY,
         MovieError::Config(_) | MovieError::Store(_) => {
             tracing::warn!(%error, "a page of Movies could not do what it was asked");

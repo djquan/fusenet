@@ -302,13 +302,25 @@ impl Series {
     /// directory if another title won the race for this one.
     pub(crate) async fn adopt(
         &self,
-        root_id: Option<i64>,
+        review: crate::collect::scan::Review,
         tvmaze: u32,
         disk: OnDisk,
         how: AddHow,
     ) -> Result<SeriesId, SeriesError> {
         let show = self.inner.tvmaze.show(tvmaze).await?;
+        let available: std::collections::HashSet<_> = show
+            .episodes
+            .iter()
+            .filter_map(|episode| Some((episode.season, episode.number?)))
+            .collect();
+        if show.id != tvmaze || disk.files.keys().any(|key| !available.contains(key)) {
+            return Err(SeriesError::NotFound);
+        }
         self.make_category().await?;
+        let root_id = review.root_id;
+        if !review.unchanged(self.library().root()).await {
+            return Err(SeriesError::LibraryChanged);
+        }
         let now = self.inner.clock.now();
         let new = NewSeries {
             folder: disk.folder.clone(),

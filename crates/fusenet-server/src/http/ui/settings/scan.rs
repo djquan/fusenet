@@ -130,6 +130,14 @@ impl Row {
                 assignments.insert((season, number), video.clone());
             }
         }
+        if let Some(known) = &self.known
+            && !manual.is_empty()
+        {
+            let available: HashSet<_> = known.files.iter().filter_map(|file| file.number).collect();
+            if !manual.is_subset(&available) {
+                return Err("Unknown episode".into());
+            }
+        }
         Ok(assignments)
     }
 
@@ -171,6 +179,19 @@ impl Row {
             }
             edits.push((row.id, selected.cloned()));
         }
+        let library = if known.movies {
+            v.app.movies().library()
+        } else {
+            v.app.series().library()
+        };
+        if !self
+            .folder
+            .reviewed(known.root_id)
+            .unchanged(library.root())
+            .await
+        {
+            return Err("Library changed. Preview again".into());
+        }
         let count = v
             .app
             .store()
@@ -206,7 +227,7 @@ async fn adopt(
         v.app
             .movies()
             .adopt(
-                root_id,
+                folder.reviewed(root_id),
                 id,
                 folder.name.clone(),
                 Some(file),
@@ -227,7 +248,7 @@ async fn adopt(
         v.app
             .series()
             .adopt(
-                root_id,
+                folder.reviewed(root_id),
                 id,
                 disk,
                 AddHow {

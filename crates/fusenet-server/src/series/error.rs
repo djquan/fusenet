@@ -36,6 +36,9 @@ pub enum SeriesError {
     /// Two shows have the TheTVDB id a show was asked for by, so neither is meant for sure.
     #[error("Two shows here have this TheTVDB id: {0} and {1}. Remove one of them.")]
     TwoShows(String, String),
+    /// The selected videos changed while a folder was being imported.
+    #[error("Library changed. Preview again")]
+    LibraryChanged,
     /// The library is not there: its disk is not mounted.
     #[error("The library {} is not there.", .0.display())]
     LibraryAway(PathBuf),
