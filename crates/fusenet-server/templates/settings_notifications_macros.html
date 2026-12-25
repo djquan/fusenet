@@ -10,7 +10,7 @@
 {% include "settings_notifications_test.html" %}
 {%- endif %}{% endif %}
 <form id="form-{{ card.anchor }}" method="post" action="{% if card.is_new() %}{{ card.action("add") }}{% else %}{{ card.action("save") }}{% endif %}">
-<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="was" value="{{ card.was }}">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="was" value="{{ card.was }}"><input type="hidden" name="kind" value="{{ card.kind }}">
 <div class="fields">{% for f in card.fields %}{% call m::field(f) %}{% endcall %}{% endfor %}
 <fieldset class="field notify-kinds"><legend>Send</legend>{% for f in card.kinds %}<label for="{{ f.id }}"><input id="{{ f.id }}" type="checkbox" name="{{ f.name }}" value="on"{% if f.checked %} checked{% endif %}> {{ f.label }}</label>{% endfor %}</fieldset>
 </div>

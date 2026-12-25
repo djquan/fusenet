@@ -80,7 +80,23 @@ async fn a_season_pack_is_one_message_to_each_destination_that_wants_episodes() 
         ("The.Office.S01E01.1080p.WEB.h264-GRP.mkv", 60_000),
         ("The.Office.S01E02.1080p.WEB.h264-GRP.mkv", 70_000),
     ];
-    let mut phone = Phone::start(Spec::new(&files), &destinations()).await;
+    let receiver = fusenet_testserver::NotificationServer::start()
+        .await
+        .unwrap();
+    let routes = format!(
+        r#"{}
+[[notify]]
+name = "TV library"
+kind = "plex"
+server_url = "{}"
+section = 4
+plex_token = "private-token"
+events = ["episode"]
+"#,
+        destinations(),
+        receiver.url()
+    );
+    let mut phone = Phone::start(Spec::new(&files), &routes).await;
     let w = &mut phone.world;
     let show = FakeShow::new(OFFICE, "The Office", Some("2005-03-24"))
         .tvdb(TVDB)
@@ -109,6 +125,9 @@ async fn a_season_pack_is_one_message_to_each_destination_that_wants_episodes() 
     assert_eq!(phone.asked(), 0, "the next episode may be seconds away");
     phone.told().await;
     phone.step().await;
+    let refreshes = receiver.calls();
+    assert_eq!(refreshes.len(), 1, "one refresh for both filed episodes");
+    assert_eq!(refreshes[0].path, "/library/sections/4/refresh");
     let messages = phone.messages();
     assert_eq!(messages.len(), 1, "one message, to the one that wants it");
     assert_eq!(

@@ -233,6 +233,7 @@ mod tests {
 
     fn message(title: &str, body: &str, link: Option<String>) -> Outgoing {
         Outgoing {
+            kind: "test",
             title: title.to_owned(),
             body: body.to_owned(),
             link,

@@ -1366,7 +1366,9 @@ fn a_destination_wants_what_is_ready_what_failed_and_what_stopped_unless_it_says
             NoticeKind::Stopped
         ]
     );
-    let Transport::Pushover(to) = &notify[0].transport;
+    let Transport::Pushover(to) = &notify[0].transport else {
+        panic!("expected Pushover")
+    };
     assert!(matches!(&to.user_key, SecretSource::Inline(key) if key.expose() == USER));
     assert!(matches!(&to.app_token, SecretSource::Inline(token) if token.expose() == TOKEN));
     assert_eq!((&to.device, &to.sound), (&None, &None));
@@ -1381,7 +1383,9 @@ fn a_destination_names_its_events_once_each_and_may_name_none() {
     .notify;
     assert!(!some[0].enabled);
     assert_eq!(some[0].events, [NoticeKind::Episode, NoticeKind::Finished]);
-    let Transport::Pushover(to) = &some[0].transport;
+    let Transport::Pushover(to) = &some[0].transport else {
+        panic!("expected Pushover")
+    };
     assert_eq!(to.device.as_deref(), Some("phone,tab-let_2"));
     assert_eq!(to.sound.as_deref(), Some("magic"));
     let none = parse(&pushover("events = []\n")).notify;

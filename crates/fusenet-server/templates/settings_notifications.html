@@ -7,10 +7,12 @@
 {% call m::tabs(frame.tabs, "Settings") %}{% endcall %}
 {% call m::notices(frame.notices, frame.reload, chrome.csrf) %}{% endcall %}
 <h2 class="sr-only">Notifications</h2>
+{% for new in new %}
 <details class="add-box" id="{{ new.anchor }}"{% if new.open %} open{% endif %}>
 <summary class="btn btn--primary">Add {{ new.service }}</summary>
 {% call n::destination_form(new, chrome.csrf) %}{% endcall %}
 </details>
+{% endfor %}
 {% if !cards.is_empty() %}<ul class="items" id="destinations">
 {% for card in cards %}{% call n::destination_item(card, chrome.csrf) %}{% endcall %}
 {% endfor %}</ul>

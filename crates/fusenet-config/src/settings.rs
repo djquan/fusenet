@@ -453,9 +453,17 @@ pub struct Destination {
 
 choices! {
     /// Which service a `[[notify]]` sends through.
-    pub(crate) enum TransportKind {
+    pub enum TransportKind {
         /// Pushover.
         Pushover = "pushover",
+        /// JSON POST.
+        Webhook = "webhook",
+        /// Discord webhook.
+        Discord = "discord",
+        /// Telegram Bot API.
+        Telegram = "telegram",
+        /// Plex library refresh.
+        Plex = "plex",
     }
 }
 
@@ -464,16 +472,62 @@ choices! {
 pub enum Transport {
     /// Pushover.
     Pushover(Pushover),
+    /// A JSON POST to a secret URL.
+    Webhook {
+        endpoint: SecretSource,
+        allow_private: bool,
+    },
+    /// A Discord webhook URL includes its token.
+    Discord {
+        endpoint: SecretSource,
+        allow_private: bool,
+    },
+    /// A bot and the one chat it writes to.
+    Telegram {
+        bot_token: SecretSource,
+        chat_id: SecretSource,
+        api_url: String,
+    },
+    /// A media server and one of its libraries.
+    Plex {
+        server_url: HttpUrl,
+        section: u32,
+        plex_token: SecretSource,
+    },
 }
 
+/// Telegram's hosted API. The settings file can select a local Bot API server.
+pub const DEFAULT_TELEGRAM_URL: &str = "https://api.telegram.org";
+
 impl Transport {
+    /// The service, without its configuration.
+    pub fn kind(&self) -> TransportKind {
+        match self {
+            Self::Pushover(_) => TransportKind::Pushover,
+            Self::Webhook { .. } => TransportKind::Webhook,
+            Self::Discord { .. } => TransportKind::Discord,
+            Self::Telegram { .. } => TransportKind::Telegram,
+            Self::Plex { .. } => TransportKind::Plex,
+        }
+    }
+
     /// The secrets the service is given, each with its key.
     pub fn secrets(&self) -> impl Iterator<Item = (&'static str, &SecretSource)> {
         match self {
-            Self::Pushover(to) => {
-                [("user_key", &to.user_key), ("app_token", &to.app_token)].into_iter()
+            Self::Pushover(to) => [
+                Some(("user_key", &to.user_key)),
+                Some(("app_token", &to.app_token)),
+            ],
+            Self::Webhook { endpoint, .. } | Self::Discord { endpoint, .. } => {
+                [Some(("endpoint", endpoint)), None]
             }
+            Self::Telegram {
+                bot_token, chat_id, ..
+            } => [Some(("bot_token", bot_token)), Some(("chat_id", chat_id))],
+            Self::Plex { plex_token, .. } => [Some(("plex_token", plex_token)), None],
         }
+        .into_iter()
+        .flatten()
     }
 }
 

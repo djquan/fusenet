@@ -78,10 +78,15 @@ Every key is optional unless it says required. `x`, `x_env` and `x_file` are one
 | `metadata_url` | `https://api.themoviedb.org` | As `[series] metadata_url`, for the fake TMDB |
 | `[[notify]]` | none | |
 | `name` | required | Unique, ignoring case |
-| `kind` | required | `pushover` |
+| `kind` | required | `pushover`, `webhook`, `discord`, `telegram` or `plex` |
 | `enabled` | `true` | |
 | `events` | `["episode", "movie", "failed", "stopped"]` | Of `episode`, `movie`, `failed`, `stopped`, `attention` and `finished`. An empty list wants nothing |
-| `user_key`, `app_token` (and `_env`, `_file`) | required | The key of a Pushover user or group, and the token of the application the operator registered |
+| `endpoint` (or `_env`, `_file`) | required for webhook and Discord | The full URL including its credentials |
+| `allow_private` | false | Permit private addresses for webhook and Discord |
+| `bot_token`, `chat_id` (or `_env`, `_file`) | required for Telegram | Bot credentials and one chat ID or channel name |
+| `api_url` | `https://api.telegram.org` | Only the file can point Telegram to a private Bot API server |
+| `server_url`, `section`, `plex_token` | required for Plex | The media server URL, positive numeric library ID and token. The token supports `_env` and `_file`. Only `episode` and `movie` apply, both by default |
+| `user_key`, `app_token` (and `_env`, `_file`) | required for Pushover | The key of a Pushover user or group, and the token of the application the operator registered |
 | `device` | none | Names of up to 25 letters, digits, `-` and `_`, with a comma between them. Every device when there is none |
 | `sound` | none | The name of a sound |
 | `[pushover]` | | |

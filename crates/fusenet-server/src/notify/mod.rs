@@ -14,9 +14,13 @@
 //! [`trouble`] says so under Needs attention. It also watches what no commit tells of: a service
 //! that stops, a full disk, an app out of step ([`health`]).
 
+mod discord;
 pub mod health;
+mod plex;
 pub mod pushover;
+mod telegram;
 pub mod transport;
+mod webhook;
 pub mod window;
 
 use std::collections::BTreeMap;
@@ -224,6 +228,7 @@ fn retry_after(tries: u32) -> i64 {
 fn outgoing(snap: &Snapshot, redactor: &Redactor, message: &ClaimedMessage) -> Outgoing {
     let told = message.event.told();
     Outgoing {
+        kind: message.event.kind().name(),
         title: redactor.redact(&told.title).into_owned(),
         body: redactor.redact(&told.body).into_owned(),
         link: link(snap, &told.path),
@@ -241,6 +246,7 @@ pub async fn test(app: &AppState, snap: &Snapshot, transport: &Transport) -> Res
     transport.check().await?;
     transport
         .send(&Outgoing {
+            kind: "test",
             title: "fusenet".to_owned(),
             body: "Test".to_owned(),
             link: link(snap, "/settings/notifications"),

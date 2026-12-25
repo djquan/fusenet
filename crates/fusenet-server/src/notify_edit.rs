@@ -4,8 +4,8 @@
 //! [`apply`] on the config writer, which checks the result with `Settings::parse` before the file
 //! is replaced, so a change that makes the file invalid writes nothing.
 
-use fusenet_config::NoticeKind;
 use fusenet_config::toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, Value};
+use fusenet_config::{NoticeKind, TransportKind};
 
 use crate::config_edit::{put, put_secret, tables};
 
@@ -33,6 +33,72 @@ pub enum Service {
         /// Empty for the user's own sound.
         sound: String,
     },
+    /// The entire URL, including any credentials, is secret.
+    Webhook {
+        endpoint: Option<String>,
+        allow_private: bool,
+    },
+    /// The URL includes the channel's posting token.
+    Discord {
+        endpoint: Option<String>,
+        allow_private: bool,
+    },
+    /// A bot and the chat it writes to.
+    Telegram {
+        bot_token: Option<String>,
+        chat_id: Option<String>,
+    },
+    /// One section of a media server.
+    Plex {
+        server_url: String,
+        section: u32,
+        plex_token: Option<String>,
+    },
+}
+
+impl Service {
+    /// Which kind of destination may use these fields.
+    pub fn kind(&self) -> TransportKind {
+        match self {
+            Self::Pushover { .. } => TransportKind::Pushover,
+            Self::Webhook { .. } => TransportKind::Webhook,
+            Self::Discord { .. } => TransportKind::Discord,
+            Self::Telegram { .. } => TransportKind::Telegram,
+            Self::Plex { .. } => TransportKind::Plex,
+        }
+    }
+
+    /// A changed server must not receive a saved token, including on a test submission.
+    pub fn keeps_token_scope(&self, saved: Option<&fusenet_config::Destination>) -> bool {
+        match (self, saved.map(|to| &to.transport)) {
+            (
+                Self::Plex {
+                    server_url,
+                    plex_token: None,
+                    ..
+                },
+                Some(fusenet_config::Transport::Plex {
+                    server_url: old, ..
+                }),
+            ) => server_url == old.as_str(),
+            _ => true,
+        }
+    }
+
+    /// A typed key. An omitted or masked one keeps its secret source.
+    pub fn typed(&self, key: &str) -> Option<&str> {
+        match (self, key) {
+            (Self::Pushover { user_key, .. }, "user_key") => user_key.as_deref(),
+            (Self::Pushover { app_token, .. }, "app_token") => app_token.as_deref(),
+            (Self::Discord { endpoint, .. } | Self::Webhook { endpoint, .. }, "endpoint") => {
+                endpoint.as_deref()
+            }
+            (Self::Telegram { bot_token, .. }, "bot_token") => bot_token.as_deref(),
+            (Self::Telegram { chat_id, .. }, "chat_id") => chat_id.as_deref(),
+            (Self::Plex { plex_token, .. }, "plex_token") => plex_token.as_deref(),
+            _ => None,
+        }
+    }
 }
 
 impl std::fmt::Debug for Service {
@@ -43,6 +109,7 @@ impl std::fmt::Debug for Service {
                 .field("device", device)
                 .field("sound", sound)
                 .finish_non_exhaustive(),
+            _ => f.debug_struct(self.kind().name()).finish_non_exhaustive(),
         }
     }
 }
@@ -114,6 +181,7 @@ pub fn apply(document: &mut DocumentMut, change: &Change) -> Result<(), Missing>
 
 fn write_fields(table: &mut Table, fields: &Fields) {
     put(table, "name", Value::from(fields.name.as_str()));
+    put(table, "kind", Value::from(fields.service.kind().name()));
     match &fields.service {
         Service::Pushover {
             user_key,
@@ -121,11 +189,34 @@ fn write_fields(table: &mut Table, fields: &Fields) {
             device,
             sound,
         } => {
-            put(table, "kind", Value::from("pushover"));
             put_secret(table, "user_key", user_key.as_deref());
             put_secret(table, "app_token", app_token.as_deref());
             put_or_remove(table, "device", device);
             put_or_remove(table, "sound", sound);
+        }
+        Service::Discord {
+            endpoint,
+            allow_private,
+        }
+        | Service::Webhook {
+            endpoint,
+            allow_private,
+        } => {
+            put_secret(table, "endpoint", endpoint.as_deref());
+            put(table, "allow_private", Value::from(*allow_private));
+        }
+        Service::Telegram { bot_token, chat_id } => {
+            put_secret(table, "bot_token", bot_token.as_deref());
+            put_secret(table, "chat_id", chat_id.as_deref());
+        }
+        Service::Plex {
+            server_url,
+            section,
+            plex_token,
+        } => {
+            put(table, "server_url", Value::from(server_url.as_str()));
+            put(table, "section", Value::from(i64::from(*section)));
+            put_secret(table, "plex_token", plex_token.as_deref());
         }
     }
     if fields.events == NoticeKind::DEFAULT && !table.contains_key("events") {
@@ -227,7 +318,10 @@ app_token = "old"
             },
         };
         let text = edited(FILE, &given).unwrap();
-        let Transport::Pushover(to) = Settings::parse(&text).unwrap().notify.remove(0).transport;
+        let Transport::Pushover(to) = Settings::parse(&text).unwrap().notify.remove(0).transport
+        else {
+            panic!("expected Pushover")
+        };
         assert!(matches!(&to.user_key, SecretSource::Inline(key) if key.expose() == "new"));
         assert!(matches!(&to.app_token, SecretSource::Inline(key) if key.expose() == "old"));
         assert_eq!(to.device.as_deref(), Some("one,two"));
