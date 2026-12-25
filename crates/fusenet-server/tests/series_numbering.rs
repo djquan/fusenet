@@ -608,3 +608,29 @@ async fn a_split_season_reaches_the_fifth_source_even_when_the_first_four_are_em
         asked(&w)
     );
 }
+
+#[tokio::test]
+async fn a_manual_grab_skips_a_double_episode_that_would_span_two_folders() {
+    let w = World::start(spec()).await;
+    w.tvmaze.set_shows(vec![star_kitchen(w.now())]);
+    let id = w.add(KITCHEN, ResolutionFilter::Any, Monitor::None).await;
+    w.app
+        .series()
+        .set_numbering(id, Scheme::Seasons)
+        .await
+        .unwrap();
+    let scene = "S01E02 = S02E01".parse().unwrap();
+    assert_eq!(
+        w.store.set_series_scene(id, scene).await.unwrap(),
+        fusenet_server::store::SceneSaved::Saved
+    );
+    let title = "Star.Kitchen.S01E01-E02.1080p.WEB-DL-FUSE";
+    assert!(
+        w.app
+            .series()
+            .pick(id, title, None)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
