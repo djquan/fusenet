@@ -75,7 +75,11 @@ impl Scratch {
         ));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
-        Self { root }
+        // The release build links target/tmp to a RAM disk. Give the server
+        // real paths so it can reject symlinks in library roots as usual.
+        Self {
+            root: root.canonicalize().unwrap(),
+        }
     }
 
     pub fn work(&self) -> PathBuf {
