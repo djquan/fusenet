@@ -214,3 +214,15 @@ fn an_import_leaves_another_folders_video_where_it_is() {
     assert!(claimed.borrow().is_empty());
     assert!(result.is_err());
 }
+
+#[test]
+fn a_movie_import_cannot_follow_a_link_in_the_movie_directory() {
+    let dir = TempDir::new("movie-linked-destination");
+    let plan = plan(&dir, "Fjord (2002)");
+    let elsewhere = dir.path().join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, plan.library.join(&plan.folder)).unwrap();
+    write(&plan.storage.join("a.mkv"), 100);
+    assert!(import(&plan).is_err());
+    assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
+}

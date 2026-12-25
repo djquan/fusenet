@@ -927,3 +927,60 @@ fn the_one_video_of_an_animes_episode_is_it_unless_its_name_says_another() {
         assert_eq!(read(&[name], &parts, &counted()), [], "{name}");
     }
 }
+
+#[test]
+fn a_custom_claim_is_recovered_after_the_format_changes_and_copying_stopped_halfway() {
+    let tmp = TempDir::new("import-naming-crash");
+    let mut plan = plan(&tmp, parts()[..2].to_vec());
+    let path = PathBuf::from("Show (2005)/Season 01/S01E01-E02 - Title 1 + Title 2.mkv");
+    plan.placing = vec![Placing {
+        path: path.clone(),
+        size: 3,
+    }];
+    write(&plan.library.join(&path), b"one");
+    write(&plan.storage.join("Show.S01E01E02.mkv"), b"one");
+    let first = import(&plan).unwrap();
+    let again = import(&plan).unwrap();
+    for result in [first, again] {
+        assert_eq!(result.files.len(), 2);
+        for (_, file) in result.files {
+            assert_eq!(file.path, path);
+            assert_eq!(file.quality, WEB_1080);
+        }
+    }
+    assert_eq!(
+        fs::read_dir(plan.library.join(path.parent().unwrap()))
+            .unwrap()
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn the_settings_refuse_paths_and_episode_patterns_that_lose_the_number() {
+    for line in [
+        "movie_format = '../{title}'",
+        "episode_format = '{series} - {title}'",
+        "episode_format = '{episode}/{title}'",
+        "movie_format = '{episode}'",
+    ] {
+        let error = fusenet_config::Settings::parse(&format!("[downloads]\n{line}")).unwrap_err();
+        assert!(error.to_string().contains("format"));
+    }
+}
+
+#[test]
+fn a_library_import_cannot_follow_a_link_in_the_show_or_season_directory() {
+    for below in ["Show (2005)", "Show (2005)/Season 01"] {
+        let tmp = TempDir::new("library-linked-destination");
+        let plan = plan(&tmp, parts()[..1].to_vec());
+        let elsewhere = tmp.path().join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        let link = plan.library.join(below);
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, link).unwrap();
+        write(&plan.storage.join("Show.S01E01.mkv"), b"one");
+        assert!(import(&plan).is_err());
+        assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
+    }
+}
