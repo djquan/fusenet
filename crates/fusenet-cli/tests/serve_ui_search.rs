@@ -612,6 +612,22 @@ async fn a_release_that_cannot_be_had_says_why_adds_no_job_and_keeps_its_button(
 /// with what undoes it.
 const UNDO_AFTER_VERSION_5: &[(&str, &str)] = &[
     (
+        "026_tags.sql",
+        "ALTER TABLE series DROP COLUMN tags; ALTER TABLE movie DROP COLUMN tags;",
+    ),
+    (
+        "025_movie_follows.sql",
+        "DROP TABLE movie_member; DROP TABLE movie_follow;",
+    ),
+    (
+        "024_movie_details.sql",
+        "ALTER TABLE movie DROP COLUMN details;",
+    ),
+    (
+        "023_availability.sql",
+        "ALTER TABLE movie DROP COLUMN availability;",
+    ),
+    (
         "022_seasons_asked.sql",
         "DROP TABLE series_asked; ALTER TABLE series DROP COLUMN by_season; \
          ALTER TABLE series DROP COLUMN tvdb_kept;",
