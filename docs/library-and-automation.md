@@ -13,7 +13,7 @@ For a rollback, choose the snapshot taken immediately before the upgrade. A back
 | Before a database upgrade | Files with the same prefix, such as `fusenet-v32-1798175419.config.toml`, optional `.secrets.toml` and `.db`. The number after `v` is the old schema version. Fusenet writes the database last. |
 | Scheduled or requested through the API | A directory named for the Fusenet version and UTC time. It contains `fusenet.db`, optional `secrets.toml` and `config.toml`. Fusenet writes the configuration last. |
 
-If two backups share a timestamp, a numeric suffix distinguishes them. Keep each set together. Check that its files are readable and complete before restoring.
+If two backups share a timestamp, a numeric suffix distinguishes them. Keep each set together. Skip any backup directory that contains `unfinished` or lacks `config.toml`. Check that the settings are complete before restoring, especially for older backups where a crash could leave a partial `config.toml`.
 
 1. Stop the service. Keep the current configuration and the entire data directory together, including `fusenet.db-wal` and `fusenet.db-shm` if present. Leave that copy untouched.
 2. Prepare an empty data directory for the restored server. Copy the snapshot database there as `fusenet.db`. Leave out SQLite side files from other databases.

@@ -9,7 +9,7 @@
 //!     fusenet-0.1.0-2027.01.15_08.00.00/      0700, made by mkdir, so a name taken is a name taken
 //!       fusenet.db                 0600, VACUUM INTO a file made empty (`Store::copy_database`)
 //!       secrets.toml               0600, if the data directory has one
-//!       config.toml                0600, written last: a directory without it did not finish
+//!       config.toml                0600, renamed from unfinished last, once all files are synced
 //! ```
 //!
 //! A backup that fails leaves nothing behind. There is no restore: copy `fusenet.db` into an empty
@@ -110,7 +110,13 @@ async fn fill(
             Err(error) => return Err(io_error("read", &secrets)(error)),
         }
         let bytes = fs::read(&config).map_err(io_error("read", &config))?;
-        write_private(&dir.join("config.toml"), &bytes)?;
+        // The name config.toml marks the set complete. Persist the other entries before
+        // publishing it so a crash cannot leave a partial file under that name.
+        let unfinished = dir.join("unfinished");
+        write_private(&unfinished, &bytes)?;
+        sync_dir(&dir).map_err(io_error("sync", &dir))?;
+        let settings = dir.join("config.toml");
+        fs::rename(&unfinished, &settings).map_err(io_error("rename", &settings))?;
         sync_dir(&dir).map_err(io_error("sync", &dir))?;
         if let Some(backups) = dir.parent() {
             sync_dir(backups).map_err(io_error("sync", backups))?;
