@@ -1428,6 +1428,31 @@ async fn a_settings_form_that_was_typed_in_asks_before_the_page_is_left_and_not_
     browser.sign_in(&url, &visit.session).await;
     // What the browser does when the page is about to be left: ask, if the page says to.
     let asks = "(() => { const e = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented; })()";
+    browser.goto(&format!("{url}/settings/import")).await;
+    assert_eq!(
+        browser.eval(asks).await,
+        false,
+        "the browser chose the first option"
+    );
+    let root_kind =
+        "document.querySelector(\"form[action$='/library/roots'] select[name='source']\")";
+    browser
+        .eval(&format!("{root_kind}.selectedIndex = 1"))
+        .await;
+    assert_eq!(
+        browser.eval(asks).await,
+        true,
+        "choosing a different root kind is an edit"
+    );
+    browser
+        .eval(&format!("{root_kind}.selectedIndex = 0"))
+        .await;
+    assert_eq!(
+        browser.eval(asks).await,
+        false,
+        "the original option is restored"
+    );
+
     let field = "main form[action$='/settings/downloads/save'] input[type=text]";
 
     browser.goto(&format!("{url}/settings/downloads")).await;
