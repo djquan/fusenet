@@ -363,6 +363,19 @@ mod when_it_cannot_be_made {
     }
 
     #[tokio::test]
+    async fn a_backup_never_writes_through_a_link_or_chmods_its_target() {
+        let rig = rig(true).await;
+        let elsewhere = rig.data().join("unrelated");
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::fs::set_permissions(&elsewhere, std::fs::Permissions::from_mode(0o750)).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, rig.data().join("backups")).unwrap();
+        let result = rig.back_up(NOW).await;
+        assert_eq!(mode(&elsewhere), 0o750);
+        assert!(names(&elsewhere).is_empty());
+        assert!(matches!(result, Err(BackupError::Io { .. })));
+    }
+
+    #[tokio::test]
     async fn a_file_where_the_backups_directory_goes_fails_and_the_file_stays() {
         let rig = rig(false).await;
         std::fs::write(rig.data().join("backups"), "not a directory").unwrap();

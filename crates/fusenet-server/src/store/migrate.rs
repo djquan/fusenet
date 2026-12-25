@@ -68,7 +68,7 @@ pub(super) fn migrate_keeping(
         return Ok(());
     }
     if found > 0 {
-        let backup = back_up(conn, backups, found, settings)?;
+        let backup = back_up(conn, backups, found, settings, Timestamp::now())?;
         tracing::info!(from = found, to = supported, backup = %backup.display(), "migrating the database");
     }
     let pending = usize::try_from(found).unwrap_or(usize::MAX);
@@ -97,10 +97,11 @@ fn back_up(
     dir: &Path,
     version: u32,
     settings: &[PathBuf],
+    now: Timestamp,
 ) -> Result<PathBuf, StoreError> {
     files::create_dir_private(dir)?;
     files::restrict(dir, 0o700)?;
-    let stem = format!("fusenet-v{version}-{}", Timestamp::now().secs());
+    let stem = format!("fusenet-v{version}-{}", now.secs());
     let unfinished = dir.join(UNFINISHED);
     match fs::remove_file(&unfinished) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
@@ -1067,6 +1068,41 @@ mod tests {
 
     const V1: &str = "CREATE TABLE t (a INTEGER); INSERT INTO t VALUES (1);";
     const V2: &str = "ALTER TABLE t ADD COLUMN b INTEGER; UPDATE t SET b = a + 1;";
+
+    #[test]
+    fn an_upgrade_refuses_a_link_before_touching_any_previous_files() {
+        let dir = TempDir::new("migrate-link");
+        let mut conn = Connection::open(dir.path().join("db")).unwrap();
+        let backups = dir.path().join("backups");
+        let other = dir.path().join("other");
+        fs::create_dir(&other).unwrap();
+        fs::write(other.join(UNFINISHED), b"keep").unwrap();
+        std::os::unix::fs::symlink(&other, &backups).unwrap();
+        migrate(&mut conn, &[V1], &backups).unwrap();
+        assert!(migrate(&mut conn, &[V1, V2], &backups).is_err());
+        assert_eq!(version(&conn), 1);
+        assert_eq!(fs::read(other.join(UNFINISHED)).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn a_second_upgrade_in_one_second_preserves_the_first_snapshot() {
+        let dir = TempDir::new("migrate-twice");
+        let mut conn = Connection::open(dir.path().join("db")).unwrap();
+        let backups = dir.path().join("backups");
+        migrate(&mut conn, &[V1], &backups).unwrap();
+        let now = Timestamp::from_secs(123);
+        let first = back_up(&conn, &backups, 1, &[], now).unwrap();
+        conn.execute("UPDATE t SET a = 2", []).unwrap();
+        let second = back_up(&conn, &backups, 1, &[], now).unwrap();
+        let value = |path| {
+            Connection::open(path)
+                .unwrap()
+                .query_row("SELECT a FROM t", [], |r| r.get::<_, i64>(0))
+                .unwrap()
+        };
+        assert_eq!(value(first), 1);
+        assert_eq!(value(second), 2);
+    }
 
     #[test]
     fn an_upgrade_copies_the_old_database_into_a_private_backup_first() {
