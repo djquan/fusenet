@@ -14,3 +14,25 @@
 <button class="btn" form="resolution-form" type="submit">Save rules</button>
 </details>
 {% endmacro %}
+
+{% macro saved(profiles, base, csrf, section, id, path) %}
+<details class="release-rules">
+<summary>Saved profiles ({{ profiles.len() }})</summary>
+<form class="row-actions" method="post" action="{{ base }}/{{ section }}/{{ id }}/{{ path }}">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<label>Profile name <input name="profile_name" maxlength="64" required></label>
+<button class="btn" name="profile_action" value="save">Save current profile</button>
+</form>
+{% if !profiles.is_empty() %}
+<form class="row-actions" method="post" action="{{ base }}/{{ section }}/{{ id }}/{{ path }}">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<label>Saved profile <select name="profile_id" required>
+<option value="">Choose profile</option>
+{% for profile in profiles %}<option value="{{ profile.id }}">{{ profile.name }}</option>{% endfor %}
+</select></label>
+<button class="btn" name="profile_action" value="apply">Apply profile</button>
+<button class="btn btn--quiet btn--danger" name="profile_action" value="delete">Delete profile</button>
+</form>
+{% endif %}
+</details>
+{% endmacro %}

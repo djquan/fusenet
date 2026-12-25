@@ -35,6 +35,7 @@ mod narrate;
 mod notices;
 mod nzb;
 mod pause;
+mod profiles;
 mod readers;
 mod replaced;
 mod series;
@@ -85,6 +86,7 @@ pub use movies::{
 };
 pub use notices::{ClaimedMessage, NoticeTopic, WaitingEvent};
 pub use nzb::StagedNzb;
+pub(crate) use profiles::{ProfileChange, ReleaseProfile};
 pub use replaced::{GaveWay, ReplacedFile};
 pub use series::{
     AcrossRow, EpisodeFile, EpisodeRow, FileAge, LastSearch, NamedShow, NewSeries, NewSeriesGrab,

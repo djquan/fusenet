@@ -215,6 +215,10 @@ The default `Any` keeps the order above. Both pickers also take the following pr
 
 The Release rules panel on a show or movie sets an upgrade window of 1 to 90 days, a delay of 0 to 10,080 minutes from posting, whole-release size limits in MiB, and a minimum format score. A delay requires a posting date and a size limit requires a known size. Zero disables a size limit. For a monitored item the watcher schedules a new search when the earliest otherwise eligible release reaches the minimum age. The search checks current offers and rules again, including the upgrade window.
 
+### Saved profiles
+
+After saving a show's or movie's release rules, open **Saved profiles** and enter a name. **Save current profile** copies its resolution, upgrade setting, window, delay, size limits and custom formats. Use **Apply profile** on another title to copy the saved settings. Later edits to either title and deletion of the saved profile leave other copies unchanged. Names must be unique and at most 64 characters. You can save up to 128 profiles.
+
 ### Custom formats
 
 Enter one rule per line in **Release rules**, up to 64 lines and 4096 bytes in total. Each line tests words in the indexer's release name. The picker has no access to the audio tracks or video stream before download. Use `|` to list spellings that count as a single match. Each term can be up to 128 bytes. Matching ignores case and treats punctuation as spaces.

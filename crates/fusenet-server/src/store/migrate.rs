@@ -37,6 +37,7 @@ pub(super) const MIGRATIONS: &[&str] = &[
     include_str!("migrations/022_seasons_asked.sql"),
     include_str!("migrations/023_series_scene.sql"),
     include_str!("migrations/024_release_delays.sql"),
+    include_str!("migrations/025_release_profiles.sql"),
 ];
 
 /// Takes `conn`'s database to the version of the last of `migrations`, each step in its own
@@ -216,6 +217,7 @@ mod tests {
                 "notice_event",
                 "notice_message",
                 "release",
+                "release_profile",
                 "replaced_file",
                 "series",
                 "series_asked",

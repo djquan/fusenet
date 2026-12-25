@@ -3322,7 +3322,7 @@ async fn saved_release_profiles_copy_the_current_rules_between_shows_and_movies(
     assert_eq!(
         world
             .form(
-                &movie,
+                movie,
                 &[("profile_action", "save"), ("profile_name", "Default")]
             )
             .await
@@ -3335,7 +3335,7 @@ async fn saved_release_profiles_copy_the_current_rules_between_shows_and_movies(
     );
     let page = world.get("/movies/1").await.text();
     assert!(
-        page.contains("Home &lt;4K&gt;") && page.contains("Apply profile"),
+        page.contains("Home &#60;4K&#62;") && page.contains("Apply profile"),
         "{page}"
     );
     let apply = [("profile_action", "apply"), ("profile_id", "1")];
@@ -3401,6 +3401,6 @@ async fn saved_release_profiles_copy_the_current_rules_between_shows_and_movies(
             .get(&format!("/series/{id}"))
             .await
             .text()
-            .contains("Home &lt;4K&gt;")
+            .contains("Home &#60;4K&#62;")
     );
 }

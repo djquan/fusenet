@@ -145,6 +145,7 @@ impl<'a> AddPage<'a> {
 #[derive(Template)]
 #[template(path = "series_show.html")]
 pub struct ShowPage<'a> {
+    pub profiles: Vec<crate::store::ReleaseProfile>,
     pub chrome: &'a Chrome,
     pub show: &'a Show,
     pub titles: Vec<Title>,

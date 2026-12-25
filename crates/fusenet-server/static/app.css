@@ -5580,6 +5580,22 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   cursor: pointer;
 }
 
+.release-rules > .row-actions {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  align-items: end;
+  margin-block: var(--space-3);
+}
+
+.release-rules > .row-actions :is(label, input, select) {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.release-rules > .row-actions :is(input, select) {
+  display: block;
+}
+
 .rule-fields {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));

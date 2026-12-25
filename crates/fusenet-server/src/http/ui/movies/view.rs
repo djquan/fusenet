@@ -158,6 +158,7 @@ impl<'a> AddPage<'a> {
 #[derive(Template)]
 #[template(path = "movies_movie.html")]
 pub struct MoviePage<'a> {
+    pub profiles: Vec<crate::store::ReleaseProfile>,
     pub chrome: &'a Chrome,
     pub movie: &'a Movie,
     pub poller: Poller,

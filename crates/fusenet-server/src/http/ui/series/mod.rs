@@ -437,6 +437,10 @@ pub async fn show_page(visit: &Visit, chrome: &Chrome, id: SeriesId) -> Option<R
             Some(reply::html(
                 StatusCode::OK,
                 render(&view::ShowPage {
+                    profiles: match visit.app.store().release_profiles().await {
+                        Ok(profiles) => profiles,
+                        Err(error) => return Some(read_failed(&error.into())),
+                    },
                     chrome,
                     show: &show,
                     titles: titles.into_iter().map(model::Title::of).collect(),
@@ -733,6 +737,10 @@ pub(super) fn wish_of(resolution: ResolutionFilter, fields: &[(String, String)])
 /// What the resolution of a show's page and its tick ask. The page shows the choice already, so the
 /// answer changes nothing on it and says that it was taken.
 async fn resolution(visit: &Visit, id: SeriesId, fields: &[(String, String)]) -> Response<Body> {
+    if !field(fields, "profile_action").is_empty() {
+        return super::profiles::edit(visit, crate::store::LibraryKind::Series, id.get(), fields)
+            .await;
+    }
     let Some(resolution) = model::resolution(field(fields, "resolution")) else {
         return reply::text(StatusCode::BAD_REQUEST, "the form is not valid");
     };

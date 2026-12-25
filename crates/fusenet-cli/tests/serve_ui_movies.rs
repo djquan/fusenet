@@ -1217,3 +1217,31 @@ async fn the_movie_rule_editor_fits_a_phone_and_saves_the_edition_and_delay_toge
         .await;
     browser.assert_clean("movie rule editor").await;
 }
+
+#[tokio::test]
+async fn a_long_saved_profile_name_stays_inside_the_phone() {
+    let Some(browser) = Browser::start(320, 740, "dark").await else {
+        return;
+    };
+    let world = World::start("saved-profiles", Some(TMDB_KEY)).await;
+    let film = world.add(603).await;
+    let url = format!("http://{}", world.stack.serve.addr);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser
+        .call(json!({"cmd":"viewport","width":320,"height":740,"mobile":true}))
+        .await;
+    browser.goto(&format!("{url}{film}")).await;
+    browser.eval("document.querySelector('[name=profile_name]').closest('details').open = true; document.querySelector('[name=profile_name]').value = 'W'.repeat(64)").await;
+    browser
+        .click("button[value=save][name=profile_action]")
+        .await;
+    browser
+        .wait_for("document.querySelector('[name=profile_id]') !== null", 15)
+        .await;
+    browser.eval("document.querySelector('[name=profile_id]').closest('details').open = true; document.querySelector('[name=profile_id]').selectedIndex = 1").await;
+    for face in support::browser::FACES {
+        browser.face(face).await;
+        assert_eq!(browser.eval("(() => { const d = document.querySelector('[name=profile_id]').closest('details'); return d.scrollWidth <= d.clientWidth + 1; })()").await, true, "{face}");
+    }
+    browser.assert_clean("saved profiles").await;
+}
