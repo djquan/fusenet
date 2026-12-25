@@ -348,7 +348,13 @@ async fn add_page(visit: &Visit, chrome: &Chrome) -> Result<Response<Body>, Movi
             Err(error) => (None, Some(words(&error))),
         }
     };
-    Ok(fragment(&view::AddPage::new(chrome, q, hits, error)))
+    let mut page = view::AddPage::new(chrome, q, hits, error);
+    page.roots = visit
+        .app
+        .store()
+        .roots_of(crate::store::LibraryKind::Movies)
+        .await?;
+    Ok(fragment(&page))
 }
 
 /// Where Add goes when there is no key of TMDB.
@@ -359,9 +365,15 @@ async fn movie_page(
     chrome: &Chrome,
     id: MovieId,
 ) -> Result<Option<Response<Body>>, MovieError> {
+    let root = visit
+        .app
+        .store()
+        .title_root(crate::store::LibraryKind::Movies, id.get())
+        .await?;
     let details = visit.app.store().movie_details(id).await?;
     Ok(open(visit, id).await?.map(|movie| {
         fragment(&view::MoviePage {
+            root,
             details,
             chrome,
             poller: view::poller(Polled::Movie(id), [&movie]),
@@ -540,7 +552,12 @@ async fn add(
     let Some(how) = choices(fields) else {
         return Ok(not_valid());
     };
-    match visit.app.movies().add(tmdb, how).await {
+    let root =
+        match super::media::selected_root(visit, fields, crate::store::LibraryKind::Movies).await {
+            Ok(found) => found,
+            Err(response) => return Ok(response),
+        };
+    match visit.app.movies().add_in(tmdb, how, root).await {
         Ok(id) | Err(MovieError::Already(id)) => Ok(go(visit, &format!("/movies/{id}"))),
         Err(MovieError::Tmdb(TmdbError::NoKey)) => Ok(go(visit, NO_KEY)),
         Err(error) => Err(error),

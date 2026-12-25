@@ -435,10 +435,17 @@ pub async fn add_page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
             Err(error) => (None, Some(words(&error))),
         }
     };
-    reply::html(
-        StatusCode::OK,
-        render(&view::AddPage::new(chrome, q, hits, error)),
-    )
+    let mut page = view::AddPage::new(chrome, q, hits, error);
+    page.roots = match visit
+        .app
+        .store()
+        .roots_of(crate::store::LibraryKind::Series)
+        .await
+    {
+        Ok(roots) => roots,
+        Err(error) => return read_failed(&error.into()),
+    };
+    reply::html(StatusCode::OK, render(&page))
 }
 
 /// `/series/{id}`, or `None` for a show that is not watched.
@@ -447,6 +454,15 @@ pub async fn show_page(visit: &Visit, chrome: &Chrome, id: SeriesId) -> Option<R
         Ok(titles) => titles,
         Err(SeriesError::NotFound) => return None,
         Err(error) => return Some(read_failed(&error)),
+    };
+    let root = match visit
+        .app
+        .store()
+        .title_root(crate::store::LibraryKind::Series, id.get())
+        .await
+    {
+        Ok(found) => found,
+        Err(error) => return Some(read_failed(&error.into())),
     };
     let details = match visit.app.store().series_details(id).await {
         Ok(details) => details,
@@ -460,6 +476,7 @@ pub async fn show_page(visit: &Visit, chrome: &Chrome, id: SeriesId) -> Option<R
             Some(reply::html(
                 StatusCode::OK,
                 render(&view::ShowPage {
+                    root,
                     details,
                     chrome,
                     show: &show,
@@ -860,10 +877,15 @@ async fn add(visit: &Visit, tvmaze: u32, fields: &[(String, String)]) -> Respons
     let Some(wish) = wish_of(resolution, fields) else {
         return reply::text(StatusCode::BAD_REQUEST, "Invalid release rules");
     };
+    let root =
+        match super::media::selected_root(visit, fields, crate::store::LibraryKind::Series).await {
+            Ok(found) => found,
+            Err(response) => return response,
+        };
     match visit
         .app
         .series()
-        .add(tvmaze, AddHow { wish, monitor })
+        .add_in(tvmaze, AddHow { wish, monitor }, root)
         .await
     {
         Ok(id) | Err(SeriesError::Already(id)) => landed(visit, &format!("/series/{id}")),

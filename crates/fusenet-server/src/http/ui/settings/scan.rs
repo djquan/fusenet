@@ -27,6 +27,7 @@ struct Preview<'a> {
     chrome: &'a Chrome,
     frame: Frame,
     source: &'a str,
+    selected: Option<crate::store::Root>,
     movies: bool,
     stamp: String,
     start: usize,
@@ -185,6 +186,7 @@ async fn adopt(
     v: &Visit,
     movies: bool,
     row: &Row,
+    root_id: Option<i64>,
     id: u32,
     fields: &[(String, String)],
 ) -> Result<(), String> {
@@ -204,6 +206,7 @@ async fn adopt(
         v.app
             .movies()
             .adopt(
+                root_id,
                 id,
                 folder.name.clone(),
                 Some(file),
@@ -224,6 +227,7 @@ async fn adopt(
         v.app
             .series()
             .adopt(
+                root_id,
                 id,
                 disk,
                 AddHow {
@@ -249,11 +253,22 @@ pub(super) async fn run(
         "movies" => true,
         _ => return reply::text(StatusCode::BAD_REQUEST, "Unknown library"),
     };
+    let kind = if movies {
+        crate::store::LibraryKind::Movies
+    } else {
+        crate::store::LibraryKind::Series
+    };
+    let selected = match super::super::media::selected_root(v, fields, kind).await {
+        Ok(found) => found,
+        Err(response) => return response,
+    };
+    let root_id = selected.as_ref().map(|root| root.id);
     let root = if movies {
         v.app.movies().library()
     } else {
         v.app.series().library()
     }
+    .at(selected.as_ref().map(|r| r.path.as_str()))
     .root()
     .to_owned();
     let start = field(fields, "start").parse::<usize>().unwrap_or(0);
@@ -265,10 +280,16 @@ pub(super) async fn run(
         );
     };
     let mut digest = Sha256::new();
+    digest.update(root_id.unwrap_or(0).to_le_bytes());
     digest.update(scan.stamp.as_bytes());
     let mut titles = vec![];
     for folder in &scan.folders {
-        let Ok(known) = v.app.store().recorded(movies, folder.name.clone()).await else {
+        let Ok(known) = v
+            .app
+            .store()
+            .recorded(movies, folder.name.clone(), root_id)
+            .await
+        else {
             return reply::text(StatusCode::SERVICE_UNAVAILABLE, "Library busy");
         };
         digest.update(format!("{known:?}").as_bytes());
@@ -320,7 +341,7 @@ pub(super) async fn run(
             }
             let selected = field(fields, &format!("match-{index}")).parse::<u32>();
             row.message = match selected {
-                Ok(id) if id > 0 => match adopt(v, movies, &row, id, fields).await {
+                Ok(id) if id > 0 => match adopt(v, movies, &row, root_id, id, fields).await {
                     Ok(()) => "Imported".into(),
                     Err(e) => e,
                 },
@@ -347,6 +368,7 @@ pub(super) async fn run(
             chrome,
             frame: Frame::of(v, "import").await,
             source,
+            selected,
             movies,
             stamp,
             start,

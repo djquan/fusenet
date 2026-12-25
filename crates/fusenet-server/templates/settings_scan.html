@@ -5,9 +5,11 @@
 <h1>Settings</h1>
 {% call m::tabs(frame.tabs, "Settings") %}{% endcall %}
 <h2>{% if movies %}Movies{% else %}Series{% endif %} · {{ total }}</h2>
+{% if let Some(root) = selected %}<div class="root-path">{{ root.path }}</div>{% endif %}
 <form method="post" action="{{ chrome.base }}/settings/library/preview">
 <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
 <input type="hidden" name="source" value="{{ source }}">
+{% if let Some(root) = selected %}<input type="hidden" name="root" value="{{ root.id }}">{% endif %}
 <input type="hidden" name="stamp" value="{{ stamp }}">
 <input type="hidden" name="start" value="{{ start }}">
 {% for row in rows %}
@@ -53,6 +55,7 @@
 </form>
 <form class="actions" method="post" action="{{ chrome.base }}/settings/library/preview">
 <input type="hidden" name="csrf" value="{{ chrome.csrf }}"><input type="hidden" name="source" value="{{ source }}">
+{% if let Some(root) = selected %}<input type="hidden" name="root" value="{{ root.id }}">{% endif %}
 {% if let Some(n) = previous %}<button class="btn" name="start" value="{{ n }}">Previous</button>{% endif %}
 {% if let Some(n) = next %}<button class="btn" name="start" value="{{ n }}">Next</button>{% endif %}
 </form>

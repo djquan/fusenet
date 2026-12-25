@@ -129,6 +129,7 @@ pub struct UpcomingPage<'a> {
 #[derive(Template)]
 #[template(path = "movies_add.html")]
 pub struct AddPage<'a> {
+    pub(crate) roots: Vec<crate::store::Root>,
     pub chrome: &'a Chrome,
     pub q: String,
     /// The results, once there was something to look for, with their count line.
@@ -151,6 +152,7 @@ impl<'a> AddPage<'a> {
             hits: hits.map(|hits| (super::model::count_text(hits.len()), hits)),
             error,
             resolutions: RESOLUTIONS,
+            roots: Vec::new(),
         }
     }
 }
@@ -159,6 +161,7 @@ impl<'a> AddPage<'a> {
 #[derive(Template)]
 #[template(path = "movies_movie.html")]
 pub struct MoviePage<'a> {
+    pub(crate) root: Option<String>,
     pub details: fusenet_tv::tmdb::Details,
     pub chrome: &'a Chrome,
     pub movie: &'a Movie,

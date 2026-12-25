@@ -140,6 +140,7 @@ enum Answer {
 
 /// One step's looking: what it has asked and what it has grabbed.
 pub(super) struct Hunter<'a> {
+    locations: crate::collect::Locations,
     app: &'a AppState,
     snap: Arc<Snapshot>,
     who: Who,
@@ -154,10 +155,16 @@ pub(super) struct Hunter<'a> {
 }
 
 impl<'a> Hunter<'a> {
-    pub(super) fn new(app: &'a AppState, gone: &'a mut Gone, searching: &'a mut Searching) -> Self {
+    pub(super) fn new(
+        app: &'a AppState,
+        gone: &'a mut Gone,
+        searching: &'a mut Searching,
+        locations: crate::collect::Locations,
+    ) -> Self {
         gone.forget(app.movies().clock().now());
         Self {
             app,
+            locations,
             snap: app.snapshot(),
             who: Who::default(),
             taken: HashSet::new(),
@@ -313,6 +320,9 @@ impl<'a> Hunter<'a> {
     }
 
     async fn run(&mut self, search: MovieSearch, asked: &mut usize) -> Result<Ran, Stopped> {
+        if !self.locations.ready(search.movie.get()) {
+            return self.over(search, Some(SearchNote::NoLibrary)).await;
+        }
         let view = match self.app.movies().detail(search.movie).await {
             Ok(Some(view)) => view,
             Ok(None) => return self.over(search, Some(SearchNote::NothingWanted)).await,
@@ -492,6 +502,7 @@ impl<'a> Hunter<'a> {
         let now = self.now();
         let wanted: Vec<MovieView> = movies
             .into_iter()
+            .filter(|v| self.locations.ready(v.movie.id.get()))
             .filter(|view| {
                 let is_open = view.state == MovieState::Wanted
                     || view.may_give_way(Asker::Watcher, now).is_some();

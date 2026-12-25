@@ -25,6 +25,7 @@ pub(super) fn source(parts: &[&str]) -> Option<Source> {
 #[derive(Template)]
 #[template(path = "movies_discover.html")]
 struct Discover<'a> {
+    roots: Vec<crate::store::Root>,
     chrome: &'a Chrome,
     tabs: Vec<Tab>,
     follows: Vec<crate::store::Follow>,
@@ -54,6 +55,11 @@ pub(super) async fn page(
         return Ok(go(visit, NO_KEY));
     }
     let mut page = Discover {
+        roots: visit
+            .app
+            .store()
+            .roots_of(crate::store::LibraryKind::Movies)
+            .await?,
         chrome,
         follows,
         pending,

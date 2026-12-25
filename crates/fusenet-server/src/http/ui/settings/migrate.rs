@@ -60,7 +60,7 @@ async fn take(
         };
         v.app
             .movies()
-            .adopt(entry.id, folder.name, file, how)
+            .adopt(None, entry.id, folder.name, file, how)
             .await
             .map_err(|e| e.to_string())?;
     } else {
@@ -102,7 +102,7 @@ async fn take(
         };
         v.app
             .series()
-            .adopt(show.id, disk, AddHow { wish, monitor })
+            .adopt(None, show.id, disk, AddHow { wish, monitor })
             .await
             .map_err(|e| e.to_string())?;
     }

@@ -2,6 +2,7 @@
 {% import "series_macros.html" as s %}
 {% block title %}{{ show.heading }} - Series - fusenet{% endblock %}
 {% block content %}
+{% if let Some(folder) = root %}<div class="count root-path">{{ folder }}</div>{% endif %}
 {% call s::show_body(chrome.base, show, chrome.csrf, titles) %}{% endcall %}
 <section class="movie-more">
 {% if let Some(summary) = details.overview %}<blockquote cite="{{ show.link }}">{{ summary }}</blockquote>{% endif %}

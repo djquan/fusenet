@@ -101,6 +101,7 @@ pub struct ListPage<'a> {
 #[derive(Template)]
 #[template(path = "series_add.html")]
 pub struct AddPage<'a> {
+    pub(crate) roots: Vec<crate::store::Root>,
     pub chrome: &'a Chrome,
     pub q: String,
     /// The results, once there was something to look for.
@@ -135,6 +136,7 @@ impl<'a> AddPage<'a> {
             hits,
             error,
             resolutions: RESOLUTIONS,
+            roots: Vec::new(),
             monitors: MONITORS,
             credit: TVMAZE,
         }
@@ -145,6 +147,7 @@ impl<'a> AddPage<'a> {
 #[derive(Template)]
 #[template(path = "series_show.html")]
 pub struct ShowPage<'a> {
+    pub(crate) root: Option<String>,
     pub details: fusenet_tv::tvmaze::Details,
     pub chrome: &'a Chrome,
     pub show: &'a Show,

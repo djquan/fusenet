@@ -341,6 +341,7 @@ enum Ran {
 
 /// One step's looking: what it has asked and what it has grabbed.
 pub(super) struct Hunter<'a> {
+    locations: crate::collect::Locations,
     app: &'a AppState,
     snap: Arc<Snapshot>,
     who: Who,
@@ -358,10 +359,16 @@ pub(super) struct Hunter<'a> {
 }
 
 impl<'a> Hunter<'a> {
-    pub(super) fn new(app: &'a AppState, gone: &'a mut Gone, searching: &'a mut Searching) -> Self {
+    pub(super) fn new(
+        app: &'a AppState,
+        gone: &'a mut Gone,
+        searching: &'a mut Searching,
+        locations: crate::collect::Locations,
+    ) -> Self {
         gone.forget(app.series().clock().now());
         Self {
             app,
+            locations,
             snap: app.snapshot(),
             who: Who::default(),
             taken: HashSet::new(),
@@ -514,6 +521,9 @@ impl<'a> Hunter<'a> {
     /// step's asks run out, an indexer has more behind what it did not have, or no indexer answers. A
     /// search that waits keeps what it has done, and goes on from there in the next step.
     async fn run(&mut self, search: SeriesSearch, asked: &mut usize) -> Result<Ran, Stopped> {
+        if !self.locations.ready(search.series.get()) {
+            return self.over(&search, 0, Some(SearchNote::NoLibrary)).await;
+        }
         let named = named(&search);
         let key = (search.series, search.scope, search.asked);
         let mut begun = self.searching.remove(&key).unwrap_or_default();
@@ -771,7 +781,8 @@ impl<'a> Hunter<'a> {
         self.learn().await?;
         let mut wanting = Vec::new();
         for show in shows {
-            if let Looked::Watched(hunt) = self.look(show, Named::Wants).await?
+            if self.locations.ready(show.get())
+                && let Looked::Watched(hunt) = self.look(show, Named::Wants).await?
                 && !hunt.is_content()
             {
                 wanting.push(hunt);

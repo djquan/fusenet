@@ -21,6 +21,27 @@
 <button class="btn" type="submit" name="source" value="series">Preview series</button>
 <button class="btn" type="submit" name="source" value="movies">Preview movies</button>
 </form>
+{% for root in roots %}
+<form class="actions library-root" method="post" action="{{ chrome.base }}/settings/library/preview">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+<input type="hidden" name="root" value="{{ root.id }}">
+<input type="hidden" name="source" value="{{ root.kind.source() }}">
+<span class="root-path">{{ root.path }}</span>
+<button class="btn" type="submit">Preview {{ root.kind.source() }}</button>
+<button class="btn btn--quiet" type="submit" formaction="{{ chrome.base }}/settings/library/roots/remove">Remove root</button>
+</form>
+{% endfor %}
+<details class="library-roots">
+<summary>Add library root</summary>
+<form method="post" action="{{ chrome.base }}/settings/library/roots">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+<div class="fields">
+<label class="field">Library<select name="source"><option value="movies">Movies</option><option value="series">Series</option></select></label>
+<label class="field">Absolute path<input type="text" name="path" required maxlength="4096"></label>
+</div>
+<button class="btn btn--primary" type="submit">Add root</button>
+</form>
+</details>
 {% if !sources.is_empty() %}<form class="actions" method="post" action="{{ chrome.base }}/settings/library/catalogue">
 <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
 {% for source in sources %}<button class="btn" type="submit" name="app" value="{{ source }}">Preview {{ source }}</button>{% endfor %}

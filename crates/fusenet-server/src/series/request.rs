@@ -94,7 +94,7 @@ impl Series {
             wish: request.wish,
             monitor: Monitor::Seasons(request.seasons.clone()),
         };
-        match self.watch(show, how).await {
+        match self.watch(show, how, None).await {
             Ok(id) => Ok((id, true)),
             Err(SeriesError::Already(id)) => {
                 self.ask_seasons(id, request.seasons).await?;

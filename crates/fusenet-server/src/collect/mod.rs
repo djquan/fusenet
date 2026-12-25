@@ -20,4 +20,5 @@ pub(crate) mod scan;
 pub mod stand;
 pub mod step;
 
+pub(crate) use library::Locations;
 pub use library::{INCOMING, Library, REPLACED, note_published};

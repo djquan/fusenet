@@ -12,20 +12,28 @@ pub(crate) struct Recorded {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Title {
+    pub root_id: Option<i64>,
     pub id: i64,
     pub name: String,
     pub movies: bool,
     pub files: Vec<Recorded>,
 }
 
-fn read(conn: &Connection, movies: bool, folder: &str) -> Result<Option<Title>, StoreError> {
+fn read(
+    conn: &Connection,
+    movies: bool,
+    folder: &str,
+    root_id: Option<i64>,
+) -> Result<Option<Title>, StoreError> {
     let query = if movies {
-        "SELECT id,title FROM movie WHERE folder=?1"
+        "SELECT id,title FROM movie WHERE folder=?1 AND root_id IS ?2"
     } else {
-        "SELECT id,title FROM series WHERE folder=?1"
+        "SELECT id,title FROM series WHERE folder=?1 AND root_id IS ?2"
     };
     let Some((id, name)) = conn
-        .query_row(query, [folder], |r| Ok((r.get::<_, i64>(0)?, r.get(1)?)))
+        .query_row(query, params![folder, root_id], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get(1)?))
+        })
         .optional()?
     else {
         return Ok(None);
@@ -47,6 +55,7 @@ fn read(conn: &Connection, movies: bool, folder: &str) -> Result<Option<Title>, 
         })?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Some(Title {
+        root_id,
         id,
         name,
         movies,
@@ -59,10 +68,11 @@ impl Store {
         &self,
         movies: bool,
         folder: String,
+        root_id: Option<i64>,
     ) -> Result<Option<Title>, StoreError> {
         self.inner
             .readers
-            .read(move |conn| read(conn, movies, &folder))
+            .read(move |conn| read(conn, movies, &folder, root_id))
             .await
     }
     pub(crate) async fn reconcile(
@@ -72,7 +82,7 @@ impl Store {
         edits: Vec<(i64, Option<EpisodeFile>)>,
     ) -> Result<Option<usize>, StoreError> {
         self.sql(move |conn| {
-            if read(conn, was.movies, &folder)?.as_ref() != Some(&was) {
+            if read(conn, was.movies, &folder, was.root_id)?.as_ref() != Some(&was) {
                 return Ok(None);
             }
             let busy = if was.movies {
