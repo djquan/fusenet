@@ -936,27 +936,37 @@
       }
       if (address.href !== location.href) history.replaceState(history.state, '', address);
     };
+    const report = (shown) => {
+      const total = queueList.childElementCount;
+      const text = shown === total
+        ? `${total} ${total === 1 ? 'job' : 'jobs'}`
+        : `${shown} of ${total} jobs`;
+      if (count.textContent !== text) count.textContent = text;
+    };
     let mixed = false;
     const refresh = () => {
-      const words = search.value.toLowerCase().split(/\s+/);
-      const rows = Array.from(queueList.children);
+      const query = search.value.trim().toLowerCase();
+      const words = query ? query.split(/\s+/) : [];
+      const category = filter.value;
+      const rows = queueList.children;
       let shown = 0;
       for (const row of rows) {
-        const name = row.querySelector('[data-f="name"]')?.textContent.toLowerCase() ?? '';
-        const show = words.every((word) => name.includes(word)) && (!filter.value || row.dataset.cat === filter.value);
-        row.hidden = !show;
+        const name = query ? row.querySelector('[data-f="name"]')?.textContent.toLowerCase() ?? '' : '';
+        const show = (!category || row.dataset.cat === category) && words.every((word) => name.includes(word));
+        row.toggleAttribute('hidden', !show);
         if (show) shown += 1;
         else picked.delete(idOf(row));
         const box = row.querySelector('.pick');
-        if (box) box.checked = picked.has(idOf(row));
+        const checked = picked.has(idOf(row));
+        if (box && box.checked !== checked) box.checked = checked;
       }
       for (const id of [...picked]) if (!document.getElementById(`job-${id}`)) picked.delete(id);
-      count.textContent = shown === rows.length
-        ? `${rows.length} ${rows.length === 1 ? 'job' : 'jobs'}`
-        : `${shown} of ${rows.length} jobs`;
-      bar.hidden = picked.size === 0;
+      report(shown);
+      bar.toggleAttribute('hidden', picked.size === 0);
       body.classList.toggle('is-picking', picked.size > 0);
-      document.getElementById('bulk-count').textContent = `${picked.size} selected`;
+      const selected = document.getElementById('bulk-count');
+      const text = `${picked.size} selected`;
+      if (selected.textContent !== text) selected.textContent = text;
       all.checked = shown > 0 && picked.size === shown;
       mixed = picked.size > 0 && picked.size < shown;
       all.indeterminate = mixed;
@@ -971,7 +981,13 @@
       picked.clear();
       later();
     };
-    new MutationObserver(later).observe(queueList, { childList: true });
+    // With no selection or filter, server rows already have the right state. A move
+    // or replacement then costs one count check regardless of the length of the queue.
+    new MutationObserver(() => {
+      if (scheduled) return;
+      if (picked.size || search.value.trim() || filter.value) later();
+      else report(queueList.childElementCount);
+    }).observe(queueList, { childList: true });
     search.addEventListener('input', () => { remember(); later(); });
     filter.addEventListener('change', () => { remember(); later(); });
     queueList.addEventListener('change', (event) => {
@@ -1352,9 +1368,11 @@
   const retitle = () => {
     if (!readouts) return;
     const text = (field) => readouts.querySelector(`[data-f="${field}"]`)?.textContent ?? '';
-    if (document.querySelector('#queue-controls .state--paused')) document.title = 'Paused - fusenet';
-    else if (text('left') !== '-' && text('left') !== '–' && text('left') !== '') document.title = `${text('speed')} - ${text('left')} - fusenet`;
-    else document.title = idleTitle;
+    const left = text('left');
+    let next = idleTitle;
+    if (document.querySelector('#queue-controls .state--paused')) next = 'Paused - fusenet';
+    else if (left && left !== '-' && left !== '–') next = `${text('speed')} - ${left} - fusenet`;
+    if (document.title !== next) document.title = next;
   };
   body.addEventListener('htmx:oobAfterSwap', retitle);
   body.addEventListener('htmx:afterSwap', retitle);
@@ -1369,7 +1387,7 @@
       if (!row) continue;
       const bar = row.querySelector('[data-f="bar"]');
       if (bar && permille === null) bar.removeAttribute('value');
-      else if (bar) bar.value = permille;
+      else if (bar && (bar.position < 0 || bar.value !== permille)) bar.value = permille;
       write(row, 'pct', percent);
       write(row, 'done', done);
       write(row, 'speed', speed);
