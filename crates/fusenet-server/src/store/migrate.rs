@@ -123,7 +123,7 @@ fn back_up(
     settings: &[(&str, PathBuf)],
     now: Timestamp,
 ) -> Result<PathBuf, StoreError> {
-    files::prepare_backups(dir)?;
+    files::prepare_private_dir(dir)?;
     let stem = unused_stem(dir, version, now)?;
     let unfinished = dir.join(UNFINISHED);
     match fs::remove_file(&unfinished) {

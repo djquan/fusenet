@@ -135,7 +135,7 @@ async fn files_of(
     let path = store.nzb_path(&content);
     let parsed = parses
         .run(move || -> Result<Vec<NzbFile>, String> {
-            match std::fs::read(&path) {
+            match crate::store::read_nzb(&path, content) {
                 Ok(bytes) => fusenet::nzb::parse(&bytes)
                     .map(|nzb| nzb.files)
                     .map_err(|error| error.to_string()),

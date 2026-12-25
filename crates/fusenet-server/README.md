@@ -1420,9 +1420,9 @@ Startup order, as the plan has it: lock, `Store::open` (creates the database at 
 | --- | --- | --- |
 | `<data_dir>/fusenet.lock`, `<data_dir>/fusenet.running` | 0600 | `DataDirLock` |
 | `fusenet.db`, `fusenet.db-wal`, `fusenet.db-shm` | 0600 | the writer's connection. The database is created empty at 0600 first, because SQLite gives the other two its mode |
-| `nzb/`, `nzb/tmp/` | 0700 | `Store::open` |
+| `nzb/`, `nzb/tmp/` | 0700 | `Store::open` refuses a linked `nzb/` before sweeping temporary files |
 | `nzb/tmp/<random>` | 0600 | `Store::stage`; swept at every open |
-| `nzb/<content hex>.nzb` | 0600 | the writer thread only |
+| `nzb/<content hex>.nzb` | 0600 | The writer replaces the file with each staged copy. Reads check the size limit and the content hash before using it. |
 | `backups/fusenet-v<N>-<epoch>.db`, with `.config.toml` and `.secrets.toml` beside it | 0600, in a 0700 directory | the migration runner: `VACUUM INTO` a file created empty first, called `unfinished` until it is whole, synced, before a migration changes a database that holds data, and the settings files as they are then. [Going back](../../README.md#going-back-to-an-older-version) uses them |
 | `backups/fusenet-<version>-<UTC>/` | 0700, files 0600 | Scheduled and API backups save `fusenet.db`, optional `secrets.toml` and finally `config.toml`. See [restore a backup](../../docs/library-and-automation.md#restore-a-backup). |
 

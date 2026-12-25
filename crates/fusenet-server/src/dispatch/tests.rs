@@ -855,9 +855,16 @@ async fn nothing_to_ask_for_is_not_every_server_refusing() {
     status.follow(vec![news.clone()]);
     let gone = dir.path().join("gone.nzb");
 
-    let asked = super::hold::ask_servers(engine.clone(), gone.clone(), vec![news], status.clone());
+    let content = fusenet::JobId::from_nzb_bytes(b"missing");
+    let asked = super::hold::ask_servers(
+        engine.clone(),
+        gone.clone(),
+        content,
+        vec![news],
+        status.clone(),
+    );
     assert_eq!(asked.await, super::Probed::Unknown);
-    let none_left = super::hold::ask_servers(engine, gone, Vec::new(), status);
+    let none_left = super::hold::ask_servers(engine, gone, content, Vec::new(), status);
     assert_eq!(none_left.await, super::Probed::Silent);
 }
 
@@ -910,6 +917,7 @@ async fn a_probe_that_logged_in_does_not_end_a_refusal_noted_while_it_waited() {
     let probe = tokio::spawn(super::hold::ask_servers(
         engine,
         nzb,
+        fusenet::JobId::from_nzb_bytes(text.as_bytes()),
         vec![a.clone(), b.clone()],
         status.clone(),
     ));

@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use fusenet_newznab::civil_from_days;
 
 use crate::domain::Timestamp;
-use crate::store::files::{create_new_private, prepare_backups, restrict, sync_dir};
+use crate::store::files::{create_new_private, prepare_private_dir, restrict, sync_dir};
 use crate::store::{Store, StoreError};
 
 /// How many backups of one second there may be. A server that makes this many in a second is not
@@ -131,7 +131,7 @@ async fn fill(
 fn make_directory(data_dir: &Path, now: Timestamp) -> Result<PathBuf, BackupError> {
     let data_dir = std::path::absolute(data_dir).map_err(io_error("find", data_dir))?;
     let backups = data_dir.join("backups");
-    prepare_backups(&backups).map_err(io_error("make the directory", &backups))?;
+    prepare_private_dir(&backups).map_err(io_error("make the directory", &backups))?;
     let stem = format!("fusenet-{}-{}", env!("CARGO_PKG_VERSION"), stamp(now));
     for n in 0..SAME_SECOND {
         let name = if n == 0 {

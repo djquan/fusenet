@@ -59,7 +59,8 @@ pub(super) fn warning(row: &JobRow, stopped: &Stopped) -> (&'static str, String)
 /// The NZB the store keeps for `content`.
 pub(super) async fn read_nzb(store: &Store, content: &JobId) -> io::Result<Vec<u8>> {
     let path = store.nzb_path(content);
-    tokio::task::spawn_blocking(move || std::fs::read(path))
+    let content = *content;
+    tokio::task::spawn_blocking(move || crate::store::read_nzb(&path, content))
         .await
         .map_err(io::Error::other)?
 }
@@ -179,6 +180,7 @@ async fn is_busy_still(row: &JobRow, engine: &Engine) -> bool {
 pub(super) async fn ask_servers(
     engine: Engine,
     nzb: std::path::PathBuf,
+    content: JobId,
     servers: Vec<NewsServer>,
     status: ServerStatus,
 ) -> Probed {
@@ -186,7 +188,7 @@ pub(super) async fn ask_servers(
         return Probed::Silent;
     }
     let article = tokio::task::spawn_blocking(move || {
-        let bytes = std::fs::read(nzb).ok()?;
+        let bytes = crate::store::read_nzb(&nzb, content).ok()?;
         let parsed = fusenet::nzb::parse(&bytes).ok()?;
         crate::domain::dispatch::probe_article(&parsed)
     })
@@ -316,6 +318,7 @@ impl Actor {
                 let task = tokio::spawn(ask_servers(
                     engine.clone(),
                     self.store.nzb_path(&nzb.content),
+                    nzb.content,
                     servers,
                     self.status.clone(),
                 ));

@@ -16,9 +16,9 @@ pub(crate) fn create_dir_private(path: &Path) -> io::Result<()> {
     builder.create(path)
 }
 
-/// Keep backup writes inside the data directory. Never change permissions through
-/// a link, even when an existing directory has to be made private.
-pub(crate) fn prepare_backups(path: &Path) -> io::Result<()> {
+/// Create or secure a directory the store owns. Refuse a link before changing its
+/// permissions or cleaning up anything inside it.
+pub(crate) fn prepare_private_dir(path: &Path) -> io::Result<()> {
     use rustix::fs::{Mode, OFlags, open};
     use std::os::unix::fs::PermissionsExt;
 

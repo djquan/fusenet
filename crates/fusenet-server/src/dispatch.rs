@@ -791,7 +791,12 @@ impl Actor {
             // beside the one the engine parses.
             let bytes = match hold::read_nzb(&self.store, &nzb.content).await {
                 Ok(bytes) => bytes,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidData
+                    ) =>
+                {
                     return self.fail(&row, reconcile::nzb_lost()).await;
                 }
                 Err(error) => {
@@ -1263,6 +1268,7 @@ impl Actor {
         let task = tokio::spawn(hold::ask_servers(
             engine,
             self.store.nzb_path(&judging.content),
+            judging.content,
             self.status.usable(),
             self.status.clone(),
         ));

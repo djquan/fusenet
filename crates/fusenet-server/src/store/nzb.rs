@@ -2,8 +2,8 @@
 //! file to `nzb/<content>.nzb`, syncs `nzb/`, and only then commits the job's row.
 
 use std::fs;
-use std::io::{self, Write};
-use std::path::PathBuf;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
 
 use fusenet::JobId;
 
@@ -57,20 +57,34 @@ pub(super) fn stage(layout: &Layout, bytes: &[u8]) -> io::Result<StagedNzb> {
     Ok(staged)
 }
 
-/// Moves a staged NZB to its content-addressed name. Identical bytes share one file, so a content
-/// that is published already costs the staged copy its removal and nothing else. The writer
-/// thread is the only caller, so nothing races the existence check. Not synced: the writer syncs
-/// `nzb/` once for a whole batch.
+/// Read a stored NZB without trusting the name or size of a file restored from disk.
+/// Blocking. Only the bytes that produced the job's id may reach the engine.
+pub(crate) fn read_nzb(path: &Path, content: JobId) -> io::Result<Vec<u8>> {
+    use crate::add::NZB_CAP;
+    use rustix::fs::{Mode, OFlags, open};
+
+    let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
+    let file = fs::File::from(open(path, flags, Mode::empty())?);
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.len() > NZB_CAP as u64 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take(NZB_CAP as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > NZB_CAP || JobId::from_nzb_bytes(&bytes) != content {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(bytes)
+}
+
+/// Replace even an existing file: it may be a damaged copy from a restore.
+/// Identical uploads still share one name. The writer syncs `nzb/` once per batch.
 pub(super) fn publish(layout: &Layout, nzb: &mut StagedNzb) -> io::Result<()> {
     let Some(staged) = nzb.path.as_deref() else {
         return Ok(());
     };
     let target = layout.nzb_file(&nzb.content);
-    if target.try_exists()? {
-        fs::remove_file(staged)?;
-    } else {
-        fs::rename(staged, &target)?;
-    }
+    fs::rename(staged, &target)?;
     crash_point!("after_nzb_rename");
     nzb.path = None;
     Ok(())
@@ -80,6 +94,7 @@ pub(super) fn publish(layout: &Layout, nzb: &mut StagedNzb) -> io::Result<()> {
 /// What a crash left there is an NZB no client was told about. Returns how many entries it
 /// removed. Runs before the first add can stage a file.
 pub(super) fn sweep(layout: &Layout) -> io::Result<usize> {
+    files::prepare_private_dir(&layout.nzb_dir())?;
     let tmp = layout.tmp_dir();
     let stale = match fs::read_dir(&tmp) {
         Ok(entries) => entries.count(),
@@ -91,7 +106,6 @@ pub(super) fn sweep(layout: &Layout) -> io::Result<usize> {
         _ => {}
     }
     files::create_dir_private(&tmp)?;
-    files::restrict(&layout.nzb_dir(), 0o700)?;
     files::restrict(&tmp, 0o700)?;
     files::sync_dir(&layout.nzb_dir())?;
     files::sync_dir(layout.data_dir())?;

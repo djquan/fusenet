@@ -263,13 +263,10 @@ impl Indexers {
             return None;
         }
         let path = self.inner.store.nzb_path(&content);
-        tokio::task::spawn_blocking(move || {
-            let bytes = std::fs::read(path).ok()?;
-            (JobId::from_nzb_bytes(&bytes) == content).then_some(bytes)
-        })
-        .await
-        .ok()
-        .flatten()
+        tokio::task::spawn_blocking(move || crate::store::read_nzb(&path, content).ok())
+            .await
+            .ok()
+            .flatten()
     }
 
     /// Fetches the NZB, checks it, keeps it in `nzb/` and writes the grab down.
