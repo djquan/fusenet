@@ -1111,3 +1111,42 @@ async fn a_list_that_is_looked_at_again_has_the_movie_that_came_meanwhile() {
     browser.wait_for(have, 15).await;
     browser.assert_clean("a list that is looked at again").await;
 }
+
+#[tokio::test]
+async fn library_preview_a_movie_can_be_matched_without_renaming_its_folder() {
+    let w = World::start("library-preview-movie", Some(TMDB_KEY)).await;
+    let folder = w.library.root.join("Quiet Harbor");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("unknown.mkv"), b"original").unwrap();
+    let from = ("source", "movies");
+    let preview = w.form("/settings/library/preview", &[from]).await;
+    assert_eq!(preview.status, 200);
+    let html = preview.text();
+    let stamp = html
+        .split_once("name=\"stamp\" value=\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    let apply = "/settings/library/apply";
+    let done = w
+        .form(
+            apply,
+            &[from, ("stamp", stamp), ("pick", "0"), ("match-0", "603")],
+        )
+        .await;
+    assert_eq!(done.status, 200, "{}", done.text());
+    assert_eq!(w.stored("file"), "Quiet Harbor/unknown.mkv");
+    assert_eq!(
+        std::fs::read(folder.join("unknown.mkv")).unwrap(),
+        b"original"
+    );
+    assert_eq!(
+        w.db()
+            .query_row("SELECT count(*) FROM movie_search", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}

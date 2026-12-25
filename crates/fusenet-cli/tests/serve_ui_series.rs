@@ -3173,3 +3173,80 @@ async fn the_pages_keep_every_address_they_write_under_the_url_base() {
         .await;
     assert_eq!(remove.header("hx-redirect"), Some("/fusenet/series"));
 }
+
+#[tokio::test]
+async fn library_preview_adopts_selected_files_in_place_and_rejects_a_stale_scan() {
+    let world = World::start("library-preview-series").await;
+    let root = world.library.root.join("tv");
+    let season = root.join("The Office (2005)/Season 1");
+    std::fs::create_dir_all(&season).unwrap();
+    let video = season.join("Office.S01E01.720p.WEB-DL.mkv");
+    std::fs::write(&video, b"pilot").unwrap();
+    std::os::unix::fs::symlink(&season, root.join("Private link")).unwrap();
+    std::fs::create_dir_all(root.join(".fusenet")).unwrap();
+    let from = ("source", "series");
+    let scan = || world.form("/settings/library/preview", std::slice::from_ref(&from));
+    let count = || {
+        world
+            .db()
+            .query_row("SELECT count(*) FROM series", [], |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+    let page = world.get("/settings/import").await.text();
+    assert!(page.contains("/settings/library/preview"));
+    let preview = scan().await;
+    assert_eq!(preview.status, 200);
+    let html = preview.text();
+    assert!(
+        html.contains("The Office (2005)") && html.contains("value=\"526\""),
+        "{html}"
+    );
+    assert!(!html.contains("Private link") && !html.contains(">.fusenet<"));
+    assert_eq!(count(), 0);
+    let stamp = |html: &str| {
+        html.split_once("name=\"stamp\" value=\"")
+            .unwrap()
+            .1
+            .split('"')
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+    let apply = "/settings/library/apply";
+    std::fs::write(&video, b"new pilot").unwrap();
+    let stale = world
+        .form(
+            apply,
+            &[
+                from,
+                ("stamp", &stamp(&html)),
+                ("pick", "0"),
+                ("match-0", "526"),
+            ],
+        )
+        .await;
+    assert_eq!(stale.status, 409);
+    assert_eq!(count(), 0);
+    let current = stamp(&scan().await.text());
+    for _ in 0..2 {
+        let response = world
+            .form(
+                apply,
+                &[from, ("stamp", &current), ("pick", "0"), ("match-0", "526")],
+            )
+            .await;
+        assert!(matches!(response.status, 200 | 409), "{}", response.text());
+    }
+    assert_eq!(count(), 1);
+    let path: String = world
+        .db()
+        .query_row(
+            "SELECT file FROM episode WHERE season=1 AND number=1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(root.join(path), video);
+    assert_eq!(std::fs::read(video).unwrap(), b"new pilot");
+    assert!(world.searches().is_empty());
+}
