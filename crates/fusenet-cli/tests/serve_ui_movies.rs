@@ -1111,3 +1111,39 @@ async fn a_list_that_is_looked_at_again_has_the_movie_that_came_meanwhile() {
     browser.wait_for(have, 15).await;
     browser.assert_clean("a list that is looked at again").await;
 }
+
+#[tokio::test]
+async fn media_information_lists_only_matching_subtitles_on_the_movie_in_the_library() {
+    let world = World::start("movies-media", Some(TMDB_KEY)).await;
+    let had = world.add(603).await;
+    let page = world.until(&had, |page| state_of(page) == ["Have"]).await;
+    let path = format!("{had}/media");
+    assert!(page.contains(&format!("hx-post=\"{path}\"")));
+    let name = format!("Quiet Harbor ({})", &day(-200)[..4]);
+    let file = world
+        .library
+        .root
+        .join(&name)
+        .join(format!("{name} [1080p WEB-DL].mkv"));
+    let fixture = include_bytes!("../../../fixtures/web/media-info/sample.mkv");
+    std::fs::write(&file, fixture).unwrap();
+    std::fs::write(file.with_extension("ita.forced.srt"), b"subtitle").unwrap();
+    std::fs::write(file.with_extension("txt"), b"notes").unwrap();
+    std::os::unix::fs::symlink(&file, file.with_extension("spa.ass")).unwrap();
+    let response = world.htmx(&path, &[("path", "/etc/passwd")]).await;
+    assert_eq!(response.status, 200);
+    let info = response.text();
+    assert!(info.contains("ita.forced.srt"), "{info}");
+    assert!(!info.contains("spa.ass") && !info.contains("txt") && !info.contains("passwd"));
+    if std::path::Path::new("/usr/bin/ffprobe").is_file()
+        && std::path::Path::new("/usr/bin/prlimit").is_file()
+    {
+        for detail in ["320 × 180", "HDR", "h264", "fra", "aac", "eng", "subrip"] {
+            assert!(info.contains(detail), "{info}");
+        }
+    }
+    std::fs::remove_file(&file).unwrap();
+    std::os::unix::fs::symlink(file.with_extension("txt"), &file).unwrap();
+    let info = world.htmx(&path, &[]).await.text();
+    assert!(!info.contains("ita.forced.srt") && !info.contains("h264"));
+}
