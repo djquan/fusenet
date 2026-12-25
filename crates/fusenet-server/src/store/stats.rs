@@ -61,8 +61,8 @@ fn day(row: &rusqlite::Row<'_>) -> rusqlite::Result<DayCount> {
 pub(super) fn sums(conn: &Connection, calendar: &Calendar) -> Result<Sums, StoreError> {
     let mut statement = conn.prepare(
         "SELECT COALESCE(SUM(bytes), 0),
-                COALESCE(SUM(CASE WHEN day >= ?1 THEN bytes END), 0),
-                COALESCE(SUM(CASE WHEN day >= ?2 THEN bytes END), 0),
+                COALESCE(SUM(CASE WHEN day BETWEEN ?1 AND ?3 THEN bytes END), 0),
+                COALESCE(SUM(CASE WHEN day BETWEEN ?2 AND ?3 THEN bytes END), 0),
                 COALESCE(SUM(CASE WHEN day = ?3 THEN bytes END), 0)
          FROM server_day",
     )?;

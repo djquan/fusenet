@@ -74,6 +74,9 @@ impl Sums {
     /// Counts `bytes` of `day` into the sums that day is in.
     fn add(&mut self, bytes: u64, day: &str, calendar: &Calendar) {
         self.total = self.total.saturating_add(bytes);
+        if day > calendar.today.as_str() {
+            return;
+        }
         if day >= calendar.month_start.as_str() {
             self.month = self.month.saturating_add(bytes);
         }
