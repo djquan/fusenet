@@ -347,7 +347,7 @@ impl Service for Tmdb {
             return json_reply(200, &document);
         }
         if let Some(id) = path.strip_prefix("find/") {
-            return json_reply(200, &found(&self.shows, id, asked));
+            return json_reply(200, &found(&self.shows, &movies, id, asked));
         }
         if let Some(id) = path.strip_prefix("tv/") {
             let id = id.parse::<u32>().ok();
@@ -518,8 +518,15 @@ fn empty_part(name: &str) -> Option<Value> {
     }
 }
 
-/// What TMDB finds by another service's `id`: the show of a TheTVDB id, and otherwise nothing.
-fn found(shows: &[TmdbShow], id: &str, asked: &Asked) -> Value {
+/// A movie by its IMDb ID or a show by its TVDB ID.
+fn found(shows: &[TmdbShow], movies: &[FakeMovie], id: &str, asked: &Asked) -> Value {
+    let films: Vec<_> = movies
+        .iter()
+        .filter(|movie| {
+            asked.param("external_source") == Some("imdb_id") && movie.imdb.as_deref() == Some(id)
+        })
+        .map(hit_json)
+        .collect();
     let id = id.parse::<u32>().ok();
     let by_tvdb = asked.param("external_source") == Some("tvdb_id") && id.is_some();
     let hits: Vec<Value> = shows
@@ -528,7 +535,7 @@ fn found(shows: &[TmdbShow], id: &str, asked: &Asked) -> Value {
         .map(show_hit_json)
         .collect();
     json!({
-        "movie_results": [],
+        "movie_results": films,
         "person_results": [],
         "tv_results": hits,
         "tv_episode_results": [],

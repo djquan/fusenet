@@ -220,6 +220,7 @@ mod tests {
                 "movie_grab",
                 "movie_member",
                 "movie_search",
+                "movie_watchlist",
                 "notice_event",
                 "notice_message",
                 "release",

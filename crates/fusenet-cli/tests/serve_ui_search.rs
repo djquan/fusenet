@@ -626,7 +626,7 @@ const UNDO_AFTER_VERSION_5: &[(&str, &str)] = &[
     ),
     (
         "025_movie_follows.sql",
-        "DROP TABLE movie_member; DROP TABLE movie_follow;",
+        "DROP TABLE movie_watchlist; DROP TABLE movie_member; DROP TABLE movie_follow;",
     ),
     (
         "024_movie_details.sql",

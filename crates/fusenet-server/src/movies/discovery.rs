@@ -3,7 +3,8 @@
 use super::{AddMovie, MovieError, Movies, TmdbError, add::RETRY_AFTER_SECS};
 use crate::collect::step::has_passed;
 use crate::domain::Timestamp;
-use fusenet_tv::tmdb::{Group, Selection, read_group, read_search};
+use fusenet_tv::tmdb::{Group, Selection, read_find_movie, read_group, read_search};
+use fusenet_tv::watchlist::MovieId;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
@@ -69,6 +70,44 @@ impl Movies {
         Ok(self.inner.store.unfollow_movies(group).await?)
     }
 
+    pub(crate) async fn import_watchlist(
+        &self,
+        entries: Vec<MovieId>,
+        how: AddMovie,
+    ) -> Result<(), MovieError> {
+        if !self.has_key() {
+            return Err(TmdbError::NoKey.into());
+        }
+        self.inner
+            .store
+            .queue_watchlist(entries, how.wish, how.availability, self.clock().now())
+            .await?;
+        self.inner.wake.notify_one();
+        Ok(())
+    }
+
+    async fn resolve(&self, entry: &MovieId) -> Result<fusenet_tv::tmdb::Movie, TmdbError> {
+        let tmdb = &self.inner.tmdb;
+        match entry {
+            MovieId::Tmdb(id) => tmdb.movie(*id).await,
+            MovieId::Imdb(imdb) => {
+                fusenet_tv::tmdb::imdb_number(imdb).ok_or(TmdbError::NotFound)?;
+                let body = tmdb
+                    .browse(
+                        &format!("/3/find/{imdb}"),
+                        &[("external_source", "imdb_id")],
+                    )
+                    .await?;
+                let id = read_find_movie(&body)?.ok_or(TmdbError::NotFound)?;
+                let movie = tmdb.movie(id).await?;
+                if movie.imdb.as_ref() != Some(imdb) {
+                    return Err(TmdbError::NotFound);
+                }
+                Ok(movie)
+            }
+        }
+    }
+
     /// One page and at most one add per step. A newly watched movie wakes the next step.
     pub(super) async fn sync_follows(&self, now: Timestamp) -> Result<(), MovieError> {
         if !self.has_key()
@@ -95,31 +134,33 @@ impl Movies {
                 }
             }
         }
-        let Some((follow, tmdb)) = store.member_due(now).await? else {
+        let Some(pending) = store.member_due(now).await? else {
             return Ok(());
         };
         let how = AddMovie {
-            wish: follow.wish.clone(),
+            wish: pending.wish.clone(),
             monitored: true,
-            availability: follow.availability,
+            availability: pending.availability,
         };
         let result = async {
-            let movie = self.inner.tmdb.movie(tmdb).await?;
+            let movie = self.resolve(&pending.movie).await?;
             self.make_category().await?;
-            self.watch(movie, &how, Some(follow.id)).await
+            self.watch(movie, &how, Some(pending.origin)).await
         }
         .await;
         match result {
             Ok(_) | Err(MovieError::NotFound) => Ok(()),
             Err(MovieError::Already(_) | MovieError::Tmdb(TmdbError::NotFound)) => {
-                Ok(store.defer_member(follow.id, tmdb, None).await?)
+                store.defer_member(pending, None).await?;
+                self.inner.wake.notify_one();
+                Ok(())
             }
             Err(error) => {
                 if matches!(&error, MovieError::Tmdb(e) if e.is_of_every_call()) {
                     self.tried().pause = Some(now);
                 }
                 let retry = Timestamp::from_secs(now.secs() + RETRY_AFTER_SECS);
-                store.defer_member(follow.id, tmdb, Some(retry)).await?;
+                store.defer_member(pending, Some(retry)).await?;
                 Err(error)
             }
         }

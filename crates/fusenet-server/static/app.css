@@ -5633,16 +5633,20 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   max-width: 10rem;
 }
 
+.watchlist > form {
+  margin-top: var(--space-3);
+}
+
 .discover-tools + details {
   display: block;
 }
 
-.discover-tools ~ .show-options {
+:is(.discover-tools ~ .show-options, .watchlist .show-options) {
   align-items: end;
   margin-block: var(--space-3);
 }
 
-.discover-tools ~ .show-options label {
+:is(.discover-tools ~ .show-options, .watchlist .show-options) label {
   display: grid;
   gap: var(--space-1);
   max-width: 100%;
@@ -5650,7 +5654,7 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   font-size: var(--text-small);
 }
 
-.discover-tools ~ .show-options select {
+:is(.discover-tools ~ .show-options, .watchlist .show-options) select {
   min-width: 0;
   max-width: 100%;
 }

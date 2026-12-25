@@ -113,7 +113,7 @@ pub struct MovieStanding {
 #[derive(Debug, Clone)]
 pub struct NewMovie {
     pub availability: Availability,
-    pub(crate) follow: Option<i64>,
+    pub(crate) origin: Option<super::Origin>,
     /// What TMDB says of it.
     pub movie: Movie,
     /// The folder it wants in the library. The store gives it the first free one: when another
@@ -857,19 +857,19 @@ fn details(movie: &Movie) -> Result<String, StoreError> {
 
 fn add(conn: &Connection, new: &NewMovie) -> Result<MovieAdded, StoreError> {
     let movie = &new.movie;
-    if let Some(follow) = new.follow {
-        let pending: bool = conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM movie_member WHERE follow = ?1 AND tmdb = ?2 AND due IS NOT NULL)",
-            params![follow, movie.id], |row| row.get(0))?;
-        if !pending {
-            return Ok(MovieAdded::Cancelled);
-        }
+    if let Some(origin) = new.origin
+        && !origin.pending(conn, movie.id)?
+    {
+        return Ok(MovieAdded::Cancelled);
     }
     if let Some(id) = conn
         .prepare("SELECT id FROM movie WHERE tmdb = ?1")?
         .query_row([movie.id], |row| row.get(0))
         .optional()?
     {
+        if let Some(super::Origin::Watchlist(entry)) = new.origin {
+            conn.execute("DELETE FROM movie_watchlist WHERE id = ?1", [entry])?;
+        }
         return Ok(MovieAdded::Existing(MovieId::new(id)));
     }
     let folder = free_folder(conn, &new.folder, movie.id)?;
@@ -920,6 +920,10 @@ fn add(conn: &Connection, new: &NewMovie) -> Result<MovieAdded, StoreError> {
     conn.execute(
         "UPDATE movie_member SET due = NULL WHERE tmdb = ?1 AND due IS NOT NULL",
         [movie.id],
+    )?;
+    conn.execute(
+        "DELETE FROM movie_watchlist WHERE tmdb = ?1 OR imdb = ?2",
+        params![movie.id, movie.imdb],
     )?;
     Ok(MovieAdded::Created(MovieId::new(id)))
 }

@@ -22,3 +22,16 @@ CREATE TABLE movie_member (
     PRIMARY KEY (follow, tmdb)
 ) WITHOUT ROWID;
 CREATE INDEX movie_member_due ON movie_member(due) WHERE due IS NOT NULL;
+
+-- An export is a one-time import. Only the provider IDs and the user's choices survive.
+-- Clearing a batch cannot reuse the id of a lookup that is still in flight.
+CREATE TABLE movie_watchlist (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tmdb INTEGER UNIQUE,
+    imdb TEXT UNIQUE,
+    resolution TEXT NOT NULL,
+    upgrade INTEGER NOT NULL,
+    availability TEXT NOT NULL,
+    due INTEGER,
+    CHECK ((tmdb IS NULL) <> (imdb IS NULL))
+);
