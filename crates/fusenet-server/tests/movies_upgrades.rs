@@ -1337,3 +1337,50 @@ async fn a_job_of_a_movie_names_its_movie_until_the_movie_is_removed() {
     movies.remove(id).await.unwrap();
     assert!(movies.movies_of(&[row]).await.is_empty());
 }
+
+#[tokio::test]
+async fn a_score_cutoff_searches_again_then_stops_after_the_preferred_movie_is_filed() {
+    let mut w = world().await;
+    list(&w, &[P1080]);
+    let id = add(&w, up_to(Resolution::R1080)).await;
+    w.step().await;
+    import(&mut w).await;
+    let wish = Wish {
+        resolution: "balanced|14|0|0|0|@10:0|+10 HEVC\n+5 Atmos"
+            .parse()
+            .unwrap(),
+        upgrade: true,
+    };
+    w.app.movies().set_wish(id, wish).await.unwrap();
+    let searches = |w: &World| {
+        w.searches()
+            .iter()
+            .filter(|seen| seen.param("tmdbid").is_some())
+            .count()
+    };
+    list(&w, &[]);
+    let first = searches(&w);
+    w.advance(DAY);
+    w.step().await;
+    assert!(
+        searches(&w) > first,
+        "a file below the target score gets the day-one search"
+    );
+    let named = |tags: &str| format!("Quiet.Harbor.{}.1080p.WEB.{tags}-FUSE", w.year(CINEMAS));
+    let better = named("HEVC");
+    let top = named("HEVC.Atmos");
+    w.indexer
+        .set_releases(vec![release(&better, Some(TMDB), w.nzb(PROPER))]);
+    feed(&mut w).await;
+    import(&mut w).await;
+    let (file, _) = recorded(&w, id).await;
+    assert_eq!(fs::read(w.library.join(file)).unwrap(), w.video(PROPER));
+    assert_eq!(replaced(&w)[0].1, w.video(P1080));
+    let after = searches(&w);
+    w.indexer
+        .set_releases(vec![release(&top, Some(TMDB), w.nzb(REAL_PROPER))]);
+    w.advance(7 * DAY);
+    w.step().await;
+    assert_eq!(searches(&w), after);
+    assert_eq!(fetching(&w).await, None);
+}

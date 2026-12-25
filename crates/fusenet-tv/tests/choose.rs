@@ -1730,3 +1730,61 @@ fn scene_ranges_are_bounded_and_must_be_unambiguous_in_both_directions() {
     }
     assert!(" ".repeat(4097).parse::<Scene>().is_err());
 }
+
+#[test]
+fn a_score_cutoff_cannot_override_the_upgrade_window_or_a_better_picture() {
+    let mut show = up_to(R::R1080);
+    let text = "balanced|14|0|0|0|@10:0|+10 HEVC\n+3 Atmos";
+    show.wish.resolution = text.parse().unwrap();
+    assert_eq!(show.wish.resolution.to_string(), text);
+    let mut have = file(R::R1080);
+    let offers = [
+        offer("Show.Name.S01E01.1080p.WEB-DL.HEVC.Atmos"),
+        offer("Show.Name.S01E01.720p.WEB-DL.HEVC.Atmos"),
+    ];
+    let gains = |show: &Show, file| picks(show, &holding(&[((1, 1), file)]), &offers);
+    assert!(gains(&show, have).is_empty(), "no release name");
+    have.score = Some(3);
+    assert!(show.wish.seeks(&have, NOW));
+    assert_eq!(gains(&show, have), [0]);
+    for old in [10, 13, 14] {
+        let satisfied = Held {
+            score: Some(old),
+            ..have
+        };
+        assert!(gains(&show, satisfied).is_empty());
+        assert!(!show.wish.seeks(&satisfied, NOW));
+    }
+    assert!(
+        gains(
+            &show,
+            Held {
+                first: Some(NOW - WINDOW_SECS),
+                ..have
+            }
+        )
+        .is_empty()
+    );
+    assert!(
+        gains(
+            &show,
+            Held {
+                first: None,
+                ..have
+            }
+        )
+        .is_empty()
+    );
+    assert!(
+        gains(
+            &show,
+            Held {
+                picture: picture(R::R1080, S::WebDl, 2),
+                ..have
+            }
+        )
+        .is_empty()
+    );
+    show.wish.upgrade = false;
+    assert!(gains(&show, have).is_empty());
+}

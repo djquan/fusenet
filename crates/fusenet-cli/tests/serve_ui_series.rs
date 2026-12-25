@@ -3404,3 +3404,66 @@ async fn saved_release_profiles_copy_the_current_rules_between_shows_and_movies(
             .contains("Home &#60;4K&#62;")
     );
 }
+
+#[tokio::test]
+async fn below_cutoff_includes_only_known_files_scored_below_the_target() {
+    let world = World::start("series-score-cutoff").await;
+    let id = world.add(526, "any", "all").await;
+    let first = world.episode(id, 1, 1);
+    let second = world.episode(id, 1, 2);
+    for episode in [first, second] {
+        world.give_file(episode, "1080p WEB-DL");
+    }
+    let url = format!("/series/{id}/resolution");
+    let rules = [
+        ("resolution", "balanced"),
+        ("upgrade", "1"),
+        ("score_cutoff", "10"),
+        ("formats", "+10 HEVC"),
+    ];
+    assert_eq!(world.htmx(&url, &rules).await.status, 204);
+    let page = world.get(&format!("/series/{id}")).await.text();
+    assert!(page.contains("name=\"score_cutoff\" value=\"10\""));
+    let below = "/series/wanted?cutoff=1";
+    assert!(
+        world.get(below).await.text().contains("0 below cutoff"),
+        "unknown release"
+    );
+    world
+        .db()
+        .execute(
+            "UPDATE episode SET file_release = 'The.Office.S01E01.1080p.WEB.x264-A' WHERE id = ?1",
+            [first],
+        )
+        .unwrap();
+    world
+        .db()
+        .execute(
+            "UPDATE episode SET file_release = 'The.Office.S01E02.1080p.WEB.HEVC-B' WHERE id = ?1",
+            [second],
+        )
+        .unwrap();
+    let page = world.get(below).await.text();
+    assert!(
+        page.contains("1 below cutoff")
+            && page.contains(&format!("#episode-{first}"))
+            && page.contains("Score 0")
+            && page.contains("Score 10"),
+        "{page}"
+    );
+    assert_eq!(
+        world
+            .htmx(
+                &url,
+                &[
+                    ("resolution", "balanced"),
+                    ("upgrade", "1"),
+                    ("formats", "+10 HEVC")
+                ]
+            )
+            .await
+            .status,
+        204
+    );
+    assert!(world.get(below).await.text().contains("0 below cutoff"));
+}
