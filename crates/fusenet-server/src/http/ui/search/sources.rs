@@ -48,7 +48,7 @@ impl Whose {
         }
     }
 
-    fn read(text: &str) -> Option<Self> {
+    pub(super) fn read(text: &str) -> Option<Self> {
         let (kind, id) = text.split_once('-')?;
         let id = release_number(id)?;
         match kind {

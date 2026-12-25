@@ -72,6 +72,7 @@ impl Kind {
 /// A search the form asked for, checked. Its fields are what the form shows again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Asked {
+    pub compare: Option<super::Whose>,
     /// What the category says the search is: TV, a film, music, or anything.
     pub kind: Kind,
     /// The words as they were typed.
@@ -165,6 +166,9 @@ impl Asked {
     /// The pairs of the address of this search in `order`, with `find=` when `with_find`.
     fn pairs(&self, order: Order, with_find: bool) -> Vec<(&'static str, String)> {
         let mut pairs = vec![("q", self.text.clone())];
+        if let Some(whose) = self.compare {
+            pairs.push(("compare", whose.to_string()));
+        }
         if self.kind == Kind::Tv {
             pairs.push(("season", self.season.clone()));
             pairs.push(("ep", self.episode.clone()));
@@ -332,7 +336,10 @@ pub fn read(params: &Params, settings: &Settings) -> Visit {
     typed.kind = Some(kind);
     let find = get("find");
     match order.and_then(|order| check(&typed, &words, find, get("offset"), order, settings)) {
-        Ok(asked) => Visit::Search(asked),
+        Ok(mut asked) => {
+            asked.compare = super::Whose::read(get("compare"));
+            Visit::Search(asked)
+        }
         Err(problem) => Visit::Wrong(typed, problem),
     }
 }
@@ -402,6 +409,7 @@ fn check(
             .map_err(|_| "Offset is a whole number of 0 or more.".to_owned())?
     };
     Ok(Asked {
+        compare: None,
         kind,
         text: typed.text.clone(),
         words: words.to_owned(),

@@ -15,6 +15,7 @@
 <button class="btn btn--quiet btn--danger" type="button" hx-post="{{ chrome.base }}/movies/{{ movie.id }}/remove" hx-swap="none" hx-confirm="Remove {{ movie.title }}? Its files stay.">Remove</button>
 </div></div>
 </header>
+<a class="compare-link" href="{{ chrome.base }}/search?{{ movie.compare() }}">Compare releases</a>
 {% call rules::edit(movie.resolution.rules()) %}{% endcall %}
 {% call v::poll(chrome.base, poller) %}{% endcall %}
 <dl class="facts-line movie-facts" id="movie-facts">

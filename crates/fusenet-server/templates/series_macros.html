@@ -106,9 +106,10 @@
 <tbody id="season-{{ season.number }}-rows" data-episodes="{{ season.episode_ids() }}"><tr hidden><td><input type="hidden" name="later" value="{{ season.number }}"></td></tr></tbody>
 {%- endmacro -%}
 
-{%- macro season_section(base, season) -%}
+{%- macro season_section(base, season, show) -%}
 <details class="season" id="season-{{ season.number }}"{% if !season.folded %} open{% endif %}>
 {% call season_head(base, season, false) %}{% endcall %}
+<a class="compare-link" href="{{ base }}/search?{{ show.compare(season.number) }}">Compare releases</a>
 {% if season.later %}<noscript><a href="{{ base }}/series/{{ season.show }}?season={{ season.number }}#season-{{ season.number }}">{{ season.name }}</a></noscript>
 {% endif %}<table class="series-table episodes{{ season.numbers_class() }}">
 <thead><tr><th scope="col" class="col-number">#</th><th scope="col" class="col-title">Title</th><th scope="col" class="col-aired">Air date</th><th scope="col" class="col-state">State</th><th scope="col" class="col-monitor"><span class="sr-only">Monitored</span></th><th scope="col" class="col-act"><span class="sr-only">Search</span></th></tr></thead>
@@ -163,7 +164,7 @@
 {#- The seasons of a show: what the show's own toggle answers with. -#}
 {%- macro seasons(base, show) -%}
 <div id="seasons" class="seasons{% if !show.monitored %} seasons--off{% endif %}">
-{% for season in show.seasons %}{% call season_section(base, season) %}{% endcall %}
+{% for season in show.seasons %}{% call season_section(base, season, show) %}{% endcall %}
 {% endfor %}</div>
 {%- endmacro -%}
 

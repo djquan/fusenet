@@ -331,6 +331,9 @@ const WANTED_PER_PAGE: u32 = 20;
 /// `/series/wanted`, at `?page=`: the watched shows with episodes that aired and have no file, each
 /// with those episodes.
 pub async fn wanted_page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
+    if visit.params.get("cutoff") == Some("1") {
+        return super::cutoff::page(visit, chrome, crate::store::LibraryKind::Series).await;
+    }
     let page = visit
         .params
         .get("page")

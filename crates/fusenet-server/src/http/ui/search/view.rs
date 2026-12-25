@@ -135,6 +135,7 @@ pub struct CopyRow {
 /// One release of the results: the best copy of it, and the others when it has several.
 #[derive(Debug, Clone)]
 pub struct ResultRow {
+    pub comparison: String,
     /// The best copy's `release` row, which the Grab button names.
     pub id: i64,
     /// The query of the row's links, which names the other copies and what is watched
@@ -270,6 +271,7 @@ pub struct Head {
 /// A search that was made.
 #[derive(Debug, Clone, Default)]
 pub struct Found {
+    pub comparison: Option<String>,
     /// The words of the Find box, which every title listed has.
     pub find: String,
     /// What the Find box sends with its words: the search, in its order, from its first page.
@@ -351,6 +353,7 @@ pub struct FormView {
 #[derive(Template)]
 #[template(path = "search.html")]
 pub struct Page<'a> {
+    pub compare: Option<Whose>,
     pub chrome: &'a Chrome,
     pub form: &'a FormView,
     /// Where a row's grab-into menu offers to put a job.
@@ -430,6 +433,7 @@ mod tests {
 
     fn row(title: &str, mark: Mark) -> ResultRow {
         ResultRow {
+            comparison: String::new(),
             id: 7,
             query: String::new(),
             title: title.to_owned(),
@@ -489,6 +493,7 @@ mod tests {
         };
         crate::http::pages::render(&Page {
             chrome: &chrome(),
+            compare: None,
             form: &form,
             into: &[],
             outcome: &outcome,

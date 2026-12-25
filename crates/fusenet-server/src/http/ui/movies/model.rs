@@ -91,6 +91,15 @@ pub struct Movie {
 }
 
 impl Movie {
+    pub fn compare(&self) -> String {
+        serde_urlencoded::to_string([
+            ("q", self.title.clone()),
+            ("cat", "2000".to_owned()),
+            ("compare", format!("movie-{}", self.id)),
+        ])
+        .unwrap_or_default()
+    }
+
     pub fn of(view: MovieView, now: Timestamp, jobs: &Jobs) -> Self {
         let state = state(&view, jobs);
         let fetched = matches!(view.state, MovieState::Grabbed(_));
