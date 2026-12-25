@@ -1111,3 +1111,53 @@ async fn a_list_that_is_looked_at_again_has_the_movie_that_came_meanwhile() {
     browser.wait_for(have, 15).await;
     browser.assert_clean("a list that is looked at again").await;
 }
+
+#[tokio::test]
+async fn the_day_to_start_looking_changes_wanted_and_the_watchers_own_searches() {
+    let world = World::start("movie-availability", Some(TMDB_KEY)).await;
+    world.indexer.set_releases(Vec::new());
+    let at = world.add(604).await;
+    let path = format!("{at}/availability");
+    assert!(!world.page("/movies/wanted").await.contains("Low Tide"));
+    assert_eq!(
+        world.form(&path, &[("availability", "never")]).await.status,
+        400
+    );
+    assert_eq!(
+        world
+            .form(&path, &[("availability", "inCinemas")])
+            .await
+            .status,
+        303
+    );
+    assert!(
+        world
+            .page(&at)
+            .await
+            .contains(r#"value="inCinemas" selected"#)
+    );
+    assert!(world.page("/movies/wanted").await.contains("Low Tide"));
+    world
+        .until(&at, |_| !world.stored("searched").is_empty())
+        .await;
+    assert_eq!(
+        world
+            .form(&path, &[("availability", "released")])
+            .await
+            .status,
+        303
+    );
+    assert!(!world.page("/movies/wanted").await.contains("Low Tide"));
+
+    let answer = world
+        .form("/movies/add/605", &[("availability", "announced")])
+        .await;
+    assert_eq!(answer.status, 303);
+    assert!(world.page("/movies/wanted").await.contains("Night Train"));
+    assert!(
+        world
+            .page("/movies/add?q=Quiet")
+            .await
+            .contains(r#"name="availability""#)
+    );
+}
