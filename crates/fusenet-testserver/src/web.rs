@@ -43,6 +43,7 @@ pub struct HttpFaults {
 pub(crate) struct Asked {
     pub method: Method,
     pub path: String,
+    pub body: Vec<u8>,
     query: Vec<(String, String)>,
     /// The fields of a form body.
     pub form: Vec<(String, String)>,
@@ -213,6 +214,7 @@ async fn handle<S: Service>(
         path: head.uri.path().to_owned(),
         query: serde_urlencoded::from_str(head.uri.query().unwrap_or_default()).unwrap_or_default(),
         form: serde_urlencoded::from_bytes(&body).unwrap_or_default(),
+        body: body.to_vec(),
     };
     let answer = shared.service.answer(&shared.origin, &asked);
     if shared.loses(&asked.path) {

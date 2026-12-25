@@ -1396,3 +1396,68 @@ fn where_pushover_is_is_the_files_to_say_once_for_every_destination() {
     let error = refusal(&pushover("url = \"http://127.0.0.1:9\"\n"));
     assert!(error.contains("unknown field `url`"), "{error}");
 }
+
+#[test]
+fn notification_services_keep_their_credentials_in_secret_sources_and_plex_only_refreshes_media() {
+    let text = r#"
+[[notify]]
+name = "Hook"
+kind = "webhook"
+endpoint_env = "HOOK_URL"
+[[notify]]
+name = "Chat"
+kind = "discord"
+endpoint_file = "private/url"
+[[notify]]
+name = "Bot"
+kind = "telegram"
+bot_token = "1224:bot-secret"
+chat_id = "-123456789"
+[[notify]]
+name = "Library"
+kind = "plex"
+server_url = "http://my-server:32400"
+section = 3
+plex_token = "plex-secret"
+"#;
+    let settings = parse(text);
+    let names: Vec<_> = settings
+        .notify
+        .iter()
+        .map(|target| {
+            target
+                .transport
+                .secrets()
+                .map(|(k, _)| k)
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            vec!["endpoint"],
+            vec!["endpoint"],
+            vec!["bot_token", "chat_id"],
+            vec!["plex_token"]
+        ]
+    );
+    assert_eq!(
+        settings.notify[3].events,
+        [NoticeKind::Episode, NoticeKind::Movie]
+    );
+    for key in ["bot-secret", "-123456789", "plex-secret"] {
+        assert!(!format!("{:?}", settings.notify).contains(key));
+    }
+    for extra in [
+        "events = [\"failed\"]",
+        "endpoint = \"secret\"",
+        "device = \"phone\"",
+    ] {
+        assert!(Settings::parse(&format!("{text}{extra}\n")).is_err());
+    }
+    assert!(Settings::parse(&text.replace("section = 3", "section = 0")).is_err());
+    assert!(
+        Settings::parse(&text.replace("bot_token =", "bot_token_env = \"TOKEN\"\nbot_token ="))
+            .is_err()
+    );
+}

@@ -392,3 +392,46 @@ async fn a_hostile_name_is_text_and_every_button_wants_the_token() {
     assert_eq!(world.config(), before);
     assert!(world.pushover.requests().is_empty());
 }
+
+#[tokio::test]
+async fn a_local_hook_is_tested_added_and_edited_without_revealing_its_url() {
+    let receiver = fusenet_testserver::NotificationServer::start()
+        .await
+        .unwrap();
+    let w = World::start("notify-hook", "").await;
+    let endpoint = format!("{}/sensitive-hook-secret", receiver.url());
+    let fields = [
+        ("kind", "webhook"),
+        ("name", "Local"),
+        ("endpoint", endpoint.as_str()),
+        ("allow_private", "on"),
+        ("finished", "on"),
+    ];
+    let page = w.page().await;
+    for name in ["Webhook", "Discord", "Telegram", "Plex"] {
+        assert!(page.contains(&format!("Add {name}")), "{name}");
+    }
+    assert!(w.htmx("test", &fields).await.text().contains("Sent."));
+    assert_eq!(receiver.calls()[0].json["kind"], "test");
+    assert_eq!(w.post("add", &fields).await.status, 303);
+    assert!(w.config().contains(&endpoint));
+    let edit = [
+        ("kind", "webhook"),
+        ("name", "Another"),
+        ("was", "Local"),
+        ("endpoint", MASK),
+        ("allow_private", "on"),
+        ("movie", "on"),
+    ];
+    assert_eq!(w.post("0/save", &edit).await.status, 303);
+    assert!(w.config().contains(&endpoint));
+    assert!(!w.page().await.contains("sensitive-hook-secret"));
+    assert!(!w.stack.serve.log().contains("sensitive-hook-secret"));
+    assert!(
+        w.htmx("0/test", &[("where", "row"), ("was", "Another")])
+            .await
+            .text()
+            .contains("Sent.")
+    );
+    assert_eq!(receiver.calls().len(), 2);
+}
