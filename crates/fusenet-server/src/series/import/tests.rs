@@ -27,7 +27,7 @@ fn adopt(
 /// An import whose notes are kept beside the library, as the row of its grab keeps them: a second run
 /// of the same plan reads what the first one wrote.
 fn import(plan: &Plan) -> Result<Imported, ImportError> {
-    let notes = plan.storage.with_extension("placing");
+    let notes = plan.library.with_extension("placing");
     let noted = fs::read_to_string(&notes).map_or_else(
         |_| plan.placing.clone(),
         |text| serde_json::from_str(&text).unwrap(),
