@@ -221,6 +221,26 @@ mod tests {
     }
 
     #[test]
+    fn a_clock_correction_keeps_later_days_out_of_the_current_week_and_month() {
+        let today = Calendar::of(at(0, 0));
+        let rows = [
+            count("news", "2026-12-05", 9, 2, 2),
+            count("news", "2026-12-06", 17, 1, 1),
+        ];
+        let stats = server_stats(&rows, &[], &today);
+        let expected = Sums {
+            total: 26,
+            month: 9,
+            week: 9,
+            day: 9,
+        };
+        assert_eq!(stats.sums, expected);
+        assert_eq!(stats.servers["news"].sums, expected);
+        assert_eq!(stats.servers["news"].daily["2026-12-06"], 17);
+        assert_eq!(sums(&rows, &Calendar::of(at(1, 0))).week, 26);
+    }
+
+    #[test]
     fn the_sums_are_for_all_time_the_month_the_week_and_the_day() {
         let calendar = Calendar::of(at(0, 100));
         assert_eq!(

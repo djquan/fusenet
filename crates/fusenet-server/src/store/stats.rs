@@ -100,6 +100,31 @@ mod tests {
     use crate::store::testing::{steps_of, with_history};
 
     #[test]
+    fn usage_and_quota_windows_end_on_the_same_day_after_a_clock_correction() {
+        let (conn, _dir) = with_history(1);
+        conn.execute_batch(
+            "INSERT INTO server_day VALUES
+                ('news', '2026-11-30', 2, 1, 1),
+                ('news', '2026-12-05', 9, 1, 1),
+                ('news', '2026-12-06', 17, 1, 1);",
+        )
+        .unwrap();
+        let calendar = Calendar::of(crate::domain::Timestamp::from_secs(1_796_428_800));
+        let bytes = |start: &str| {
+            quota_days(&conn, start, &calendar.today)
+                .unwrap()
+                .iter()
+                .map(|day| day.bytes)
+                .sum::<u64>()
+        };
+        let usage = sums(&conn, &calendar).unwrap();
+        assert_eq!(usage.total, 28);
+        assert_eq!(usage.month, bytes(&calendar.month_start));
+        assert_eq!(usage.week, bytes(&calendar.week_start));
+        assert_eq!(usage.day, 9);
+    }
+
+    #[test]
     fn quota_checks_only_read_the_current_period() {
         let (mut conn, _dir) = with_history(1);
         conn.execute_batch(
