@@ -8,6 +8,8 @@ This version uses database schema 33. It adds an index on the daily usage record
 
 For a rollback, choose the snapshot taken immediately before the upgrade. A backup made by the newer version can already contain a schema the older version cannot read.
 
+Fusenet needs the configured settings file to make a backup. If `secrets.toml` is a symbolic link, its target must also be readable. Restore access to these files before retrying a failed backup or upgrade.
+
 | Backup | How to recognize a complete set in `backups/` |
 | --- | --- |
 | Before a database upgrade | Files with the same prefix, such as `fusenet-v32-1798175419.config.toml`, optional `.secrets.toml` and `.db`. The number after `v` is the old schema version. Fusenet writes the database last. |

@@ -22,7 +22,9 @@ use std::path::{Path, PathBuf};
 use fusenet_newznab::civil_from_days;
 
 use crate::domain::Timestamp;
-use crate::store::files::{create_new_private, prepare_private_dir, restrict, sync_dir};
+use crate::store::files::{
+    backup_secrets, create_new_private, prepare_private_dir, restrict, sync_dir,
+};
 use crate::store::{Store, StoreError};
 
 /// How many backups of one second there may be. A server that makes this many in a second is not
@@ -104,10 +106,8 @@ async fn fill(
     let (dir, data_dir, config) = (dir.to_owned(), data_dir.to_owned(), config.to_owned());
     blocking(move || {
         let secrets = data_dir.join("secrets.toml");
-        match fs::read(&secrets) {
-            Ok(bytes) => write_private(&dir.join("secrets.toml"), &bytes)?,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(io_error("read", &secrets)(error)),
+        if let Some(bytes) = backup_secrets(&secrets).map_err(io_error("read", &secrets))? {
+            write_private(&dir.join("secrets.toml"), &bytes)?;
         }
         let bytes = fs::read(&config).map_err(io_error("read", &config))?;
         // The name config.toml marks the set complete. Persist the other entries before
@@ -132,6 +132,7 @@ fn make_directory(data_dir: &Path, now: Timestamp) -> Result<PathBuf, BackupErro
     let data_dir = std::path::absolute(data_dir).map_err(io_error("find", data_dir))?;
     let backups = data_dir.join("backups");
     prepare_private_dir(&backups).map_err(io_error("make the directory", &backups))?;
+    sync_dir(&data_dir).map_err(io_error("sync", &data_dir))?;
     let stem = format!("fusenet-{}-{}", env!("CARGO_PKG_VERSION"), stamp(now));
     for n in 0..SAME_SECOND {
         let name = if n == 0 {

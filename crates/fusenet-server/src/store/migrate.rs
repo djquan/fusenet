@@ -52,7 +52,7 @@ pub(super) const MIGRATIONS: &[&str] = &[
 /// transaction with the version bump.
 ///
 /// A database that already holds data (version 1 or more) gets a copy first, `VACUUM INTO` a
-/// 0600 file in `backups`, and beside it one of each of the `settings` files that is there: this
+/// 0600 file in `backups`, and beside it the configured settings and any local secrets: this
 /// version may write to those what an older one refuses. A database from a newer fusenet is refused and left as it is.
 pub(super) fn migrate_keeping(
     conn: &mut Connection,
@@ -124,6 +124,9 @@ fn back_up(
     now: Timestamp,
 ) -> Result<PathBuf, StoreError> {
     files::prepare_private_dir(dir)?;
+    if let Some(parent) = dir.parent().filter(|path| !path.as_os_str().is_empty()) {
+        files::sync_dir(parent)?;
+    }
     let stem = unused_stem(dir, version, now)?;
     let unfinished = dir.join(UNFINISHED);
     match fs::remove_file(&unfinished) {
@@ -131,9 +134,12 @@ fn back_up(
         _ => {}
     }
     for (name, file) in settings {
-        let text = match fs::read(file) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            read => read?,
+        let text = match *name {
+            "secrets.toml" => match files::backup_secrets(file)? {
+                Some(bytes) => bytes,
+                None => continue,
+            },
+            _ => fs::read(file)?,
         };
         let mut copy = files::create_new_private(&unfinished)?;
         copy.write_all(&text)?;
@@ -142,6 +148,8 @@ fn back_up(
     }
     let path = dir.join(format!("{stem}.db"));
     copy_into(conn, &unfinished)?;
+    // Persist the settings names before the database name can mark this set complete.
+    files::sync_dir(dir)?;
     fs::rename(&unfinished, &path)?;
     files::sync_dir(dir)?;
     Ok(path)

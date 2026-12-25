@@ -28,6 +28,16 @@ pub(crate) fn prepare_private_dir(path: &Path) -> io::Result<()> {
     directory.set_permissions(fs::Permissions::from_mode(0o700))
 }
 
+/// Only an absent secrets file is optional. A dangling link means its target
+/// could not be backed up, even though reading it also returns NotFound.
+pub(crate) fn backup_secrets(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    match fs::symlink_metadata(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+        Ok(_) => fs::read(path).map(Some),
+    }
+}
+
 /// `options` as they are, with mode 0600 for a file they create.
 pub(super) fn private(options: &mut OpenOptions) -> &mut OpenOptions {
     std::os::unix::fs::OpenOptionsExt::mode(options, 0o600);
