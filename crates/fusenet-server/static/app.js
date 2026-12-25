@@ -186,7 +186,14 @@
   const altered = (field) => {
     if (field.type === 'file') return false;
     if (field.type === 'checkbox' || field.type === 'radio') return field.checked !== field.defaultChecked;
-    if (field.tagName === 'SELECT') return [...field.options].some((option) => option.selected !== option.defaultSelected);
+    if (field.tagName === 'SELECT') {
+      const options = [...field.options];
+      if (field.multiple) return options.some((option) => option.selected !== option.defaultSelected);
+      // With no selected attribute, the browser selects the first enabled option in a dropdown.
+      let original = options.findLastIndex((option) => option.defaultSelected);
+      if (original < 0 && field.size <= 1) original = options.findIndex((option) => !option.matches(':disabled'));
+      return field.selectedIndex !== original;
+    }
     return field.defaultValue !== undefined && field.value !== field.defaultValue;
   };
   const keep = (root) => {
