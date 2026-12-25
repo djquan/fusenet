@@ -229,6 +229,48 @@ mod tests {
         assert!(check_new("12345678\n").unwrap_err().contains("control"));
     }
 
+    #[test]
+    fn cancelling_a_request_does_not_release_its_queued_password_work() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let hasher = Hasher::default();
+            for checking in [true, false] {
+                // Occupy the only worker so the real operation stays queued after its
+                // caller is dropped. Dropping the sender releases it even on failure.
+                let (release, held) = std::sync::mpsc::channel::<()>();
+                let (begun, waiting) = tokio::sync::oneshot::channel();
+                let worker = tokio::task::spawn_blocking(move || {
+                    begun.send(()).unwrap();
+                    let _ = held.recv();
+                });
+                waiting.await.unwrap();
+                let request = async {
+                    if checking {
+                        hasher.verify("password".into(), String::new()).await;
+                    } else {
+                        hasher.hash("password".into()).await.unwrap();
+                    }
+                };
+                tokio::select! {
+                    biased;
+                    () = request => panic!("the worker is held"),
+                    () = std::future::ready(()) => {}
+                }
+                assert_eq!(
+                    hasher.one_at_a_time.available_permits(),
+                    0,
+                    "checking={checking}"
+                );
+                drop(release);
+                worker.await.unwrap();
+                drop(hasher.turn().await.unwrap());
+            }
+        });
+    }
+
     #[tokio::test]
     async fn the_hasher_hashes_and_verifies_and_serves_one_at_a_time() {
         let hasher = Hasher::default();
