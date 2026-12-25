@@ -1449,3 +1449,38 @@ async fn the_poster_preview_shares_a_wide_screen_and_stacks_on_a_phone() {
     }
     browser.assert_clean("poster layout").await;
 }
+
+#[tokio::test]
+async fn a_director_follow_leaves_their_acting_roles_alone() {
+    let world = World::start("movie-director", Some(TMDB_KEY)).await;
+    world.tmdb.set_movies(vec![
+        film(603, "North", 90, None).director(8, "Ada"),
+        film(604, "South", 180, None).director(8, "Ada"),
+        film(605, "East", 60, None).actor(8, "Ada"),
+    ]);
+    let film = world.add(603).await;
+    let director = "/movies/discover/director/8";
+    assert!(world.page(&film).await.contains(director));
+    assert!(
+        world
+            .page(&format!("{film}/movie.nfo"))
+            .await
+            .contains("<director>Ada</director>")
+    );
+    let works = world.page(director).await;
+    assert!(works.contains("South") && !works.contains("East"));
+    let actor = world.page("/movies/discover/person/8").await;
+    assert!(actor.contains("East") && !actor.contains("South"));
+    let answer = world
+        .form(&format!("{director}/follow"), &[("mode", "all")])
+        .await;
+    assert_eq!(answer.status, 303);
+    world.until("/movies", |page| page.contains("South")).await;
+    assert!(!world.page("/movies").await.contains("East"));
+    assert!(
+        world
+            .page("/movies/discover")
+            .await
+            .contains(&format!("{director}/unfollow"))
+    );
+}

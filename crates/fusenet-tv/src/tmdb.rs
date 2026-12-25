@@ -65,12 +65,15 @@ pub struct Named {
 pub struct Details {
     pub collection: Option<Named>,
     pub cast: Vec<Named>,
+    #[serde(default)]
+    pub directors: Vec<Named>,
     pub overview: Option<String>,
     pub poster: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct RawNamed {
+    job: Option<String>,
     id: Option<u64>,
     name: Option<String>,
 }
@@ -86,6 +89,7 @@ impl RawNamed {
 
 #[derive(Deserialize)]
 struct Credits {
+    crew: Option<Capped<RawNamed, 1000>>,
     cast: Capped<RawNamed, 12>,
 }
 
@@ -123,6 +127,7 @@ struct RawSearch {
 
 #[derive(Deserialize)]
 struct RawHit {
+    job: Option<String>,
     media_type: Option<String>,
     id: Option<u64>,
     title: Option<String>,
@@ -221,15 +226,30 @@ pub fn read_movie(bytes: &[u8], region: &str) -> Result<Movie, ReadError> {
     let released = day(raw.release_date.as_deref());
     let english = raw.original_language.is_none_or(|code| code == "en");
     let original = text(raw.original_title).filter(|original| !english || *original != title);
+    let (cast, directors) = match raw.credits {
+        Some(credits) => (
+            credits
+                .cast
+                .items
+                .into_iter()
+                .filter_map(RawNamed::named)
+                .collect(),
+            credits
+                .crew
+                .into_iter()
+                .flat_map(|crew| crew.items)
+                .filter(|credit| credit.job.as_deref() == Some("Director"))
+                .filter_map(RawNamed::named)
+                .take(12)
+                .collect(),
+        ),
+        None => (Vec::new(), Vec::new()),
+    };
     Ok(Movie {
         details: Details {
             collection: raw.belongs_to_collection.and_then(RawNamed::named),
-            cast: raw
-                .credits
-                .into_iter()
-                .flat_map(|credits| credits.cast.items)
-                .filter_map(RawNamed::named)
-                .collect(),
+            cast,
+            directors,
             overview: raw.overview.and_then(|overview| line(&overview, 1500)),
             poster: raw.poster_path.filter(|path| poster_name(path).is_some()),
         },
@@ -273,6 +293,7 @@ struct RawGroup {
 
 #[derive(Deserialize)]
 struct Filmography {
+    crew: Option<Capped<RawHit, 1000>>,
     cast: Capped<RawHit, 1000>,
 }
 
@@ -281,6 +302,7 @@ pub enum Group {
     Collection(u32),
     List(u32),
     Person(u32),
+    Director(u32),
 }
 
 impl Group {
@@ -289,6 +311,7 @@ impl Group {
             Self::Collection(_) => "collection",
             Self::List(_) => "list",
             Self::Person(_) => "person",
+            Self::Director(_) => "director",
         }
     }
 
@@ -297,18 +320,19 @@ impl Group {
             "collection" => Some(Self::Collection(id)),
             "list" => Some(Self::List(id)),
             "person" => Some(Self::Person(id)),
+            "director" => Some(Self::Director(id)),
             _ => None,
         }
     }
 
     pub fn id(self) -> u32 {
         match self {
-            Self::Collection(id) | Self::List(id) | Self::Person(id) => id,
+            Self::Collection(id) | Self::List(id) | Self::Person(id) | Self::Director(id) => id,
         }
     }
 }
 
-/// A collection, a page of a public list or an actor's movie credits.
+/// A collection, a page of a public list or a person's acting or directing credits.
 pub struct Selection {
     pub name: String,
     pub movies: Vec<MovieHit>,
@@ -325,17 +349,26 @@ pub fn read_group(bytes: &[u8], group: Group, page: u32) -> Result<Selection, Re
         Group::Collection(_) => raw.parts,
         Group::List(_) => raw.items,
         Group::Person(_) => raw.movie_credits.map(|credits| credits.cast),
+        Group::Director(_) => raw.movie_credits.and_then(|credits| credits.crew),
     }
     .ok_or(ReadError::Nameless)?;
     let mut seen = std::collections::HashSet::new();
     let movies = items(hits, "movies")?
         .into_iter()
+        .filter(|hit| {
+            !matches!(group, Group::Director(_)) || hit.job.as_deref() == Some("Director")
+        })
         .filter(|hit| hit.media_type.as_deref().is_none_or(|kind| kind == "movie"))
         .filter_map(RawHit::movie)
         .filter(|hit| seen.insert(hit.id))
         .collect();
+    let name = text(Some(raw.name)).ok_or(ReadError::Nameless)?;
     Ok(Selection {
-        name: text(Some(raw.name)).ok_or(ReadError::Nameless)?,
+        name: match group {
+            Group::Director(_) => format!("{name} · Director"),
+            Group::Person(_) => format!("{name} · Actor"),
+            _ => name,
+        },
         more: matches!(group, Group::List(_))
             && raw
                 .item_count
@@ -406,6 +439,19 @@ mod discovery_tests {
         assert!(selected.more);
         assert!(read_group(reply, Group::List(4), 1).is_err());
         assert!(read_group(reply, Group::Collection(3), 1).is_err());
+    }
+
+    #[test]
+    fn a_director_has_only_directing_credits() {
+        let reply = br#"{"id":8,"name":"Ada","movie_credits":{"cast":[],"crew":[
+            {"id":1,"title":"Keep","job":"Director"},
+            {"id":2,"title":"Skip","job":"Assistant Director"},
+            {"id":3,"title":"Skip","job":"Writer"}
+        ]}}"#;
+        let group = Group::of("director", 8).unwrap();
+        let works = read_group(reply, group, 1).unwrap();
+        assert_eq!(works.movies.len(), 1);
+        assert_eq!(works.movies[0].id, 1);
     }
 
     #[test]

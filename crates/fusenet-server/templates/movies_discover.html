@@ -12,7 +12,7 @@
 <a class="btn" href="{{ chrome.base }}/movies/discover/upcoming">Coming soon</a>
 </nav>
 <form class="actions" method="get" action="{{ chrome.base }}/movies/discover">
-<select name="kind" aria-label="Source"><option value="list">Public list</option><option value="collection">Collection</option><option value="person">Actor</option></select>
+<select name="kind" aria-label="Source"><option value="list">Public list</option><option value="collection">Collection</option><option value="person">Actor</option><option value="director">Director</option></select>
 <input type="text" aria-label="TMDB ID" placeholder="TMDB ID" name="id" inputmode="numeric" pattern="[1-9][0-9]*" maxlength="10" required>
 <button class="btn" type="submit">View</button>
 </form>

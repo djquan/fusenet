@@ -49,6 +49,7 @@ pub struct FakeMovie {
     collection: Option<(u32, String)>,
     list: Option<(u32, String)>,
     actor: Option<(u32, String)>,
+    director: Option<(u32, String)>,
     poster: Option<String>,
 }
 
@@ -71,6 +72,7 @@ impl FakeMovie {
             collection: None,
             list: None,
             actor: None,
+            director: None,
             poster: None,
         }
     }
@@ -96,6 +98,12 @@ impl FakeMovie {
     #[must_use]
     pub fn actor(mut self, id: u32, name: &str) -> Self {
         self.actor = Some((id, name.to_owned()));
+        self
+    }
+
+    #[must_use]
+    pub fn director(mut self, id: u32, name: &str) -> Self {
+        self.director = Some((id, name.to_owned()));
         self
     }
 
@@ -415,7 +423,16 @@ fn discovery(movies: &[FakeMovie], path: &str, asked: &Asked) -> Option<Value> {
     let id = number.parse::<u32>().ok()?;
     let mut name = None;
     let mut items = Vec::new();
+    let mut crew = Vec::new();
     for movie in movies {
+        if kind == "person"
+            && let Some((_, title)) = movie.director.as_ref().filter(|(n, _)| *n == id)
+        {
+            name = Some(title);
+            let mut credit = hit_json(movie);
+            credit["job"] = json!("Director");
+            crew.push(credit);
+        }
         let source = match kind {
             "collection" => &movie.collection,
             "list" => &movie.list,
@@ -436,7 +453,7 @@ fn discovery(movies: &[FakeMovie], path: &str, asked: &Asked) -> Option<Value> {
                 "items": items.iter().skip(start).take(PAGE).collect::<Vec<_>>()})
         }
         _ if asked.param("append_to_response") == Some("movie_credits") => {
-            json!({"id": id, "name": name, "movie_credits": {"cast": items, "crew": []}})
+            json!({"id": id, "name": name, "movie_credits": {"cast": items, "crew": crew}})
         }
         _ => json!({"id": id, "name": name}),
     })
@@ -456,9 +473,10 @@ fn with_parts(mut document: Value, asked: &Asked, part: impl Fn(&str) -> Option<
 fn movie_part(movie: &FakeMovie, name: &str) -> Option<Value> {
     match name {
         "release_dates" => Some(dates_json(movie)),
-        "credits" => Some(
-            json!({ "cast": movie.actor.iter().map(|(id,name)| json!({"id":id, "name":name})).collect::<Vec<_>>(), "crew": [] }),
-        ),
+        "credits" => Some(json!({
+            "cast": movie.actor.iter().map(|(id,name)| json!({"id":id, "name":name})).collect::<Vec<_>>(),
+            "crew": movie.director.iter().map(|(id,name)| json!({"id":id, "name":name, "job":"Director"})).collect::<Vec<_>>(),
+        })),
         "external_ids" => Some(json!({
             "imdb_id": movie.imdb,
             "wikidata_id": null,
