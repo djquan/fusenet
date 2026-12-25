@@ -37,6 +37,7 @@ pub(super) const MIGRATIONS: &[&str] = &[
     include_str!("migrations/022_seasons_asked.sql"),
     include_str!("migrations/023_availability.sql"),
     include_str!("migrations/024_movie_details.sql"),
+    include_str!("migrations/025_movie_follows.sql"),
 ];
 
 /// Takes `conn`'s database to the version of the last of `migrations`, each step in its own
@@ -211,7 +212,9 @@ mod tests {
                 "meta",
                 "movie",
                 "movie_block",
+                "movie_follow",
                 "movie_grab",
+                "movie_member",
                 "movie_search",
                 "notice_event",
                 "notice_message",
@@ -253,6 +256,7 @@ mod tests {
                 "movie_folder",
                 "movie_grab_live",
                 "movie_grab_movie",
+                "movie_member_due",
                 "movie_missing",
                 "movie_replace",
                 "movie_search_once",

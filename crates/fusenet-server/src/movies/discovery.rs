@@ -45,3 +45,87 @@ impl Movies {
         })
     }
 }
+
+use super::{AddMovie, MovieError, add::RETRY_AFTER_SECS};
+use crate::collect::step::has_passed;
+use crate::domain::Timestamp;
+
+impl Movies {
+    /// Follow a collection, list or actor. With `all` off the first pass just remembers the membership.
+    pub async fn follow(&self, group: Group, all: bool, how: AddMovie) -> Result<(), MovieError> {
+        let selection = self.discover(Source::Group(group), 1).await?;
+        self.inner
+            .store
+            .follow_movies(
+                group,
+                selection,
+                all,
+                how.wish,
+                how.availability,
+                self.clock().now(),
+            )
+            .await?;
+        self.inner.wake.notify_one();
+        Ok(())
+    }
+
+    pub async fn unfollow(&self, group: Group) -> Result<(), MovieError> {
+        Ok(self.inner.store.unfollow_movies(group).await?)
+    }
+
+    /// One page and at most one add per step. A newly watched movie wakes the next step.
+    pub(super) async fn sync_follows(&self, now: Timestamp) -> Result<(), MovieError> {
+        if !self.has_key()
+            || self
+                .tried()
+                .pause
+                .is_some_and(|at| !has_passed(at, RETRY_AFTER_SECS, now))
+        {
+            return Ok(());
+        }
+        let store = &self.inner.store;
+        if let Some(follow) = store.follow_due(now).await? {
+            match self
+                .discover(Source::Group(follow.group), follow.page)
+                .await
+            {
+                Ok(selection) => store.record_follow(follow, Some(selection), now).await?,
+                Err(error) => {
+                    if error.is_of_every_call() {
+                        self.tried().pause = Some(now);
+                    }
+                    store.record_follow(follow, None, now).await?;
+                    return Err(error.into());
+                }
+            }
+        }
+        let Some((follow, tmdb)) = store.member_due(now).await? else {
+            return Ok(());
+        };
+        let how = AddMovie {
+            wish: follow.wish,
+            monitored: true,
+            availability: follow.availability,
+        };
+        let result = async {
+            let movie = self.inner.tmdb.movie(tmdb).await?;
+            self.make_category().await?;
+            self.watch(movie, how, Some(follow.id)).await
+        }
+        .await;
+        match result {
+            Ok(_) | Err(MovieError::NotFound) => Ok(()),
+            Err(MovieError::Already(_) | MovieError::Tmdb(TmdbError::NotFound)) => {
+                Ok(store.defer_member(follow.id, tmdb, None).await?)
+            }
+            Err(error) => {
+                if matches!(&error, MovieError::Tmdb(e) if e.is_of_every_call()) {
+                    self.tried().pause = Some(now);
+                }
+                let retry = Timestamp::from_secs(now.secs() + RETRY_AFTER_SECS);
+                store.defer_member(follow.id, tmdb, Some(retry)).await?;
+                Err(error)
+            }
+        }
+    }
+}

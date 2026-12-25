@@ -155,6 +155,12 @@ impl Watch {
     async fn step(&self, state: &mut State) -> Result<(), Stopped> {
         self.settle().await?;
         self.refresh().await?;
+        if let Err(error) = self.app.movies().sync_follows(self.now()).await {
+            if error.is_closed() {
+                return Err(Stopped);
+            }
+            tracing::warn!(%error, "could not refresh a movie subscription");
+        }
         let library = self.app.movies().library();
         let there = library.is_there(self.app.store()).await;
         let Some(there) = there.reached("read where the libraries are")? else {

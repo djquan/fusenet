@@ -111,6 +111,7 @@ pub struct MovieStanding {
 #[derive(Debug, Clone)]
 pub struct NewMovie {
     pub availability: Availability,
+    pub(crate) follow: Option<i64>,
     /// What TMDB says of it.
     pub movie: Movie,
     /// The folder it wants in the library. The store gives it the first free one: when another
@@ -130,6 +131,8 @@ pub struct NewMovie {
 /// What storing a new movie came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MovieAdded {
+    /// The follow was removed while this movie was being looked up.
+    Cancelled,
     /// The movie is stored, under this id.
     Created(MovieId),
     /// The movie was stored already, under this id. Nothing was written.
@@ -868,6 +871,14 @@ fn details(movie: &Movie) -> Result<String, StoreError> {
 
 fn add(conn: &Connection, new: &NewMovie) -> Result<MovieAdded, StoreError> {
     let movie = &new.movie;
+    if let Some(follow) = new.follow {
+        let pending: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM movie_member WHERE follow = ?1 AND tmdb = ?2 AND due IS NOT NULL)",
+            params![follow, movie.id], |row| row.get(0))?;
+        if !pending {
+            return Ok(MovieAdded::Cancelled);
+        }
+    }
     if let Some(id) = conn
         .prepare("SELECT id FROM movie WHERE tmdb = ?1")?
         .query_row([movie.id], |row| row.get(0))
@@ -920,6 +931,10 @@ fn add(conn: &Connection, new: &NewMovie) -> Result<MovieAdded, StoreError> {
         sought_sql()
     ))?
     .execute(params![id, new.now.secs()])?;
+    conn.execute(
+        "UPDATE movie_member SET due = NULL WHERE tmdb = ?1 AND due IS NOT NULL",
+        [movie.id],
+    )?;
     Ok(MovieAdded::Created(MovieId::new(id)))
 }
 
@@ -1423,7 +1438,7 @@ fn nzo_id(row: &Row<'_>, index: usize) -> rusqlite::Result<NzoId> {
     })
 }
 
-fn parsed<T: FromStr>(row: &Row<'_>, index: usize) -> rusqlite::Result<T>
+pub(super) fn parsed<T: FromStr>(row: &Row<'_>, index: usize) -> rusqlite::Result<T>
 where
     T::Err: std::error::Error + Send + Sync + 'static,
 {

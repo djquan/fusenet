@@ -17,9 +17,7 @@ pub(super) fn source(parts: &[&str]) -> Option<Source> {
         ["top-rated"] => Some(Source::TopRated),
         ["upcoming"] => Some(Source::Upcoming),
         ["recommendations", id] => Some(Source::Recommendations(plain_number(id)?)),
-        ["collection", id] => Some(Source::Group(Group::Collection(plain_number(id)?))),
-        ["list", id] => Some(Source::Group(Group::List(plain_number(id)?))),
-        ["person", id] => Some(Source::Group(Group::Person(plain_number(id)?))),
+        [kind, id] => Group::of(kind, plain_number(id)?).map(Source::Group),
         _ => None,
     }
 }
@@ -29,6 +27,8 @@ pub(super) fn source(parts: &[&str]) -> Option<Source> {
 struct Discover<'a> {
     chrome: &'a Chrome,
     tabs: Vec<Tab>,
+    follows: Vec<crate::store::Follow>,
+    offer: Option<Group>,
     name: Option<String>,
     hits: Vec<Hit>,
     have: usize,
@@ -44,11 +44,14 @@ pub(super) async fn page(
     selected: Option<Source>,
 ) -> Result<Response<Body>, MovieError> {
     let movies = visit.app.movies();
-    if !movies.has_key() {
+    let follows = visit.app.store().movie_follows().await?;
+    if !movies.has_key() && (selected.is_some() || follows.is_empty()) {
         return Ok(go(visit, NO_KEY));
     }
     let mut page = Discover {
         chrome,
+        follows,
+        offer: None,
         tabs: view::tabs(&visit.base, "Discover"),
         name: None,
         hits: Vec::new(),
@@ -86,6 +89,11 @@ pub(super) async fn page(
             page.previous = (number > 1).then_some(number - 1);
             page.next = (selection.more && number < 500).then_some(number + 1);
             page.name = Some(selection.name);
+            if let Source::Group(group) = selected
+                && !page.follows.iter().any(|follow| follow.group == group)
+            {
+                page.offer = Some(group);
+            }
         }
         Err(error) => page.error = Some(error.plain().to_string()),
     }
