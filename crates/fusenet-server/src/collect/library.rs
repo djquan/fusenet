@@ -332,6 +332,76 @@ mod tests {
         drop(hold);
         assert!(looking.await.unwrap().unwrap());
     }
+
+    #[tokio::test]
+    async fn concurrent_imports_remember_both_disks_in_the_writer_transaction() {
+        let dir = TempDir::new("library-parallel");
+        let store = Store::open(DataDirLock::acquire(dir.path()).unwrap()).unwrap();
+        let library = |name: &str, kind| Library {
+            root: dir.path().join(name),
+            full_path: true,
+            additional: false,
+            unnamed: false,
+            kind,
+        };
+        let tv = library("tv", LibraryKind::Series);
+        let movies = library("movies", LibraryKind::Movies);
+        let reads = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&reads);
+        store.after_each_read(move || {
+            seen.fetch_add(1, Ordering::Relaxed);
+        });
+        let (one, two) = tokio::join!(tv.note(&store), movies.note(&store));
+        one.unwrap();
+        two.unwrap();
+        assert_eq!(
+            reads.load(Ordering::Relaxed),
+            0,
+            "a read outside the writer can lose a concurrent import"
+        );
+        assert_eq!(
+            noted(&store).await.unwrap(),
+            HashSet::from([tv.root, movies.root])
+        );
+    }
+
+    #[tokio::test]
+    async fn jobs_on_an_absent_disk_cannot_overwrite_each_others_markers() {
+        let data = TempDir::new("library-strays");
+        let store = Store::open(DataDirLock::acquire(data.path()).unwrap()).unwrap();
+        let library = Library {
+            root: data.path().join("tv"),
+            full_path: true,
+            additional: false,
+            unnamed: false,
+            kind: LibraryKind::Series,
+        };
+        library.note(&store).await.unwrap();
+        fs::remove_dir_all(library.incoming()).unwrap();
+        let paths = ["A", "B"].map(|name| library.root.join(name));
+        for path in &paths {
+            fs::create_dir(path).unwrap();
+        }
+        let reads = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&reads);
+        store.after_each_read(move || {
+            seen.fetch_add(1, Ordering::Relaxed);
+        });
+        let (a, b) = tokio::join!(
+            note_published(&store, &paths[0]),
+            note_published(&store, &paths[1])
+        );
+        a.unwrap();
+        b.unwrap();
+        assert_eq!(
+            reads.load(Ordering::Relaxed),
+            2,
+            "only the roots may be read before the write"
+        );
+        assert_eq!(strays(&store).await.unwrap(), HashSet::from(paths));
+        assert!(!library.is_there(&store).await.unwrap());
+    }
+
     /// A disk may be away for weeks, and the watchers look every minute.
     #[tokio::test]
     async fn an_empty_mount_point_is_known_from_one_read_of_the_store() {
