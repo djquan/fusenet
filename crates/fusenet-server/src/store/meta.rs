@@ -45,6 +45,10 @@ pub enum MetaKey {
     /// The folders of jobs that were published in such a folder while its disk was away, a JSON list
     /// of paths.
     LibraryStrays,
+    /// The recurring windows, wire quotas and daily backup time as JSON.
+    Automation,
+    /// The last successful automatic backup, as a UTC date.
+    LastBackup,
 }
 
 impl MetaKey {
@@ -65,6 +69,8 @@ impl MetaKey {
             Self::FailedSeen => "failed_seen",
             Self::Libraries => "libraries",
             Self::LibraryStrays => "library_strays",
+            Self::Automation => "automation",
+            Self::LastBackup => "last_backup",
         }
     }
 }

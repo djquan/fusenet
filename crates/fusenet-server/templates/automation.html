@@ -1,0 +1,40 @@
+{% extends "app.html" %}
+{% block title %}Schedules - fusenet{% endblock %}
+{% block content %}
+<div class="list-head"><h1>Schedules</h1><a class="btn" href="{{ chrome.base }}/settings/downloads">Downloads</a></div>
+{% if saved %}<p class="alert alert--ok" role="status">Saved</p>{% endif %}
+{% if warning %}<p class="alert" role="alert">Backup failed</p>{% endif %}
+{% if !status.is_empty() %}<p class="alert alert--info">{{ status }}</p>{% endif %}
+<form method="post" action="{{ chrome.base }}/settings/downloads/schedule">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+<fieldset class="group"><legend>Bandwidth · UTC</legend>
+{% for w in plan.windows %}
+<details{% if loop.first || !w.rate.is_empty() %} open{% endif %}>
+<summary>Window {{ loop.index }}{% if !w.rate.is_empty() %} · {{ w.start }}–{{ w.end }} · {{ w.rate }}{% endif %}</summary>
+<div class="fields">
+<label>Repeat<select name="days{{ loop.index0 }}">{% let selected=w.days.as_str() %}{% for d in days %}<option value="{{ d }}"{% if selected == *d %} selected{% endif %}>{{ d|capitalize }}</option>{% endfor %}</select></label>
+<label>Start<input type="time" name="start{{ loop.index0 }}" value="{{ w.start }}"></label>
+<label>End<input type="time" name="end{{ loop.index0 }}" value="{{ w.end }}"></label>
+<label>Limit or pause<input name="rate{{ loop.index0 }}" value="{{ w.rate }}" placeholder="5MB/s or pause"></label>
+</div></details>
+{% endfor %}
+</fieldset>
+<fieldset class="group"><legend>Data quotas</legend>
+<div class="fields">
+<label>Reset<select name="period">
+<option value="day"{% if plan.period=="day" %} selected{% endif %}>Daily</option>
+<option value="week"{% if plan.period=="week" %} selected{% endif %}>Monday</option>
+<option value="month"{% if plan.period=="month" %} selected{% endif %}>Monthly</option>
+</select></label>
+<label>All servers<input name="quota" value="{{ plan.quota }}" placeholder="1TB"></label>
+{% for (name,quota) in providers %}
+<input type="hidden" name="name{{ loop.index0 }}" value="{{ name }}">
+<label>{{ name }}<input name="provider{{ loop.index0 }}" value="{{ quota }}" placeholder="500GB"></label>
+{% endfor %}
+</div></fieldset>
+<fieldset class="group"><legend>Daily backup</legend>
+<div class="fields"><label>Time · UTC<input type="time" name="backup" value="{{ plan.backup }}"></label></div>
+</fieldset>
+<p class="actions"><button type="submit" class="btn btn--primary" data-busy="Saving…">Save</button></p>
+</form>
+{% endblock %}

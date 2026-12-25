@@ -1,3 +1,257 @@
+//! UTC download windows, wire-byte quotas and daily snapshots. A temporary policy never
+//! edits the user's configured speed, server list or persisted pause.
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
+
+use fusenet::ByteRate;
+use fusenet_config::{parse_rate, parse_size};
+use serde::{Deserialize, Serialize};
+
+use crate::app::AppState;
+use crate::domain::{
+    Timestamp,
+    stats::{self, Calendar, DayCount},
+};
+use crate::settings::Live;
+use crate::store::{MetaKey, Store, StoreError};
+
+pub(crate) const DAYS: [&str; 10] = [
+    "daily", "weekdays", "weekend", "sun", "mon", "tue", "wed", "thu", "fri", "sat",
+];
+pub(crate) const WINDOWS: usize = 8;
+
+#[derive(Default, Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct Window {
+    pub days: String,
+    pub start: String,
+    pub end: String,
+    pub rate: String,
+}
+
+#[derive(Default, Debug, Deserialize, Serialize)]
+pub(crate) struct Plan {
+    pub windows: Vec<Window>,
+    pub period: String,
+    pub quota: String,
+    pub providers: BTreeMap<String, String>,
+    pub backup: String,
+}
+
+fn minute(text: &str) -> Option<i64> {
+    let (h, m) = text.split_once(':')?;
+    if h.len() != 2 || m.len() != 2 || !h.bytes().chain(m.bytes()).all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let h = h.parse::<i64>().ok()?;
+    let m = m.parse::<i64>().ok()?;
+    (h < 24 && m < 60).then_some(h * 60 + m)
+}
+
+impl Window {
+    fn active(&self, now: Timestamp) -> Option<bool> {
+        let start = minute(&self.start)?;
+        let end = minute(&self.end)?;
+        let clock = now.secs().rem_euclid(86400) / 60;
+        let day = now.secs().div_euclid(86400) - i64::from(clock < start);
+        let weekday = fusenet_newznab::weekday(day) as usize;
+        let matches = match self.days.as_str() {
+            "daily" => true,
+            "weekdays" => (1..=5).contains(&weekday),
+            "weekend" => weekday == 0 || weekday == 6,
+            other if DAYS[3..].contains(&other) => DAYS[3 + weekday] == other,
+            _ => return None,
+        };
+        Some(
+            matches
+                && if start < end {
+                    clock >= start && clock < end
+                } else {
+                    clock >= start || clock < end
+                },
+        )
+    }
+}
+
+#[derive(Clone, Default, Debug, PartialEq, Eq)]
+pub(crate) struct Policy {
+    pub paused: bool,
+    pub rate: Option<ByteRate>,
+    pub quota: bool,
+    pub blocked: BTreeSet<String>,
+}
+
+impl Policy {
+    pub fn limit(&self, manual: Option<ByteRate>) -> Option<ByteRate> {
+        self.rate.into_iter().chain(manual).min()
+    }
+
+    pub fn summary(&self) -> String {
+        let mut parts = Vec::new();
+        if self.paused {
+            parts.push("Scheduled pause".into());
+        }
+        if self.quota {
+            parts.push("Download quota reached".into());
+        }
+        if let Some(rate) = self.rate {
+            parts.push(format!(
+                "Scheduled limit · {}",
+                crate::settings::rate_text(rate)
+            ));
+        }
+        if !self.blocked.is_empty() {
+            parts.push(format!(
+                "Quota reached · {}",
+                self.blocked.iter().cloned().collect::<Vec<_>>().join(", ")
+            ));
+        }
+        parts.join(" · ")
+    }
+}
+
+impl Plan {
+    pub async fn load(store: &Store) -> Result<Self, StoreError> {
+        match store.meta(MetaKey::Automation).await? {
+            None => Ok(Self {
+                period: "month".into(),
+                ..Self::default()
+            }),
+            Some(data) => serde_json::from_slice(&data)
+                .map_err(|_| StoreError::Unrepresentable("download schedule")),
+        }
+    }
+
+    pub fn policy(&self, now: Timestamp, days: &[DayCount]) -> Option<Policy> {
+        let mut state = Policy::default();
+        if self.windows.len() > WINDOWS {
+            return None;
+        }
+        for w in &self.windows {
+            let active = w.active(now)?;
+            if w.rate == "pause" {
+                state.paused |= active;
+            } else {
+                let cap = parse_rate(&w.rate).ok()?;
+                if active {
+                    state.rate = state.limit(Some(cap));
+                }
+            }
+        }
+        if !self.backup.is_empty() {
+            minute(&self.backup)?;
+        }
+        let cal = Calendar::of(now);
+        let reached = |limit: &str, name: Option<&str>| {
+            let bytes = parse_size(limit).ok()?.bytes();
+            if bytes == 0 {
+                return None;
+            }
+            let sums = stats::sums(
+                days.iter()
+                    .filter(|d| d.day <= cal.today && name.is_none_or(|s| s == d.server)),
+                &cal,
+            );
+            let used = match self.period.as_str() {
+                "day" => sums.day,
+                "week" => sums.week,
+                "month" => sums.month,
+                _ => return None,
+            };
+            Some(used >= bytes)
+        };
+        if !self.quota.is_empty() {
+            state.quota = reached(&self.quota, None)?;
+        }
+        for (name, cap) in &self.providers {
+            if reached(cap, Some(name))? {
+                state.blocked.insert(name.clone());
+            }
+        }
+        Some(state)
+    }
+
+    pub async fn apply(
+        &self,
+        store: &Store,
+        live: &Live,
+        now: Timestamp,
+        save: bool,
+    ) -> Result<bool, StoreError> {
+        let limited = !self.quota.is_empty() || !self.providers.is_empty();
+        let days = if limited {
+            store.server_days().await?
+        } else {
+            vec![]
+        };
+        let policy = self
+            .policy(now, &days)
+            .ok_or(StoreError::Unrepresentable("download schedule"))?;
+        if save {
+            let data = serde_json::to_vec(self)
+                .map_err(|_| StoreError::Unrepresentable("download schedule"))?;
+            store.set_meta(MetaKey::Automation, data).await?;
+        }
+        Ok(live.install_policy(policy))
+    }
+
+    pub async fn backup_if_due(
+        &self,
+        app: &AppState,
+        now: Timestamp,
+    ) -> Result<(), crate::backup::BackupError> {
+        let Some(at) = minute(&self.backup) else {
+            return Ok(());
+        };
+        if now.secs().rem_euclid(86400) / 60 < at {
+            return Ok(());
+        }
+        let day = Calendar::of(now).today;
+        let store = app.store();
+        if store
+            .meta(MetaKey::LastBackup)
+            .await?
+            .as_deref()
+            .is_some_and(|d| d >= day.as_bytes())
+        {
+            return Ok(());
+        }
+        let startup = app.startup();
+        crate::backup::create(store, &startup.data_dir, &startup.config_path, now).await?;
+        store.set_meta(MetaKey::LastBackup, day).await?;
+        Ok(())
+    }
+}
+
+pub(crate) async fn run(app: AppState) {
+    loop {
+        let delay = match tick(&app).await {
+            Ok(true) => 5,
+            Ok(false) => 60 - Timestamp::now().secs().rem_euclid(60) as u64,
+            Err(error) => {
+                tracing::warn!(%error,"cannot refresh download schedule");
+                60
+            }
+        };
+        tokio::select! {
+            _=tokio::time::sleep(Duration::from_secs(delay))=>{},
+            _=app.live().engine().schedule_changed.notified()=>{},
+        }
+    }
+}
+
+async fn tick(app: &AppState) -> Result<bool, StoreError> {
+    let _guard = app.live().engine().automation.lock().await;
+    let now = Timestamp::now();
+    let plan = Plan::load(app.store()).await?;
+    if plan.apply(app.store(), app.live(), now, false).await? {
+        app.dispatcher().wake();
+    }
+    if let Err(error) = plan.backup_if_due(app, now).await {
+        tracing::warn!(%error,"scheduled backup failed");
+    }
+    Ok(!plan.providers.is_empty() || !plan.quota.is_empty())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

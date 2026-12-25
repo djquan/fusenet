@@ -84,6 +84,9 @@
 </div>
 </details>
 </div>
+{%- if !c.automation.is_empty() -%}
+<p class="alert alert--info">{{ c.automation }} <a class="btn" href="{{ base }}/settings/downloads#automation">Schedule</a></p>
+{%- endif -%}
 {%- if let Some(down) = c.servers_down -%}
 <p class="alert">{% if down.login %}{{ down.name }} cannot log in. {{ down.problem }}{% else %}No news server answers. {{ down.name }}: {{ down.problem }}{% endif %} <a class="btn" href="{{ base }}/settings/servers#server-{{ down.index }}">Edit server</a></p>
 {%- endif -%}

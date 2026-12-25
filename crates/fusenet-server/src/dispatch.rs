@@ -526,10 +526,20 @@ impl Actor {
             if self.watch_disks(engine.as_ref()).await? {
                 continue;
             }
-            let pause = self.store.pause_state().await?;
+            let mut pause = self.store.pause_state().await?;
             if pause_over(&pause, now) {
                 self.store.resume_user().await?;
                 continue;
+            }
+            let policy = self.slot.policy();
+            let no_servers = !policy.blocked.is_empty()
+                && self
+                    .status
+                    .usable()
+                    .iter()
+                    .all(|s| policy.blocked.contains(&s.name));
+            if policy.paused || policy.quota || no_servers {
+                pause.pause_user(None);
             }
             let rows = self.queue().await?;
             self.board.holds(hold::held(&rows));
@@ -549,7 +559,7 @@ impl Actor {
             let world = World {
                 rows: &rows,
                 pause: &pause,
-                engine: engine.is_some(),
+                engine: engine.is_some() && !no_servers && !policy.quota,
                 owned: &owned,
                 running: &running,
                 preemption: self.timing.preemption,
@@ -633,7 +643,7 @@ impl Actor {
             if let Some(Run::Following(run)) =
                 self.runs.iter_mut().find(|run| run.nzo() == &row.nzo_id)
             {
-                let want = paused_in_place(row, pause);
+                let want = paused_in_place(row, pause) || self.slot.policy().quota;
                 if want != run.paused {
                     if want {
                         run.control.pause().await;
@@ -765,7 +775,17 @@ impl Actor {
         let Some(nzb) = row.nzb().cloned() else {
             return Ok(());
         };
-        let servers = self.status.usable();
+        let mut servers = self.status.usable();
+        let policy = self.slot.policy();
+        if policy.quota {
+            return Ok(());
+        }
+        if !servers.is_empty() {
+            servers.retain(|s| !policy.blocked.contains(&s.name));
+            if servers.is_empty() {
+                return Ok(());
+            }
+        }
         if servers.is_empty() {
             return self.stop_row(&row, refused_logins(), row.bytes_done).await;
         }

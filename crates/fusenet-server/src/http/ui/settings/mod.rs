@@ -17,6 +17,7 @@
 //! that a typo in one field does not cost the others; it is `no-store`, and no other answer has it.
 
 mod apps;
+mod automation;
 mod bulk;
 mod categories;
 mod downloads;
@@ -96,6 +97,7 @@ impl Which {
 /// What a button of a Settings page asks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
+    Automation(bool),
     Bulk(bool),
     Scan(bool),
     Migrate(bool),
@@ -118,6 +120,8 @@ pub fn parse(path: &str) -> Option<Action> {
     match parts.as_slice() {
         ["servers", rest @ ..] => servers::parse(rest).map(Action::Servers),
         ["categories", rest @ ..] => categories::parse(rest).map(Action::Categories),
+        ["downloads", "automation"] => Some(Action::Automation(false)),
+        ["downloads", "schedule"] => Some(Action::Automation(true)),
         ["downloads", "save"] => Some(Action::Downloads),
         ["library", "catalogue"] => Some(Action::Migrate(false)),
         ["library", "migrate"] => Some(Action::Migrate(true)),
@@ -274,6 +278,7 @@ pub async fn run(
         Action::Categories(action) => categories::run(visit, chrome, who, action, fields).await,
         Action::Downloads => downloads::run(visit, chrome, fields).await,
         Action::Series => series::run(visit, chrome, fields).await,
+        Action::Automation(save) => automation::run(visit, chrome, fields, save).await,
         Action::Bulk(apply) => bulk::run(visit, chrome, fields, apply).await,
         Action::Migrate(apply) => migrate::run(visit, chrome, fields, apply).await,
         Action::Scan(apply) => scan::run(visit, chrome, fields, apply).await,
