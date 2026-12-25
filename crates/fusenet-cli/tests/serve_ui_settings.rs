@@ -4342,3 +4342,57 @@ api_key="private-indexer-key"
     assert_eq!(refused.status, 502);
     assert_eq!(source.connections(), before);
 }
+
+#[tokio::test]
+async fn a_fold_keeps_automation_forms_readable_and_shows_one_new_window_at_a_time() {
+    use serde_json::json;
+    use support::browser::{Browser, FACES};
+    let Some(browser) = Browser::start(346, 780, "dark").await else {
+        return;
+    };
+    let (stack, visit) = signed_in("automation-fold", false, "").await;
+    let base = format!("http://{}", stack.serve.addr);
+    browser.sign_in(&base, &visit.session).await;
+    for (button, wait) in [
+        (
+            "#automation button:not([formaction])",
+            "input[name='rate0']",
+        ),
+        ("#automation button[formaction]", "input[name='include']"),
+    ] {
+        browser.goto(&format!("{base}/settings/downloads")).await;
+        browser.click(button).await;
+        browser
+            .wait_for(&format!("!!document.querySelector(\"{wait}\")"), 15)
+            .await;
+        for width in [346, 768, 882] {
+            browser
+                .call(json!({"cmd":"viewport","width":width,"height":790,"mobile":true}))
+                .await;
+            for face in FACES {
+                browser.face(face).await;
+                let overflow=browser.eval(r#"(() => Array.from(document.querySelectorAll('main input,main select,main button,main summary')).filter(e=>{const b=e.getBoundingClientRect();return b.width&&(b.left<0||b.right>innerWidth+1)}).map(e=>e.name||e.textContent))()"#).await;
+                assert_eq!(overflow, json!([]), "{width} {face}");
+                assert_eq!(
+                    browser
+                        .eval("document.documentElement.scrollWidth <= innerWidth")
+                        .await,
+                    json!(true),
+                    "{width} {face}"
+                );
+            }
+        }
+        if wait.contains("rate0") {
+            assert_eq!(
+                browser
+                    .eval("document.querySelectorAll('main details').length")
+                    .await,
+                json!(1),
+                "unused windows should collapse into a single action"
+            );
+            browser.click("main details > summary").await;
+            browser.wait_for("!!document.querySelector('input[name=rate1]') && document.querySelector('input[name=rate1]').getBoundingClientRect().width>0",10).await;
+        }
+        browser.assert_clean("automation layout").await;
+    }
+}
