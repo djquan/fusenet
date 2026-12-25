@@ -370,6 +370,40 @@ async fn a_step_that_would_replace_a_file_or_lose_one_fails_the_job_with_the_rea
 }
 
 #[tokio::test]
+async fn a_restored_job_never_downloads_the_contents_of_another_valid_nzb() {
+    let rig = Rig::start(&[("expected.bin", 60_000), ("other.bin", 60_000)]).await;
+    rig.dispatcher.pause_all(None).await.unwrap();
+    let id = rig.add(1, 0).await;
+    let content = rig.row(&id).await.nzb().unwrap().content;
+    let wrong = nzb_of(&rig.source, 1);
+    let (data, places, setup) = rig.stop().await;
+    std::fs::write(
+        data.path().join("nzb").join(format!("{content}.nzb")),
+        wrong,
+    )
+    .unwrap();
+    let rig = Rig::reopen((data, places, setup)).await;
+    rig.dispatcher.resume_all().await.unwrap();
+    let row = rig
+        .until(&id, "finished", |row| {
+            matches!(row.phase, Phase::Finished(_))
+        })
+        .await;
+    assert_eq!(
+        rig.bodies_of(1),
+        0,
+        "downloaded the replacement NZB's articles"
+    );
+    assert!(matches!(
+        row.phase,
+        Phase::Finished(Outcome::Failed {
+            kind: FailKind::NzbLost,
+            ..
+        })
+    ));
+}
+
+#[tokio::test]
 async fn a_queued_job_whose_nzb_file_is_gone_is_failed_and_the_rest_of_the_queue_runs() {
     let rig = Rig::start(&[("a.bin", 60_000), ("b.bin", 60_000)]).await;
     rig.dispatcher.pause_all(None).await.unwrap();
