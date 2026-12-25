@@ -15,7 +15,7 @@
 use askama::Template;
 use axum::body::Body;
 use axum::http::{Response, StatusCode};
-use fusenet_config::toml_edit::{Array, DocumentMut, Item, Table, Value};
+use fusenet_config::toml_edit::{DocumentMut, Item, Table, Value};
 use fusenet_config::{AuthMode, Secret, WebSecret, WriteError, generate_key};
 
 use super::form::{Errors, Field, NO_ERRORS, Saved, entries, secret_note, settle};
@@ -158,18 +158,6 @@ fn check_access(values: &AccessValues) -> Result<Access, Errors> {
     }
 }
 
-fn list_key(table: &mut dyn fusenet_config::toml_edit::TableLike, key: &str, items: &[String]) {
-    if items.is_empty() {
-        table.remove(key);
-    } else {
-        put(
-            table,
-            key,
-            Value::from(items.iter().map(String::as_str).collect::<Array>()),
-        );
-    }
-}
-
 fn apply_access(document: &mut DocumentMut, access: &Access) {
     let item = document
         .entry("web")
@@ -185,9 +173,9 @@ fn apply_access(document: &mut DocumentMut, access: &Access) {
     } else {
         put(web, "auth_header", Value::from(access.auth_header.clone()));
     }
-    list_key(web, "local_networks", &access.local_networks);
-    list_key(web, "trusted_proxies", &access.trusted_proxies);
-    list_key(web, "allowed_hosts", &access.allowed_hosts);
+    super::form::list_key(web, "local_networks", &access.local_networks);
+    super::form::list_key(web, "trusted_proxies", &access.trusted_proxies);
+    super::form::list_key(web, "allowed_hosts", &access.allowed_hosts);
 }
 
 /// What the dialog asks before a key is replaced, and what that does to the apps and browsers.

@@ -494,6 +494,7 @@ impl Rig {
             passwords: self.passwords.clone(),
             mode,
             keep_intermediates: self.keep_intermediates,
+            output_policy: crate::OutputPolicy::default(),
             dictionary_cap: self.dictionary_cap,
             total_segments: 100,
             direct: Vec::new(),

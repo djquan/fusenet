@@ -449,6 +449,7 @@ async fn start_dispatcher(store: &Store, live: &Arc<Live>) -> Result<Dispatcher,
                     .download_free
                     .map(ByteSize::bytes),
                 history_retention: snapshot.settings.downloads.history_retention,
+                output_policy: snapshot.settings.downloads.output_policy.clone(),
                 scripts: ScriptRules {
                     dir: snapshot.dirs.scripts.clone(),
                     timeout: snapshot.settings.downloads.script_timeout,

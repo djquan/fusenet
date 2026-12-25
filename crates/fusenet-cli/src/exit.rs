@@ -185,6 +185,9 @@ fn job_hint(error: &JobError) -> Option<&'static str> {
         JobError::RepairFailed { .. } => Some(
             "the post's recovery data cannot fix this; the files are kept in the work directory, and another post of the same release may be whole",
         ),
+        JobError::EmptyOutput | JobError::UnwantedFile { .. } => Some(
+            "the files are kept in the work directory. Check the cleanup rules in [downloads] before retrying",
+        ),
         JobError::ExtractFailed { .. } => Some(
             "the volumes are kept in the work directory; run the same command with --no-unpack to put them in the output as they are",
         ),

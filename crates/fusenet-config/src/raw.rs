@@ -150,6 +150,12 @@ struct RawWeb {
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct RawDownloads {
+    #[serde(default)]
+    ignore_samples: bool,
+    #[serde(default)]
+    cleanup_list: Vec<String>,
+    #[serde(default)]
+    unwanted_extensions: Vec<String>,
     complete_dir: Option<String>,
     download_free: Option<String>,
     bandwidth_max: Option<String>,
@@ -698,7 +704,34 @@ fn downloads_of(raw: RawDownloads) -> Result<Downloads, ConfigError> {
         Some(text) => retention_of(&text).or_else(|message| refuse(TABLE, message))?,
         None => defaults.history_retention,
     };
+    for (key, entries) in [
+        ("cleanup_list", &raw.cleanup_list),
+        ("unwanted_extensions", &raw.unwanted_extensions),
+    ] {
+        if entries.len() > 256
+            || entries.iter().any(|item| {
+                let ext = item.strip_prefix('.').unwrap_or(item);
+                ext.is_empty()
+                    || ext.len() > 32
+                    || !ext
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            })
+        {
+            return refuse(
+                TABLE,
+                format!(
+                    "`{key}` must list at most 256 file extensions of 1 to 32 letters, digits, dashes or underscores"
+                ),
+            );
+        }
+    }
     Ok(Downloads {
+        output_policy: fusenet::OutputPolicy {
+            cleanup_list: raw.cleanup_list,
+            unwanted_extensions: raw.unwanted_extensions,
+            ignore_samples: raw.ignore_samples,
+        },
         complete_dir: set(raw.complete_dir).map(PathBuf::from),
         download_free: set(raw.download_free)
             .map(|text| value(TABLE, "download_free", parse_size(&text)))

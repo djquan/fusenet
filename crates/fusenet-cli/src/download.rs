@@ -160,6 +160,7 @@ async fn download(args: DownloadArgs) -> u8 {
         passwords: args.password.clone().into_iter().collect(),
         post_process,
         keep_intermediates: args.keep,
+        output_policy: loaded.output_policy,
         direct_unpack: !args.no_direct_unpack,
         ..JobOptions::new(&args.output)
     };

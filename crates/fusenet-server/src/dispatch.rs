@@ -792,10 +792,9 @@ impl Actor {
                     return self.stop_row(&row, stopped, row.bytes_done).await;
                 }
             };
-            match engine
-                .submit_to(configs.clone(), bytes, engine_options(&row, &target))
-                .await
-            {
+            let mut options = engine_options(&row, &target);
+            options.output_policy = (self.rules)().output_policy;
+            match engine.submit_to(configs.clone(), bytes, options).await {
                 Ok(handle) => {
                     return self
                         .follow(row, target, nzb.content, handle, engine, servers)

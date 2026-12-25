@@ -41,6 +41,7 @@
 
 mod absent;
 mod classify;
+mod cleanup;
 mod direct;
 mod extract;
 mod meter;
@@ -157,6 +158,7 @@ pub(crate) struct PostInput {
     pub(crate) mode: PostProcess,
     /// Keep PAR2 files and unpacked archives' volumes among the results.
     pub(crate) keep_intermediates: bool,
+    pub(crate) output_policy: crate::OutputPolicy,
     /// The largest RAR dictionary to allocate.
     pub(crate) dictionary_cap: u64,
     /// Segments the job needed, for the message of an incomplete job.
@@ -310,6 +312,7 @@ pub(crate) struct PostProcessor {
     mode: PostProcess,
     passwords: Vec<String>,
     keep_intermediates: bool,
+    output_policy: crate::OutputPolicy,
     dictionary_cap: u64,
     total_segments: u32,
     held: Vec<Held>,
@@ -339,6 +342,7 @@ impl PostProcessor {
             mode: input.mode,
             passwords: input.passwords,
             keep_intermediates: input.keep_intermediates,
+            output_policy: input.output_policy,
             dictionary_cap: input.dictionary_cap,
             total_segments: input.total_segments,
             held: Vec::new(),
@@ -405,7 +409,11 @@ impl PostProcessor {
         } else {
             extract::Unpacked::default()
         };
-        Ok(PostOutcome::Finished(self.finish(unpacked)))
+        let mut done = self.finish(unpacked);
+        if self.mode == PostProcess::Unpack {
+            cleanup::apply(&self.output_policy, &mut done)?;
+        }
+        Ok(PostOutcome::Finished(done))
     }
 
     /// Takes the files that arrived since the last call into the processor: judges what they

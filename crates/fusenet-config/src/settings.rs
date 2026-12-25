@@ -326,6 +326,8 @@ pub struct Downloads {
     pub bandwidth_max: Option<ByteRate>,
     /// The post-processing level a job gets when nothing else says, 3 by default.
     pub default_pp: Pp,
+    /// Rules for files of an unpack job.
+    pub output_policy: fusenet::OutputPolicy,
     /// Permission bits for a published folder and its files.
     pub permissions: Option<FileMode>,
     /// NZBs dropped in this folder are added.
@@ -351,6 +353,7 @@ impl Default for Downloads {
             download_free: None,
             bandwidth_max: None,
             default_pp: Pp::UnpackDelete,
+            output_policy: fusenet::OutputPolicy::default(),
             permissions: None,
             watch_dir: None,
             no_dupes: NoDupes::default(),

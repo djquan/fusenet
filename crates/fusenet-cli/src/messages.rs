@@ -241,6 +241,7 @@ fn config_cases(list: &mut List) {
 /// The failure `start` reports for an error a config file cannot provoke on purpose.
 fn start_failure(error: ConfigError) -> Failure {
     Loaded {
+        output_policy: fusenet::OutputPolicy::default(),
         path: PathBuf::from("$SCRATCH/config.toml"),
         config: Config::new(Vec::new(), "work"),
         servers: Vec::new(),
@@ -518,6 +519,13 @@ fn job_cases(list: &mut List) {
             &Failure::job(&JobError::UnsupportedArchive { reason }),
         );
     }
+    list.failure(
+        "UnwantedFile",
+        &Failure::job(&JobError::UnwantedFile {
+            file: "setup.exe".into(),
+        }),
+    );
+    list.failure("EmptyOutput", &Failure::job(&JobError::EmptyOutput));
     let mut extracts = vec![
         ExtractFailure::MissingVolume { volume: 2 },
         ExtractFailure::Truncated,

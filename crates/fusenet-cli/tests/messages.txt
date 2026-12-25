@@ -519,6 +519,16 @@ exit 6 unsupported_archive
 fusenet: unsupported archive: more than 1048576 entries
   run the same command with --no-unpack to put the archive in the output, then unpack it with another tool
 
+## UnwantedFile
+exit 4 extract_failed
+fusenet: the download contains an unwanted file: setup.exe
+  the files are kept in the work directory. Check the cleanup rules in [downloads] before retrying
+
+## EmptyOutput
+exit 4 extract_failed
+fusenet: cleanup would remove every file in the download
+  the files are kept in the work directory. Check the cleanup rules in [downloads] before retrying
+
 ## ExtractFailed: MissingVolume { volume: 2 }
 exit 4 extract_failed
 fusenet: cannot unpack post.part1.rar: volume 2 is missing
