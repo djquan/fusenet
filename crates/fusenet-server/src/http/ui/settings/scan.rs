@@ -208,6 +208,7 @@ async fn adopt(
                 folder.name.clone(),
                 Some(file),
                 AddMovie {
+                    availability: Default::default(),
                     wish,
                     monitored: false,
                 },

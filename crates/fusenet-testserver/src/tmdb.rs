@@ -46,6 +46,9 @@ pub struct FakeMovie {
     imdb: Option<String>,
     popularity: f64,
     releases: BTreeMap<String, Vec<FakeRelease>>,
+    collection: Option<(u32, String)>,
+    list: Option<(u32, String)>,
+    actor: Option<(u32, String)>,
 }
 
 impl FakeMovie {
@@ -64,7 +67,28 @@ impl FakeMovie {
             imdb: None,
             popularity: 1.0,
             releases: BTreeMap::new(),
+            collection: None,
+            list: None,
+            actor: None,
         }
+    }
+
+    #[must_use]
+    pub fn collection(mut self, id: u32, name: &str) -> Self {
+        self.collection = Some((id, name.to_owned()));
+        self
+    }
+
+    #[must_use]
+    pub fn list(mut self, id: u32, name: &str) -> Self {
+        self.list = Some((id, name.to_owned()));
+        self
+    }
+
+    #[must_use]
+    pub fn actor(mut self, id: u32, name: &str) -> Self {
+        self.actor = Some((id, name.to_owned()));
+        self
     }
 
     /// The title in the movie's own language.
@@ -295,6 +319,9 @@ impl Service for Tmdb {
         if path == "search/movie" {
             return json_reply(200, &search(&movies, asked));
         }
+        if let Some(document) = discovery(&movies, path, asked) {
+            return json_reply(200, &document);
+        }
         if let Some(id) = path.strip_prefix("find/") {
             return json_reply(200, &found(&self.shows, id, asked));
         }
@@ -350,6 +377,55 @@ impl Service for Tmdb {
     }
 }
 
+fn discovery(movies: &[FakeMovie], path: &str, asked: &Asked) -> Option<Value> {
+    let parts: Vec<_> = path.split('/').collect();
+    let hits = |except: Option<u32>| {
+        movies
+            .iter()
+            .filter(|movie| Some(movie.id) != except)
+            .map(hit_json)
+            .collect::<Vec<_>>()
+    };
+    let (kind, number) = match parts.as_slice() {
+        ["movie", "popular" | "top_rated" | "upcoming"] => {
+            return Some(json!({"results": hits(None)}));
+        }
+        ["movie", id, "recommendations"] => {
+            return Some(json!({"results": hits(Some(id.parse().ok()?))}));
+        }
+        [kind @ ("collection" | "list" | "person"), id] => (*kind, *id),
+        _ => return None,
+    };
+    let id = number.parse::<u32>().ok()?;
+    let mut name = None;
+    let mut items = Vec::new();
+    for movie in movies {
+        let source = match kind {
+            "collection" => &movie.collection,
+            "list" => &movie.list,
+            _ => &movie.actor,
+        };
+        if let Some((_, title)) = source.as_ref().filter(|(n, _)| *n == id) {
+            name = Some(title);
+            items.push(hit_json(movie));
+        }
+    }
+    let name = name?;
+    Some(match kind {
+        "collection" => json!({"id": id, "name": name, "parts": items}),
+        "list" => {
+            let page = asked.param("page").unwrap_or("1").parse::<usize>().ok()?;
+            let start = page.saturating_sub(1).saturating_mul(PAGE);
+            json!({"id": id, "name": name, "item_count": items.len(),
+                "items": items.iter().skip(start).take(PAGE).collect::<Vec<_>>()})
+        }
+        _ if asked.param("append_to_response") == Some("movie_credits") => {
+            json!({"id": id, "name": name, "movie_credits": {"cast": items, "crew": []}})
+        }
+        _ => json!({"id": id, "name": name}),
+    })
+}
+
 /// `document` with each part that `append_to_response` names and `part` knows.
 fn with_parts(mut document: Value, asked: &Asked, part: impl Fn(&str) -> Option<Value>) -> Value {
     let appended = asked.param("append_to_response").unwrap_or_default();
@@ -364,6 +440,9 @@ fn with_parts(mut document: Value, asked: &Asked, part: impl Fn(&str) -> Option<
 fn movie_part(movie: &FakeMovie, name: &str) -> Option<Value> {
     match name {
         "release_dates" => Some(dates_json(movie)),
+        "credits" => Some(
+            json!({ "cast": movie.actor.iter().map(|(id,name)| json!({"id":id, "name":name})).collect::<Vec<_>>(), "crew": [] }),
+        ),
         "external_ids" => Some(json!({
             "imdb_id": movie.imdb,
             "wikidata_id": null,
@@ -572,7 +651,15 @@ fn movie_json(movie: &FakeMovie) -> Value {
         fields.insert("genres".to_owned(), json!([]));
     }
     for (name, value) in [
-        ("belongs_to_collection", Value::Null),
+        (
+            "belongs_to_collection",
+            json!(
+                movie
+                    .collection
+                    .as_ref()
+                    .map(|(id, name)| json!({"id":id,"name":name}))
+            ),
+        ),
         ("budget", json!(0)),
         ("homepage", json!("")),
         ("imdb_id", json!(movie.imdb)),

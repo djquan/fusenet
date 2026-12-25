@@ -6,6 +6,12 @@
 {%- if let Some(day) = at -%}<time datetime="{{ day.iso }}" data-day>{{ day.text }}</time>{%- endif -%}
 {%- endmacro -%}
 
+{% macro availability(current) %}
+<option value="released"{% if current == "released" %} selected{% endif %}>At home</option>
+<option value="inCinemas"{% if current == "inCinemas" %} selected{% endif %}>In cinemas</option>
+<option value="announced"{% if current == "announced" %} selected{% endif %}>Announced</option>
+{% endmacro %}
+
 {%- macro head(base) -%}
 <div class="page-head"><h1>Movies</h1><a class="btn btn--primary" href="{{ base }}/movies/add">Add</a></div>
 {%- endmacro -%}

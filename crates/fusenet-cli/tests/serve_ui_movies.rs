@@ -1191,3 +1191,105 @@ async fn a_movies_rules_round_trip_and_choose_the_preferred_release() {
             .ends_with("x265-GOOD")
     );
 }
+
+#[tokio::test]
+async fn the_day_to_start_looking_changes_wanted_and_the_watchers_own_searches() {
+    let world = World::start("movie-availability", Some(TMDB_KEY)).await;
+    world.indexer.set_releases(Vec::new());
+    let at = world.add(604).await;
+    let path = format!("{at}/availability");
+    assert!(!world.page("/movies/wanted").await.contains("Low Tide"));
+    assert_eq!(
+        world.form(&path, &[("availability", "never")]).await.status,
+        400
+    );
+    assert_eq!(
+        world
+            .form(&path, &[("availability", "inCinemas")])
+            .await
+            .status,
+        303
+    );
+    assert!(
+        world
+            .page(&at)
+            .await
+            .contains(r#"value="inCinemas" selected"#)
+    );
+    assert!(world.page("/movies/wanted").await.contains("Low Tide"));
+    world
+        .until(&at, |_| !world.stored("searched").is_empty())
+        .await;
+    assert_eq!(
+        world
+            .form(&path, &[("availability", "released")])
+            .await
+            .status,
+        303
+    );
+    assert!(!world.page("/movies/wanted").await.contains("Low Tide"));
+
+    let answer = world
+        .form("/movies/add/605", &[("availability", "announced")])
+        .await;
+    assert_eq!(answer.status, 303);
+    assert!(world.page("/movies/wanted").await.contains("Night Train"));
+    assert!(
+        world
+            .page("/movies/add?q=Quiet")
+            .await
+            .contains(r#"name="availability""#)
+    );
+}
+
+#[tokio::test]
+async fn discovery_reads_only_the_selected_source_and_counts_the_files_in_a_collection() {
+    let world = World::start("movie-discovery", Some(TMDB_KEY)).await;
+    world.tmdb.set_movies(vec![
+        film(603, "Quiet Harbor", -200, Some(-100))
+            .collection(14, "Harbor films")
+            .actor(18, "Ada"),
+        film(604, "Low Tide", 20, None)
+            .collection(14, "Harbor films")
+            .list(9, "Friday night"),
+        film(605, "Far away", 60, None).actor(18, "Ada"),
+    ]);
+    let film = world.add(603).await;
+    world.until(&film, |page| state_of(page) == ["Have"]).await;
+    let asked = world.tmdb.requests();
+    let detail = world.page(&film).await;
+    let discover = world.page("/movies/discover").await;
+    assert!(detail.contains("/movies/discover/collection/14") && detail.contains("Harbor films"));
+    assert!(detail.contains("/movies/discover/recommendations/603"));
+    assert!(detail.contains("/movies/discover/person/18") && detail.contains("Ada"));
+    assert!(discover.contains("/movies/discover/popular"));
+    assert_eq!(world.tmdb.requests(), asked);
+
+    let collection = world.page("/movies/discover/collection/14").await;
+    assert!(collection.contains("1 of 2 on disk"));
+    assert!(collection.contains("Low Tide") && !collection.contains("Far away"));
+    assert!(collection.contains("/movies/add/604") && !collection.contains("/movies/add/603"));
+    let list = world.page("/movies/discover/list/9").await;
+    assert!(
+        list.contains("Friday night") && list.contains("Low Tide") && !list.contains("Far away")
+    );
+    let actor = world.page("/movies/discover/person/18").await;
+    assert!(actor.contains("Far away") && !actor.contains("Low Tide"));
+    let related = world.page("/movies/discover/recommendations/603").await;
+    assert!(related.contains("Far away") && related.contains("Low Tide"));
+    assert!(!related.contains(TMDB_KEY));
+    assert!(
+        world
+            .page("/movies/discover/popular")
+            .await
+            .contains("Far away")
+    );
+    let added = world.form("/movies/add/604", &[]).await;
+    assert_eq!(added.status, 303);
+    assert!(
+        !world
+            .page("/movies/discover/collection/14")
+            .await
+            .contains("/movies/add/604")
+    );
+}

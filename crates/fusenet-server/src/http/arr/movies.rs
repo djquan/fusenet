@@ -29,6 +29,7 @@ struct MovieSent {
     quality_profile_id: Option<i64>,
     root_folder_path: Option<String>,
     monitored: Option<bool>,
+    minimum_availability: Option<crate::domain::Availability>,
 }
 
 pub(super) async fn answer(
@@ -107,6 +108,7 @@ async fn add(app: &AppState, sent: MovieSent) -> Answer {
     let wish = profile::wish(sent.quality_profile_id)
         .ok_or_else(|| unknown_profile(sent.quality_profile_id))?;
     let how = AddMovie {
+        availability: sent.minimum_availability.unwrap_or_default(),
         wish,
         monitored: sent.monitored.unwrap_or(true),
     };
@@ -126,6 +128,12 @@ async fn update(app: &AppState, path: Option<i64>, sent: MovieSent) -> Answer {
     let movie = view(app, id).await?.movie;
     super::check_identity(path, sent.id, sent.tmdb_id, movie.tmdb)?;
     check_folder(app, Arr::Radarr, sent.root_folder_path.as_deref())?;
+    if let Some(when) = sent
+        .minimum_availability
+        .filter(|when| *when != movie.dates.availability)
+    {
+        app.movies().set_availability(id, when).await?;
+    }
     if let Some(on) = sent.monitored.filter(|on| *on != movie.monitored) {
         app.movies().set_monitored(id, on).await?;
     }
@@ -228,6 +236,7 @@ fn unwatched(movie: &Movie, now: Timestamp) -> Value {
         tmdb: movie.id,
         imdb: movie.imdb.as_deref(),
         dates: ReleaseDates {
+            availability: Default::default(),
             cinemas: day(movie.cinemas),
             digital: day(movie.digital),
             physical: day(movie.physical),
@@ -251,10 +260,8 @@ struct Said<'a> {
 impl Said<'_> {
     fn write(&self, resource: &mut Value, now: Timestamp) {
         let is_past = |day: Option<Timestamp>| day.is_some_and(|day| day <= now);
-        // Seerr searches for a movie that was asked for again when this is on, so it is on from the day
-        // fusenet looks for it, whatever Seerr's Minimum Availability says.
         let available = is_past(self.dates.sought_from());
-        let status = if available {
+        let status = if is_past(self.dates.released()) {
             "released"
         } else if is_past(self.dates.cinemas) {
             "inCinemas"
@@ -270,7 +277,7 @@ impl Said<'_> {
             "overview": "",
             "images": [],
             "year": self.year.unwrap_or_default(),
-            "minimumAvailability": "released",
+            "minimumAvailability": self.dates.availability.name(),
             "isAvailable": available,
             "runtime": self.runtime.unwrap_or_default(),
             "imdbId": self.imdb.unwrap_or_default(),

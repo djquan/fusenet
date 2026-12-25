@@ -1059,6 +1059,7 @@ async fn replace_takes_another_release_of_the_same_resolution_and_blocks_the_one
     let mut w = world().await;
     list(&w, &[P720]);
     let only = AddMovie {
+        availability: Default::default(),
         wish: Wish {
             resolution: ResolutionFilter::Only(Resolution::R720),
             upgrade: false,

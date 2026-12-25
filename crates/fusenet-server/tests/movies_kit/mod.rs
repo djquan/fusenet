@@ -427,6 +427,7 @@ impl World {
 /// Monitored, in `resolution`, and in a lower one until that is found.
 pub fn up_to(resolution: Resolution) -> AddMovie {
     AddMovie {
+        availability: Default::default(),
         wish: Wish {
             resolution: ResolutionFilter::Only(resolution),
             upgrade: true,
@@ -438,6 +439,7 @@ pub fn up_to(resolution: Resolution) -> AddMovie {
 /// Monitored, in any resolution.
 pub fn any() -> AddMovie {
     AddMovie {
+        availability: Default::default(),
         wish: Wish {
             resolution: ResolutionFilter::Any,
             upgrade: false,

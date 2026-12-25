@@ -53,7 +53,11 @@ async fn take(
     let wish = entry.wish.clone();
     if movies {
         let file = folder.movie(0);
-        let how = AddMovie { wish, monitored };
+        let how = AddMovie {
+            wish,
+            monitored,
+            availability: Default::default(),
+        };
         v.app
             .movies()
             .adopt(entry.id, folder.name, file, how)

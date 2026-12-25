@@ -21,6 +21,7 @@
 //! searches, the feed and the grabs, `import.rs` the files.
 
 mod add;
+mod discovery;
 mod error;
 mod hunt;
 mod import;
@@ -36,6 +37,7 @@ use fusenet_tv::upgrade::{Held, Wish};
 use tokio::sync::Notify;
 
 pub use add::{AddMovie, REFRESH_EVERY_SECS, REFRESH_PER_CALL, RefreshReport};
+pub use discovery::Source;
 pub use error::MovieError;
 pub use request::Found;
 pub use tmdb::{Tmdb, TmdbError};
@@ -233,6 +235,16 @@ impl Movies {
     /// and so does the schedule for one that is wanted.
     pub async fn set_monitored(&self, id: MovieId, on: bool) -> Result<(), MovieError> {
         found(self.inner.store.set_movie_monitored(id, on).await?)
+    }
+
+    pub async fn set_availability(
+        &self,
+        id: MovieId,
+        when: crate::domain::Availability,
+    ) -> Result<(), MovieError> {
+        found(self.inner.store.set_movie_availability(id, when).await?)?;
+        self.inner.wake.notify_one();
+        Ok(())
     }
 
     /// Wants the movie in `wish` from now on, and says whether a better release replaces its file in the

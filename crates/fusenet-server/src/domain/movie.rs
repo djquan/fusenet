@@ -15,9 +15,36 @@ row_id! {
 /// days.
 pub const HOME_AFTER_CINEMAS_SECS: i64 = 90 * 86_400;
 
+/// When the watcher starts looking for a movie.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Availability {
+    Announced,
+    InCinemas,
+    #[default]
+    Released,
+}
+
+impl Availability {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Announced => "announced",
+            Self::InCinemas => "inCinemas",
+            Self::Released => "released",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        [Self::Released, Self::InCinemas, Self::Announced]
+            .into_iter()
+            .find(|choice| choice.name() == value)
+    }
+}
+
 /// The days a movie comes out in the region of the settings, each the start of the day in UTC.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ReleaseDates {
+    pub availability: Availability,
     /// In cinemas.
     pub cinemas: Option<Timestamp>,
     /// To stream or to buy as a file.
@@ -41,9 +68,18 @@ impl ReleaseDates {
         [self.digital, self.physical].into_iter().flatten().min()
     }
 
-    /// Since when it is looked for: the day it comes out at home, or 90 days after cinemas when
-    /// no such day is known. `None` when it has no date at all.
+    /// Earliest day for automatic searches. With no home date the default waits 90 days
+    /// after cinemas. A movie released straight to streaming can skip cinemas.
     pub fn sought_from(self) -> Option<Timestamp> {
+        match self.availability {
+            Availability::Announced => Some(Timestamp::from_secs(0)),
+            Availability::InCinemas => [self.cinemas, self.home()].into_iter().flatten().min(),
+            Availability::Released => self.released(),
+        }
+    }
+
+    /// The expected home release, including the fallback for an unknown date.
+    pub fn released(self) -> Option<Timestamp> {
         self.home().or_else(|| {
             self.cinemas
                 .map(|at| Timestamp::from_secs(at.secs().saturating_add(HOME_AFTER_CINEMAS_SECS)))
@@ -119,6 +155,7 @@ mod tests {
 
     fn dates(cinemas: Option<i64>, digital: Option<i64>, physical: Option<i64>) -> ReleaseDates {
         ReleaseDates {
+            availability: Availability::default(),
             cinemas: cinemas.and_then(day),
             digital: digital.and_then(day),
             physical: physical.and_then(day),

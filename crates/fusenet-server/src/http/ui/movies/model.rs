@@ -67,6 +67,7 @@ pub struct Movie {
     pub runtime: Option<u16>,
     pub state: State,
     pub monitored: bool,
+    pub availability: &'static str,
     pub resolution: ResolutionFilter,
     /// Whether a lower resolution is taken until that one is found.
     pub upgrade: bool,
@@ -113,6 +114,7 @@ impl Movie {
             runtime: row.runtime,
             state,
             monitored: row.monitored,
+            availability: row.dates.availability.name(),
             resolution: row.wish.resolution,
             upgrade: row.wish.upgrade,
             replacing: (has && (!coming || replacing)).then_some(replacing),
@@ -555,6 +557,7 @@ mod tests {
                 status: "Released".to_owned(),
                 runtime: None,
                 dates: ReleaseDates {
+                    availability: Default::default(),
                     cinemas: cinemas.and_then(at),
                     digital: home.and_then(at),
                     physical: None,

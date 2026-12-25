@@ -1,0 +1,93 @@
+//! Discovery is idle until a visitor opens a particular feed.
+
+use askama::Template;
+use axum::body::Body;
+use axum::http::Response;
+use fusenet_tv::choose::ResolutionFilter;
+use fusenet_tv::tmdb::Group;
+
+use super::{Chrome, Hit, MovieError, NO_KEY, Visit, fragment, go, not_valid, plain_number, view};
+use crate::http::ui::series::model::{Choice, RESOLUTIONS};
+use crate::http::ui::settings::Tab;
+use crate::movies::Source;
+
+pub(super) fn source(parts: &[&str]) -> Option<Source> {
+    match parts {
+        ["popular"] => Some(Source::Popular),
+        ["top-rated"] => Some(Source::TopRated),
+        ["upcoming"] => Some(Source::Upcoming),
+        ["recommendations", id] => Some(Source::Recommendations(plain_number(id)?)),
+        ["collection", id] => Some(Source::Group(Group::Collection(plain_number(id)?))),
+        ["list", id] => Some(Source::Group(Group::List(plain_number(id)?))),
+        ["person", id] => Some(Source::Group(Group::Person(plain_number(id)?))),
+        _ => None,
+    }
+}
+
+#[derive(Template)]
+#[template(path = "movies_discover.html")]
+struct Discover<'a> {
+    chrome: &'a Chrome,
+    tabs: Vec<Tab>,
+    name: Option<String>,
+    hits: Vec<Hit>,
+    have: usize,
+    previous: Option<u32>,
+    next: Option<u32>,
+    error: Option<String>,
+    resolutions: [Choice<ResolutionFilter>; RESOLUTIONS.len()],
+}
+
+pub(super) async fn page(
+    visit: &Visit,
+    chrome: &Chrome,
+    selected: Option<Source>,
+) -> Result<Response<Body>, MovieError> {
+    let movies = visit.app.movies();
+    if !movies.has_key() {
+        return Ok(go(visit, NO_KEY));
+    }
+    let mut page = Discover {
+        chrome,
+        tabs: view::tabs(&visit.base, "Discover"),
+        name: None,
+        hits: Vec::new(),
+        have: 0,
+        error: None,
+        previous: None,
+        next: None,
+        resolutions: RESOLUTIONS,
+    };
+    let Some(selected) = selected else {
+        if let Some(id) = visit.params.get("id") {
+            let kind = visit.params.get("kind").unwrap_or_default();
+            if !matches!(source(&[kind, id]), Some(Source::Group(_))) {
+                return Ok(not_valid());
+            }
+            return Ok(go(visit, &format!("/movies/discover/{kind}/{id}")));
+        }
+        return Ok(fragment(&page));
+    };
+    let Some(number) =
+        plain_number::<u32>(visit.params.get("page").unwrap_or("1")).filter(|n| *n <= 500)
+    else {
+        return Ok(not_valid());
+    };
+    match movies.discover(selected, number).await {
+        Ok(selection) => {
+            let watched = visit.app.store().movie_inventory().await?;
+            for hit in selection.movies {
+                let entry = watched.get(&hit.id);
+                if entry.is_some_and(|(_, have)| *have) {
+                    page.have += 1;
+                }
+                page.hits.push(Hit::of(hit, entry.map(|(id, _)| *id)));
+            }
+            page.previous = (number > 1).then_some(number - 1);
+            page.next = (selection.more && number < 500).then_some(number + 1);
+            page.name = Some(selection.name);
+        }
+        Err(error) => page.error = Some(error.plain().to_string()),
+    }
+    Ok(fragment(&page))
+}

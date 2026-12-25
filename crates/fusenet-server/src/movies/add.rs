@@ -25,6 +25,7 @@ const MAX_QUERY_BYTES: usize = 200;
 /// What a person chooses when adding a movie.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AddMovie {
+    pub availability: crate::domain::Availability,
     /// What it is wanted in.
     pub wish: Wish,
     /// Whether it is looked for.
@@ -107,6 +108,7 @@ impl Movies {
         loop {
             let file = self.on_disk(looked_in.clone()).await;
             let new = NewMovie {
+                availability: how.availability,
                 movie: movie.clone(),
                 folder: folder.clone(),
                 on_disk: (looked_in, file),
@@ -274,6 +276,7 @@ mod tests {
 
     fn folder(title: &str, year: Option<u16>) -> String {
         library_folder(&Movie {
+            details: Default::default(),
             id: 7,
             imdb: None,
             title: title.to_owned(),
@@ -327,6 +330,7 @@ impl Movies {
         let movie = self.inner.tmdb.movie(tmdb).await?;
         self.make_category().await?;
         let new = NewMovie {
+            availability: how.availability,
             folder: folder.clone(),
             movie,
             on_disk: (folder, file),
