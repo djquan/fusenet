@@ -1656,3 +1656,27 @@ async fn seerr_can_choose_an_extra_library_and_reads_it_back_on_every_resource()
         assert_eq!(client.get(&one).await["rootFolderPath"], root);
     }
 }
+
+#[tokio::test]
+async fn radarr_updates_the_release_window_and_monitoring_together() {
+    let world = World::start("seerr-movie-window").await;
+    let radarr = world.radarr();
+    let quiet = Ask {
+        search: false,
+        ..radarr.ask()
+    };
+    let mut movie = radarr.add_movie(604, &quiet).await.unwrap();
+    world.run(
+        "CREATE TRIGGER prevent_early_grab BEFORE UPDATE ON movie
+        WHEN NEW.availability = 'announced' AND NEW.monitored = 1
+        BEGIN SELECT RAISE(ABORT, 'watcher would start searching'); END;",
+    );
+    movie["minimumAvailability"] = json!("announced");
+    movie["monitored"] = json!(false);
+    let answer = radarr.call("PUT", "/movie", Some(&movie)).await;
+    assert_eq!(answer.status, 202, "{}", answer.text());
+    assert_eq!(
+        world.count("SELECT count(*) FROM movie WHERE availability='announced' AND monitored=0"),
+        1
+    );
+}

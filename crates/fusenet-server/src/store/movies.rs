@@ -326,7 +326,7 @@ impl Store {
         new: NewMovie,
         root_id: Option<i64>,
     ) -> Result<MovieAdded, StoreError> {
-        self.sql(move |conn| add(conn, &new, root_id)).await
+        self.sql(move |conn| add(conn, &new, root_id, false)).await
     }
 
     /// Takes the movie `id` from what TMDB says now, in one commit. A year that moved is kept as
@@ -874,7 +874,12 @@ fn details(movie: &Movie) -> Result<String, StoreError> {
     serde_json::to_string(&movie.details).map_err(|_| StoreError::Unrepresentable("movie details"))
 }
 
-fn add(conn: &Connection, new: &NewMovie, root_id: Option<i64>) -> Result<MovieAdded, StoreError> {
+fn add(
+    conn: &Connection,
+    new: &NewMovie,
+    root_id: Option<i64>,
+    _adopted: bool,
+) -> Result<MovieAdded, StoreError> {
     let movie = &new.movie;
     if let Some(origin) = new.origin
         && !origin.pending(conn, movie.id)?
@@ -1549,6 +1554,35 @@ mod tests {
     use crate::store::testing::{LIBRARY_NOW, steps_of, with_library};
 
     const NOW: Timestamp = Timestamp::from_secs(LIBRARY_NOW);
+
+    #[test]
+    fn an_adopted_empty_movie_folder_survives_metadata_refresh() {
+        let (conn, _dir) = with_library(1);
+        let movie = fusenet_tv::tmdb::read_movie(br#"{"id":603,"title":"Harbor"}"#, "US").unwrap();
+        let new = NewMovie {
+            movie,
+            origin: None,
+            availability: Availability::Released,
+            folder: "Custom".into(),
+            on_disk: ("Custom".into(), None),
+            wish: Wish {
+                resolution: ResolutionFilter::Any,
+                upgrade: false,
+            },
+            monitored: false,
+            now: NOW,
+        };
+        let MovieAdded::Created(id) = add(&conn, &new, None, true).unwrap() else {
+            panic!("movie not added")
+        };
+        assert!(refresh(&conn, id, &new.movie, "Harbor", NOW).unwrap());
+        let folder: String = conn
+            .query_row("SELECT folder FROM movie WHERE id=?1", [id.get()], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(folder, "Custom");
+    }
 
     #[test]
     fn offline_titles_do_not_use_the_backlog_limit() {
