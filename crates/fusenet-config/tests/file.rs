@@ -85,6 +85,14 @@ fn a_missing_file_and_an_invalid_one_say_which_file_and_why() {
         )),
         "{error}"
     );
+    let path = scratch.write(
+        "unsupported.toml",
+        "[torrents]\nurl = 'http://localhost'\nusername = 'test'\npassword = 'unused'\n",
+    );
+    assert!(
+        ConfigFile::open(&path, env("/home/me"))
+            .is_err_and(|e| e.to_string().contains("unknown field `torrents`"))
+    );
     let path = scratch.write("worse.toml", "[[server]]\nhost = \"a\"\nconnections = 0\n");
     assert_eq!(
         ConfigFile::open(&path, env("/home/me"))
