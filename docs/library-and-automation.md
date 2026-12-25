@@ -1,5 +1,11 @@
 # Library and download automation
 
+## Upgrade an existing server
+
+This version uses database schema 31. On the first start with an older, populated database, the server saves a copy of the database and its settings under `backups/` in the data directory before it migrates. The startup log gives the backup path. Protect these copies because they can contain credentials.
+
+An older binary refuses a database from a newer schema. To roll back, stop the service, keep the upgraded data directory intact and restore the matching pre-upgrade database and settings in a separate directory. Changes made after that backup will be absent from the restored database. Check the library against disk before resuming downloads.
+
 ## Bring in existing files
 
 1. Open **Settings → Import**. Use the existing series or movie folder, or register an additional root with an absolute path. For Docker, use the path inside the container and mount the folder there.
@@ -74,4 +80,3 @@ api_key_env = "TORZNAB_KEY"
 ```
 
 In **Queue → Torrents**, paste a magnet link or search the configured Torznab endpoint. Search lists results with a usable magnet or info hash. Select **Add** to send a link. **Refresh** lists up to 100 jobs tagged `refusenet`. Torrent files, automatic torrent selection by the watchers and automatic import from the client's download folder are outside this integration. Use the library preview for media already in a library folder.
-
