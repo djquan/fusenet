@@ -2357,7 +2357,9 @@ async fn navigation_and_common_actions_can_use_spanish_per_url_base_without_chan
     let serve = Serve::start(
         "settings-language",
         Opts {
-            config: Some(config_text("url_base = \"/desk\"\n")),
+            config: Some(config_text(
+                "url_base = \"/desk\"\n[[category]]\nname = 'Pause'\n",
+            )),
             password: Some(PASSWORD),
             ..Opts::default()
         },
@@ -2418,22 +2420,19 @@ async fn navigation_and_common_actions_can_use_spanish_per_url_base_without_chan
             true
         );
     }
-    let replacement = browser
-        .eval(
-            r#"(() => {
-        const nav = document.querySelector('#nav');
-        nav.firstElementChild.firstChild.data = 'Home';
-        const name = document.createElement('button');
-        name.className = 'btn';
-        name.dataset.value = 'Pause';
-        name.textContent = 'Pause';
-        nav.append(name);
-        nav.dispatchEvent(new CustomEvent('htmx:load', { bubbles: true }));
-        return [nav.firstElementChild.firstChild.data, name.textContent].join('/');
-    })()"#,
+    browser.eval("htmx.ajax('GET', '/desk/queue', {target:'#nav', select:'#nav', swap:'outerHTML'}); true").await;
+    browser
+        .wait_for(
+            "document.querySelector('#nav a[aria-current=page]')?.textContent.trim() === 'Cola'",
+            15,
         )
         .await;
-    assert_eq!(replacement, "Inicio/Pause");
+    browser.goto(&format!("{origin}/desk/queue")).await;
+    assert_eq!(
+        texts(&browser, "button[data-bulk=category][data-value=Pause]").await,
+        ["Pause"]
+    );
+    assert_eq!(texts(&browser, "button[data-bulk=pause]").await, ["Pausar"]);
     browser.goto(&format!("{origin}/settings/servers")).await;
     assert_eq!(
         texts(&browser, "#nav a").await[0],

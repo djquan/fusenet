@@ -155,6 +155,8 @@ The file lands in `/tmp/fusenet-try/out/demo/demo.bin`. `cargo run -p fusenet-te
 
 `fusenet serve` is one process with nothing else to run beside it. However you start it, the first start makes `config.toml` (mode 0600, in a directory of mode 0700) with its API keys, and prints a setup token on its output: in `docker logs`, in `journalctl -u fusenet`, or on the terminal. Open the address it prints, enter the token, set a password and add your news server. The engine starts when the server is saved, with no restart. [`packaging/README.md`](packaging/README.md) has the details of each way, and says what is tested.
 
+In **Settings**, choose **Language / Idioma** to use English or Spanish for navigation and common actions. Other text, including help and errors, stays in English. Each browser remembers the choice separately for each URL base. With JavaScript off, the pages stay in English. If browser storage is blocked, a change lasts until you leave the page.
+
 ### Moving from SABnzbd and Prowlarr
 
 `fusenet import` brings what you set up in SABnzbd and Prowlarr into the config file, so Sonarr and Radarr go on working without being touched. Each command takes `--dry-run` (say what would be imported and what would not, and write nothing), `--replace` (use the imported value where the config has another) and `--config`:
