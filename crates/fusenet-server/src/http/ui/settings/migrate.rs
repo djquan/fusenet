@@ -11,7 +11,7 @@ use crate::http::{
 };
 use crate::movies::AddMovie;
 use crate::series::Found;
-use crate::store::OnDisk;
+use crate::store::{LibraryKind, OnDisk, Root};
 use askama::Template;
 use axum::{
     body::Body,
@@ -26,6 +26,7 @@ struct Preview<'a> {
     chrome: &'a Chrome,
     frame: Frame,
     name: &'a str,
+    selected: Option<Root>,
     rows: Vec<Row>,
     skipped: usize,
     total: usize,
@@ -42,14 +43,23 @@ struct Row {
     message: String,
 }
 
+pub(super) fn library(kind: AppKind) -> Option<LibraryKind> {
+    match kind {
+        AppKind::Sonarr => Some(LibraryKind::Series),
+        AppKind::Radarr => Some(LibraryKind::Movies),
+        AppKind::Lidarr => None,
+    }
+}
+
 async fn take(
     v: &Visit,
     movies: bool,
     entry: &Entry,
     folder: Folder,
+    root_id: Option<i64>,
     monitor: bool,
 ) -> Result<(), String> {
-    let review = folder.reviewed(None);
+    let review = folder.reviewed(root_id);
     let monitored = monitor && entry.monitored;
     let wish = entry.wish.clone();
     if movies {
@@ -120,16 +130,22 @@ pub(super) async fn run(
     apply: bool,
 ) -> Response<Body> {
     let name = field(fields, "app");
-    let Some(app) = v
+    let Some((app, kind)) = v
         .snap
         .settings
         .apps
         .iter()
-        .find(|app| app.name == name && app.kind != AppKind::Lidarr)
+        .find(|app| app.name == name)
+        .and_then(|app| Some((app, library(app.kind)?)))
     else {
         return reply::text(StatusCode::BAD_REQUEST, "Unknown app");
     };
-    let movies = app.kind == AppKind::Radarr;
+    let movies = kind == LibraryKind::Movies;
+    let selected = match super::super::media::selected_root(v, fields, kind).await {
+        Ok(found) => found,
+        Err(response) => return response,
+    };
+    let root_id = selected.as_ref().map(|root| root.id);
     let Ok((entries, skipped)) = v.app.apps().catalogue(&v.snap, app).await else {
         return reply::text(
             StatusCode::BAD_GATEWAY,
@@ -142,6 +158,7 @@ pub(super) async fn run(
     } else {
         v.app.series().library()
     }
+    .at(selected.as_ref().map(|root| root.path.as_str()))
     .root()
     .to_owned();
     let names = entries.iter().map(|e| e.folder.clone()).collect();
@@ -151,6 +168,7 @@ pub(super) async fn run(
         return reply::text(StatusCode::CONFLICT, "Check library folders");
     };
     let mut hash = Sha256::new();
+    hash.update(root_id.unwrap_or(0).to_le_bytes());
     hash.update(scan.stamp.as_bytes());
     hash.update(name.as_bytes());
     let page: Vec<_> = entries.into_iter().skip(start).take(PAGE).collect();
@@ -180,7 +198,16 @@ pub(super) async fn run(
             {
                 continue;
             }
-            match take(v, movies, &entry, folder, field(fields, "monitor") == "yes").await {
+            match take(
+                v,
+                movies,
+                &entry,
+                folder,
+                root_id,
+                field(fields, "monitor") == "yes",
+            )
+            .await
+            {
                 Ok(()) => "Imported".into(),
                 Err(e) => e,
             }
@@ -201,6 +228,7 @@ pub(super) async fn run(
             chrome,
             frame: Frame::of(v, "import").await,
             name,
+            selected,
             rows,
             skipped,
             total: scan.total,

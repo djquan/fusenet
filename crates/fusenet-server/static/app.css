@@ -5866,6 +5866,12 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   overflow-wrap: anywhere;
 }
 
+.library-root .root-choice {
+  min-width: 0;
+  max-width: min(100%, 24rem);
+  text-overflow: ellipsis;
+}
+
 .hits .root-choice {
   max-width: min(100%, 12rem);
   text-overflow: ellipsis;

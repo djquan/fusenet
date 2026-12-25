@@ -42,8 +42,16 @@
 <button class="btn btn--primary" type="submit">Add root</button>
 </form>
 </details>
-{% if !sources.is_empty() %}<form class="actions" method="post" action="{{ chrome.base }}/settings/library/catalogue">
+{% for source in sources %}
+<form class="actions library-root" method="post" action="{{ chrome.base }}/settings/library/catalogue">
 <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
-{% for source in sources %}<button class="btn" type="submit" name="app" value="{{ source }}">Preview {{ source }}</button>{% endfor %}
-</form>{% endif %}
+{% if !source.roots.is_empty() %}
+<select class="root-choice" name="root" aria-label="Library root for {{ source.name }}">
+<option value="">Default root</option>
+{% for root in source.roots %}<option value="{{ root.id }}">{{ root.path }}</option>{% endfor %}
+</select>
+{% endif %}
+<button class="btn" type="submit" name="app" value="{{ source.name }}">Preview {{ source.name }}</button>
+</form>
+{% endfor %}
 {% endblock %}

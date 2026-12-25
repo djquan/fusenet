@@ -4,7 +4,8 @@ Seerr takes fusenet for a Sonarr and for a Radarr: fusenet answers the part of t
 
 ## Sub-features
 
-- `se-test` Seerr's Test of a server passes with the full key, and gets the profiles, the one folder and the URL base. The name Seerr asks fusenet by needs no `[web] allowed_hosts`. The Test fails with a wrong key and with the feed key.
+- `se-test` Seerr's Test of a server passes with the full key, and gets the profiles, the default folder and the URL base. The name Seerr asks fusenet by needs no `[web] allowed_hosts`. The Test fails with a wrong key and with the feed key.
+- `se-roots` The CLI test `serve_seerr::seerr_can_choose_an_extra_library_and_reads_it_back_on_every_resource` registers two libraries through Settings and uses each with the matching API. It checks the path on add, list, lookup and update. The container journey uses the default library.
 - `se-fail` a request that fusenet cannot take (a film, with no TMDB key in fusenet) is failed in Seerr, whose log has fusenet's sentence. Retry takes it once the key is there.
 - `se-request` a film is watched at the quality Seerr was given. Seasons 1 and 2 of a show are watched and season 3 is not. A request of season 3 later adds it to the same show.
 - `se-progress` Seerr shows each download with its size and what is left, an episode by its season and number, and nothing once it is filed. Its links open the page of the show or the film in fusenet.

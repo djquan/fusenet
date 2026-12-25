@@ -1027,6 +1027,10 @@ Settings, Apps connects Sonarr, Radarr and Lidarr in one step: fusenet becomes t
 
 In **Settings → Import**, choose **Add library root**, select Movies or Series and enter an existing absolute folder. The server checks that the folder is writable and separate from its work and data folders. Use the folder’s **Preview** button to match files already there. Applying a preview leaves the files in place and adds unmonitored titles.
 
+When importing a Sonarr or Radarr catalogue, select the local root next to **Preview**. The selection applies to that page and follows **Previous** and **Next**. If a file or the selected folder changes before import, review a fresh preview. Each episode number must match the TVmaze record for the chosen show.
+
+Seerr lists the category first and each additional library of the same kind after it. New requests can select any of those folders. Updates to a watched title keep its current location.
+
 When adding a title from search or Discover, select the folder on its row. **Default root** follows the category setting. An additional root stays assigned to the title across restarts. Its downloads go to `.fusenet` inside that folder and the watcher files the video there. An unavailable folder suspends grabs for its titles. **Remove root** unregisters an unused folder and leaves its files alone.
 
 ## Discover and browse titles
