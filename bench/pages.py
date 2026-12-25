@@ -16,6 +16,7 @@ DIR/pages.json and to stdout. It uses the standard library, node and Chrome, and
 """
 
 import argparse
+import contextlib
 import hashlib
 import html
 import http.client
@@ -27,6 +28,7 @@ import sqlite3
 import statistics
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -210,25 +212,33 @@ class Fakes:
     """The news server and the indexers every server under test is given."""
 
     def __init__(self, examples, scratch):
-        folder = run.fresh(scratch / "fakes")
-        self.news = run.Server(examples / "serve", folder / "news",
-                               synthetic=[("a.bin", run.PART_SIZE)], threads=1)
-        try:
+        with contextlib.ExitStack() as stack:
+            folder = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=scratch)))
+            self.news = run.Server(examples / "serve", folder / "news",
+                                   synthetic=[("a.bin", run.PART_SIZE)], threads=1)
+            stack.callback(self.news.stop)
             self.indexers = run.FakeIndexers(examples / "serve-indexer", folder / "indexers",
                                              INDEXERS, releases=100)
-        except BaseException:
-            self.news.stop()
-            raise
+            stack.callback(self.indexers.stop)
+            self.resources = stack.pop_all()
 
     def stop(self):
-        self.news.stop()
-        self.indexers.stop()
+        self.resources.close()
 
 
 class App:
     """`fusenet serve` of one build in one home."""
 
     def __init__(self, label, binary, home, port, fakes):
+        # A fresh comparison replaces these homes. Only reuse folders created by
+        # this harness, including the ones from before the current build.
+        if home.is_symlink() or (home.exists() and not home.is_dir()):
+            raise SystemExit(f"expected a benchmark directory at {home}")
+        if home.exists() and any(home.iterdir()):
+            config = home / "config.toml"
+            if (any(entry.is_symlink() for entry in home.iterdir()) or not config.is_file()
+                    or f'api_key = "{run.SERVE_KEY}"' not in config.read_text().splitlines()):
+                raise SystemExit(f"refusing to replace a non-benchmark directory: {home}")
         self.label, self.binary, self.home, self.port = label, Path(binary), home, port
         # The base may be a build from before there were movies, whose settings refuse them.
         self.has_movies = b"/movies/wanted" in Path(binary).read_bytes()

@@ -25,6 +25,7 @@ import re
 import shutil
 import sqlite3
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -232,6 +233,11 @@ def measure(app, what, over, results, phones=1):
           f"{worst.split('&output')[0]}, {len(row['polls'])} polls of Home", flush=True)
 
 
+def film_library(other, label):
+    other.mkdir(parents=True, exist_ok=True)
+    return tempfile.TemporaryDirectory(dir=other.resolve(), prefix=f"films-{label}-")
+
+
 def film(app, args):
     """A finished job with a film that a movie grabbed, whose library is on another file system."""
     folder = app.home / "complete" / "films" / "Big.Film.2020.1080p.WEB.H264-GRP"
@@ -294,25 +300,25 @@ def situations(args, app, server, rows):
         forget(app, ended(app, nzo))
         app.stop()
     if app.has_movies and args.other:
-        library = args.other / f"films-{app.label}"
-        shutil.rmtree(library, ignore_errors=True)
-        # The folder a library is known by: one that had files and is empty is a disk that is away.
-        (library / ".fusenet" / "replaced").mkdir(parents=True)
-        movie = film(app, args)
-        config = app.home / "config.toml"
-        config.write_text(config.read_text().replace(str(app.home / "films"), str(library)))
-        os.sync()
-        app.start()
-        app.login()
-        there = lambda: b'class="movie-file"><dl' in app.page(f"/movies/{movie}")[2]
-        measure(app, "a film copied between disks", there, rows)
-        app.stop()
+        with film_library(args.other, app.label) as folder:
+            library = Path(folder)
+            (library / ".fusenet" / "replaced").mkdir(parents=True)
+            movie = film(app, args)
+            config = app.home / "config.toml"
+            config.write_text(config.read_text().replace(str(app.home / "films"), str(library)))
+            os.sync()
+            try:
+                app.start()
+                app.login()
+                there = lambda: b'class="movie-file"><dl' in app.page(f"/movies/{movie}")[2]
+                measure(app, "a film copied between disks", there, rows)
+            finally:
+                app.stop()
         db = sqlite3.connect(pages.database(app.home))
         db.execute("UPDATE movie SET file = NULL, file_size = NULL, file_at = NULL, "
                    "file_first = NULL, file_placed = 0 WHERE id = ?", [movie])
         db.commit()
         db.close()
-        shutil.rmtree(library)
         shutil.rmtree(app.home / "complete", ignore_errors=True)
 
 
