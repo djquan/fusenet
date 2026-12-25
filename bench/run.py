@@ -403,11 +403,14 @@ class Server:
         if self.expected:
             cmd += ["--expected", str(self.expected)]
         self.process = subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True)
-        line = self.process.stdout.readline().strip()
-        if not line.startswith("listening "):
-            self.process.kill()
-            raise RunFailed(f"serve did not start: {line!r}")
-        self.port = int(line.rsplit(":", 1)[1])
+        try:
+            line = self.process.stdout.readline().strip()
+            if not line.startswith("listening "):
+                raise RunFailed(f"serve did not start: {line!r}")
+            self.port = int(line.rsplit(":", 1)[1])
+        except BaseException:
+            self.stop()
+            raise
 
     def counters(self):
         time.sleep(0.25)
@@ -419,8 +422,8 @@ class Server:
         return values
 
     def stop(self):
-        self.process.terminate()
-        self.process.wait()
+        with self.process:
+            self.process.terminate()
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1665,8 +1668,8 @@ class FakeIndexers:
 
     def stop(self):
         for process in self.processes:
-            process.terminate()
-            process.wait()
+            with process:
+                process.terminate()
 
 
 class EventStream(threading.Thread):

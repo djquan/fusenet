@@ -213,8 +213,12 @@ class Fakes:
         folder = run.fresh(scratch / "fakes")
         self.news = run.Server(examples / "serve", folder / "news",
                                synthetic=[("a.bin", run.PART_SIZE)], threads=1)
-        self.indexers = run.FakeIndexers(examples / "serve-indexer", folder / "indexers", INDEXERS,
-                                         releases=100)
+        try:
+            self.indexers = run.FakeIndexers(examples / "serve-indexer", folder / "indexers",
+                                             INDEXERS, releases=100)
+        except BaseException:
+            self.news.stop()
+            raise
 
     def stop(self):
         self.news.stop()
@@ -261,11 +265,11 @@ class App:
 
     def start(self):
         """Starts it and answers the seconds until it takes a request."""
-        self.log = open(self.home / "stdout.log", "ab")
-        started = time.perf_counter()
-        self.process = subprocess.Popen(
-            [str(self.binary), "serve", "--config", str(self.home / "config.toml")],
-            stdout=self.log, stderr=subprocess.STDOUT, env=dict(os.environ, **run.package_env()))
+        with (self.home / "stdout.log").open("ab") as log:
+            started = time.perf_counter()
+            self.process = subprocess.Popen(
+                [str(self.binary), "serve", "--config", str(self.home / "config.toml")],
+                stdout=log, stderr=subprocess.STDOUT, env=dict(os.environ, **run.package_env()))
         while True:
             try:
                 status, _, _ = self.get("/ping", timeout=1)
@@ -285,7 +289,6 @@ class App:
         if self.process and self.process.poll() is None:
             self.process.terminate()
             self.process.wait(60)
-            self.log.close()
 
     def get(self, path, headers=None, timeout=60, method="GET", body=None):
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
@@ -474,8 +477,7 @@ class Chrome:
         return answer["value"]
 
     def close(self):
-        self.process.stdin.close()
-        self.process.wait(20)
+        self.process.communicate(timeout=20)
 
 
 TIMES = """(() => { const n = performance.getEntriesByType('navigation')[0];
