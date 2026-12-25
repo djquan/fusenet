@@ -216,12 +216,9 @@ impl Library {
         if !matches!(made, Ok(Ok(()))) {
             return Ok(());
         }
-        let mut libraries = noted(store).await?;
-        if libraries.insert(self.root.clone()) {
-            let text = serde_json::to_vec(&libraries).unwrap_or_default();
-            store.set_meta(MetaKey::Libraries, text).await?;
-        }
-        Ok(())
+        store
+            .remember_library_path(MetaKey::Libraries, self.root.clone())
+            .await
     }
 }
 
@@ -236,10 +233,10 @@ pub async fn note_published(store: &Store, folder: &Path) -> Result<(), StoreErr
         };
         let mark = root.join(INCOMING).join(REPLACED);
         let looked = tokio::task::spawn_blocking(move || mark.is_dir()).await;
-        let mut strays = strays(store).await?;
-        if !looked.unwrap_or(true) && strays.insert(root.join(name)) {
-            let text = serde_json::to_vec(&strays).unwrap_or_default();
-            store.set_meta(MetaKey::LibraryStrays, text).await?;
+        if !looked.unwrap_or(true) {
+            store
+                .remember_library_path(MetaKey::LibraryStrays, root.join(name))
+                .await?;
         }
     }
     Ok(())

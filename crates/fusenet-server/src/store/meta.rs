@@ -1,6 +1,9 @@
+use std::collections::HashSet;
+use std::path::PathBuf;
+
 use rusqlite::{Connection, OptionalExtension};
 
-use super::StoreError;
+use super::{Store, StoreError};
 
 /// A key of the `meta` table. Each value is bytes; the format is per key.
 ///
@@ -98,4 +101,28 @@ pub(super) fn delete(conn: &Connection, key: MetaKey) -> Result<(), StoreError> 
     conn.prepare("DELETE FROM meta WHERE key = ?1")?
         .execute([key.as_str()])?;
     Ok(())
+}
+
+impl Store {
+    /// Add one root or stray folder to the set in the writer's transaction. Two imports may
+    /// finish together and both paths must survive for the next check of the mount point.
+    pub(crate) async fn remember_library_path(
+        &self,
+        key: MetaKey,
+        path: PathBuf,
+    ) -> Result<(), StoreError> {
+        debug_assert!(matches!(key, MetaKey::Libraries | MetaKey::LibraryStrays));
+        self.sql(move |conn| {
+            let mut paths: HashSet<PathBuf> = get(conn, key)?
+                .and_then(|text| serde_json::from_slice(&text).ok())
+                .unwrap_or_default();
+            if paths.insert(path) {
+                let bytes = serde_json::to_vec(&paths)
+                    .map_err(|_| StoreError::Unrepresentable("library path"))?;
+                set(conn, key, &bytes)?;
+            }
+            Ok(())
+        })
+        .await
+    }
 }
