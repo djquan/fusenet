@@ -30,6 +30,15 @@ known_units() {
   systemctl --user list-units --all --plain --no-legend "$UNITS-*" | awk '{print $1}'
 }
 
+# A ping can come from an earlier demo. Check the service's own socket before
+# sending credentials or adding titles, even if two launches raced.
+owns_port() {
+  local pid
+  pid=$(systemctl --user show "$(unit_of "$1")" --property=MainPID --value) || return 1
+  [[ $pid =~ ^[1-9][0-9]*$ ]] || return 1
+  ss -H -ltnp "src $LISTEN_IP and sport = :$2" | grep -F "pid=$pid," > /dev/null
+}
+
 # sign_in URL PASSWORD: prints the session cookie it gets, if any. URL has no `/` at its end.
 sign_in() {
   curl -si -m 20 -H "Origin: $1" --data-urlencode "password=$2" "$1/login" |
