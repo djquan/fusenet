@@ -1093,6 +1093,26 @@ mod tests {
     const V2: &str = "ALTER TABLE t ADD COLUMN b INTEGER; UPDATE t SET b = a + 1;";
 
     #[test]
+    fn an_upgrade_stops_if_the_servers_settings_disappear_before_the_copy() {
+        let dir = TempDir::new("migrate-missing-settings");
+        let mut conn = Connection::open(dir.path().join("db")).unwrap();
+        let backups = dir.path().join("backups");
+        migrate(&mut conn, &[V1], &backups).unwrap();
+        let config = dir.path().join("custom.toml");
+        let settings = [("config.toml", config.clone())];
+        let attempt = migrate_keeping(&mut conn, &[V1, V2], &backups, &settings);
+        assert_eq!(
+            version(&conn),
+            1,
+            "the schema changed without a settings backup"
+        );
+        assert!(matches!(attempt, Err(StoreError::Io(_))));
+        fs::write(&config, b"[web]\n").unwrap();
+        migrate_keeping(&mut conn, &[V1, V2], &backups, &settings).unwrap();
+        assert_eq!(version(&conn), 2);
+    }
+
+    #[test]
     fn an_upgrade_refuses_a_link_before_touching_any_previous_files() {
         let dir = TempDir::new("migrate-link");
         let mut conn = Connection::open(dir.path().join("db")).unwrap();

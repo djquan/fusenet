@@ -369,6 +369,22 @@ mod when_it_cannot_be_made {
     }
 
     #[tokio::test]
+    async fn a_broken_link_to_secrets_cannot_produce_an_incomplete_backup() {
+        let rig = rig(false).await;
+        let target = rig.data().join("private.toml");
+        std::os::unix::fs::symlink(&target, rig.data().join("secrets.toml")).unwrap();
+        let result = rig.back_up(NOW).await;
+        assert!(matches!(result, Err(BackupError::Io { .. })), "{result:?}");
+        assert!(names(&rig.data().join("backups")).is_empty());
+        std::fs::write(&target, SECRETS).unwrap();
+        let saved = rig.back_up(NOW).await.unwrap();
+        assert_eq!(
+            std::fs::read(saved.join("secrets.toml")).unwrap(),
+            SECRETS.as_bytes()
+        );
+    }
+
+    #[tokio::test]
     async fn a_missing_settings_file_fails_and_leaves_no_directory_behind() {
         let rig = rig(true).await;
         std::fs::remove_file(rig.config()).unwrap();
