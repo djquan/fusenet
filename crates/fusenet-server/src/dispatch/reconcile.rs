@@ -87,6 +87,8 @@ pub(super) async fn power_loss(store: &Store, engine: &Engine) -> Result<(), Sto
         let Some(nzb) = row.nzb() else { continue };
         if let Err(error) = engine.discard(nzb.content).await {
             tracing::error!(%error, job = %row.nzo_id, "the work directory of a job could not be discarded after a power loss");
+            // Keep the reboot marker and never submit a job against its suspect journal.
+            return Err(std::io::Error::other(error).into());
         }
         crash_point!("mid_power_loss");
         if row.bytes_done != 0 || row.strikes != 0 {

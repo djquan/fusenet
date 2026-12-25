@@ -1410,7 +1410,7 @@ What each step of [HP2](../../docs/web-server/plan.md#hp2-queue-ownership-and-cr
 | Suspend | `suspend` with the bytes fetched, and only after it returns, `JobControl::suspend` (the crash point `after_suspend_commit` is between them). The end of the job as `Suspended` writes nothing |
 | Retry | `Engine::discard` first if the old row's `journal_untrusted` is set, then `retry` |
 | Delete with files | `delete_queued` or `delete_history`, then the folder or `Engine::discard` as `Removed` allows. The row goes first, so a crash leaves a folder and no row that points at nothing |
-| Power loss | `distrust_journals`, `Engine::discard` and `record_progress` of zero bytes and zero strikes for every unfinished row with a work directory, all before the new `boot_id` is stored, so a crash in the middle runs the rule again |
+| Power loss | The new `boot_id` and the recovery marker are stored together. The marker stays until the dispatcher discards unfinished downloads, resets their progress and strikes, and marks failed jobs' journals untrusted. |
 
 Startup order, as the plan has it: lock, `Store::open` (creates the database at 0600, WAL, `synchronous=FULL`, `foreign_keys=ON`, `cache_size=-512`, `journal_size_limit` 4 MiB so that the log of a large commit goes back to its usual size, runs the migrations, sweeps `nzb/tmp/`), the keys the settings lack, then the rest. The keys come after the store, so that a migration has kept the settings as they were: an older version refuses a key it does not know.
 
@@ -1534,7 +1534,7 @@ A strike is an end with no new bytes since the last: one, two, and the third fai
 ### The start of a run
 
 1. `begin_run` runs before the settings build the engine. It writes `clean_exit = 0`, the new boot id and, after a reboot that followed an unclean stop, the `power_loss` marker in `meta` in one commit, so no crash leaves the new boot id without the marker, nor `clean_exit = 0` with the old boot id.
-2. `Dispatcher::start` runs the power-loss rule when the marker is set and an engine exists, or the first pass after the engine arrives does: `Engine::discard` for every waiting, held and active job's work directory, progress and strikes to zero, `distrust_journals` for the failed jobs that a retry could resume, then the marker goes. A crash in the middle runs it again. A job in its server step is left alone, as a completed one is: the engine finished it.
+2. When the marker is set, `Dispatcher::start` runs recovery before dispatching jobs. If the engine arrives later, its first pass runs recovery. It discards the work directories of waiting, held and active downloads, resets their progress and strikes, and marks failed jobs' journals untrusted. Jobs already in a server step keep their files. If a discard fails, startup reports the error or the running dispatcher retries. The marker stays in place so the next attempt repeats recovery before any download resumes.
 3. Queued jobs whose NZB file is gone are failed `nzb_lost`. Work directories that no row has are logged and listed by `orphans()`.
 4. The first pass: the active row is submitted again, or, when it is in its `Moving` step, `post::Step::resume` runs from its stored input, or, when it is in its `Running` step, the job is failed and its script is not run again ([scripts](#scripts-m11)). Each rename is skipped when its source is gone and its target there, a source and a target that both exist fail the job rather than replace a file, and a missing file fails it.
 
