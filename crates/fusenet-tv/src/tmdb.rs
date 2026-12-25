@@ -409,6 +409,19 @@ mod discovery_tests {
     }
 
     #[test]
+    fn a_director_has_only_directing_credits() {
+        let reply = br#"{"id":8,"name":"Ada","movie_credits":{"cast":[],"crew":[
+            {"id":1,"title":"Keep","job":"Director"},
+            {"id":2,"title":"Skip","job":"Assistant Director"},
+            {"id":3,"title":"Skip","job":"Writer"}
+        ]}}"#;
+        let group = Group::of("director", 8).unwrap();
+        let works = read_group(reply, group, 1).unwrap();
+        assert_eq!(works.movies.len(), 1);
+        assert_eq!(works.movies[0].id, 1);
+    }
+
+    #[test]
     fn poster_names_are_one_component_of_the_image_path() {
         assert_eq!(poster_name("/one_2.jpg"), Some("one_2.jpg"));
         for path in [
