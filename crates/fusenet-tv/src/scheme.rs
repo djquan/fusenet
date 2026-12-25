@@ -190,6 +190,7 @@ impl Numbers {
     /// them. `None` when that is not one answer:
     ///
     /// - a pack of a season, which says no episodes;
+    /// - an SxxEyy range mapped to multiple seasons, which cannot share a video;
     /// - a day no episode airs on, or more than one does, specials included, as the name does not
     ///   say which of them the file is;
     /// - an absolute number past the count;
@@ -217,10 +218,17 @@ impl Numbers {
 
     fn named(&self, numbering: &Numbering, posted: Option<i64>) -> Option<Vec<Key>> {
         match numbering {
-            Numbering::Episodes { season, episodes } => episodes
-                .iter()
-                .map(|&number| self.scene.target((*season, number)))
-                .collect(),
+            Numbering::Episodes { season, episodes } => {
+                let named = episodes
+                    .iter()
+                    .map(|&number| self.scene.target((*season, number)))
+                    .collect::<Option<Vec<_>>>()?;
+                // The importer places one video in a single season folder.
+                named
+                    .windows(2)
+                    .all(|pair| pair[0].0 == pair[1].0)
+                    .then_some(named)
+            }
             Numbering::Season { .. } => None,
             Numbering::Daily(day) => match self.days.get(day)?.as_slice() {
                 [Some(only)] => Some(vec![*only]),

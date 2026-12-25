@@ -189,12 +189,6 @@ impl Gain<'_> {
             return self.pack(season);
         }
         let covered = self.wants.numbers.episodes(release, posted)?;
-        // A single video is filed in one season. Packs take the separate path above.
-        if self.wants.numbers.scene().maps_seasons()
-            && covered.windows(2).any(|pair| pair[0].0 != pair[1].0)
-        {
-            return None;
-        }
         covered.iter().all(|key| self.has(key)).then_some(covered)
     }
 }
