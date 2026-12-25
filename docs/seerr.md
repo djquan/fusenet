@@ -5,7 +5,7 @@
 ## Before you start
 
 - Settings, Movies needs a TMDB API key. Without one, every request for a movie fails.
-- The categories that Series and Movies are set to are the two libraries. Seerr offers each as the one root folder.
+- The series and movie categories supply the default root folders. Register other folders under **Settings → Import** before choosing one in Seerr. A request for an existing title keeps its current folder.
 
 ## In Seerr
 

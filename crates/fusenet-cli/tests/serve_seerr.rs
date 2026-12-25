@@ -1587,3 +1587,72 @@ async fn a_body_that_cannot_be_read_is_not_written_whole_to_the_log() {
     assert_eq!(answer.status, 400);
     assert!(!world.stack.serve.log().contains(&"x".repeat(1_000)));
 }
+
+#[tokio::test]
+async fn seerr_can_choose_an_extra_library_and_reads_it_back_on_every_resource() {
+    let w = World::start("seerr-extra-roots").await;
+    support::ui::set_password(&w.stack);
+    let visit = support::ui::Visit::of(&w.stack).await;
+    let sonarr = w.sonarr();
+    let radarr = w.radarr();
+    let tv = w.folder("extra-tv");
+    let films = w.folder("extra-films");
+    for (client, source, folder, id) in [(sonarr, "series", &tv, 2), (radarr, "movies", &films, 3)]
+    {
+        std::fs::create_dir_all(folder).unwrap();
+        let add = visit
+            .htmx(&w.stack, "/settings/library/roots")
+            .form(&[("source", source), ("path", folder)]);
+        let result = w.stack.serve.send(&add).await;
+        assert!((200..400).contains(&result.status), "{}", result.text());
+        let roots = client.get("/rootfolder").await;
+        assert_eq!(roots.as_array().unwrap().len(), 2, "{roots}");
+        assert_eq!(roots[0]["id"], 1);
+        assert_eq!(roots[0]["path"], client.ask().folder);
+        assert_eq!(roots[1]["id"], id);
+        assert_eq!(roots[1]["path"], *folder);
+        assert_eq!(roots[1]["accessible"], true);
+    }
+    let mut ask = Ask {
+        folder: films.clone(),
+        ..sonarr.ask()
+    };
+    assert_eq!(
+        sonarr
+            .add_series(HARBOR, &[1], &ask)
+            .await
+            .unwrap_err()
+            .status,
+        400
+    );
+    ask.folder.clone_from(&tv);
+    let show = sonarr.add_series(HARBOR, &[1], &ask).await.unwrap();
+    ask.folder.clone_from(&films);
+    let film = radarr.add_movie(603, &ask).await.unwrap();
+    for (client, path, term, root, mut item) in [
+        (sonarr, "/series", "tvdb:81000", tv, show),
+        (radarr, "/movie", "tmdb:603", films, film),
+    ] {
+        assert_eq!(item["rootFolderPath"], root);
+        assert!(
+            item["path"]
+                .as_str()
+                .unwrap()
+                .starts_with(&format!("{root}/"))
+        );
+        let one = format!("{path}/{}", item["id"]);
+        assert_eq!(client.get(&one).await["rootFolderPath"], root);
+        assert_eq!(client.get(path).await[0]["rootFolderPath"], root);
+        assert_eq!(
+            client.get(&format!("{path}/lookup?term={term}")).await[0]["rootFolderPath"],
+            root
+        );
+        assert_eq!(
+            client.ok("PUT", path, Some(&item)).await["rootFolderPath"],
+            root
+        );
+        item["rootFolderPath"] = json!(client.ask().folder);
+        assert_eq!(client.call("PUT", path, Some(&item)).await.status, 400);
+        assert_eq!(client.get(&one).await["rootFolderPath"], root);
+    }
+}

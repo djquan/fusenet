@@ -186,8 +186,8 @@ struct Page<'a> {
     chrome: &'a Chrome,
     frame: Frame,
     upload: String,
-    roots: Vec<crate::store::Root>,
-    sources: Vec<String>,
+    roots: &'a [crate::store::Root],
+    sources: Vec<Catalogue<'a>>,
     done: bool,
 }
 
@@ -210,6 +210,11 @@ struct DonePiece {
     d: Done,
 }
 
+struct Catalogue<'a> {
+    name: &'a str,
+    roots: Vec<&'a crate::store::Root>,
+}
+
 pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
     let Ok(roots) = visit.app.store().library_roots().await else {
         return reply::empty(StatusCode::SERVICE_UNAVAILABLE);
@@ -219,14 +224,19 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
         render(&Page {
             chrome,
             frame: Frame::of(visit, "import").await,
-            roots,
+            roots: &roots,
             sources: visit
                 .snap
                 .settings
                 .apps
                 .iter()
-                .filter(|app| app.kind != fusenet_config::AppKind::Lidarr)
-                .map(|a| a.name.clone())
+                .filter_map(|app| {
+                    let kind = super::migrate::library(app.kind)?;
+                    Some(Catalogue {
+                        name: &app.name,
+                        roots: roots.iter().filter(|root| root.kind == kind).collect(),
+                    })
+                })
                 .collect(),
             upload: visit.at("/settings/import/upload"),
             done: visit.params.has("done"),

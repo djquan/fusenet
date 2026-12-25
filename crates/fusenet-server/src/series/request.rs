@@ -66,6 +66,14 @@ impl Series {
     /// watched already, they are monitored with what it had ([`ask_seasons`](Self::ask_seasons)).
     /// Refused when the show has none of the seasons, or when the library is away.
     pub async fn request(&self, request: Request) -> Result<(SeriesId, bool), SeriesError> {
+        self.request_in(request, None).await
+    }
+
+    pub(crate) async fn request_in(
+        &self,
+        request: Request,
+        root: Option<crate::store::Root>,
+    ) -> Result<(SeriesId, bool), SeriesError> {
         let mut show = match self.by_tvdb(request.tvdb).await? {
             Found::Watched(id) => {
                 self.ask_seasons(id, request.seasons).await?;
@@ -83,7 +91,7 @@ impl Series {
             return Err(SeriesError::NoSuchSeason(has));
         }
         self.make_category().await?;
-        let library = self.library();
+        let library = self.library().at(root.as_ref().map(|r| r.path.as_str()));
         if !library.is_there(&self.inner.store).await? {
             return Err(SeriesError::LibraryAway(library.root().to_owned()));
         }
@@ -94,7 +102,7 @@ impl Series {
             wish: request.wish,
             monitor: Monitor::Seasons(request.seasons.clone()),
         };
-        match self.watch(show, how, None).await {
+        match self.watch(show, how, root).await {
             Ok(id) => Ok((id, true)),
             Err(SeriesError::Already(id)) => {
                 self.ask_seasons(id, request.seasons).await?;

@@ -3345,13 +3345,33 @@ async fn library_rescan_matches_an_unknown_file_and_only_forgets_a_missing_file_
 
 #[tokio::test]
 async fn library_migration_reads_an_app_again_and_keeps_its_seasons_and_resolution() {
+    migrate_from_sonarr(false).await;
+}
+
+#[tokio::test]
+async fn library_migration_keeps_the_root_selected_at_preview() {
+    migrate_from_sonarr(true).await;
+}
+
+async fn migrate_from_sonarr(extra: bool) {
     let other = World::start("migration-origin").await;
     other.add(526, "1080p", "all").await;
     let w = World::start("migration-local").await;
-    let file = w
-        .library
-        .root
-        .join("tv/The Office (2005)/The.Office.S01E01.mkv");
+    let root = if extra {
+        let root = w.library.root.join("archive");
+        std::fs::create_dir_all(&root).unwrap();
+        let response = w
+            .form(
+                "/settings/library/roots",
+                &[("source", "series"), ("path", root.to_str().unwrap())],
+            )
+            .await;
+        assert_eq!(response.status, 303);
+        root
+    } else {
+        w.library()
+    };
+    let file = root.join("The Office (2005)/The.Office.S01E01.mkv");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(&file, b"video").unwrap();
     let path = &w.stack.serve.config;
@@ -3363,7 +3383,10 @@ async fn library_migration_reads_an_app_again_and_keeps_its_seasons_and_resoluti
     let app = ("app", "My shows");
     let import = w.get("/settings/import").await.text();
     assert!(import.contains("My shows"), "missing configured source");
-    let preview = w.form("/settings/library/catalogue", &[app]).await;
+    let selection = ("root", if extra { "1" } else { "" });
+    let preview = w
+        .form("/settings/library/catalogue", &[app, selection])
+        .await;
     assert_eq!(preview.status, 200, "{}", preview.text());
     let html = preview.text();
     assert!(
@@ -3383,16 +3406,42 @@ async fn library_migration_reads_an_app_again_and_keeps_its_seasons_and_resoluti
             .unwrap(),
         0
     );
+    if extra {
+        assert!(
+            html.contains("name=\"root\" value=\"1\"") && html.contains("1 video"),
+            "{html}"
+        );
+        let stale = w
+            .form(
+                "/settings/library/migrate",
+                &[app, ("stamp", stamp), ("pick", "0")],
+            )
+            .await;
+        assert_eq!(stale.status, 409);
+        assert_eq!(w.count("series"), 0);
+    }
     let answer = w
         .form(
             "/settings/library/migrate",
-            &[app, ("stamp", stamp), ("pick", "0"), ("monitor", "yes")],
+            &[
+                app,
+                selection,
+                ("stamp", stamp),
+                ("pick", "0"),
+                ("monitor", "yes"),
+            ],
         )
         .await;
     assert_eq!(answer.status, 200, "{}", answer.text());
     let db = w.db();
     let result:(String,i64,i64)=db.query_row("SELECT resolution,sum(e.monitored),count(e.file) FROM series s JOIN episode e ON s.id=e.series GROUP BY s.id",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
     assert_eq!(result, ("1080p".into(), 4, 1));
+    assert_eq!(
+        db.query_row("SELECT root_id FROM series", [], |row| row
+            .get::<_, Option<i64>>(0))
+            .unwrap(),
+        extra.then_some(1)
+    );
     assert_eq!(std::fs::read(file).unwrap(), b"video");
     assert!(w.searches().is_empty());
 }
