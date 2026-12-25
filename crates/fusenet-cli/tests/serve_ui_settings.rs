@@ -4122,6 +4122,7 @@ async fn cleanup_rules_saved_on_downloads_are_visible_to_apps() {
             ("no_dupes", "off"),
             ("retention", "all"),
             ("ignore_samples", "on"),
+            ("sort_format", "{extension}/{stem}"),
             ("unpack_archives", "on"),
             ("cleanup_list", "nfo, sfv"),
             ("unwanted_extensions", "exe, scr"),
@@ -4131,6 +4132,7 @@ async fn cleanup_rules_saved_on_downloads_are_visible_to_apps() {
     assert_eq!(saved.status, 303, "{}", saved.text());
     let html = page(&stack, &visit, "/settings/downloads").await;
     assert_eq!(input_value(&html, "d-cleanup_list"), "nfo, sfv");
+    assert_eq!(input_value(&html, "d-sort_format"), "{extension}/{stem}");
     assert_eq!(input_value(&html, "d-unwanted_extensions"), "exe, scr");
     assert!(tag_of(&html, "d-unpack_archives").contains("checked"));
     assert!(tag_of(&html, "d-ignore_samples").contains("checked"));

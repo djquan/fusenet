@@ -416,3 +416,48 @@ async fn extended_unpack_applies_the_servers_cleanup_rules_to_the_nested_results
     assert_eq!(tree.len(), 1);
     assert_eq!(tree["movie.mkv"], expected_outputs("archives")["movie.mkv"]);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sorting_keeps_real_extensions_and_numbers_collisions_inside_the_job_folder() {
+    let rig = Rig::plain(ArticleSource::Files {
+        files: vec![
+            ("a.MKV".to_owned(), b"one".to_vec()),
+            ("b.mkv".to_owned(), b"two".to_vec()),
+            ("notes.nfo".to_owned(), b"notes".to_vec()),
+        ],
+        part_size: PART,
+    })
+    .await;
+    let rules = "sort_format = '{category}/{extension}/{job}'\ncleanup_list = ['nfo']";
+    let run = with_rules(&rig, rules, &["--json"]).await;
+    assert_eq!(run.code(), 0, "{}", run.stderr());
+    assert_eq!(tree_hashes(&rig.out_dir()).len(), 2);
+    assert_eq!(
+        sha256_file(&rig.output("default/mkv/post.MKV")),
+        rig.expected(0)
+    );
+    assert_eq!(
+        sha256_file(&rig.output("default/mkv/post.1.mkv")),
+        rig.expected(1)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sort_patterns_reject_escapes_and_do_not_interpret_fields_in_filenames() {
+    let rig = archive_job("a{job}.zip", b"payload".to_vec()).await;
+    for bad in [
+        "../{stem}",
+        "path//{index}",
+        "/absolute",
+        "C:/bad",
+        "{unknown}",
+        "{stem",
+    ] {
+        let failed = with_rules(&rig, &format!("sort_format = '{bad}'"), &[]).await;
+        assert_eq!(failed.code(), 2, "{bad}: {}", failed.stderr());
+        assert!(failed.stderr().contains("sort_format"));
+    }
+    let run = with_rules(&rig, "sort_format = '{index} - {stem}'", &["--json"]).await;
+    assert_eq!(run.code(), 0, "{}", run.stderr());
+    assert_eq!(sha256_file(&rig.output("01 - a{job}.zip")), rig.expected(0));
+}

@@ -341,6 +341,29 @@ mod tests {
     }
 
     #[test]
+    fn a_changed_sort_rule_cannot_mix_two_layouts_after_a_crash() {
+        let base = scratch("sort-restart");
+        let (work, sources) = job(&base, &[("a", b"1"), ("b", b"2")]);
+        let target = base.join("out/release");
+        fs::create_dir_all(&target).unwrap();
+        work.mark_publishing(&target).unwrap();
+        fs::hard_link(&sources[0], target.join("a")).unwrap();
+        work.record_placed(Path::new("a")).unwrap();
+        let renamed = [ResultFile {
+            file: None,
+            path: sources[0].clone(),
+            relative: "other/a".into(),
+        }];
+        assert!(publish_results(&work, &target, &renamed, true, &|| false, &|| false).is_err());
+        assert!(!target.join("other").exists());
+        assert_eq!(
+            publish(&work, &target, &sources, &|| false).unwrap().len(),
+            2
+        );
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
     fn files_move_into_a_new_directory_and_the_work_dir_goes() {
         let base = scratch("move");
         let (work, sources) = job(&base, &[("a", b"1"), ("b", b"2")]);
