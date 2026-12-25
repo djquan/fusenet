@@ -1700,6 +1700,28 @@ fn a_split_season_maps_episode_ranges_and_packs_to_the_episodes_the_library_list
 }
 
 #[test]
+fn a_scene_double_episode_cannot_put_one_video_in_two_library_seasons() {
+    use fusenet_tv::{Listed, Scheme};
+    let keys = [(1, 1), (2, 1)];
+    let mut wanted = wants(&keys);
+    let listed = keys.map(|(season, number)| Listed {
+        season,
+        number: Some(number),
+        airdate: None,
+        aired: None,
+    });
+    wanted.numbers =
+        Numbers::with_scene(Scheme::Seasons, listed, "S01E02 = S02E01".parse().unwrap());
+    let double = offer("Show.Name.S01E01-E02.1080p.WEB-DL");
+    assert!(choose(&show(), &wanted, &[double]).is_empty());
+    let separate = [
+        offer("Show.Name.S01E01.1080p.WEB-DL"),
+        offer("Show.Name.S01E02.1080p.WEB-DL"),
+    ];
+    assert_eq!(choose(&show(), &wanted, &separate).len(), 2);
+}
+
+#[test]
 fn an_absolute_exception_works_beyond_a_gap_without_aliasing_another_episode() {
     use fusenet_tv::{Listed, Scene, Scheme, release};
     let scene: Scene = "#21-22 = S03E01".parse().unwrap();

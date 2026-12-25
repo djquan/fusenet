@@ -3266,8 +3266,63 @@ async fn library_preview_adopts_selected_files_in_place_and_rejects_a_stale_scan
         )
         .unwrap();
     assert_eq!(root.join(path), video);
+    assert_eq!(world.count_where("series", "monitored", "1"), 0);
     assert_eq!(std::fs::read(video).unwrap(), b"new pilot");
     assert!(world.searches().is_empty());
+}
+
+#[tokio::test]
+async fn a_rescan_preserves_manual_matches_and_can_correct_a_present_video() {
+    let w = World::start("rescan-corrected").await;
+    let folder = w.library.root.join("tv/The Office (2005)");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("Office.S01E01.mkv"), b"two").unwrap();
+    let from = ("source", "series");
+    for (assignment, expected) in [
+        ("S01E02", vec![2]),
+        ("", vec![2]),
+        ("S01E01", vec![1]),
+        ("S01E01-E02", vec![1, 2]),
+        ("", vec![1, 2]),
+    ] {
+        let preview = w.form("/settings/library/preview", &[from]).await.text();
+        let stamp = preview
+            .split_once("name=\"stamp\" value=\"")
+            .unwrap()
+            .1
+            .split('"')
+            .next()
+            .unwrap();
+        let response = w
+            .form(
+                "/settings/library/apply",
+                &[
+                    from,
+                    ("pick", "0"),
+                    ("match-0", "526"),
+                    ("stamp", stamp),
+                    ("episode-0-0", assignment),
+                ],
+            )
+            .await;
+        assert_eq!(response.status, 200, "{}", response.text());
+        let have = w
+            .db()
+            .prepare(
+                "SELECT number FROM episode WHERE season=1 AND file IS NOT NULL ORDER BY number",
+            )
+            .unwrap()
+            .query_map([], |row| row.get::<_, i64>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            have,
+            expected,
+            "assignment {assignment:?}: {}",
+            response.text()
+        );
+    }
 }
 
 #[tokio::test]

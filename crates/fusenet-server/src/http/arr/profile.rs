@@ -84,6 +84,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_catalogue_recognizes_every_advertised_profile() {
+        for (_, name, expected) in PROFILES {
+            let row = json!({ "name": name });
+            assert_eq!(crate::apps::catalogue::profile(&row), expected, "{name}");
+        }
+    }
+
+    #[test]
     fn a_number_means_what_it_always_did() {
         let said: Vec<String> = PROFILES
             .iter()

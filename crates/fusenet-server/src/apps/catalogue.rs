@@ -23,7 +23,7 @@ pub(crate) struct Entry {
     pub availability: crate::domain::Availability,
 }
 
-fn profile(row: &Value) -> Wish {
+pub(crate) fn profile(row: &Value) -> Wish {
     let name = row["name"].as_str().unwrap_or_default();
     let resolution = name.parse().unwrap_or_else(|_| {
         ["2160p", "1080p", "720p", "576p", "480p"]
