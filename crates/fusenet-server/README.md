@@ -1668,3 +1668,11 @@ Decisions the plan left open:
 | `tests/dispatch_crash.rs` (feature `crash-points`) | `mid_script`: the restart fails the job and the script ran once; `before_outcome_commit` with a script: `Moving` redone, the script run once |
 | `src/post/script.rs`, `src/domain/script.rs`, `domain/row/shapes.rs`, `domain/lifecycle/tests.rs` | The line rules, the name rule, the stored shapes and the moves |
 | `fusenet-cli/tests/serve_scripts.rs` | The binary: `get_scripts`, `change_script` and its refusals, an add's and a category's script, a run that sees no secret, a failing and a hanging script |
+
+## Media info
+
+On a movie page or in an episode’s **Details**, choose **Media info**. The server reads the video’s codec, dimensions and HDR transfer function (PQ or HLG), audio languages, codecs and channel counts, embedded subtitles and nearby subtitle files. A sidecar must share the video stem, as in `Fjord.en.forced.srt` beside `Fjord.mkv`.
+
+The [container](../../packaging/README.md#media-inspection) includes ffprobe and prlimit. A standalone Linux installation needs `/usr/bin/ffprobe` and `/usr/bin/prlimit` for embedded tracks. Sidecar names remain available without them. A missing or unreadable file, an unsupported format or a header beyond the read limit can leave the details unavailable.
+
+Only a stored library path can select a file. The server refuses links, opens each component relative to its directory and sends at most 32 MiB of the video through standard input. It pins the input format and allows only the pipe protocol. Each probe has 512 MiB of address space, five CPU seconds and ten seconds of wall time. At most two run at once. The server accepts at most 256 KiB of probe output and shows up to 64 streams and 32 sidecars from the first 4,096 entries in the folder.

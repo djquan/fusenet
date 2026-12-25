@@ -4630,6 +4630,11 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   grid-template-columns: auto minmax(0, 1fr);
 }
 
+.media-info {
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
+}
+
 .episode-detail dd {
   color: var(--ink);
 }

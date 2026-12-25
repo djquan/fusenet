@@ -107,6 +107,7 @@ pub enum Action {
     Wish(MovieId),
     /// Ask for another file in the place of the one it has, or keep that one.
     Replace(MovieId, bool),
+    Media(MovieId),
 }
 
 /// The action a path under `/movies/` names, if it names one.
@@ -122,6 +123,7 @@ pub fn parse(path: &str) -> Option<Action> {
                 "monitor" => Some(Action::Monitor(id, true)),
                 "unmonitor" => Some(Action::Monitor(id, false)),
                 "wish" => Some(Action::Wish(id)),
+                "media" => Some(Action::Media(id)),
                 "replace" => Some(Action::Replace(id, true)),
                 "keep" => Some(Action::Replace(id, false)),
                 _ => None,
@@ -433,6 +435,18 @@ pub async fn run(
             Err(error) => Err(error),
         },
         Action::Wish(id) => wish(visit, id, fields).await,
+        Action::Media(id) => {
+            let path = visit
+                .app
+                .store()
+                .movie(id)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|row| row.file)
+                .map(|file| file.path);
+            return super::media::details(visit, movies.library(), path).await;
+        }
         Action::Replace(id, on) => replace(visit, id, on).await,
     };
     done.unwrap_or_else(|error| refused(&error))

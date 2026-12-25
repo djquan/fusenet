@@ -33,8 +33,29 @@ RUN apt-get update \
  && dpkg-query -W -f='${source:Package} ${source:Version}\n' 7zip util-linux libsmartcols1 libstdc++6 \
       > /out/usr/share/doc/archive-sources
 
+# The probe reads a pipe. No networking, playlists, file protocol or external codecs.
+FROM rust:${RUST_VERSION}-bookworm AS media-probe
+ARG CARGO_BUILD_JOBS=5
+WORKDIR /source
+RUN sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/debian.sources \
+ && apt-get update \
+ && apt-get source ffmpeg \
+ && cd ffmpeg-*/ \
+ && ./configure --disable-everything --disable-autodetect --disable-network --disable-doc \
+      --disable-x86asm --disable-ffmpeg --disable-ffplay --disable-avdevice --disable-avfilter \
+      --disable-swresample --disable-swscale --enable-ffprobe --enable-protocol=pipe \
+      --enable-demuxer=matroska,mov,avi,mpegts,mpegvideo,asf,mpegps \
+      --enable-parser=h264,hevc,aac,ac3,dca,mpegvideo,mpegaudio,vp9,av1 \
+      --enable-decoder=h264,hevc,vp9,mpeg2video,aac,ac3,dca \
+ && make -j"${CARGO_BUILD_JOBS:-5}" ffprobe \
+ && install -D ffprobe /out/usr/bin/ffprobe \
+ && install -Dm644 COPYING.LGPLv2.1 /out/usr/share/doc/ffmpeg/COPYING.LGPLv2.1 \
+ && install -Dm644 debian/copyright /out/usr/share/doc/ffmpeg/copyright \
+ && dpkg-parsechangelog -S Version > /out/usr/share/doc/ffmpeg/source-version
+
 FROM gcr.io/distroless/cc-debian12:nonroot AS runtime
 COPY --from=archive-tools /out/ /
+COPY --from=media-probe /out/ /
 
 FROM rust:${RUST_VERSION}-bookworm AS build
 ARG CARGO_BUILD_JOBS

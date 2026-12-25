@@ -23,6 +23,7 @@ mod history;
 mod home;
 mod hub;
 mod indexers;
+mod media;
 mod movies;
 pub mod notice;
 mod pages;
