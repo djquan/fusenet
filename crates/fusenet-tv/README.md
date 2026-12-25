@@ -215,18 +215,28 @@ The default `Any` keeps the order above. Both pickers also take the following pr
 
 The Release rules panel on a show or movie sets an upgrade window of 1 to 90 days, a delay of 0 to 10,080 minutes from posting, whole-release size limits in MiB, and a minimum format score. A delay requires a posting date and a size limit requires a known size. Zero disables a size limit. For a monitored item the watcher schedules a new search when the earliest otherwise eligible release reaches the minimum age. The search checks current offers and rules again, including the upgrade window.
 
-Each custom format line starts with `require`, `reject`, or a signed weight, followed by alternatives separated by `|`. Each matching line counts once. The score breaks ties within a resolution before the profile preferences. The default minimum score is zero. Lower it to allow negative scores. Matching ignores case and treats punctuation as spaces. A `group:` term matches the final group after a hyphen. A required or positively weighted language allows a matching movie dub.
+### Custom formats
 
-```text
-require English|ENG|MULTI
-+10 HEVC|x265
-+5 HDR10|DV
-+3 Atmos
--2 Director's Cut
-reject group:BAD
-```
+Enter one rule per line in **Release rules**, up to 64 lines and 4096 bytes in total. Each line tests words in the indexer's release name. The picker has no access to the audio tracks or video stream before download. Use `|` to list spellings that count as a single match. Each term can be up to 128 bytes. Matching ignores case and treats punctuation as spaces.
 
-`upgrade::Wish` is the resolution wanted and whether a lower one is taken until it is found. `takes(resolution)` says what may be taken, `rank(picture)` in which order, and `beats(offer, held, now)` whether an offer replaces the file that is here: within the window after the first file (14 days by default) a higher resolution up to the wanted one or a `PROPER` of the same quality, and at any time any release of at least the file's resolution once a person asked for another. `may_give_way(held, now)` says whether anything could replace the file, and `seeks(held, now)` whether a better one is searched for and not only taken from a feed: it is below the wanted resolution, or a person asked. Series and movies both ask it.
+| Goal | Example |
+| --- | --- |
+| Require an English or multilingual tag | `require English\|ENG\|MULTI` |
+| Prefer HEVC video | `+10 HEVC\|H.265\|H265\|x265` |
+| Prefer TrueHD, DTS-HD MA or Atmos audio | `+6 TrueHD\|DTS-HD MA\|Atmos` |
+| Prefer HDR10 or Dolby Vision | `+4 HDR10\|HDR10Plus\|Dolby Vision\|DV\|DoVi` |
+| Prefer a release group | `+3 group:GREAT` |
+| Exclude a group | `reject group:BAD` |
+| Prefer a movie cut | `+8 edition:Director's Cut\|edition:Extended` |
+| Penalize a theatrical release | `-2 edition:Theatrical` |
+
+Every `require` line must match and any `reject` match rules the release out. A required or positively weighted language such as `German` permits a matching movie dub. A `group:` term matches the final group after a hyphen. A movie's `edition:` term looks for cut names before the year and tags after it. It recognizes `Directors.Cut`, `Director's.Cut` and `DC` as the same cut. Extended editions can also be labelled `Extended.Cut`, `Extended.Edition` or `Extended.Version`.
+
+Each matching weight adds to the score once, even if two alternatives match. For example, the video, audio and HDR preferences above award 20 points to a release tagged `HEVC.TrueHD.Atmos.HDR10`. The default minimum is zero. Lower it to admit negative scores. **Compare releases** shows the score or the first rejection. The picker ranks accepted releases by resolution, then score, then the profile's preferences, source and revision.
+
+### When a file can change
+
+With upgrades enabled, the picker can take a lower resolution until the selected profile or exact resolution is available. The window starts at the first file and defaults to 14 days. During it, the watcher searches for files below the resolution cutoff and can take a later revision of identical quality from a feed. A better source or a higher format score alone never replaces a file. Use **Replace** to request another release after the window closes or at the same resolution. See `upgrade::Wish` for the shared movie and series rules.
 
 ## Tests
 

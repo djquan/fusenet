@@ -42,6 +42,7 @@ enum Action {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Term {
     Group(String),
+    Edition(String),
     Phrase(String),
 }
 
@@ -195,12 +196,13 @@ impl Rules {
         } else {
             phrase(&offer.title)
         };
+        let editions = std::cell::OnceCell::new();
         let mut score = 0;
         for (index, line) in self.lines.iter().enumerate() {
             let matches = line
                 .terms
                 .iter()
-                .any(|term| term.matches(&name, &offer.title));
+                .any(|term| term.matches(&name, &offer.title, &editions));
             match line.action {
                 Action::Require if !matches => return Err(Refusal::Missing(index + 1)),
                 Action::Reject if matches => return Err(Refusal::Rejected(index + 1)),
@@ -223,7 +225,7 @@ impl Rules {
                         crate::movie::LANGUAGES.contains(&word.trim())
                             && phrase(title).contains(word)
                     }
-                    Term::Group(_) => false,
+                    Term::Group(_) | Term::Edition(_) => false,
                 })
         })
     }
@@ -259,6 +261,11 @@ impl Line {
                         .contains(char::is_alphanumeric)
                         .then(|| Term::Group(group.to_owned()));
                 }
+                if let Some(cut) = term.strip_prefix("edition:") {
+                    return cut
+                        .contains(char::is_alphanumeric)
+                        .then(|| Term::Edition(phrase(cut)));
+                }
                 Some(Term::Phrase(phrase(term)))
             })
             .collect::<Option<_>>()?;
@@ -267,9 +274,31 @@ impl Line {
 }
 
 impl Term {
-    fn matches(&self, name: &str, title: &str) -> bool {
+    fn matches(&self, name: &str, title: &str, editions: &std::cell::OnceCell<String>) -> bool {
         match self {
             Self::Phrase(words) => name.contains(words),
+            Self::Edition(cut) => {
+                let labels = editions.get_or_init(|| {
+                    phrase(crate::movie::edition_labels(title).unwrap_or_default())
+                });
+                match cut.trim() {
+                    "director s cut" | "directors cut" | "director cut" | "directorscut" | "dc" => {
+                        [
+                            " director s cut ",
+                            " directors cut ",
+                            " director cut ",
+                            " directorscut ",
+                            " dc ",
+                        ]
+                        .iter()
+                        .any(|label| labels.contains(label))
+                    }
+                    "extended" | "extended cut" | "extended edition" | "extended version" => {
+                        labels.contains(" extended ") || labels.contains(" extendedcut ")
+                    }
+                    _ => labels.contains(cut),
+                }
+            }
             Self::Group(group) => title
                 .rsplit_once('-')
                 .is_some_and(|(_, suffix)| suffix.eq_ignore_ascii_case(group)),
@@ -277,7 +306,7 @@ impl Term {
     }
 }
 
-fn phrase(text: &str) -> String {
+pub(crate) fn phrase(text: &str) -> String {
     let mut words = String::from(" ");
     for word in text
         .split(|c: char| !c.is_alphanumeric())

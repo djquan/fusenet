@@ -582,6 +582,23 @@ pub fn parse(name: &str) -> Option<MovieRelease> {
     })
 }
 
+/// A cut can come just before the year or among the tags after it.
+/// Keep the same title boundary as the picker and exclude the trailing scene group.
+pub(crate) fn edition_labels(name: &str) -> Option<&str> {
+    let release = parse(name)?;
+    let title = words(&release.title);
+    let start = title
+        .get(title.len() - cut_name(&title))
+        .map_or(release.title.len(), |word| word.start);
+    let rest = without_group(name);
+    let (prefix, _) = rest.split_once(&release.title)?;
+    let labels = rest.get(prefix.len() + start..)?;
+    Some(match labels.rsplit_once('-') {
+        Some((before, group)) if group.chars().all(char::is_alphanumeric) => before,
+        _ => labels,
+    })
+}
+
 /// `name` without the `[Group]` or the address of a site that begins it.
 fn without_group(name: &str) -> &str {
     let edge = |c: char| c.is_whitespace() || matches!(c, '.' | '_' | '-');

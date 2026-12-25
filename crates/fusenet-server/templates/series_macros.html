@@ -217,7 +217,7 @@
 <button class="btn btn--quiet btn--danger" type="button" hx-post="{{ base }}/series/{{ show.id }}/remove" hx-swap="none" hx-confirm="Remove {{ show.title }}? Its files stay.">Remove</button>
 </div></div>
 </header>
-{% call rules::edit(show.resolution.rules()) %}{% endcall %}
+{% call rules::edit(show.resolution.rules(), false) %}{% endcall %}
 <details class="release-rules">
 <summary>Scene numbering</summary>
 <form method="post" action="{{ base }}/series/{{ show.id }}/scene">
