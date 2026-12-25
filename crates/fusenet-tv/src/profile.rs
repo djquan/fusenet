@@ -69,21 +69,29 @@ impl Profile {
 
     pub(crate) fn format(self, offer: &Offer) -> (bool, u64) {
         let has = |names: &[&str]| {
-            offer
-                .title
-                .split(|c: char| !c.is_alphanumeric())
-                .any(|word| names.iter().any(|name| word.eq_ignore_ascii_case(name)))
+            let words = crate::formats::phrase(&offer.title);
+            names.iter().any(|name| words.contains(name))
         };
         match self {
             Self::Efficient => (
-                !has(&["hevc", "h265", "x265"]),
+                !has(&[" hevc ", " h265 ", " x265 ", " h 265 "]),
                 if offer.size == 0 {
                     u64::MAX
                 } else {
                     offer.size
                 },
             ),
-            Self::Uhd => (!has(&["hdr", "hdr10", "hdr10plus", "dv", "dovi"]), 0),
+            Self::Uhd => (
+                !has(&[
+                    " hdr ",
+                    " hdr10 ",
+                    " hdr10plus ",
+                    " dv ",
+                    " dovi ",
+                    " dolby vision ",
+                ]),
+                0,
+            ),
             _ => (false, 0),
         }
     }

@@ -16,7 +16,7 @@
 </div></div>
 </header>
 <a class="compare-link" href="{{ chrome.base }}/search?{{ movie.compare() }}">Compare releases</a>
-{% call rules::edit(movie.resolution.rules()) %}{% endcall %}
+{% call rules::edit(movie.resolution.rules(), true) %}{% endcall %}
 {% call v::poll(chrome.base, poller) %}{% endcall %}
 <dl class="facts-line movie-facts" id="movie-facts">
 {% if let Some(original) = movie.original %}<div><dt>Original title</dt><dd>{{ original }}</dd></div>

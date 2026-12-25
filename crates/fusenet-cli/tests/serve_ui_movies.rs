@@ -1117,14 +1117,17 @@ async fn a_movies_rules_round_trip_and_choose_the_preferred_release() {
     let world = World::start("movies-formats", Some(TMDB_KEY)).await;
     world.list(&[
         ("1080p.WEB-DL.x264-PLAIN", 0),
-        ("1080p.BluRay.x265-GOOD", 1),
+        ("Directors.Cut.1080p.BluRay.x265-GOOD", 1),
     ]);
     let rules = [
         ("resolution", "balanced"),
         ("upgrade", "1"),
         ("window", "30"),
         ("delay", "60"),
-        ("formats", "+10 x265\nreject group:BAD"),
+        (
+            "formats",
+            "+10 x265\nrequire edition:Directors Cut\nreject group:BAD",
+        ),
         ("minimum", "5"),
     ];
     assert_eq!(world.htmx("/movies/add/603", &rules).await.status, 200);
@@ -1133,7 +1136,7 @@ async fn a_movies_rules_round_trip_and_choose_the_preferred_release() {
         "<option value=\"balanced\" selected>",
         "name=\"window\" value=\"30\"",
         "name=\"delay\" value=\"60\"",
-        "+10 x265\nreject group:BAD",
+        "+10 x265\nrequire edition:Directors Cut\nreject group:BAD",
     ] {
         assert!(page.contains(expected), "{expected}");
     }
@@ -1184,4 +1187,33 @@ async fn search_compares_each_release_with_the_movies_rules_without_a_grab() {
         page.contains("1 below cutoff") && page.contains("720p WEB-DL"),
         "{page}"
     );
+}
+
+#[tokio::test]
+async fn the_movie_rule_editor_fits_a_phone_and_saves_the_edition_and_delay_together() {
+    let Some(browser) = Browser::start(320, 740, "dark").await else {
+        return;
+    };
+    let world = World::start("movie-editor", Some(TMDB_KEY)).await;
+    let film = world.add(603).await;
+    let url = format!("http://{}", world.stack.serve.addr);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser
+        .call(json!({"cmd":"viewport","width":320,"height":740,"mobile":true}))
+        .await;
+    browser.goto(&format!("{url}{film}")).await;
+    browser.click(".release-rules summary").await;
+    for face in support::browser::FACES {
+        browser.face(face).await;
+        assert_eq!(browser.eval("document.querySelector('.release-rules').scrollWidth <= document.querySelector('.release-rules').clientWidth + 1").await, true, "{face}");
+    }
+    browser.eval("document.querySelector('#formats').value = '+12 edition:Directors Cut'; document.querySelector('.release-rules [name=delay]').value = 73").await;
+    browser.click(".release-rules button").await;
+    world
+        .until(&film, |page| {
+            page.contains("+12 edition:Directors Cut")
+                && page.contains("name=\"delay\" value=\"73\"")
+        })
+        .await;
+    browser.assert_clean("movie rule editor").await;
 }

@@ -1,4 +1,4 @@
-{% macro edit(rules) %}
+{% macro edit(rules, movie) %}
 <details class="release-rules">
 <summary>Release rules</summary>
 <div class="rule-fields">
@@ -10,7 +10,7 @@
 </div>
 <label for="formats">Custom formats, one per line</label>
 <textarea id="formats" rows="4" form="resolution-form" name="formats" maxlength="4096" spellcheck="false" aria-describedby="format-examples">{{ rules.text() }}</textarea>
-<div id="format-examples"><code>require ENG|MULTI</code> <code>+10 HEVC|x265</code> <code>+5 HDR10</code> <code>+4 Atmos</code> <code>-5 Extended</code> <code>reject group:BAD</code></div>
+<div id="format-examples"><code>require ENG|MULTI</code> <code>+10 HEVC|H.265|x265</code> <code>+5 HDR10|DV</code> <code>+4 TrueHD|Atmos</code> {% if movie %}<code>+8 edition:Director’s Cut|edition:Extended</code> {% endif %} <code>reject group:BAD</code></div>
 <button class="btn" form="resolution-form" type="submit">Save rules</button>
 </details>
 {% endmacro %}
