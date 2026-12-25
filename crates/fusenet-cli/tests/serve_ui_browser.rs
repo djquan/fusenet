@@ -955,6 +955,17 @@ async fn a_running_job_moves_in_the_page_as_text_and_in_its_progress_element() {
          status: {row}.querySelector('[data-f=status]').textContent }})"
     );
     let parse = |text: Value| -> Value { serde_json::from_str(text.as_str().unwrap()).unwrap() };
+    browser
+        .wait_for(
+            &format!("{row}.querySelector('[data-f=done]').textContent.length > 0"),
+            20,
+        )
+        .await;
+    browser
+        .eval(&format!(
+            "window.doneNode = {row}.querySelector('[data-f=done]').firstChild; true"
+        ))
+        .await;
     let first = parse(browser.eval(&read_expr).await);
     // Wait for the numbers to move: the bar, its text, and the speed readout, from the stream.
     // The job says Starting… until the engine has measured its speed, so the wait covers that.
@@ -975,6 +986,15 @@ async fn a_running_job_moves_in_the_page_as_text_and_in_its_progress_element() {
     );
     assert!(later["pct"].as_str().unwrap().ends_with('%'), "{later}");
     assert_ne!(later["pct"], first["pct"], "{first} then {later}");
+    assert_eq!(
+        browser
+            .eval(&format!(
+                "doneNode !== null && doneNode === {row}.querySelector('[data-f=done]').firstChild"
+            ))
+            .await,
+        true,
+        "a progress tick updates the text in place"
+    );
     assert!(later["speed"].as_str().unwrap().ends_with("/s"), "{later}");
     assert!(later["eta"].as_str().unwrap().contains(':'), "{later}");
     assert!(later["header"].as_str().unwrap().ends_with("/s"), "{later}");
@@ -1042,6 +1062,10 @@ async fn a_reorder_moves_the_rows_that_changed_place_and_leaves_every_other_row_
         .eval(
             r"(() => {
                 window.countWrites = 0;
+                window.queueSwaps = 0;
+                document.body.addEventListener('htmx:oobBeforeSwap', ({detail}) => {
+                    if (detail.target.closest('#queue')) window.queueSwaps++;
+                });
                 const observer = new MutationObserver(changes => { window.countWrites += changes.length; });
                 for (const id of ['queue-count', 'bulk-count']) {
                     observer.observe(document.getElementById(id), {childList: true, subtree: true, characterData: true});
@@ -1109,6 +1133,11 @@ async fn a_reorder_moves_the_rows_that_changed_place_and_leaves_every_other_row_
     settled(&browser, api_order(&stack).await).await;
     let order = dom_order(&browser).await;
     assert!(order.contains(&high));
+    assert_eq!(
+        browser.eval("window.queueSwaps").await,
+        0,
+        "streamed rows with delegated actions need no htmx setup or teardown"
+    );
     assert_eq!(
         browser
             .eval(&untouched(&[&ids[9], &ids[4], &ids[5]]))
