@@ -127,6 +127,8 @@ pub(super) struct Naming {
 
 /// What an import is asked to do.
 pub(super) struct Plan {
+    /// The naming rule in effect for new placements.
+    pub format: Option<fusenet::NamePattern>,
     /// The library: the folder of the series category.
     pub library: PathBuf,
     /// The show's folder in the library.
@@ -235,6 +237,22 @@ pub(super) fn import(
             return Err(io_error("cannot read the library", &plan.library)(error));
         }
         _ => return Err(ImportError::Library(plan.library.clone())),
+    }
+    // The original naming mode supports libraries split across disks with directory links.
+    if plan.format.is_some() {
+        let show = plan.library.join(&folder);
+        crate::collect::files::check_directory(&show)
+            .map_err(io_error("cannot use the show folder", &show))?;
+        for season in plan
+            .parts
+            .iter()
+            .map(|part| part.season)
+            .collect::<BTreeSet<_>>()
+        {
+            let dir = show.join(season_folder(season));
+            crate::collect::files::check_directory(&dir)
+                .map_err(io_error("cannot use the season folder", &dir))?;
+        }
     }
     let Listing { videos, complete } = list_videos(&plan.storage)
         .map_err(io_error("cannot read the finished folder", &plan.storage))?;
@@ -358,16 +376,60 @@ fn target(
     let titles: Vec<&str> = parts.iter().map(|part| part.title.as_str()).collect();
     let season = Path::new(folder).join(season_folder(first.season));
     let is_beside = plan.is_picked || parts.iter().any(|part| part.has.is_some());
+    let code = episode_code(first.season, &numbers);
+    // A claim precedes the copy. The operator may have changed the naming rule since then.
+    for placed in &plan.placing {
+        let path = &placed.path;
+        if placed.size == video.size
+            && path.parent() == Some(&season)
+            && video_extension(path) == Some(video.extension)
+            && !plan.taken.contains(path)
+            && !going.iter().any(|(_, _, to)| to == path)
+            && path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .is_some_and(|stem| {
+                    numbered_part(stem, folder)
+                        .strip_prefix(&code)
+                        .is_some_and(|tail| {
+                            tail.is_empty() || tail.starts_with([' ', '.', '-', '_', '[', '('])
+                        })
+                })
+        {
+            return Ok(Some(path.clone()));
+        }
+    }
+    let custom = plan.format.as_ref().and_then(|pattern| {
+        let title = titles
+            .iter()
+            .filter_map(|title| fusenet::folder_name(title))
+            .collect::<Vec<_>>()
+            .join(" + ");
+        pattern
+            .render(&[
+                ("series", folder),
+                ("title", &title),
+                ("episode", &code),
+                ("season", &format!("{:02}", first.season)),
+                ("quality", &plan.quality.to_string()),
+            ])
+            .filter(|stem| numbered_part(stem, folder).starts_with(&code))
+    });
     for copy in 1..=if is_beside { NAMES_TRIED } else { 1 } {
-        let path = season.join(target_name(
-            folder,
-            first.season,
-            &numbers,
-            &titles,
-            plan.quality,
-            video.extension,
-            copy,
-        ));
+        let name = if let Some(stem) = &custom {
+            format!("{stem}{}.{}", copy_mark(copy), video.extension)
+        } else {
+            target_name(
+                folder,
+                first.season,
+                &numbers,
+                &titles,
+                plan.quality,
+                video.extension,
+                copy,
+            )
+        };
+        let path = season.join(name);
         if (is_beside && plan.taken.contains(&path)) || going.iter().any(|(_, _, to)| *to == path) {
             continue;
         }
@@ -607,7 +669,12 @@ struct Filed {
 /// The videos in `season_dir` that have this show's name and a number of the season, by name.
 /// A link is no video, and neither is an empty file, nor a name that is not UTF-8, which no import
 /// gives.
-fn filed(season_dir: &Path, folder: &str, season: u16) -> io::Result<Vec<Filed>> {
+fn filed(
+    season_dir: &Path,
+    folder: &str,
+    season: u16,
+    custom: impl Fn(&str) -> bool,
+) -> io::Result<Vec<Filed>> {
     let entries = match fs::read_dir(season_dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -622,7 +689,10 @@ fn filed(season_dir: &Path, folder: &str, season: u16) -> io::Result<Vec<Filed>>
         let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
-        let Some(rest) = after_show(&name, folder) else {
+        let Some(rest) = after_show(&name, folder).or_else(|| {
+            let numbered = numbered_part(&name, folder);
+            (custom(&name) && numbered.starts_with(&format!("S{season:02}E"))).then_some(numbered)
+        }) else {
             continue;
         };
         let Some(stem) = Path::new(rest).file_stem().and_then(|stem| stem.to_str()) else {
@@ -670,7 +740,14 @@ enum There {
 /// counts.
 fn there(plan: &Plan, folder: &str, part: &Part, kept_out: bool) -> io::Result<Option<There>> {
     let season = Path::new(folder).join(season_folder(part.season));
-    let mut files: Vec<EpisodeFile> = filed(&plan.library.join(&season), folder, part.season)?
+    let mut files: Vec<EpisodeFile> =
+        filed(&plan.library.join(&season), folder, part.season, |name| {
+            plan.format.is_some()
+                || plan
+                    .placing
+                    .iter()
+                    .any(|claim| claim.path == season.join(name))
+        })?
         .into_iter()
         .filter(|file| file.episodes.contains(&part.number))
         .map(|file| EpisodeFile {
@@ -688,7 +765,9 @@ fn there(plan: &Plan, folder: &str, part: &Part, kept_out: bool) -> io::Result<O
             })
     };
     if let Some(own) = files.iter().position(is_own) {
-        return Ok(Some(There::Placed(files.swap_remove(own))));
+        let mut placed = files.swap_remove(own);
+        placed.quality = plan.quality;
+        return Ok(Some(There::Placed(placed)));
     }
     let found = files.into_iter().next().filter(|_| part.has.is_none());
     Ok(found.map(There::Found))
@@ -703,6 +782,7 @@ pub(super) fn on_disk(
     library: &Path,
     folder: &str,
     episodes: &BTreeSet<(u16, u16)>,
+    custom: bool,
 ) -> HashMap<(u16, u16), EpisodeFile> {
     let mut found = HashMap::new();
     let show_dir = library.join(folder);
@@ -715,7 +795,7 @@ pub(super) fn on_disk(
         if !is_folder(&season_dir) {
             continue;
         }
-        let files = match filed(&season_dir, folder, season) {
+        let files = match filed(&season_dir, folder, season, |_| custom) {
             Ok(files) => files,
             Err(error) => {
                 tracing::warn!(folder = %season_dir.display(), %error, "a season's folder could not be read, so its files are not taken");
@@ -739,6 +819,14 @@ pub(super) fn on_disk(
         }
     }
     found
+}
+
+fn numbered_part<'a>(name: &'a str, folder: &str) -> &'a str {
+    after_show(name, folder).unwrap_or_else(|| {
+        name.strip_prefix(folder)
+            .unwrap_or(name)
+            .trim_start_matches([' ', '.', '-', '_'])
+    })
 }
 
 /// What follows the show and ` - ` in a name [`target_name`] gave in the show's folder. The show

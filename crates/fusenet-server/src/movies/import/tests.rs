@@ -7,6 +7,7 @@ fn plan(dir: &TempDir, folder: &str) -> Plan {
     let library = dir.path().join("library");
     fs::create_dir_all(&library).unwrap();
     Plan {
+        stem: None,
         storage: library.join(".fusenet/job"),
         library,
         folder: folder.to_owned(),
@@ -216,9 +217,10 @@ fn an_import_leaves_another_folders_video_where_it_is() {
 }
 
 #[test]
-fn a_movie_import_cannot_follow_a_link_in_the_movie_directory() {
+fn custom_movie_names_cannot_follow_a_link_in_the_movie_directory() {
     let dir = TempDir::new("movie-linked-destination");
-    let plan = plan(&dir, "Fjord (2002)");
+    let mut plan = plan(&dir, "Fjord (2002)");
+    plan.stem = Some("Fjord".into());
     let elsewhere = dir.path().join("elsewhere");
     fs::create_dir(&elsewhere).unwrap();
     std::os::unix::fs::symlink(&elsewhere, plan.library.join(&plan.folder)).unwrap();

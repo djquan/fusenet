@@ -394,6 +394,16 @@ pub fn is_folder(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|found| found.is_dir())
 }
 
+/// Refuse a link or an ordinary file where a library import needs a directory.
+pub fn check_directory(path: &Path) -> io::Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(found) if found.is_dir() => Ok(()),
+        Ok(_) => Err(io::ErrorKind::NotADirectory.into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
 /// The quality in the brackets that end a name an import gave: `720p HDTV` of
 /// `Show - S01E01 - Pilot [720p HDTV]`.
 pub fn named_quality(stem: &str) -> Option<Quality> {

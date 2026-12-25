@@ -328,6 +328,10 @@ pub struct Downloads {
     pub default_pp: Pp,
     /// Rules for files of an unpack job.
     pub output_policy: fusenet::OutputPolicy,
+    /// How the watcher names a video in an episode's season folder.
+    pub episode_format: Option<fusenet::NamePattern>,
+    /// How the watcher names a video inside a movie's library folder.
+    pub movie_format: Option<fusenet::NamePattern>,
     /// Permission bits for a published folder and its files.
     pub permissions: Option<FileMode>,
     /// NZBs dropped in this folder are added.
@@ -354,6 +358,8 @@ impl Default for Downloads {
             bandwidth_max: None,
             default_pp: Pp::UnpackDelete,
             output_policy: fusenet::OutputPolicy::default(),
+            episode_format: None,
+            movie_format: None,
             permissions: None,
             watch_dir: None,
             no_dupes: NoDupes::default(),

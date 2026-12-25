@@ -1009,7 +1009,7 @@ async fn movie_naming_uses_the_catalog_title_year_and_id_and_keeps_the_extension
     world.step().await;
     let year = world.year(-100);
     let path = format!("Quiet Harbor ({year})/Quiet Harbor - {year} [tmdb-7] [1080p WEB-DL].mkv");
-    assert_eq!(world.library_files(), [path.clone()]);
+    assert_eq!(world.library_files(), std::slice::from_ref(&path));
     assert_eq!(
         std::fs::read(world.library.join(&path)).unwrap(),
         world.video(0)

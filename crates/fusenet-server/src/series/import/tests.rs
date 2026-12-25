@@ -18,7 +18,7 @@ fn adopt(
     season: u16,
     number: u16,
 ) -> io::Result<Option<(String, u64, Quality)>> {
-    Ok(filed(season_dir, folder, season)?
+    Ok(filed(season_dir, folder, season, |_| false)?
         .into_iter()
         .find(|file| file.episodes.contains(&number))
         .map(|file| (file.name, file.size, file.quality)))
@@ -33,6 +33,7 @@ fn import(plan: &Plan) -> Result<Imported, ImportError> {
         |text| serde_json::from_str(&text).unwrap(),
     );
     let plan = Plan {
+        format: plan.format.clone(),
         placing: noted,
         library: plan.library.clone(),
         folder: plan.folder.clone(),
@@ -277,6 +278,7 @@ fn plan(tmp: &TempDir, parts: Vec<Part>) -> Plan {
     let library = tmp.path().join("library");
     fs::create_dir_all(&library).unwrap();
     Plan {
+        format: None,
         library,
         folder: "Show (2005)".to_owned(),
         storage: tmp.path().join("complete/Show.S01.1080p.WEB-GRP"),
@@ -695,7 +697,7 @@ fn an_empty_video_is_no_episode_and_stays_where_it_is() {
         .join(season)
         .join("Show (2005) - S01E01 - Title 1 [720p HDTV].mkv");
     write(&empty, b"");
-    let of = |library: &Path| on_disk(library, "Show (2005)", &BTreeSet::from([(1, 1)]));
+    let of = |library: &Path| on_disk(library, "Show (2005)", &BTreeSet::from([(1, 1)]), false);
 
     assert!(
         of(&plan.library).is_empty(),
@@ -970,10 +972,11 @@ fn the_settings_refuse_paths_and_episode_patterns_that_lose_the_number() {
 }
 
 #[test]
-fn a_library_import_cannot_follow_a_link_in_the_show_or_season_directory() {
+fn custom_episode_names_cannot_follow_a_link_in_the_show_or_season_directory() {
     for below in ["Show (2005)", "Show (2005)/Season 01"] {
         let tmp = TempDir::new("library-linked-destination");
-        let plan = plan(&tmp, parts()[..1].to_vec());
+        let mut plan = plan(&tmp, parts()[..1].to_vec());
+        plan.format = fusenet::NamePattern::parse("{episode}", &["episode"], false);
         let elsewhere = tmp.path().join("elsewhere");
         fs::create_dir(&elsewhere).unwrap();
         let link = plan.library.join(below);

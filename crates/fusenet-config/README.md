@@ -62,6 +62,8 @@ Every key is optional unless it says required. `x`, `x_env` and `x_file` are one
 | `default_pp` | 3 | 0 to 3 |
 | `permissions` | none | Octal like `0775`, with read, write and execute for the owner |
 | `no_dupes` | `off` | `off`, `discard`, `pause`, `fail`, `tag` |
+| `episode_format` | none | Custom episode file stem in the season folder, for example `"{episode} - {title} [{quality}]"` |
+| `movie_format` | none | Custom movie file stem in its library folder, for example `"{title} - {year} [tmdb-{tmdb}]"` |
 | `sort_format` | none | Sort unpacked downloads inside the job folder, for example `"{category}/{extension}/{index} - {stem}"`. The original extension is added automatically. [Sorting rules](#sorting-downloads) |
 | `unpack_archives` | `false` | [Unpack ZIP, 7z, encrypted single-volume RAR 4 and nested archives](../fusenet-cli/README.md#extended-unpacking) with the system 7-Zip decoder |
 | `cleanup_list` | `[]` | Omit files with these extensions from unpacked jobs, for example `["nfo", "sfv"]`. If every file matches, the job fails and keeps its work directory |
@@ -213,3 +215,11 @@ Set **Sort finished files** in **Settings > Downloads** or set `sort_format` und
 | `{index}` | Position among the remaining files, starting at `01` |
 
 For example, `"{extension}/{job} - {index}"` turns the first file `clip.MKV` of the job `Fjord` into `Fjord/mkv/Fjord - 01.MKV`. Paths use `/` and stay inside the job folder. Patterns allow up to eight components and 16 fields in 512 bytes. Two files with the same name get separate numbers. If a job stopped while publishing, restore the original rules before resuming it.
+
+## Naming library files
+
+**Episode name** and **Movie name** in **Settings > Downloads** control future imports. They leave the library folders and existing files in place. Each pattern names one file without its extension. Empty settings keep the original names. Custom patterns require real show, season and movie directories. The default naming mode continues to support libraries split across disks using directory links.
+
+- Start `episode_format` with `{episode}` or `{series} - {episode}` so a restart can identify the video. For example, `"{episode} - {title} - {series} [{quality}]"` gives `S01E02 - Diversity Day - The Office (2005) [1080p WEB-DL].mkv`. The series field uses the folder name, `{season}` gives two digits and `{episode}` includes every episode in the video.
+- Use `{movie}` for the movie folder name, or combine `{title}`, `{year}`, `{tmdb}` and `{quality}`. A missing year gives `unknown`. The movie title and ID come from the catalog.
+- If a field is unusable or a long name would drop the episode number, the importer uses the original naming rule. A restart honors an existing placement claim even if the format changed.
