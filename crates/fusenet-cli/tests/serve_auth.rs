@@ -945,59 +945,30 @@ async fn a_burst_of_wrong_logins_does_not_hold_up_a_poll() {
     .await;
     let key = serve.key("api_key");
     let poll = Req::get(&format!("/api?mode=queue&apikey={key}"));
-    // The server hashes the eight one after another, so between one answer and the next it is
-    // busy with a slow hash and has more waiting. A server that hashed them at once would
-    // give the answers together, with no time between them to poll in.
-    let logins: Vec<_> = (1..=8)
-        .map(|n| {
-            let request = login(&serve, "wrong password");
-            let (addr, source) = (serve.addr, format!("127.0.3.{n}"));
-            tokio::spawn(async move {
-                let response =
-                    support::serve::send(addr, Some(source.parse().unwrap()), &request).await;
-                (response.status, Instant::now())
-            })
-        })
-        .collect();
-    let mut polls = Vec::new();
-    while logins.iter().filter(|login| login.is_finished()).count() < 3 {
-        let started = Instant::now();
-        let response = serve.send(&poll).await;
-        assert_eq!(response.status, 200);
-        polls.push((started.elapsed(), Instant::now()));
-        tokio::time::sleep(Duration::from_millis(20)).await;
+    // Submit the whole burst before polling. The hasher unit tests check serialization
+    // directly. Here the API must answer while password work is still outstanding.
+    let mut logins = tokio::task::JoinSet::new();
+    for n in 1..=8 {
+        let request = login(&serve, "wrong password");
+        let source = format!("127.0.3.{n}").parse().unwrap();
+        let reply = support::serve::sent(serve.addr, Some(source), &request).await;
+        logins.spawn(async move { reply.await.unwrap().status });
     }
-    let mut answered = Vec::new();
-    for login in logins {
-        if login.is_finished() {
-            let (status, at) = login.await.unwrap();
-            assert_eq!(status, 401);
-            answered.push(at);
-        } else {
-            login.abort();
+    let during = async {
+        assert_eq!(logins.join_next().await.unwrap().unwrap(), 401);
+        assert_eq!(serve.send(&poll).await.status, 200);
+        while let Some(reply) = logins.try_join_next() {
+            assert_eq!(reply.unwrap(), 401);
         }
-    }
-    answered.sort();
-    let between: Vec<usize> = answered[..3]
-        .windows(2)
-        .map(|pair| {
-            polls
-                .iter()
-                .filter(|(_, at)| (pair[0]..pair[1]).contains(at))
-                .count()
-        })
-        .collect();
-    let mut took: Vec<_> = polls.iter().map(|(took, _)| *took).collect();
-    took.sort();
-    println!(
-        "polls between the answers to three of eight wrong logins: {between:?}; median {:?}, worst {:?}",
-        took[took.len() / 2],
-        took[took.len() - 1]
-    );
-    assert!(
-        between.iter().all(|&count| count >= 2),
-        "a poll waited for a hash, or the hashes ran together: {between:?} polls between answers"
-    );
+        assert!(
+            !logins.is_empty(),
+            "the poll waited for the entire login burst"
+        );
+        while let Some(reply) = logins.join_next().await {
+            assert_eq!(reply.unwrap(), 401);
+        }
+    };
+    tokio::time::timeout(PATIENCE, during).await.unwrap();
 }
 
 #[tokio::test]
