@@ -3323,3 +3323,57 @@ async fn library_rescan_matches_an_unknown_file_and_only_forgets_a_missing_file_
     assert_eq!(response.status, 200, "{}", response.text());
     assert_eq!(file(), None);
 }
+
+#[tokio::test]
+async fn library_migration_reads_an_app_again_and_keeps_its_seasons_and_resolution() {
+    let other = World::start("migration-origin").await;
+    other.add(526, "1080p", "all").await;
+    let w = World::start("migration-local").await;
+    let file = w
+        .library
+        .root
+        .join("tv/The Office (2005)/The.Office.S01E01.mkv");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, b"video").unwrap();
+    let path = &w.stack.serve.config;
+    let original = std::fs::read_to_string(path).unwrap();
+    let key = other.stack.key();
+    std::fs::write(path,format!("{original}\n[[app]]\nname=\"My shows\"\nkind=\"sonarr\"\nurl=\"{}/sonarr\"\napi_key=\"{key}\"\nfusenet_url=\"http://fusenet:7272\"\ncategory=\"tv\"\nsync=\"off\"\n",other.origin())).unwrap();
+    let reload = w.form("/settings/reload/import", &[]).await;
+    assert_eq!(reload.status, 303, "{}", reload.text());
+    let app = ("app", "My shows");
+    let import = w.get("/settings/import").await.text();
+    assert!(import.contains("My shows"), "missing configured source");
+    let preview = w.form("/settings/library/catalogue", &[app]).await;
+    assert_eq!(preview.status, 200, "{}", preview.text());
+    let html = preview.text();
+    assert!(
+        html.contains("The Office") && html.contains("1080p") && !html.contains(&key),
+        "{html}"
+    );
+    let stamp = html
+        .split_once("name=\"stamp\" value=\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    assert_eq!(
+        w.db()
+            .query_row("SELECT count(*) FROM series", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    let answer = w
+        .form(
+            "/settings/library/migrate",
+            &[app, ("stamp", stamp), ("pick", "0"), ("monitor", "yes")],
+        )
+        .await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    let db = w.db();
+    let result:(String,i64,i64)=db.query_row("SELECT resolution,sum(e.monitored),count(e.file) FROM series s JOIN episode e ON s.id=e.series GROUP BY s.id",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+    assert_eq!(result, ("1080p".into(), 4, 1));
+    assert_eq!(std::fs::read(file).unwrap(), b"video");
+    assert!(w.searches().is_empty());
+}
