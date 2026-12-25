@@ -3492,6 +3492,15 @@ async fn migrate_from_sonarr(extra: bool) {
     let result:(String,i64,i64)=db.query_row("SELECT resolution,sum(e.monitored),count(e.file) FROM series s JOIN episode e ON s.id=e.series GROUP BY s.id",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
     assert_eq!(result, ("1080p".into(), 4, 1));
     assert_eq!(
+        w.tvmaze
+            .requests()
+            .iter()
+            .filter(|path| path.contains("/episodes?"))
+            .count(),
+        1,
+        "adopt the very episodes checked against Sonarr"
+    );
+    assert_eq!(
         db.query_row("SELECT root_id FROM series", [], |row| row
             .get::<_, Option<i64>>(0))
             .unwrap(),
