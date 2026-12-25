@@ -35,7 +35,7 @@ struct Discover<'a> {
     previous: Option<u32>,
     next: Option<u32>,
     error: Option<String>,
-    resolutions: [Choice<ResolutionFilter>; RESOLUTIONS.len()],
+    resolutions: Vec<Choice<ResolutionFilter>>,
 }
 
 pub(super) async fn page(
@@ -56,7 +56,7 @@ pub(super) async fn page(
         error: None,
         previous: None,
         next: None,
-        resolutions: RESOLUTIONS,
+        resolutions: RESOLUTIONS.into(),
     };
     let Some(selected) = selected else {
         if let Some(id) = visit.params.get("id") {
