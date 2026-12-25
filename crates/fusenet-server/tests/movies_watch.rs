@@ -994,3 +994,30 @@ async fn a_matching_release_gone_from_a_title_search_rules_out_only_leaks_by_id(
         Some(SearchNote::NothingFound)
     );
 }
+
+#[tokio::test]
+async fn movie_naming_uses_the_catalog_title_year_and_id_and_keeps_the_extension() {
+    let mut spec = Spec::new(&[("film.mkv", 100_000)]);
+    spec.downloads = "movie_format = '{title} - {year} [tmdb-{tmdb}] [{quality}]'";
+    let mut world = World::start(spec).await;
+    world
+        .tmdb
+        .set_movies(vec![world.film(7, "Quiet Harbor", -100, Some(-10))]);
+    offer(&world, &[named(&world, -100, "1080p.WEB-DL.H264")]);
+    let id = world.add(7).await;
+    world.step().await;
+    let job = world.job_of(id).await;
+    world.completed(&job).await;
+    world.step().await;
+    let year = world.year(-100);
+    let path = format!("Quiet Harbor ({year})/Quiet Harbor - {year} [tmdb-7] [1080p WEB-DL].mkv");
+    assert_eq!(world.library_files(), std::slice::from_ref(&path));
+    assert_eq!(
+        std::fs::read(world.library.join(&path)).unwrap(),
+        world.video(0)
+    );
+    assert_eq!(
+        world.view(id).await.movie.file.unwrap().path.to_str(),
+        Some(path.as_str())
+    );
+}

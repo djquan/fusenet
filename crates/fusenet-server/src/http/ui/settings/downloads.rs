@@ -35,7 +35,9 @@ use crate::http::pages::render;
 use crate::http::reply;
 use crate::http::ui::{Chrome, Visit};
 
-const KEYS: [(&str, &str); 14] = [
+const KEYS: [(&str, &str); 16] = [
+    ("episode_format", "episode_format"),
+    ("movie_format", "movie_format"),
     ("sort_format", "sort_format"),
     ("unpack_archives", "unpack_archives"),
     ("ignore_samples", "ignore_samples"),
@@ -84,6 +86,8 @@ fn path_text(path: &Option<PathBuf>) -> String {
 
 #[derive(Debug, Clone)]
 pub struct Values {
+    episode_format: String,
+    movie_format: String,
     sort_format: String,
     unpack_archives: bool,
     ignore_samples: bool,
@@ -110,6 +114,16 @@ impl Values {
             HistoryRetention::Number(n) => ("number", n.to_string()),
         };
         Self {
+            episode_format: downloads
+                .episode_format
+                .as_ref()
+                .map_or("", fusenet::NamePattern::as_str)
+                .to_owned(),
+            movie_format: downloads
+                .movie_format
+                .as_ref()
+                .map_or("", fusenet::NamePattern::as_str)
+                .to_owned(),
             sort_format: downloads
                 .output_policy
                 .sort_format
@@ -143,6 +157,8 @@ impl Values {
     fn from_form(fields: &[(String, String)], prefix: &str) -> Self {
         let text = |name| field(fields, &format!("{prefix}{name}")).trim().to_owned();
         Self {
+            episode_format: text("episode_format"),
+            movie_format: text("movie_format"),
             sort_format: text("sort_format"),
             unpack_archives: text("unpack_archives") == "on",
             ignore_samples: text("ignore_samples") == "on",
@@ -317,6 +333,28 @@ fn apply(document: &mut DocumentMut, change: &Change, now: &Settings, unchanged:
     let edits = [
         (
             edited(
+                values.movie_format
+                    != was
+                        .movie_format
+                        .as_ref()
+                        .map_or("", fusenet::NamePattern::as_str),
+                &["movie_format"],
+            ),
+            "movie_format",
+        ),
+        (
+            edited(
+                values.episode_format
+                    != was
+                        .episode_format
+                        .as_ref()
+                        .map_or("", fusenet::NamePattern::as_str),
+                &["episode_format"],
+            ),
+            "episode_format",
+        ),
+        (
+            edited(
                 values.sort_format
                     != was
                         .output_policy
@@ -407,6 +445,8 @@ fn apply(document: &mut DocumentMut, change: &Change, now: &Settings, unchanged:
     };
     for (_, key) in edits.iter().filter(|(edited, _)| *edited) {
         match *key {
+            "episode_format" => text_key(table, key, &values.episode_format),
+            "movie_format" => text_key(table, key, &values.movie_format),
             "sort_format" => text_key(table, key, &values.sort_format),
             "unpack_archives" => put(table, key, Value::from(values.unpack_archives)),
             "ignore_samples" => put(table, key, Value::from(values.ignore_samples)),
@@ -483,6 +523,18 @@ fn draw(values: &Values, errors: &Errors) -> Fields {
                 .hint("Empty: never pause. For example 10GB."),
         ]),
         jobs: all(vec![
+            Field::text(
+                p,
+                "movie_format",
+                "Movie name ({title} - {year})",
+                &values.movie_format,
+            ),
+            Field::text(
+                p,
+                "episode_format",
+                "Episode name ({episode} - {title})",
+                &values.episode_format,
+            ),
             Field::text(
                 p,
                 "sort_format",

@@ -46,6 +46,8 @@ pub struct Spec {
     pub indexer: bool,
     /// The line of the key in `[movies]`.
     pub key: String,
+    /// More lines of `[downloads]`.
+    pub downloads: &'static str,
     /// More lines of `[movies]`.
     pub movies: &'static str,
 }
@@ -56,6 +58,7 @@ impl Spec {
             files: files.to_vec(),
             indexer: true,
             key: format!("api_key = \"{TMDB_KEY}\""),
+            downloads: "",
             movies: "",
         }
     }
@@ -113,7 +116,7 @@ impl World {
             .unwrap();
         let mut text = format!(
             "work_dir = \"{work}\"\n\n[web]\nlisten = \"127.0.0.1:7272\"\n\n\
-             [downloads]\ncomplete_dir = \"{complete}\"\n\n\
+             [downloads]\ncomplete_dir = \"{complete}\"\n{downloads}\n\n\
              [movies]\nmetadata_url = \"{tmdb}\"\n{key}\n{extra}\n\n\
              [[category]]\nname = \"films\"\ndir = \"{library}\"\n\n\
              [[server]]\nname = \"news\"\nhost = \"127.0.0.1\"\nport = {port}\ntls = false\n\
@@ -123,6 +126,7 @@ impl World {
             tmdb = tmdb.url(),
             key = spec.key,
             extra = spec.movies,
+            downloads = spec.downloads,
             library = library.display(),
             port = news.addr().port(),
         );

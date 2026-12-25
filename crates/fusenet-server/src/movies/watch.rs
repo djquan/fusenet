@@ -299,7 +299,28 @@ impl Watch {
                 grab.grabbed,
             )
         });
+        let snapshot = self.app.snapshot();
+        let stem = snapshot
+            .settings
+            .downloads
+            .movie_format
+            .as_ref()
+            .and_then(|pattern| {
+                pattern.render(&[
+                    ("movie", &movie.folder),
+                    ("title", &movie.title),
+                    (
+                        "year",
+                        &movie
+                            .year
+                            .map_or_else(|| "unknown".to_owned(), |year| year.to_string()),
+                    ),
+                    ("tmdb", &movie.tmdb.to_string()),
+                    ("quality", &grab.picture.quality.to_string()),
+                ])
+            });
         let plan = Plan {
+            stem,
             library,
             folder: movie.folder,
             storage: storage.to_owned(),

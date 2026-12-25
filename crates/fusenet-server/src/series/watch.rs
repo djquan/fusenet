@@ -320,6 +320,13 @@ impl Watch {
             return Ok(());
         };
         let plan = Plan {
+            format: self
+                .app
+                .snapshot()
+                .settings
+                .downloads
+                .episode_format
+                .clone(),
             taken: (rows.episodes.iter())
                 .filter_map(|episode| Some(episode.file.as_ref()?.path.clone()))
                 .chain(leaving)

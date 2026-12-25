@@ -118,8 +118,17 @@ impl Series {
             .filter_map(|episode| Some((episode.season, episode.number?)))
             .collect();
         let of = folder.clone();
+        let custom = self
+            .inner
+            .live
+            .snapshot()
+            .settings
+            .downloads
+            .episode_format
+            .is_some();
         let files =
-            tokio::task::spawn_blocking(move || import::on_disk(&library, &of, &episodes)).await;
+            tokio::task::spawn_blocking(move || import::on_disk(&library, &of, &episodes, custom))
+                .await;
         OnDisk {
             folder,
             files: files.unwrap_or_else(|error| {

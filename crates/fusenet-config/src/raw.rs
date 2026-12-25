@@ -151,6 +151,8 @@ struct RawWeb {
 #[serde(deny_unknown_fields)]
 struct RawDownloads {
     sort_format: Option<String>,
+    episode_format: Option<String>,
+    movie_format: Option<String>,
     #[serde(default)]
     unpack_archives: bool,
     #[serde(default)]
@@ -742,7 +744,52 @@ fn downloads_of(raw: RawDownloads) -> Result<Downloads, ConfigError> {
             Some(pattern)
         }
     };
+    let episode_format = match set(raw.episode_format) {
+        None => None,
+        Some(text) => {
+            // An episode number at the front, optionally after the show, can be read back
+            // after a crash even if the format changed while the server was down.
+            let prefix = text
+                .strip_prefix("{series}")
+                .unwrap_or(&text)
+                .trim_start_matches([' ', '.', '-', '_']);
+            let Some(pattern) = fusenet::NamePattern::parse(
+                &text,
+                &["series", "episode", "title", "quality", "season"],
+                false,
+            )
+            .filter(|_| {
+                prefix.strip_prefix("{episode}").is_some_and(|rest| {
+                    rest.is_empty() || rest.starts_with([' ', '.', '-', '_', '[', '('])
+                })
+            }) else {
+                return refuse(
+                    TABLE,
+                    "`episode_format` must be one file name starting with {episode} or {series} - {episode}, with optional {title}, {season} and {quality}",
+                );
+            };
+            Some(pattern)
+        }
+    };
+    let movie_format = match set(raw.movie_format) {
+        None => None,
+        Some(text) => {
+            let Some(pattern) = fusenet::NamePattern::parse(
+                &text,
+                &["movie", "title", "year", "tmdb", "quality"],
+                false,
+            ) else {
+                return refuse(
+                    TABLE,
+                    "`movie_format` must be one file name using {movie}, {title}, {year}, {tmdb} or {quality}",
+                );
+            };
+            Some(pattern)
+        }
+    };
     Ok(Downloads {
+        episode_format,
+        movie_format,
         output_policy: fusenet::OutputPolicy {
             sort_format,
             category: None,
