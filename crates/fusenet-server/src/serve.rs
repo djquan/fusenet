@@ -372,6 +372,7 @@ pub async fn run(options: ServeOptions) -> Result<Stopped, ServeError> {
     Watch::new(app.clone()).spawn();
     movies::Watch::new(app.clone()).spawn();
     Notify::new(app.clone()).spawn();
+    let rss = tokio::spawn(crate::rss::run(app.clone()));
     let automation = tokio::spawn(crate::automation::run(app.clone()));
     tracing::info!(%listen, "listening");
 
@@ -387,6 +388,7 @@ pub async fn run(options: ServeOptions) -> Result<Stopped, ServeError> {
         }
     };
     tracing::info!(?stopped, "stopping");
+    rss.abort();
     automation.abort();
     app.hub().close();
     let _ = stop.send(());

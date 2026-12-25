@@ -47,6 +47,8 @@ pub enum MetaKey {
     LibraryStrays,
     /// The recurring windows, wire quotas and daily backup time as JSON.
     Automation,
+    /// Search subscriptions with their recent release fingerprints.
+    Subscriptions,
     /// The last successful automatic backup, as a UTC date.
     LastBackup,
 }
@@ -70,6 +72,7 @@ impl MetaKey {
             Self::Libraries => "libraries",
             Self::LibraryStrays => "library_strays",
             Self::Automation => "automation",
+            Self::Subscriptions => "subscriptions",
             Self::LastBackup => "last_backup",
         }
     }

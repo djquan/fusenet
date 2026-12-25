@@ -27,5 +27,6 @@
 <form id="automation" method="post" action="{{ chrome.base }}/settings/downloads/automation">
 <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
 <button class="btn" type="submit">Schedules, quotas and backups</button>
+<button class="btn" type="submit" formaction="{{ chrome.base }}/settings/downloads/rss">RSS rules</button>
 </form>
 {% endblock %}

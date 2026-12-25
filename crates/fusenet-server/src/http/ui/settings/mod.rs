@@ -27,6 +27,7 @@ mod library;
 mod migrate;
 mod movies;
 mod notifications;
+mod rss;
 mod scan;
 mod security;
 mod series;
@@ -99,6 +100,7 @@ impl Which {
 pub enum Action {
     Automation(bool),
     Bulk(bool),
+    Rss,
     Scan(bool),
     Migrate(bool),
     Servers(servers::Action),
@@ -122,6 +124,7 @@ pub fn parse(path: &str) -> Option<Action> {
         ["categories", rest @ ..] => categories::parse(rest).map(Action::Categories),
         ["downloads", "automation"] => Some(Action::Automation(false)),
         ["downloads", "schedule"] => Some(Action::Automation(true)),
+        ["downloads", "rss"] => Some(Action::Rss),
         ["downloads", "save"] => Some(Action::Downloads),
         ["library", "catalogue"] => Some(Action::Migrate(false)),
         ["library", "migrate"] => Some(Action::Migrate(true)),
@@ -279,6 +282,7 @@ pub async fn run(
         Action::Downloads => downloads::run(visit, chrome, fields).await,
         Action::Series => series::run(visit, chrome, fields).await,
         Action::Automation(save) => automation::run(visit, chrome, fields, save).await,
+        Action::Rss => rss::run(visit, chrome, fields).await,
         Action::Bulk(apply) => bulk::run(visit, chrome, fields, apply).await,
         Action::Migrate(apply) => migrate::run(visit, chrome, fields, apply).await,
         Action::Scan(apply) => scan::run(visit, chrome, fields, apply).await,
