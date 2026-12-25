@@ -148,11 +148,12 @@ async fn the_sums_the_database_makes_are_the_sums_of_the_rows_for_every_boundary
     };
     let totals = store.server_sums(saturday).await.unwrap();
     assert_eq!(totals.day, by_hand("2026-12-05", "2026-12-05"));
+    assert_eq!(totals.week, by_hand("2026-11-30", "2026-12-05"));
+    assert_eq!(totals.month, by_hand("2026-12-01", "2026-12-05"));
     assert_eq!(
-        totals.week,
-        by_hand("2026-11-30", "2027-01-31"),
-        "a week is counted from its Monday and there is no end to it but the data's"
+        totals.total,
+        by_hand("2026-11-01", "2027-01-31"),
+        "later days stay in the all-time total after the clock moves back"
     );
-    assert_eq!(totals.month, by_hand("2026-12-01", "2027-01-31"));
     store.shutdown().await.unwrap();
 }
