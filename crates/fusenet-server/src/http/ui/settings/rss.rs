@@ -57,7 +57,7 @@ pub(super) async fn run(v: &Visit, chrome: &Chrome, fields: &[(String, String)])
                 interval: value("interval").parse().unwrap_or(0),
                 indexer,
             };
-            if !filter.valid(app) {
+            if !filter.valid(&v.snap.settings) {
                 return bad();
             }
             filter.matches(app).await

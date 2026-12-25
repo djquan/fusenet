@@ -86,9 +86,7 @@ impl Filter {
         let max = size(&self.max, u64::MAX)?;
         (min <= max).then_some((min, max))
     }
-    pub fn valid(&self, app: &AppState) -> bool {
-        let snapshot = app.snapshot();
-        let settings = &snapshot.settings;
+    pub fn valid(&self, settings: &fusenet_config::Settings) -> bool {
         (!self.query.is_empty() || terms(&self.include).next().is_some())
             && [
                 &self.query,
@@ -103,17 +101,15 @@ impl Filter {
             && self.range().is_some()
             && (self.category.is_empty()
                 || settings.categories.iter().any(|c| c.name == self.category))
-            && self.indexer.is_none_or(|id| {
-                settings
-                    .indexers
-                    .iter()
-                    .any(|s| s.enabled && s.id.get() == id)
-            })
+            && settings
+                .indexers
+                .iter()
+                .any(|source| source.enabled && self.indexer.is_none_or(|id| source.id.get() == id))
     }
 
     pub async fn matches(&self, app: &AppState) -> Option<Vec<Post>> {
         let snap = app.snapshot();
-        if !self.valid(app) {
+        if !self.valid(&snap.settings) {
             return None;
         }
         let mut request = Request::new(Function::Search);
@@ -138,11 +134,13 @@ impl Filter {
             return None;
         }
         let (min, max) = self.range()?;
+        let include: Vec<_> = terms(&self.include).collect();
+        let exclude: Vec<_> = terms(&self.exclude).collect();
         let keep = |post: &Post| {
             let item = &post.best().item;
             let title = item.title.to_lowercase();
-            terms(&self.include).all(|s| title.contains(&s))
-                && !terms(&self.exclude).any(|s| title.contains(&s))
+            include.iter().all(|s| title.contains(s))
+                && !exclude.iter().any(|s| title.contains(s))
                 && item
                     .size
                     .map_or(self.min.is_empty() && self.max.is_empty(), |b| {

@@ -77,6 +77,6 @@ In **Settings → Notifications**, choose events for each Pushover, Discord, Tel
 
 ## Subscribe to an indexer feed
 
-Go to **Settings → Downloads → RSS rules**. Choose a configured Newznab indexer or use all enabled indexers. Enter a search or at least one required term. Separate terms with commas. Every included term must occur in the title, and any excluded term rules it out. Matching ignores case. Optional size limits require a known release size.
+Go to **Settings → Downloads → RSS rules**. Enable at least one Newznab indexer before subscribing. Choose one indexer or use all enabled indexers. Enter a search or at least one required term. Separate terms with commas. Every included term must occur in the title, and any excluded term rules it out. Matching ignores case. Optional size limits require a known release size.
 
 **Preview** reads the latest 100 results without adding a job. **Subscribe** starts with future matches unless you select **Include current matches**. Each check tries up to ten new matches. The interval is 15 to 1,440 minutes. Up to 32 rules can be active. Each remembers the last 2,048 matching release titles and also checks the job history. Removing a rule leaves existing jobs in place.
