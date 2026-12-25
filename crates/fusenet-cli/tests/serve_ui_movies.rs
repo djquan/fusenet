@@ -1371,3 +1371,89 @@ async fn a_director_follow_leaves_their_acting_roles_alone() {
             .contains(&format!("{director}/unfollow"))
     );
 }
+
+#[tokio::test]
+async fn a_watchlist_import_resolves_imdb_and_trakt_movies_without_following_export_urls() {
+    let world = World::start("movie-watchlist", Some(TMDB_KEY)).await;
+    world.tmdb.set_movies(vec![
+        film(603, "Northern", 90, None).imdb("tt0000603"),
+        film(604, "Southern", 180, None).imdb("tt0000604"),
+        film(605, "Eastern", 60, None).imdb("tt0000605"),
+    ]);
+    let path = "/movies/discover/import";
+    assert!(world.page("/movies/discover").await.contains(path));
+    let invalid = "Const,Title\ntt0000603,Valid\nhttps://elsewhere/9,Invalid";
+    let asked = world.tmdb.requests();
+    assert_eq!(
+        world.form(path, &[("watchlist", invalid)]).await.status,
+        400
+    );
+    assert_eq!(world.tmdb.requests(), asked);
+
+    let csv = "\u{feff}Position,Const,Description,Title,Title Type,URL\r\n1,tt0000603,\"One,\nTwo\",Northern,Movie,https://elsewhere/ignored\r\n2,tt0000605,,Eastern,TV Series,\r\n3,tt0000603,,,Movie,";
+    let fields = [("watchlist", csv), ("resolution", "1080p")];
+    assert_eq!(world.form(path, &fields).await.status, 303);
+    world
+        .until("/movies", |page| page.contains("Northern"))
+        .await;
+    let json = r#"[{"type":"show","show":{"ids":{"tmdb":605}}},
+                   {"type":"movie","movie":{"ids":{"tmdb":603}}},
+                   {"type":"movie","movie":{"ids":{"tmdb":604}}},
+                   {"type":"movie","movie":{"ids":{"imdb":"tt0000999"}}}]"#;
+    assert_eq!(world.form(path, &[("watchlist", json)]).await.status, 303);
+    world
+        .until("/movies", |page| page.contains("Southern"))
+        .await;
+    world
+        .until("/movies/discover", |page| page.contains("1 unmatched"))
+        .await;
+    assert!(!world.page("/movies").await.contains("Eastern"));
+    assert_eq!(world.stored("resolution"), "1080p");
+    let asked = world.tmdb.requests();
+    assert_eq!(
+        asked
+            .iter()
+            .filter(|path| path.starts_with("/3/find/tt0000603?"))
+            .count(),
+        1
+    );
+    assert!(
+        !asked
+            .iter()
+            .any(|path| path.contains("elsewhere") || path.contains("tt0000605"))
+    );
+    assert_eq!(world.form("/movies/discover/clear", &[]).await.status, 303);
+    assert!(!world.page("/movies/discover").await.contains("1 unmatched"));
+    assert!(world.page("/movies").await.contains("Southern"));
+}
+
+#[tokio::test]
+async fn clearing_a_watchlist_stops_the_movie_that_tmdb_is_still_reading() {
+    let world = World::start("movie-cancel-import", Some(TMDB_KEY)).await;
+    world.tmdb.set_faults(HttpFaults {
+        hold: true,
+        only: "/movie/604",
+        ..HttpFaults::default()
+    });
+    let path = "/movies/discover/import";
+    let queue = r#"[{"movie":{"ids":{"tmdb":604}}}]"#;
+    assert_eq!(world.form(path, &[("watchlist", queue)]).await.status, 303);
+    world
+        .until("/movies/discover", |page| {
+            page.contains("1 pending")
+                && world
+                    .tmdb
+                    .requests()
+                    .iter()
+                    .any(|url| url.starts_with("/3/movie/604?"))
+        })
+        .await;
+    assert_eq!(world.form("/movies/discover/clear", &[]).await.status, 303);
+    let next = r#"[{"movie":{"ids":{"tmdb":605}}}]"#;
+    assert_eq!(world.form(path, &[("watchlist", next)]).await.status, 303);
+    world.tmdb.set_faults(HttpFaults::default());
+    let list = world
+        .until("/movies", |page| page.contains("Night Train"))
+        .await;
+    assert!(!list.contains("Low Tide"));
+}
