@@ -5629,3 +5629,18 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
 .discover-tools input {
   width: 9rem;
 }
+
+.bulk-pick {
+  display: flex;
+  align-items: center;
+  gap: .85rem;
+  min-block-size: 3.5rem;
+  padding: .65rem .75rem;
+  border-bottom: 1px solid var(--rule);
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.bulk-pick:has(:checked) {
+  background: var(--selected);
+}

@@ -17,6 +17,7 @@
 //! that a typo in one field does not cost the others; it is `no-store`, and no other answer has it.
 
 mod apps;
+mod bulk;
 mod categories;
 mod downloads;
 mod form;
@@ -95,6 +96,7 @@ impl Which {
 /// What a button of a Settings page asks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
+    Bulk(bool),
     Scan(bool),
     Migrate(bool),
     Servers(servers::Action),
@@ -120,6 +122,8 @@ pub fn parse(path: &str) -> Option<Action> {
         ["library", "catalogue"] => Some(Action::Migrate(false)),
         ["library", "migrate"] => Some(Action::Migrate(true)),
         ["library", "preview"] => Some(Action::Scan(false)),
+        ["library", "manage"] => Some(Action::Bulk(false)),
+        ["library", "edit"] => Some(Action::Bulk(true)),
         ["library", "apply"] => Some(Action::Scan(true)),
         ["series", "save"] => Some(Action::Series),
         ["movies", rest @ ..] => movies::parse(rest).map(Action::Movies),
@@ -270,6 +274,7 @@ pub async fn run(
         Action::Categories(action) => categories::run(visit, chrome, who, action, fields).await,
         Action::Downloads => downloads::run(visit, chrome, fields).await,
         Action::Series => series::run(visit, chrome, fields).await,
+        Action::Bulk(apply) => bulk::run(visit, chrome, fields, apply).await,
         Action::Migrate(apply) => migrate::run(visit, chrome, fields, apply).await,
         Action::Scan(apply) => scan::run(visit, chrome, fields, apply).await,
         Action::Movies(action) => movies::run(visit, chrome, action, fields).await,

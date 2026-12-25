@@ -1,0 +1,32 @@
+{% extends "app.html" %}
+{% block title %}Edit library - fusenet{% endblock %}
+{% block content %}
+<div class="list-head"><h1>Edit {% if movies %}movies{% else %}series{% endif %}</h1>
+<a class="btn" href="{{ chrome.base }}/{{ source }}">Done</a></div>
+{% if updated > 0 %}<p role="status" class="alert alert--ok">Updated · {{ updated }}</p>{% endif %}
+{% if !tags.is_empty() %}<form method="post" action="{{ chrome.base }}/settings/library/manage" class="actions">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}"><input type="hidden" name="source" value="{{ source }}">
+<label for="tag">Tag</label><select id="tag" name="tag"><option value="">All</option>
+{% for tag in tags %}<option{% if filter == tag.as_str() %} selected{% endif %}>{{ tag }}</option>{% endfor %}
+</select><button class="btn">Filter</button></form>{% endif %}
+<p class="count">{{ rows.len() }}</p>
+{% if !rows.is_empty() %}
+<form method="post" action="{{ chrome.base }}/settings/library/edit">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}"><input type="hidden" name="source" value="{{ source }}">
+<input type="hidden" name="tag" value="{{ filter }}">
+<div class="panel fields">
+<div class="field"><label for="monitor">Monitor</label>
+<select id="monitor" name="monitor"><option value="">Keep</option><option value="on">On</option><option value="off">Off</option>
+{% if !movies %}<option value="all">All episodes</option><option value="latest">Latest season</option><option value="missing">Missing episodes</option><option value="future">Future episodes</option>{% endif %}</select></div>
+<div class="field"><label for="resolution">Quality</label><select id="resolution" name="resolution"><option value="">Keep</option>
+{% for option in profiles %}<option value="{{ option.value }}">{{ option.label }}</option>{% endfor %}</select></div>
+<div class="field"><label for="upgrade">Upgrades</label><select id="upgrade" name="upgrade"><option value="">Keep</option><option value="yes">On</option><option value="no">Off</option></select></div>
+<div class="field"><label for="add-tag">Add tag</label><input id="add-tag" name="add_tag" maxlength="64"></div>
+{% if !tags.is_empty() %}<div class="field"><label for="remove-tag">Remove tag</label><select id="remove-tag" name="remove_tag"><option value="">None</option>
+{% for tag in tags %}<option>{{ tag }}</option>{% endfor %}</select></div>{% endif %}
+</div>
+<div class="actions"><button class="btn btn--primary" data-busy="Saving…">Apply selected</button></div>
+{% for row in rows %}<label class="bulk-pick"><input type="checkbox" name="pick" value="{{ row.id }}">
+<span><strong>{{ row.title }}</strong><br>{{ row.profile.base() }} · {% if row.monitored %}Monitored{% else %}Off{% endif %}{% if !row.tags.is_empty() %} · {{ row.tags }}{% endif %}</span></label>{% endfor %}
+</form>{% endif %}
+{% endblock %}
