@@ -100,6 +100,26 @@ type Assignments = HashMap<(u16, u16), EpisodeFile>;
 impl Row {
     fn assign(&self, fields: &[(String, String)]) -> Result<Assignments, String> {
         let mut assignments = self.folder.episodes();
+        // A recorded match wins over the filename, including a video shared by episodes.
+        let mut recorded = HashMap::new();
+        if let Some(known) = &self.known {
+            for file in &known.files {
+                if let (Some(path), Some(key)) = (file.path.as_deref(), file.number) {
+                    recorded
+                        .entry(std::path::Path::new(path))
+                        .or_insert_with(Vec::new)
+                        .push(key);
+                }
+            }
+            assignments.retain(|_, video| !recorded.contains_key(video.path.as_path()));
+            for video in &self.folder.videos {
+                if let Some(keys) = recorded.get(video.path.as_path()) {
+                    for key in keys {
+                        assignments.insert(*key, video.clone());
+                    }
+                }
+            }
+        }
         let mut manual = HashSet::new();
         for (key, raw) in fields {
             let Some(index) = key.strip_prefix(&format!("episode-{}-", self.index)) else {
@@ -114,6 +134,9 @@ impl Row {
                 .ok()
                 .and_then(|n| self.folder.videos.get(n))
                 .ok_or("Unknown video")?;
+            if raw == "-" && recorded.contains_key(video.path.as_path()) {
+                continue;
+            }
             assignments.retain(|_, v| v.path != video.path);
             if raw == "-" {
                 continue;
@@ -124,7 +147,11 @@ impl Row {
                 return Err("Use S01E02".into());
             };
             for number in episodes {
-                if !manual.insert((season, number)) {
+                if assignments
+                    .get(&(season, number))
+                    .is_some_and(|v| recorded.contains_key(v.path.as_path()))
+                    || !manual.insert((season, number))
+                {
                     return Err("Episode selected twice".into());
                 }
                 assignments.insert((season, number), video.clone());
@@ -164,16 +191,18 @@ impl Row {
                 .path
                 .as_deref()
                 .and_then(|p| by_path.get(std::path::Path::new(p)).copied());
-            let replacement = match row.number {
+            let selected = match row.number {
                 Some(key) => assigned.get(&key),
-                None => choice
-                    .or_else(|| (self.folder.videos.len() == 1).then_some(0))
-                    .and_then(|i| self.folder.videos.get(i)),
+                None => current.or_else(|| {
+                    choice
+                        .or_else(|| (self.folder.videos.len() == 1).then_some(0))
+                        .and_then(|i| self.folder.videos.get(i))
+                }),
             };
-            // A rescan never displaces a present file. Refresh its size if it changed outside fusenet.
-            let selected = current.or(replacement);
-            if current.is_some_and(|f| i64::try_from(f.size).ok() == row.size)
-                || (selected.is_none() && (!forget || row.path.is_none()))
+            // Only an explicit remap clears a present episode. Missing files need consent.
+            if current.zip(selected).is_some_and(|(old, new)| {
+                old.path == new.path && i64::try_from(new.size).ok() == row.size
+            }) || (selected.is_none() && (row.path.is_none() || (current.is_none() && !forget)))
             {
                 continue;
             }

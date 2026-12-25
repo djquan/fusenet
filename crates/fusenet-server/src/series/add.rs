@@ -112,7 +112,7 @@ impl Series {
             match self
                 .inner
                 .store
-                .add_series_in(new, root.as_ref().map(|r| r.id))
+                .add_series_in(new, root.as_ref().map(|r| r.id), true)
                 .await?
             {
                 SeriesAdded::Created(id) => {
@@ -308,12 +308,25 @@ impl Series {
         how: AddHow,
     ) -> Result<SeriesId, SeriesError> {
         let show = self.inner.tvmaze.show(tvmaze).await?;
+        if show.id != tvmaze {
+            return Err(SeriesError::NotFound);
+        }
+        self.adopt_show(review, show, disk, how).await
+    }
+
+    pub(crate) async fn adopt_show(
+        &self,
+        review: crate::collect::scan::Review,
+        show: Show,
+        disk: OnDisk,
+        how: AddHow,
+    ) -> Result<SeriesId, SeriesError> {
         let available: std::collections::HashSet<_> = show
             .episodes
             .iter()
             .filter_map(|episode| Some((episode.season, episode.number?)))
             .collect();
-        if show.id != tvmaze || disk.files.keys().any(|key| !available.contains(key)) {
+        if disk.files.keys().any(|key| !available.contains(key)) {
             return Err(SeriesError::NotFound);
         }
         self.make_category().await?;
@@ -330,7 +343,13 @@ impl Series {
             monitor: how.monitor,
             now,
         };
-        match self.inner.store.add_series_in(new, root_id).await? {
+        let monitored = !matches!(new.monitor, crate::domain::Monitor::None);
+        match self
+            .inner
+            .store
+            .add_series_in(new, root_id, monitored)
+            .await?
+        {
             SeriesAdded::Created(id) => {
                 self.note_titles(id, &show, now);
                 Ok(id)

@@ -409,15 +409,17 @@ impl Store {
     /// Stores a show with its episodes, as [`NewSeries`] says, in one commit. A show that is
     /// stored already is left as it is and named, so two adds of one show make one.
     pub async fn add_series(&self, new: NewSeries) -> Result<SeriesAdded, StoreError> {
-        self.add_series_in(new, None).await
+        self.add_series_in(new, None, true).await
     }
 
     pub(crate) async fn add_series_in(
         &self,
         new: NewSeries,
         root_id: Option<i64>,
+        monitored: bool,
     ) -> Result<SeriesAdded, StoreError> {
-        self.sql(move |conn| add(conn, &new, root_id)).await
+        self.sql(move |conn| add(conn, &new, root_id, monitored))
+            .await
     }
 
     /// Takes the show `id` from what TVmaze says now, in one commit: its fields, and its
@@ -894,6 +896,7 @@ fn add(
     conn: &Connection,
     new: &NewSeries,
     root_id: Option<i64>,
+    monitored: bool,
 ) -> Result<SeriesAdded, StoreError> {
     let show = &new.show;
     if let Some(id) = conn
@@ -916,7 +919,7 @@ fn add(
             "INSERT INTO series (tvmaze, tvdb, imdb, title, year, status, network, country, \
              folder, resolution, monitored, monitor_new, added, refreshed, numbering, upgrade, \
              by_season, details, root_id) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, ?11, ?12, ?12, ?13, ?14, ?15, ?16, ?17) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?18, ?11, ?12, ?12, ?13, ?14, ?15, ?16, ?17) \
              RETURNING id",
         )?
         .query_row(
@@ -942,6 +945,7 @@ fn add(
                 matches!(new.monitor, Monitor::Seasons(_)),
                 details(show)?,
                 root_id,
+                monitored,
             ],
             |row| row.get(0),
         )?;

@@ -6,6 +6,7 @@ use crate::domain::SeasonsAsked;
 use crate::outbound::Method;
 use fusenet_config::{App, AppKind};
 use fusenet_tv::choose::ResolutionFilter;
+use fusenet_tv::profile::Profile;
 use fusenet_tv::upgrade::Wish;
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
@@ -24,14 +25,23 @@ pub(crate) struct Entry {
 }
 
 pub(crate) fn profile(row: &Value) -> Wish {
-    let name = row["name"].as_str().unwrap_or_default();
-    let resolution = name.parse().unwrap_or_else(|_| {
-        ["2160p", "1080p", "720p", "576p", "480p"]
-            .iter()
-            .find(|n| name.to_ascii_lowercase().contains(**n))
-            .and_then(|n| n.parse().ok())
-            .unwrap_or(ResolutionFilter::Any)
-    });
+    let name = row["name"]
+        .as_str()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let exact = name.strip_suffix(" or lower").unwrap_or(&name);
+    let resolution = Profile::ALL
+        .into_iter()
+        .find(|p| p.key() == exact || p.label().eq_ignore_ascii_case(exact))
+        .map(ResolutionFilter::Profile)
+        .unwrap_or_else(|| {
+            ["2160p", "1080p", "720p", "576p", "480p"]
+                .iter()
+                .find(|n| name.contains(**n))
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(ResolutionFilter::Any)
+        });
     Wish {
         resolution,
         upgrade: row["upgradeAllowed"]

@@ -116,7 +116,7 @@ async fn take(
         };
         v.app
             .series()
-            .adopt(review, show.id, disk, AddHow { wish, monitor })
+            .adopt_show(review, *show, disk, AddHow { wish, monitor })
             .await
             .map_err(|e| e.to_string())?;
     }
