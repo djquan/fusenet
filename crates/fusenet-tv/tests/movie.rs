@@ -473,6 +473,7 @@ fn a_blocked_release_is_left_and_a_file_is_replaced_by_what_beats_it_alone() {
             revision: 1,
         },
         first: Some(NOW - 60),
+        score: None,
         replace: false,
     };
     assert_eq!(choose(&movie, Some(&held), &[offer(name)], NOW), None);

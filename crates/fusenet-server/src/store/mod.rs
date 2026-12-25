@@ -583,6 +583,7 @@ fn open_writer(layout: &Layout, config: Option<&Path>) -> Result<Connection, Sto
     let mut settings = vec![layout.data_dir().join("secrets.toml")];
     settings.extend(config.map(Path::to_owned));
     migrate::migrate_keeping(&mut conn, migrate::MIGRATIONS, &layout.backups(), &settings)?;
+    library::register_score(&conn)?;
     count_changes(&conn)?;
     for path in layout.db_files() {
         files::restrict_existing(&path, 0o600)?;

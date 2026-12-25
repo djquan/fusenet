@@ -22,6 +22,7 @@ pub struct Rules {
     smallest: u32,
     largest: u32,
     minimum: i32,
+    cutoff: Option<i32>,
     text: String,
     lines: Vec<Line>,
 }
@@ -68,6 +69,7 @@ pub static DEFAULT: Rules = Rules {
     smallest: 0,
     largest: 0,
     minimum: 0,
+    cutoff: None,
     text: String::new(),
     lines: Vec::new(),
 };
@@ -127,6 +129,7 @@ impl Rules {
             smallest,
             largest,
             minimum,
+            cutoff: None,
             text,
             lines,
         })
@@ -134,13 +137,28 @@ impl Rules {
 
     pub(crate) fn parse(text: &str) -> Option<Self> {
         let mut values = text.splitn(6, '|');
-        Self::read(
-            values.next()?.parse().ok()?,
-            values.next()?.parse().ok()?,
-            values.next()?.parse().ok()?,
-            values.next()?.parse().ok()?,
-            values.next()?.parse().ok()?,
-            values.next()?,
+        let days = values.next()?.parse().ok()?;
+        let delay = values.next()?.parse().ok()?;
+        let smallest = values.next()?.parse().ok()?;
+        let largest = values.next()?.parse().ok()?;
+        let score = values.next()?;
+        let (cutoff, minimum) = match score.strip_prefix('@') {
+            Some(both) => {
+                let (cutoff, minimum) = both.split_once(':')?;
+                (Some(cutoff.parse().ok()?), minimum)
+            }
+            None => (None, score),
+        };
+        Some(
+            Self::read(
+                days,
+                delay,
+                smallest,
+                largest,
+                minimum.parse().ok()?,
+                values.next()?,
+            )?
+            .with_score_cutoff(cutoff),
         )
     }
 
@@ -164,6 +182,31 @@ impl Rules {
     pub fn minimum(&self) -> i32 {
         self.minimum
     }
+    /// Stops same-resolution format upgrades at this score. None leaves them disabled.
+    pub fn score_cutoff(&self) -> Option<i32> {
+        self.cutoff
+    }
+
+    /// Sets or clears the optional score target.
+    pub fn with_score_cutoff(mut self, cutoff: Option<i32>) -> Self {
+        self.cutoff = cutoff;
+        self
+    }
+
+    /// The stored release is scored under today's weights. It may predate today's
+    /// requirements, so a rejection or an unknown archive size cannot erase its points.
+    pub fn held_score(&self, title: &str) -> Option<i32> {
+        self.cutoff?;
+        (!title.trim().is_empty()).then(|| self.evaluate(title).0)
+    }
+
+    /// Recheck a candidate's name when it is about to replace a file.
+    pub fn replacement_score(&self, title: &str) -> Option<i32> {
+        self.cutoff?;
+        let (score, refusal) = self.evaluate(title);
+        refusal.is_none().then_some(score)
+    }
+
     /// The rules as entered, with normalized line endings.
     pub fn text(&self) -> &str {
         &self.text
@@ -191,30 +234,39 @@ impl Rules {
         {
             return Err(Refusal::Size);
         }
+        let (score, refusal) = self.evaluate(&offer.title);
+        refusal.map_or(Ok(score), Err)
+    }
+
+    fn evaluate(&self, title: &str) -> (i32, Option<Refusal>) {
         let name = if self.lines.is_empty() {
             String::new()
         } else {
-            phrase(&offer.title)
+            phrase(title)
         };
+        let mut refusal = None;
         let editions = std::cell::OnceCell::new();
         let mut score = 0;
         for (index, line) in self.lines.iter().enumerate() {
             let matches = line
                 .terms
                 .iter()
-                .any(|term| term.matches(&name, &offer.title, &editions));
+                .any(|term| term.matches(&name, title, &editions));
             match line.action {
-                Action::Require if !matches => return Err(Refusal::Missing(index + 1)),
-                Action::Reject if matches => return Err(Refusal::Rejected(index + 1)),
+                Action::Require if !matches && refusal.is_none() => {
+                    refusal = Some(Refusal::Missing(index + 1))
+                }
+                Action::Reject if matches && refusal.is_none() => {
+                    refusal = Some(Refusal::Rejected(index + 1))
+                }
                 Action::Score(weight) if matches => score += i32::from(weight),
                 _ => {}
             }
         }
-        if score < self.minimum {
-            Err(Refusal::Score(score))
-        } else {
-            Ok(score)
+        if score < self.minimum && refusal.is_none() {
+            refusal = Some(Refusal::Score(score));
         }
+        (score, refusal)
     }
 
     pub(crate) fn permits_dub(&self, title: &str) -> bool {
@@ -235,9 +287,13 @@ impl fmt::Display for Rules {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{}|{}|{}|{}|{}|{}",
-            self.days, self.delay, self.smallest, self.largest, self.minimum, self.text
-        )
+            "{}|{}|{}|{}|",
+            self.days, self.delay, self.smallest, self.largest
+        )?;
+        if let Some(cutoff) = self.cutoff {
+            write!(f, "@{cutoff}:")?;
+        }
+        write!(f, "{}|{}", self.minimum, self.text)
     }
 }
 

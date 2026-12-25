@@ -7,6 +7,7 @@
 <label>Min size (MiB)<input form="resolution-form" type="number" name="min_size" value="{{ rules.smallest() }}" min="0"></label>
 <label>Max size (MiB, 0 for any)<input form="resolution-form" type="number" name="max_size" value="{{ rules.largest() }}" min="0"></label>
 <label>Minimum score<input form="resolution-form" type="number" name="minimum" value="{{ rules.minimum() }}"></label>
+<label>Upgrade score cutoff (blank for off)<input form="resolution-form" type="number" name="score_cutoff" value="{% if let Some(score) = rules.score_cutoff() %}{{ score }}{% endif %}"></label>
 </div>
 <label for="formats">Custom formats, one per line</label>
 <textarea id="formats" rows="4" form="resolution-form" name="formats" maxlength="4096" spellcheck="false" aria-describedby="format-examples">{{ rules.text() }}</textarea>

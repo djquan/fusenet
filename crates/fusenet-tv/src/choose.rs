@@ -148,6 +148,7 @@ struct Gain<'a> {
     wants: &'a Wants,
     wish: &'a Wish,
     picture: Picture,
+    score: Option<i32>,
     now: i64,
 }
 
@@ -155,8 +156,10 @@ impl Gain<'_> {
     /// Whether the episode gains by the release: it is wanted, or has a file the release beats.
     fn has(self, episode: &(u16, u16)) -> bool {
         self.wants.episodes.contains(episode)
-            || (self.wants.held.get(episode))
-                .is_some_and(|held| self.wish.beats(self.picture, held, self.now))
+            || (self.wants.held.get(episode)).is_some_and(|held| {
+                self.wish
+                    .beats_scored(self.picture, self.score, held, self.now)
+            })
     }
 
     /// The episodes a pack of the whole `season` would give: those that gain, when the season has
@@ -407,7 +410,9 @@ impl Candidate {
         {
             return Err(Rejection::Unaired);
         }
+        let format = show.wish.format(offer, now);
         let gain = Gain {
+            score: format.as_ref().ok().map(|(Reverse(score), _, _)| *score),
             wants,
             wish: &show.wish,
             picture,
@@ -419,7 +424,7 @@ impl Candidate {
                 .episodes(&release, offer.posted)
                 .ok_or(Rejection::Coverage)?,
             picture,
-            format: show.wish.format(offer, now).map_err(Rejection::Format)?,
+            format: format.map_err(Rejection::Format)?,
             priority: offer.priority,
             posted: offer.posted,
         })

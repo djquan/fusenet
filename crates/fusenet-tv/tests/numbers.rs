@@ -479,6 +479,7 @@ fn a_second_version_replaces_the_file_of_the_first() {
             revision: 1,
         },
         first: Some(first),
+        score: None,
         replace: false,
     };
     anime.held.insert((1, 5), held);

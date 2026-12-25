@@ -157,6 +157,8 @@ pub struct EpisodeFile {
 /// What the store knows of the file of an episode beside where it is and what it shows.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FileAge {
+    /// The release's current format score, when the file has a source and a score target.
+    pub score: Option<i32>,
     /// The revision of the release it came from: 2 for a `PROPER`.
     pub revision: u8,
     /// When the first file of the episode came. `None` for one that was found in the library.
@@ -397,7 +399,7 @@ const EPISODE_COLUMNS: &str = concat!(
     "e.id, e.series, e.tvmaze, e.season, e.number, e.title, e.aired, e.monitored, \
      e.file, e.file_size, e.file_quality, ",
     asked_columns!(),
-    ", e.airdate, e.timed, e.file_revision, e.file_first, e.replace_asked, e.file_placed"
+    ", e.airdate, e.timed, e.file_revision, e.file_first, e.replace_asked, e.file_placed, e.file_release"
 );
 
 /// Whether the episode `e` aired by `?2`, is monitored and has no file, or `?2` is NULL.
@@ -640,7 +642,7 @@ impl Store {
                 ))?;
                 let silent = unanswered(&tx, id)?;
                 let episodes = statement
-                    .query_map(of, |row| episode_row(row, &silent))?
+                    .query_map(of, |row| episode_row(row, &silent, &series.resolution))?
                     .collect::<Result<_, _>>()?;
                 let mut statement = tx.prepare(
                     "SELECT id, tvmaze, season, title, aired, file, file_size, file_quality, airdate, \
@@ -1072,7 +1074,11 @@ fn series_row(row: &Row<'_>) -> rusqlite::Result<SeriesRow> {
     })
 }
 
-fn episode_row(row: &Row<'_>, silent: &[Unanswered]) -> rusqlite::Result<EpisodeRow> {
+fn episode_row(
+    row: &Row<'_>,
+    silent: &[Unanswered],
+    filter: &ResolutionFilter,
+) -> rusqlite::Result<EpisodeRow> {
     let id = EpisodeId::new(row.get(0)?);
     let series = SeriesId::new(row.get(1)?);
     let season = row.get(3)?;
@@ -1090,6 +1096,7 @@ fn episode_row(row: &Row<'_>, silent: &[Unanswered]) -> rusqlite::Result<Episode
         airdate: day(row, 13)?,
         timed: row.get(14)?,
         age: FileAge {
+            score: super::library::held_score(row, 19, filter)?,
             revision: row.get(15)?,
             first: time_opt(row, 16)?,
             replace_asked: time_opt(row, 17)?,

@@ -1332,3 +1332,48 @@ async fn a_persons_file_of_an_episode_a_pack_did_not_bring_is_never_replaced_by_
     assert_eq!(w.library_files(), [PILOT_1080, SECOND_AT_720]);
     assert_eq!(library_bytes(&w, SECOND_AT_720), theirs);
 }
+
+#[tokio::test]
+async fn a_score_upgrade_of_an_episode_needs_a_known_release_and_strictly_more_points() {
+    let mut w = world(1).await;
+    list(&w, &[P1080]);
+    let id = w.add_up_to(OFFICE, Resolution::R1080).await;
+    w.step().await;
+    import(&mut w).await;
+    let wish = Wish {
+        resolution: "balanced|14|0|0|0|@12:0|+10 HEVC|x265\n+2 Atmos"
+            .parse()
+            .unwrap(),
+        upgrade: true,
+    };
+    w.app.series().set_wish(id, wish).await.unwrap();
+    let tags = |w: &World, label: &str, i| {
+        release(
+            &format!("The.Office.S01E01.1080p.WEB.{label}-FUSE"),
+            Some(TVDB),
+            1,
+            1,
+            w.nzb(i),
+        )
+    };
+    w.indexer.set_releases(vec![tags(&w, "HEVC", PROPER)]);
+    feed(&mut w).await;
+    import(&mut w).await;
+    assert_eq!(replaced(&w)[0].1, w.video(P1080));
+    assert_eq!(
+        fs::read(w.library.join(&recorded(&w, id).await[0].1)).unwrap(),
+        w.video(PROPER)
+    );
+    w.indexer.set_releases(vec![tags(&w, "x265", REAL_PROPER)]);
+    feed(&mut w).await;
+    assert!(w.live_grabs().await.is_empty(), "equal scores do not churn");
+    w.indexer
+        .set_releases(vec![tags(&w, "x265.Atmos", REAL_PROPER)]);
+    feed(&mut w).await;
+    import(&mut w).await;
+    assert_eq!(replaced(&w).len(), 2);
+    assert_eq!(
+        fs::read(w.library.join(&recorded(&w, id).await[0].1)).unwrap(),
+        w.video(REAL_PROPER)
+    );
+}
