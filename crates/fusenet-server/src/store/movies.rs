@@ -748,6 +748,15 @@ impl Store {
             .await
     }
 
+    /// Remember the earliest eligible release for the next backlog pass.
+    pub(crate) async fn delay_movie(&self, id: MovieId, at: i64) -> Result<(), StoreError> {
+        self.sql(move |conn| {
+            conn.execute("UPDATE movie SET delay_until = ?2 WHERE id = ?1 AND (delay_until IS NULL OR delay_until > ?2)",
+                params![id.get(), at])?;
+            Ok(())
+        }).await
+    }
+
     /// Notes that the indexers were asked for the movie at `now`, which is when the schedule counts
     /// from (see [`Store::queue_due_movie_searches`]).
     pub async fn mark_movie_searched(
@@ -756,7 +765,7 @@ impl Store {
         now: Timestamp,
     ) -> Result<(), StoreError> {
         self.sql(move |conn| {
-            conn.prepare("UPDATE movie SET searched = ?2 WHERE id = ?1")?
+            conn.prepare("UPDATE movie SET searched = ?2, delay_until = CASE WHEN delay_until > ?2 THEN delay_until END WHERE id = ?1")?
                 .execute(params![movie.get(), now.secs()])?;
             Ok(())
         })
@@ -981,7 +990,7 @@ fn refresh(
 
 fn queue_due(conn: &Connection, now: Timestamp, limit: u32) -> Result<usize, StoreError> {
     let window = window_sql("m.resolution");
-    let due = |since: &str, after: &[i64], every| due_sql("m.searched", "?1", since, after, every);
+    let due = |since: &str, after: &[i64], every| due_sql("m", "?1", since, after, every);
     Ok(conn
         .prepare(&format!(
             "INSERT OR IGNORE INTO movie_search (movie, asked) \

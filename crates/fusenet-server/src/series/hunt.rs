@@ -834,6 +834,21 @@ impl<'a> Hunter<'a> {
         loop {
             let offers = self.offers(&hunt, named, posts, &failed);
             let picks = self.choose(&hunt, &offers);
+            if failed.is_empty() && hunt.show.wish.resolution.rules().delay() > 0 {
+                let now = self.app.series().clock().now().secs();
+                let later = choose::delayed(&hunt.show, &hunt.wants, &offers, now);
+                let times: Vec<_> = later
+                    .into_iter()
+                    .filter_map(|(key, at)| Some((*hunt.episodes.get(&key)?, at)))
+                    .collect();
+                if !times.is_empty() {
+                    self.app
+                        .store()
+                        .delay_episodes(times)
+                        .await
+                        .reached("schedule delayed episodes")?;
+                }
+            }
             if picks.is_empty() {
                 return Ok(grabbed);
             }

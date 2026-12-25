@@ -1021,3 +1021,46 @@ async fn movie_naming_uses_the_catalog_title_year_and_id_and_keeps_the_extension
         Some(path.as_str())
     );
 }
+
+#[tokio::test]
+async fn the_earliest_delayed_movie_that_passes_all_rules_gets_one_new_search() {
+    use fusenet_server::domain::Timestamp;
+    use fusenet_tv::formats::Rules;
+    let mut w = world().await;
+    let now = w.now();
+    w.tmdb
+        .set_movies(vec![w.film(7, "Quiet Harbor", -100, Some(-10))]);
+    let best = named(&w, -100, "1080p.WEB-DL.HEVC");
+    let mut post = release(&best, Some(7), w.nzb(0));
+    post.item.posted = Some(now);
+    let mut other = release(&named(&w, -100, "1080p.WEB-DL.H264"), Some(7), w.nzb(1));
+    other.item.posted = Some(now - 300);
+    w.indexer.set_releases(vec![post, other]);
+    let id = w.add(7).await;
+    let rules = Rules::read(14, 10, 0, 0, 0, "require HEVC").unwrap();
+    w.app
+        .movies()
+        .set_wish(
+            id,
+            Wish {
+                resolution: ResolutionFilter::Any.with_rules(rules),
+                upgrade: false,
+            },
+        )
+        .await
+        .unwrap();
+    w.step().await;
+    assert!(w.downloaded().is_empty());
+    for (after, count) in [(300, 0), (599, 0), (600, 1), (600, 0)] {
+        assert_eq!(
+            w.store
+                .queue_due_movie_searches(Timestamp::from_secs(now + after), 1)
+                .await
+                .unwrap(),
+            count
+        );
+    }
+    w.advance(600);
+    w.step().await;
+    assert_eq!(w.downloaded(), [best]);
+}

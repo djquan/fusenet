@@ -391,6 +391,22 @@ impl Store {
             .await
     }
 
+    /// Remember each episode's earliest eligible release for the next backlog pass.
+    pub(crate) async fn delay_episodes(
+        &self,
+        times: Vec<(EpisodeId, i64)>,
+    ) -> Result<(), StoreError> {
+        self.sql(move |conn| {
+            let mut save = conn.prepare(
+                "UPDATE episode SET delay_until = ?2 WHERE id = ?1 AND (delay_until IS NULL OR delay_until > ?2)"
+            )?;
+            for (id, at) in times {
+                save.execute(params![id.get(), at])?;
+            }
+            Ok(())
+        }).await
+    }
+
     /// Notes that a search asked the indexers for these episodes at `now`, which is when the
     /// backlog schedule counts from (see [`Store::queue_due_series_searches`]).
     pub async fn mark_series_searched(
@@ -399,7 +415,7 @@ impl Store {
         now: Timestamp,
     ) -> Result<(), StoreError> {
         self.sql(move |conn| {
-            let mut mark = conn.prepare("UPDATE episode SET searched = ?2 WHERE id = ?1")?;
+            let mut mark = conn.prepare("UPDATE episode SET searched = ?2, delay_until = CASE WHEN delay_until > ?2 THEN delay_until END WHERE id = ?1")?;
             for episode in &episodes {
                 mark.execute(params![episode.get(), now.secs()])?;
             }
@@ -469,14 +485,15 @@ impl Store {
 
 fn queue_due(conn: &Connection, now: Timestamp, limit: u32) -> Result<usize, StoreError> {
     let window = window_sql("s.resolution");
-    let due = |since: &str, after: &[i64], every| due_sql("e.searched", "?1", since, after, every);
+    let due = |since: &str, after: &[i64], every| due_sql("e", "?1", since, after, every);
     Ok(conn
         .prepare(&format!(
             "WITH due AS ( \
                SELECT e.id, e.series, e.season, {wanted} AS at \
                  FROM episode e INDEXED BY episode_missing CROSS JOIN series s ON s.id = e.series \
                  WHERE s.monitored = 1 AND e.monitored = 1 AND e.number IS NOT NULL \
-                   AND e.aired <= ?1 - {first} AND e.file IS NULL AND {free} \
+                   AND e.aired <= ?1 AND (e.aired <= ?1 - {first} OR e.delay_until <= ?1) \
+                   AND e.file IS NULL AND {free} \
                UNION ALL SELECT e.id, e.series, e.season, {better} \
                  FROM episode e INDEXED BY episode_arrived CROSS JOIN series s ON s.id = e.series \
                  WHERE s.monitored = 1 AND e.monitored = 1 AND e.number IS NOT NULL \

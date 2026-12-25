@@ -41,6 +41,7 @@ pub(super) const MIGRATIONS: &[&str] = &[
     include_str!("migrations/026_tags.sql"),
     include_str!("migrations/027_series_details.sql"),
     include_str!("migrations/028_series_scene.sql"),
+    include_str!("migrations/029_release_delays.sql"),
 ];
 
 /// Takes `conn`'s database to the version of the last of `migrations`, each step in its own

@@ -168,6 +168,13 @@ impl Rules {
         &self.text
     }
 
+    /// A new search can reconsider this release when its minimum age elapses.
+    pub(crate) fn delayed_until(&self, offer: &Offer, now: i64) -> Option<i64> {
+        let posted = offer.posted?;
+        let at = posted.checked_add(i64::from(self.delay) * 60)?;
+        (self.delay != 0 && posted <= now && now < at).then_some(at)
+    }
+
     /// The sum of the matching weighted lines, or the reason this release must wait or be refused.
     pub fn score(&self, offer: &Offer, now: i64) -> Result<i32, Refusal> {
         if self.delay > 0

@@ -213,7 +213,7 @@ The default `Any` keeps the order above. Both pickers also take the following pr
 | 4K | `uhd` | 2160p | HDR or Dolby Vision, then WEB-DL |
 | Maximum | `maximum` | 2160p | Remux |
 
-The Release rules panel on a show or movie sets an upgrade window of 1 to 90 days, a delay of 0 to 10,080 minutes from posting, whole-release size limits in MiB, and a minimum format score. A delay requires a posting date and a size limit requires a known size. Zero disables a size limit. The watcher checks age again when the release appears in another feed or search. It does not reserve a delayed release.
+The Release rules panel on a show or movie sets an upgrade window of 1 to 90 days, a delay of 0 to 10,080 minutes from posting, whole-release size limits in MiB, and a minimum format score. A delay requires a posting date and a size limit requires a known size. Zero disables a size limit. For a monitored item the watcher schedules a new search when the earliest otherwise eligible release reaches the minimum age. The search checks current offers and rules again, including the upgrade window.
 
 Each custom format line starts with `require`, `reject`, or a signed weight, followed by alternatives separated by `|`. Each matching line counts once. The score breaks ties within a resolution before the profile preferences. The default minimum score is zero. Lower it to allow negative scores. Matching ignores case and treats punctuation as spaces. A `group:` term matches the final group after a hyphen. A required or positively weighted language allows a matching movie dub.
 
