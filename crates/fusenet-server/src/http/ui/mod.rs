@@ -28,6 +28,7 @@ mod media;
 mod movies;
 pub mod notice;
 mod pages;
+mod profiles;
 mod queue;
 mod search;
 mod series;

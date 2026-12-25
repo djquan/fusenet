@@ -368,6 +368,7 @@ async fn movie_page(
     chrome: &Chrome,
     id: MovieId,
 ) -> Result<Option<Response<Body>>, MovieError> {
+    let profiles = visit.app.store().release_profiles().await?;
     let root = visit
         .app
         .store()
@@ -378,6 +379,7 @@ async fn movie_page(
         fragment(&view::MoviePage {
             root,
             details,
+            profiles,
             chrome,
             poller: view::poller(Polled::Movie(id), [&movie]),
             movie: &movie,
@@ -656,6 +658,15 @@ async fn wish(
     id: MovieId,
     fields: &[(String, String)],
 ) -> Result<Response<Body>, MovieError> {
+    if !field(fields, "profile_action").is_empty() {
+        return Ok(super::profiles::edit(
+            visit,
+            crate::store::LibraryKind::Movies,
+            id.get(),
+            fields,
+        )
+        .await);
+    }
     let Some(resolution) = resolution(field(fields, "resolution")) else {
         return Ok(not_valid());
     };

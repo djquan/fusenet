@@ -201,7 +201,7 @@
 {% endif %}</div>
 {%- endmacro -%}
 
-{%- macro show_body(base, show, csrf, titles) -%}
+{%- macro show_body(base, show, csrf, titles, profiles) -%}
 <div id="show" class="show" hx-include="#series-asked">
 <header class="show-head">
 <h1>{{ show.heading }}</h1>
@@ -218,6 +218,7 @@
 </div></div>
 </header>
 {% call rules::edit(show.resolution.rules(), false) %}{% endcall %}
+{% call rules::saved(profiles, base, csrf, "series", show.id, "resolution") %}{% endcall %}
 <details class="release-rules">
 <summary>Scene numbering</summary>
 <form method="post" action="{{ base }}/series/{{ show.id }}/scene">

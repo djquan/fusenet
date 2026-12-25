@@ -163,6 +163,7 @@ impl<'a> AddPage<'a> {
 pub struct MoviePage<'a> {
     pub(crate) root: Option<String>,
     pub details: fusenet_tv::tmdb::Details,
+    pub profiles: Vec<crate::store::ReleaseProfile>,
     pub chrome: &'a Chrome,
     pub movie: &'a Movie,
     pub poller: Poller,

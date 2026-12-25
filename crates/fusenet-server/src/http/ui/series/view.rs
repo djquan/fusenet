@@ -149,6 +149,7 @@ impl<'a> AddPage<'a> {
 pub struct ShowPage<'a> {
     pub(crate) root: Option<String>,
     pub details: fusenet_tv::tvmaze::Details,
+    pub profiles: Vec<crate::store::ReleaseProfile>,
     pub chrome: &'a Chrome,
     pub show: &'a Show,
     pub titles: Vec<Title>,

@@ -3917,3 +3917,116 @@ async fn library_adoption_checks_episode_numbers_and_rechecks_the_file_after_tvm
     );
     assert_eq!(std::fs::read(&video).unwrap(), b"new");
 }
+
+#[tokio::test]
+async fn saved_release_profiles_copy_the_current_rules_between_shows_and_movies() {
+    let world = World::start("named-release-profiles").await;
+    let id = world.add(526, "any", "all").await;
+    let show = format!("/series/{id}/resolution");
+    let movie = "/movies/1/wish";
+    world.db().execute_batch("INSERT INTO movie (tmdb,title,year,status,folder,resolution,monitored,added,refreshed) VALUES (603,'Quiet Harbor',2019,'Released','Quiet Harbor','any',0,unixepoch(),unixepoch())").unwrap();
+    let rules = [
+        ("resolution", "balanced"),
+        ("upgrade", "1"),
+        ("window", "30"),
+        ("delay", "70"),
+        ("formats", "+10 HEVC|x265\nreject group:BAD"),
+        ("minimum", "5"),
+    ];
+    assert_eq!(world.htmx(&show, &rules).await.status, 204);
+    let save = [("profile_action", "save"), ("profile_name", "Home <4K>")];
+    let saved = world.form(&show, &save).await;
+    assert_eq!(saved.status, 303, "{}", saved.text());
+    assert_eq!(world.form(&show, &save).await.status, 409);
+    assert_eq!(
+        world
+            .form(&show, &[("profile_action", "save"), ("profile_name", "  ")])
+            .await
+            .status,
+        400
+    );
+    assert_eq!(
+        world
+            .form(
+                movie,
+                &[("profile_action", "save"), ("profile_name", "Default")]
+            )
+            .await
+            .status,
+        303
+    );
+    assert_eq!(
+        world.htmx(&show, &[("resolution", "480p")]).await.status,
+        204
+    );
+    let page = world.get("/movies/1").await.text();
+    assert!(
+        page.contains("Home &#60;4K&#62;") && page.contains("Apply profile"),
+        "{page}"
+    );
+    let apply = [("profile_action", "apply"), ("profile_id", "1")];
+    assert_eq!(world.form(movie, &apply).await.status, 303);
+    let page = world.get("/movies/1").await.text();
+    for expected in [
+        "<option value=\"balanced\" selected>",
+        "+10 HEVC|x265\nreject group:BAD",
+        "name=\"delay\" value=\"70\"",
+        "name=\"minimum\" value=\"5\"",
+    ] {
+        assert!(page.contains(expected), "{expected}");
+    }
+    let values = |table: &str| {
+        world
+            .db()
+            .query_row(
+                &format!("SELECT resolution,upgrade FROM {table}"),
+                [],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)),
+            )
+            .unwrap()
+    };
+    assert_eq!(
+        values("movie"),
+        (
+            "balanced|30|70|0|0|5|+10 HEVC|x265\nreject group:BAD".to_owned(),
+            true
+        )
+    );
+    let default = world
+        .db()
+        .query_row(
+            "SELECT id FROM release_profile WHERE name = 'Default'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        world
+            .form(
+                &show,
+                &[("profile_action", "apply"), ("profile_id", &default)]
+            )
+            .await
+            .status,
+        303
+    );
+    assert_eq!(values("series"), ("any".to_owned(), false));
+    assert_eq!(
+        world
+            .form(movie, &[("profile_action", "delete"), ("profile_id", "1")])
+            .await
+            .status,
+        303
+    );
+    assert_eq!(world.form(&show, &apply).await.status, 404);
+    assert_eq!(values("series"), ("any".to_owned(), false));
+    assert!(values("movie").1);
+    assert!(
+        !world
+            .get(&format!("/series/{id}"))
+            .await
+            .text()
+            .contains("Home &#60;4K&#62;")
+    );
+}
