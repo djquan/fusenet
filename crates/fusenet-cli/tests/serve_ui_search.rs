@@ -2173,6 +2173,37 @@ async fn the_search_page_links_past_the_end_of_a_full_indexer_page() {
 }
 
 #[tokio::test]
+async fn rss_rules_need_an_enabled_indexer_to_tell_which_releases_are_already_there() {
+    for (name, sources) in [
+        ("rss-empty", vec![]),
+        (
+            "rss-disabled",
+            vec![Spec::new(1, "Alpha", 1001).config("enabled = false")],
+        ),
+    ] {
+        let fleet = Fleet::start(name, sources).await;
+        set_password(&fleet.stack);
+        let visit = Visit::of(&fleet.stack).await;
+        let send = |fields: &[(&str, &str)]| {
+            visit
+                .htmx(&fleet.stack, "/settings/downloads/rss")
+                .form(fields)
+        };
+        for action in ["preview", "add"] {
+            let request = send(&[("query", "Alpha"), ("interval", "30"), ("action", action)]);
+            assert_eq!(
+                fleet.stack.serve.send(&request).await.status,
+                400,
+                "{name} {action}"
+            );
+        }
+        let check = send(&[("action", "check"), ("id", "1")]);
+        assert_eq!(fleet.stack.serve.send(&check).await.status, 404);
+        assert_eq!(fleet.jobs(), 0);
+    }
+}
+
+#[tokio::test]
 async fn rss_rules_preview_without_grabs_and_remember_each_match_after_activation() {
     let (fleet, visit) = start("rss-rules").await;
     let send = |fields: &[(&str, &str)]| {
