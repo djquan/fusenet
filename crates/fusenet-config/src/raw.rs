@@ -73,6 +73,7 @@ struct Raw {
     series: RawSeries,
     #[serde(default)]
     movies: RawMovies,
+    torrents: Option<RawTorrents>,
     #[serde(default)]
     notify: Vec<RawDestination>,
     #[serde(default)]
@@ -196,6 +197,51 @@ struct RawMovies {
     api_key_file: Option<String>,
     region: Option<String>,
     metadata_url: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawTorrents {
+    url: String,
+    username: String,
+    #[serde(default, deserialize_with = "quoted_password")]
+    password: Option<String>,
+    password_env: Option<String>,
+    password_file: Option<String>,
+    torznab_url: Option<String>,
+    #[serde(default, deserialize_with = "quoted_api_key")]
+    api_key: Option<String>,
+    api_key_env: Option<String>,
+    api_key_file: Option<String>,
+}
+
+fn torrents_of(raw: RawTorrents) -> Result<crate::Torrents, ConfigError> {
+    const AT: &str = "[torrents]";
+    let password = source(
+        AT,
+        "password",
+        set(raw.password),
+        raw.password_env,
+        raw.password_file,
+    )?;
+    if password.is_none() || raw.username.trim().is_empty() {
+        return refuse(AT, "a username and password are required");
+    }
+    Ok(crate::Torrents {
+        url: value(AT, "url", raw.url.parse::<HttpUrl>())?,
+        username: raw.username,
+        password,
+        torznab_url: set(raw.torznab_url)
+            .map(|s| value(AT, "torznab_url", s.parse::<HttpUrl>()))
+            .transpose()?,
+        api_key: source(
+            AT,
+            "api_key",
+            set(raw.api_key),
+            raw.api_key_env,
+            raw.api_key_file,
+        )?,
+    })
 }
 
 #[derive(Deserialize)]
@@ -333,6 +379,7 @@ pub(crate) fn parse(text: &str) -> Result<Settings, ConfigError> {
         downloads: downloads_of(raw.downloads)?,
         series: series_of(raw.series)?,
         movies: movies_of(raw.movies)?,
+        torrents: raw.torrents.map(torrents_of).transpose()?,
         notify: destinations_of(raw.notify)?,
         pushover: PushoverApi {
             url: address(

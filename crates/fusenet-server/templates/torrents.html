@@ -1,0 +1,25 @@
+{% extends "app.html" %}
+{% block title %}Torrents - fusenet{% endblock %}
+{% block content %}
+<div class="list-head"><h1>Torrents</h1><a class="btn" href="{{ chrome.base }}/queue">Queue</a></div>
+{% if added %}<p role="status" class="alert alert--ok">Sent to qBittorrent</p>{% endif %}
+{% if torznab %}
+<form class="group" method="post" action="{{ chrome.base }}/settings/downloads/torrents">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+<label for="query">Torznab</label><div class="add-row"><input type="search" name="query" id="query" value="{{ query }}" required maxlength="200"><button class="btn btn--primary" name="action" value="search">Search</button></div>
+</form>
+{% endif %}
+{% if !query.is_empty() %}
+<h2>Matches · {{ matches.len() }}</h2>
+{% for (title,link) in matches %}
+<form class="list-head" method="post" action="{{ chrome.base }}/settings/downloads/torrents">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}"><input type="hidden" name="magnet" value="{{ link }}">
+<span class="break">{{ title }}</span><button class="btn" name="action" value="add">Add</button></form>
+{% endfor %}
+{% endif %}
+<form method="post" class="group" action="{{ chrome.base }}/settings/downloads/torrents"><input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+<label for="magnet">Magnet link</label><div class="add-row"><input type="url" id="magnet" name="magnet" maxlength="8192" required><button class="btn" name="action" value="add">Add</button></div>
+</form>
+<form class="list-head" method="post" action="{{ chrome.base }}/settings/downloads/torrents"><h2>qBittorrent</h2><input type="hidden" name="csrf" value="{{ chrome.csrf }}"><button class="btn btn--quiet">Refresh</button></form>
+{% for job in jobs %}<div class="group"><strong class="break">{{ job.name }}</strong><p>{{ job.percent() }}% · {{ job.state }}</p></div>{% endfor %}
+{% endblock %}

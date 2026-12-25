@@ -32,6 +32,7 @@ mod scan;
 mod security;
 mod series;
 mod servers;
+mod torrents;
 
 pub use form::{Stamp, secret_note};
 
@@ -101,6 +102,7 @@ pub enum Action {
     Automation(bool),
     Bulk(bool),
     Rss,
+    Torrents,
     Scan(bool),
     Migrate(bool),
     Servers(servers::Action),
@@ -124,6 +126,7 @@ pub fn parse(path: &str) -> Option<Action> {
         ["categories", rest @ ..] => categories::parse(rest).map(Action::Categories),
         ["downloads", "automation"] => Some(Action::Automation(false)),
         ["downloads", "schedule"] => Some(Action::Automation(true)),
+        ["downloads", "torrents"] => Some(Action::Torrents),
         ["downloads", "rss"] => Some(Action::Rss),
         ["downloads", "save"] => Some(Action::Downloads),
         ["library", "catalogue"] => Some(Action::Migrate(false)),
@@ -282,6 +285,7 @@ pub async fn run(
         Action::Downloads => downloads::run(visit, chrome, fields).await,
         Action::Series => series::run(visit, chrome, fields).await,
         Action::Automation(save) => automation::run(visit, chrome, fields, save).await,
+        Action::Torrents => torrents::run(visit, chrome, fields).await,
         Action::Rss => rss::run(visit, chrome, fields).await,
         Action::Bulk(apply) => bulk::run(visit, chrome, fields, apply).await,
         Action::Migrate(apply) => migrate::run(visit, chrome, fields, apply).await,
