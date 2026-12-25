@@ -439,7 +439,8 @@ impl Store {
         now: Timestamp,
         limit: u32,
     ) -> Result<usize, StoreError> {
-        self.sql(move |conn| queue_due(conn, now, limit)).await
+        self.sql(move |conn| queue_due(conn, now, limit, None))
+            .await
     }
 
     /// The shows that a release of an indexer's newest could be for at `now`, by title: those with an
@@ -483,7 +484,12 @@ impl Store {
     }
 }
 
-fn queue_due(conn: &Connection, now: Timestamp, limit: u32) -> Result<usize, StoreError> {
+fn queue_due(
+    conn: &Connection,
+    now: Timestamp,
+    limit: u32,
+    _online: Option<&[i64]>,
+) -> Result<usize, StoreError> {
     let window = window_sql("s.resolution");
     let due = |since: &str, after: &[i64], every| due_sql("e", "?1", since, after, every);
     Ok(conn
@@ -976,6 +982,22 @@ mod tests {
     }
 
     #[test]
+    fn offline_titles_do_not_use_the_backlog_limit() {
+        let (conn, _dir) = with_library(2);
+        conn.execute_batch(
+            "INSERT INTO library_root(kind,path) VALUES ('series','/online');
+             UPDATE series SET root_id=1 WHERE id=2;
+             UPDATE episode SET file=NULL, file_at=NULL, file_first=NULL WHERE id IN (1,51);",
+        )
+        .unwrap();
+        assert_eq!(queue_due(&conn, NOW, 1, Some(&[1])).unwrap(), 1);
+        let chosen: i64 = conn
+            .query_row("SELECT series FROM series_search", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(chosen, 2);
+    }
+
+    #[test]
     fn a_custom_window_applies_to_both_feed_and_scheduled_upgrades() {
         let (conn, _dir) = with_library(1);
         let first = LIBRARY_NOW - 20 * 86_400;
@@ -985,10 +1007,10 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(openings(&conn), [1]);
-        assert_eq!(queue_due(&conn, NOW, 10).unwrap(), 1);
+        assert_eq!(queue_due(&conn, NOW, 10, None).unwrap(), 1);
         conn.execute_batch("UPDATE series SET resolution = 'balanced|20|0|0|0|0|' WHERE id = 1; DELETE FROM series_search;").unwrap();
         assert!(openings(&conn).is_empty());
-        assert_eq!(queue_due(&conn, NOW, 10).unwrap(), 0);
+        assert_eq!(queue_due(&conn, NOW, 10, None).unwrap(), 0);
     }
 
     /// The watcher asks both questions every minute, of a library of any size.
@@ -1005,7 +1027,7 @@ mod tests {
             .unwrap();
             steps.push(steps_of(&mut conn, |conn| {
                 assert_eq!(openings(conn), [1, 3, 5, 7]);
-                assert_eq!(queue_due(conn, NOW, 100).unwrap(), 4);
+                assert_eq!(queue_due(conn, NOW, 100, None).unwrap(), 4);
             }));
         }
         assert!(steps[1] < steps[0] + 200, "{steps:?}");

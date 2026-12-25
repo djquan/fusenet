@@ -2186,7 +2186,15 @@ async fn rss_rules_preview_without_grabs_and_remember_each_match_after_activatio
     assert_eq!(preview.status, 200, "{}", preview.text());
     assert!(preview.text().contains("Alpha.S01E02.1080p"));
     assert!(!preview.text().contains("Alpha.S01E01.1080p"));
+    rule.push(("current", "yes"));
+    let checked = fleet.stack.serve.send(&send(&rule)).await;
+    assert!(
+        checked
+            .text()
+            .contains(r#"name="current" value="yes" checked"#)
+    );
     assert_eq!(fleet.jobs(), 0);
+    rule.pop();
     rule.pop();
     rule.push(("action", "add"));
     let save = fleet.stack.serve.send(&send(&rule)).await;
@@ -2227,4 +2235,36 @@ async fn rss_rules_preview_without_grabs_and_remember_each_match_after_activatio
             .status,
         404
     );
+}
+
+#[tokio::test]
+async fn rss_rules_reach_new_matches_past_a_batch_of_broken_links() {
+    let mut spec = Spec::new(1, "Alpha", 1001).dates(11, NEWEST, 3600);
+    spec.faults.takedowns = (1..=10)
+        .map(|n| (spec.guid(n), Takedown::NotFound))
+        .collect();
+    let fleet = Fleet::start("rss-retry", vec![spec]).await;
+    set_password(&fleet.stack);
+    let visit = Visit::of(&fleet.stack).await;
+    let send = |fields: &[(&str, &str)]| {
+        visit
+            .htmx(&fleet.stack, "/settings/downloads/rss")
+            .form(fields)
+    };
+    let add = send(&[
+        ("query", "Alpha"),
+        ("interval", "30"),
+        ("current", "yes"),
+        ("action", "add"),
+    ]);
+    let saved = fleet.stack.serve.send(&add).await;
+    assert_eq!(saved.status, 200, "{}", saved.text());
+    assert_eq!(fleet.jobs(), 0);
+    let checked = fleet
+        .stack
+        .serve
+        .send(&send(&[("action", "check"), ("id", "1")]))
+        .await;
+    assert_eq!(checked.status, 200, "{}", checked.text());
+    assert_eq!(fleet.jobs(), 1);
 }

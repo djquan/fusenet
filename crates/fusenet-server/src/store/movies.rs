@@ -794,7 +794,8 @@ impl Store {
         now: Timestamp,
         limit: u32,
     ) -> Result<usize, StoreError> {
-        self.sql(move |conn| queue_due(conn, now, limit)).await
+        self.sql(move |conn| queue_due(conn, now, limit, None))
+            .await
     }
 
     /// Whether a release of an indexer's newest could be for some movie at `now`: one that is wanted,
@@ -1013,7 +1014,12 @@ fn refresh(
         > 0)
 }
 
-fn queue_due(conn: &Connection, now: Timestamp, limit: u32) -> Result<usize, StoreError> {
+fn queue_due(
+    conn: &Connection,
+    now: Timestamp,
+    limit: u32,
+    _online: Option<&[i64]>,
+) -> Result<usize, StoreError> {
     let window = window_sql("m.resolution");
     let due = |since: &str, after: &[i64], every| due_sql("m", "?1", since, after, every);
     Ok(conn
@@ -1530,6 +1536,22 @@ mod tests {
     const NOW: Timestamp = Timestamp::from_secs(LIBRARY_NOW);
 
     #[test]
+    fn offline_titles_do_not_use_the_backlog_limit() {
+        let (conn, _dir) = with_library(2);
+        conn.execute_batch(
+            "INSERT INTO library_root(kind,path) VALUES ('movies','/online');
+             UPDATE movie SET root_id=1 WHERE id=2;
+             UPDATE movie SET file=NULL, file_at=NULL, file_first=NULL WHERE id IN (1,2);",
+        )
+        .unwrap();
+        assert_eq!(queue_due(&conn, NOW, 1, Some(&[1])).unwrap(), 1);
+        let chosen: i64 = conn
+            .query_row("SELECT movie FROM movie_search", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(chosen, 2);
+    }
+
+    #[test]
     fn a_custom_window_applies_to_both_feed_and_scheduled_upgrades() {
         let (conn, _dir) = with_library(1);
         let first = LIBRARY_NOW - 20 * 86_400;
@@ -1539,10 +1561,10 @@ mod tests {
         ))
         .unwrap();
         assert!(have_openings(&conn, NOW).unwrap());
-        assert_eq!(queue_due(&conn, NOW, 10).unwrap(), 1);
+        assert_eq!(queue_due(&conn, NOW, 10, None).unwrap(), 1);
         conn.execute_batch("UPDATE movie SET resolution = 'balanced|20|0|0|0|0|' WHERE id = 1; DELETE FROM movie_search;").unwrap();
         assert!(!have_openings(&conn, NOW).unwrap());
-        assert_eq!(queue_due(&conn, NOW, 10).unwrap(), 0);
+        assert_eq!(queue_due(&conn, NOW, 10, None).unwrap(), 0);
     }
 
     /// The watcher asks both questions every minute, of a library of any size.
@@ -1559,7 +1581,7 @@ mod tests {
             .unwrap();
             steps.push(steps_of(&mut conn, |conn| {
                 assert!(have_openings(conn, NOW).unwrap());
-                assert_eq!(queue_due(conn, NOW, 100).unwrap(), 3);
+                assert_eq!(queue_due(conn, NOW, 100, None).unwrap(), 3);
             }));
         }
         assert!(steps[1] < steps[0] + 200, "{steps:?}");
