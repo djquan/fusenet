@@ -6,7 +6,7 @@
 {% block content %}
 {% call v::head(chrome.base) %}{% endcall %}
 {% call m::tabs(tabs, "Movies") %}{% endcall %}
-<div class="list-head" data-list><p class="count" data-f="total"{% if headers.is_none() %} id="movies-wanted"{% endif %}>{{ count }}</p></div>
+<div class="list-head" data-list><p class="count" data-f="total"{% if headers.is_none() %} id="movies-wanted"{% endif %}>{{ count }}</p>{% if headers.is_some() && !movies.is_empty() %}<a class="btn btn--quiet" href="{{ chrome.base }}/movies?view=posters">Posters</a>{% endif %}</div>
 {% call v::poll(chrome.base, poller) %}{% endcall %}
 {% if !movies.is_empty() %}<table id="movies" class="series-table movies">
 <thead><tr>{% if let Some(h) = headers %}{% call s::sort_header("col-title", h.title, "Title") %}{% endcall %}{% call s::sort_header("col-aired", h.cinemas, "Cinemas") %}{% endcall %}{% call s::sort_header("col-aired", h.home, "Home") %}{% endcall %}{% call s::sort_header("col-state", h.state, "State") %}{% endcall %}{% else %}<th scope="col" class="col-title">Title</th><th scope="col" class="col-aired">Cinemas</th><th scope="col" class="col-aired">Home</th><th scope="col" class="col-state">State</th>{% endif %}<th scope="col" class="col-act"><span class="sr-only">Search</span></th></tr></thead>

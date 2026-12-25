@@ -234,6 +234,12 @@ pub struct Outbound {
 }
 
 impl Outbound {
+    pub(crate) async fn poster(&self, url: &str) -> Option<Vec<u8>> {
+        let reply = self.get(url, BodyCap::Poster).await.ok()?;
+        let is_jpeg = reply.body.starts_with(&[0xff, 0xd8, 0xff]);
+        (reply.status == StatusCode::OK && is_jpeg).then_some(reply.body)
+    }
+
     /// A client for `purpose` that logs through `redactor`, with the default [`Timeouts`].
     pub fn new(purpose: Purpose, redactor: Redactor) -> Result<Self, BuildError> {
         Self::with_timeouts(purpose, redactor, Timeouts::default())

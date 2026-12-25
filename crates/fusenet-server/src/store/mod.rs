@@ -27,6 +27,7 @@ mod job;
 mod library;
 mod lock;
 mod marks;
+mod media;
 mod meta;
 mod metrics;
 mod migrate;

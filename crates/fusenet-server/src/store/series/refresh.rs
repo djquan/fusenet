@@ -73,7 +73,7 @@ pub(super) fn refresh(
     conn.prepare(
         "UPDATE series SET imdb = ?2, title = ?3, year = ?4, status = ?5, \
          network = ?6, country = ?7, refreshed = ?8, \
-         numbering = COALESCE(numbering, ?9) WHERE id = ?1",
+         numbering = COALESCE(numbering, ?9), details = ?10 WHERE id = ?1",
     )?
     .execute(params![
         id.get(),
@@ -85,6 +85,7 @@ pub(super) fn refresh(
         show.country,
         now.secs(),
         show.numbering.to_string(),
+        super::details(show)?,
     ])?;
     if let Some(titles) = &show.titles {
         titles::take(conn, id, &show.name, titles)?;

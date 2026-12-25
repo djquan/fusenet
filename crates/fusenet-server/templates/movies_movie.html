@@ -36,6 +36,7 @@
 <div class="actions">
 {% if let Some(group) = details.collection %}<a class="btn" href="{{ chrome.base }}/movies/discover/collection/{{ group.id }}">{{ group.name }}</a>{% endif %}
 <a class="btn" href="{{ chrome.base }}/movies/discover/recommendations/{{ movie.tmdb }}">Recommendations</a>
+<a class="btn" href="{{ chrome.base }}/movies/{{ movie.id }}/movie.nfo" download>Download NFO</a>
 </div>
 </section>
 </div>

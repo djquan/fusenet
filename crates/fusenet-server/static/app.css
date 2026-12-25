@@ -5010,7 +5010,7 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
 
   /* Only the TVmaze number needs its label in the line of facts. */
   .show-facts > div:not(:last-child) > dt,
-  .show-resolution > label[for],
+  .show-resolution > label[for]:not([for="movie-availability"]),
   .episodes--wanted .state--wanted {
     position: absolute;
     width: 1px;
@@ -5596,5 +5596,118 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
 }
 
 .discover-tools input {
-  width: 9rem;
+  flex: 1 1 6rem;
+  min-width: 6rem;
+  max-width: 10rem;
+}
+
+.discover-tools + details {
+  display: block;
+}
+
+.discover-tools ~ .show-options {
+  align-items: end;
+  margin-block: var(--space-3);
+}
+
+.discover-tools ~ .show-options label {
+  display: grid;
+  gap: var(--space-1);
+  max-width: 100%;
+  color: var(--ink-soft);
+  font-size: var(--text-small);
+}
+
+.discover-tools ~ .show-options select {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.poster-browser {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(15rem, 2fr);
+  gap: var(--space-5);
+  align-items: start;
+}
+
+.poster-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 8rem), 1fr));
+  gap: var(--space-4) var(--space-3);
+}
+
+.poster-card,
+#media-preview {
+  display: grid;
+  min-width: 0;
+  gap: var(--space-1);
+  align-content: start;
+  overflow-wrap: anywhere;
+}
+
+.poster-art {
+  display: grid;
+  align-items: center;
+  aspect-ratio: 2 / 3;
+  width: 100%;
+  overflow: hidden;
+  border: 1px solid var(--edge);
+  border-radius: 5px;
+  background: var(--panel);
+  color: var(--ink-soft);
+  font-weight: 600;
+  text-align: center;
+  text-decoration: none;
+}
+
+.poster-art > span {
+  display: -webkit-box;
+  padding-inline: var(--space-2);
+  overflow: hidden;
+  -webkit-line-clamp: 5;
+  -webkit-box-orient: vertical;
+}
+
+.poster-art[aria-current] {
+  outline: 2px solid var(--signal);
+  outline-offset: 2px;
+}
+
+.poster-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+#media-preview {
+  position: sticky;
+  top: var(--space-4);
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border-left: 1px solid var(--edge);
+}
+
+#media-preview :is(h2, blockquote) {
+  margin: 0;
+}
+
+#media-preview .btn {
+  justify-self: start;
+}
+
+@media (width <= 43rem) {
+  .poster-browser {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .poster-grid {
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 7rem), 1fr));
+  }
+
+  #media-preview {
+    position: static;
+    grid-row: 1;
+    border: 0;
+    padding: 0;
+  }
 }

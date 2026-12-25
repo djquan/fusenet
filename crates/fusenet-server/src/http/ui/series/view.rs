@@ -145,6 +145,7 @@ impl<'a> AddPage<'a> {
 #[derive(Template)]
 #[template(path = "series_show.html")]
 pub struct ShowPage<'a> {
+    pub details: fusenet_tv::tvmaze::Details,
     pub chrome: &'a Chrome,
     pub show: &'a Show,
     pub titles: Vec<Title>,

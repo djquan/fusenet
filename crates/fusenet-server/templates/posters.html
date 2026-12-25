@@ -1,0 +1,27 @@
+{% extends "app.html" %}
+{% block title %}Posters - {{ heading }} - fusenet{% endblock %}
+{% block content %}
+<div class="page-head"><h1>{{ heading }}</h1><a class="btn btn--primary" href="{{ chrome.base }}{{ path }}/add">Add</a></div>
+<div class="list-head"><p class="count">{{ count }}</p><a class="btn btn--quiet" href="{{ chrome.base }}{{ path }}">List</a></div>
+{% if let Some(pick) = preview %}
+<div class="poster-browser">
+<div class="poster-grid">
+{% for card in cards %}
+<article class="poster-card">
+<a class="poster-art" aria-label="Preview {{ card.title }}" href="?view=posters&amp;preview={{ card.id }}#media-preview"{% if card.id == pick.id %} aria-current="true"{% endif %}>
+{% if posters.contains(card.id) %}<img loading="lazy" decoding="async" src="{{ chrome.base }}{{ path }}/{{ card.id }}/poster" alt="">{% else %}<span>{{ card.title }}</span>{% endif %}</a>
+<a href="{{ chrome.base }}{{ path }}/{{ card.id }}">{{ card.title }}</a>
+<span class="count">{{ card.status }}</span>
+</article>
+{% endfor %}
+</div>
+<aside id="media-preview" tabindex="-1">
+<h2>{{ pick.title }}</h2>
+<div class="count">{{ pick.status }}</div>
+{% if let Some(text) = summary %}<blockquote>{{ text }}</blockquote>{% endif %}
+{% if !cast.is_empty() %}<div>Cast · {{ cast|join(", ") }}</div>{% endif %}
+<a class="btn btn--primary" href="{{ chrome.base }}{{ path }}/{{ pick.id }}">Open</a>
+</aside>
+</div>
+{% endif %}
+{% endblock %}

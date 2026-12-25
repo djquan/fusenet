@@ -1311,5 +1311,28 @@ async fn the_poster_preview_shares_a_wide_screen_and_stacks_on_a_phone() {
         browser.face(face).await;
         assert_eq!(browser.eval(panes).await, json!([false, true]), "{face}");
     }
+    browser.face("own").await;
+    photograph(&browser, "posters").await;
+    world.tmdb.set_movies(vec![
+        film(604, "Quiet Harbor: Low Tide", -3, Some(30)).collection(8, "Harbor"),
+        film(607, "Harbor Sunrise", 90, None).collection(8, "Harbor"),
+    ]);
+    browser
+        .goto(&format!("{base}/movies/discover/collection/8"))
+        .await;
+    photograph(&browser, "discover").await;
+    browser
+        .call(json!({"cmd":"viewport","width":360,"height":780,"mobile":true}))
+        .await;
+    for face in support::browser::FACES {
+        browser.face(face).await;
+        assert_eq!(
+            browser
+                .eval("document.documentElement.scrollWidth <= innerWidth")
+                .await,
+            true,
+            "{face}"
+        );
+    }
     browser.assert_clean("poster layout").await;
 }

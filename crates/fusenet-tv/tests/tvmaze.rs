@@ -356,6 +356,7 @@ fn a_show_needs_only_an_id_and_a_name() {
     assert_eq!(
         show,
         Show {
+            details: Default::default(),
             id: 7,
             name: "X".to_owned(),
             url: None,

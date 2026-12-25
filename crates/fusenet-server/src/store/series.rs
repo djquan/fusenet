@@ -819,6 +819,10 @@ fn series_by_id(conn: &Connection, id: SeriesId) -> Result<Option<SeriesRow>, St
         .optional()?)
 }
 
+fn details(show: &Show) -> Result<String, StoreError> {
+    serde_json::to_string(&show.details).map_err(|_| StoreError::Unrepresentable("series details"))
+}
+
 fn add(conn: &Connection, new: &NewSeries) -> Result<SeriesAdded, StoreError> {
     let show = &new.show;
     if let Some(id) = conn
@@ -840,8 +844,8 @@ fn add(conn: &Connection, new: &NewSeries) -> Result<SeriesAdded, StoreError> {
         .prepare(
             "INSERT INTO series (tvmaze, tvdb, imdb, title, year, status, network, country, \
              folder, resolution, monitored, monitor_new, added, refreshed, numbering, upgrade, \
-             by_season) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, ?11, ?12, ?12, ?13, ?14, ?15) \
+             by_season, details) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, ?11, ?12, ?12, ?13, ?14, ?15, ?16) \
              RETURNING id",
         )?
         .query_row(
@@ -865,6 +869,7 @@ fn add(conn: &Connection, new: &NewSeries) -> Result<SeriesAdded, StoreError> {
                 show.numbering.to_string(),
                 new.wish.upgrade,
                 matches!(new.monitor, Monitor::Seasons(_)),
+                details(show)?,
             ],
             |row| row.get(0),
         )?;

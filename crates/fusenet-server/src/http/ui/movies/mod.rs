@@ -250,6 +250,25 @@ async fn list(visit: &Visit, chrome: &Chrome) -> Result<Response<Body>, MovieErr
     let mut movies = draw(visit, visit.app.movies().list().await?).await?;
     let sort = Sort::parse(visit.params.get("sort").unwrap_or_default());
     sort.apply(&mut movies);
+    if visit.params.get("view") == Some("posters") {
+        let count = model::count_text(movies.len());
+        let cards = movies
+            .into_iter()
+            .map(|movie| super::media::Card {
+                id: movie.id.get(),
+                title: movie.heading,
+                status: movie.state.word.to_owned(),
+            })
+            .collect();
+        return Ok(super::media::gallery(
+            visit,
+            chrome,
+            crate::store::LibraryKind::Movies,
+            cards,
+            count,
+        )
+        .await?);
+    }
     Ok(fragment(&view::ListPage {
         chrome,
         name: "Movies",

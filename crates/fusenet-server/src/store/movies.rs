@@ -404,31 +404,6 @@ impl Store {
         .await
     }
 
-    pub(crate) async fn movie_details(
-        &self,
-        id: MovieId,
-    ) -> Result<fusenet_tv::tmdb::Details, StoreError> {
-        self.inner
-            .readers
-            .read(move |conn| {
-                let json: Option<String> = conn
-                    .query_row(
-                        "SELECT details FROM movie WHERE id = ?1",
-                        [id.get()],
-                        |row| row.get(0),
-                    )
-                    .optional()?
-                    .flatten();
-                Ok(json
-                    .as_deref()
-                    .map(serde_json::from_str)
-                    .transpose()
-                    .map_err(|e| column_error(0, Type::Text, e))?
-                    .unwrap_or_default())
-            })
-            .await
-    }
-
     /// The movie `id`.
     pub async fn movie(&self, id: MovieId) -> Result<Option<MovieRow>, StoreError> {
         self.inner

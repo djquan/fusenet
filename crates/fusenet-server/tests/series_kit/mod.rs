@@ -251,6 +251,7 @@ pub fn show(
     episodes: &[(u32, u16, u16, &str, Option<i64>)],
 ) -> Show {
     Show {
+        details: Default::default(),
         id,
         name: name.to_owned(),
         url: None,
