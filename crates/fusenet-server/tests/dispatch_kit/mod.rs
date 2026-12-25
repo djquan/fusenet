@@ -301,6 +301,7 @@ impl Rig {
             permissions: setup.permissions.map(|bits| bits.parse().unwrap()),
             download_free: setup.download_free,
             history_retention: setup.history_retention,
+            output_policy: fusenet::OutputPolicy::default(),
             scripts: ScriptRules {
                 dir: setup.scripts_dir.clone(),
                 timeout: std::time::Duration::from_secs(60),

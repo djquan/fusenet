@@ -41,7 +41,9 @@
 
 mod absent;
 mod classify;
+mod cleanup;
 mod direct;
+mod extended;
 mod extract;
 mod meter;
 mod par2;
@@ -142,6 +144,7 @@ pub(crate) struct DownloadedFile {
 /// What post-processing works on.
 #[derive(Debug)]
 pub(crate) struct PostInput {
+    pub(crate) job_name: String,
     /// The job's directory. Files are read from [`WorkDir::files`] and archives are unpacked into
     /// `extracted/` beside it.
     pub(crate) work: WorkDir,
@@ -157,6 +160,7 @@ pub(crate) struct PostInput {
     pub(crate) mode: PostProcess,
     /// Keep PAR2 files and unpacked archives' volumes among the results.
     pub(crate) keep_intermediates: bool,
+    pub(crate) output_policy: crate::OutputPolicy,
     /// The largest RAR dictionary to allocate.
     pub(crate) dictionary_cap: u64,
     /// Segments the job needed, for the message of an incomplete job.
@@ -195,7 +199,7 @@ pub(crate) struct PostReport {
     pub(crate) damaged_files: u32,
     /// What repair rebuilt, if it ran.
     pub(crate) repaired: Option<RepairStats>,
-    /// Archives the engine does not unpack, which are results as they are.
+    /// Archives the engine leaves packed by default, which are results as they are.
     pub(crate) left_packed: Vec<PackedArchive>,
     /// Absent files whose names give no clue, which were likely PAR2 files.
     pub(crate) uncovered_missing: Option<UncoveredMissing>,
@@ -306,10 +310,12 @@ enum Par2State {
 
 /// One job's post-processing, run in as many calls as it takes.
 pub(crate) struct PostProcessor {
+    job_name: String,
     work: WorkDir,
     mode: PostProcess,
     passwords: Vec<String>,
     keep_intermediates: bool,
+    output_policy: crate::OutputPolicy,
     dictionary_cap: u64,
     total_segments: u32,
     held: Vec<Held>,
@@ -339,6 +345,8 @@ impl PostProcessor {
             mode: input.mode,
             passwords: input.passwords,
             keep_intermediates: input.keep_intermediates,
+            output_policy: input.output_policy,
+            job_name: input.job_name,
             dictionary_cap: input.dictionary_cap,
             total_segments: input.total_segments,
             held: Vec::new(),
@@ -405,7 +413,12 @@ impl PostProcessor {
         } else {
             extract::Unpacked::default()
         };
-        Ok(PostOutcome::Finished(self.finish(unpacked)))
+        let mut done = self.finish(unpacked);
+        if self.mode == PostProcess::Unpack {
+            cleanup::apply(&self.output_policy, &mut done)?;
+            cleanup::sort(&self.output_policy, &self.job_name, &mut done)?;
+        }
+        Ok(PostOutcome::Finished(done))
     }
 
     /// Takes the files that arrived since the last call into the processor: judges what they
@@ -680,7 +693,12 @@ impl PostProcessor {
     /// Unpacks the archives among the files. Only what is left over when they are all unpacked
     /// is cleaned up, so a failure leaves every file in place.
     fn unpack(&mut self, observe: &Observe<'_>) -> Result<extract::Unpacked, JobError> {
-        let archives = extract::find_archives(&self.held)?;
+        let mut archives = extract::find_archives(&self.held)?;
+        let extra = if self.output_policy.unpack_archives {
+            extended::separate(&mut archives, &self.held)
+        } else {
+            Vec::new()
+        };
         for archive in archives.left_packed(&self.held) {
             observe(Update::Event(JobEvent::Warning(
                 JobWarning::ArchiveLeftPacked {
@@ -692,13 +710,14 @@ impl PostProcessor {
         }
         let sets = archives.sets;
         let direct = std::mem::take(&mut self.direct);
-        if sets.is_empty() {
+        if sets.is_empty() && extra.is_empty() {
             return Ok(extract::Unpacked::default());
         }
         let started = Instant::now();
         observe(Update::Stage(Stage::Extract));
         crash_point!("extracting");
-        let volumes: HashSet<usize> = sets.iter().flat_map(|set| set.volumes.clone()).collect();
+        let mut volumes: HashSet<usize> = sets.iter().flat_map(|set| set.volumes.clone()).collect();
+        volumes.extend(extra.iter().map(|(position, _)| *position));
         let reserved: Vec<String> = self
             .held
             .iter()
@@ -717,9 +736,22 @@ impl PostProcessor {
                 .collect()
         };
         let reserved = Claims::reserving(&reserved);
+        let native_share = if !self.output_policy.unpack_archives {
+            1.0
+        } else if sets.is_empty() {
+            0.0
+        } else {
+            0.5
+        };
+        let native = |update| {
+            observe(match update {
+                Update::Fraction(n) => Update::Fraction(native_share * n),
+                other => other,
+            })
+        };
         let mut claims = reserved.clone();
         let (mut early, waited) =
-            self.adopt_all(direct, &sets, &mut claims, candidates[0], observe);
+            self.adopt_all(direct, &sets, &mut claims, candidates[0], &native);
         let (used, left) = sets.split_at(early.len());
         // What is left to unpack is the rest of the stage. It goes on from the fraction last told,
         // though a set that was waited for is refused, or a password turns out wrong, and work is
@@ -727,7 +759,7 @@ impl PostProcessor {
         let behind = waited.max(share(self.packed_bytes(used), self.packed_bytes(&sets)));
         let told = Mutex::new(behind);
         let observe_left = |update| {
-            observe(match update {
+            native(match update {
                 Update::Fraction(of_left) => {
                     let mut told = told.lock().unwrap_or_else(PoisonError::into_inner);
                     *told = told.max((behind + (1.0 - behind) * of_left).min(1.0));
@@ -744,7 +776,7 @@ impl PostProcessor {
             (true, _) => self.unpack_sets(&sets, &claims, &candidates, &observe_left),
             (false, true) => {
                 if waited > 0.0 {
-                    observe(Update::Fraction(1.0));
+                    native(Update::Fraction(1.0));
                 }
                 Ok(extract::Unpacked::default())
             }
@@ -784,6 +816,17 @@ impl PostProcessor {
                 }
                 return Err(error);
             }
+        }
+        if self.output_policy.unpack_archives {
+            let further = |update| {
+                observe(match update {
+                    Update::Fraction(n) => {
+                        Update::Fraction(native_share + (1.0 - native_share) * n)
+                    }
+                    other => other,
+                })
+            };
+            self.expand(&mut unpacked, extra, reserved, &further)?;
         }
         self.report.direct_unpack = !stagings.is_empty();
         self.report.extracted_files = unpacked.files;

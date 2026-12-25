@@ -13,7 +13,7 @@ Requires, run from inside the repo or a worktree of it:
 
 - `cargo`, `jq`, `shasum`, `lsof` and `cmp`.
 - `curl` for the `serve` journeys.
-- `python3` for the link server of `serve-add` and `serve-passwords` (`python3 -I -m http.server`, started and stopped by the script), for the XML and SQLite reads of `serve-newznab-feed`, `serve-newznab-grab`, `serve-watch`, `serve-passwords`, `serve-dupes`, `serve-tier3`, `serve-tier3-process`, `series`, `movie-upgrades` and `numbering`, `upgrades` (`xml.etree.ElementTree` is the XML parser: `xmllint` is not needed), which use its standard library, and for the listener of `serve-tier3` that must see no connection, and for `serve-prowlarr-reads`, which reads the shape file of `crates/fusenet-server/tests/shapes/` with `tomllib` (Python 3.11 or later).
+- `python3` for the build freshness checks, loopback port selection, the link server of `serve-add` and `serve-passwords` (`python3 -I -m http.server`, started and stopped by the script), for the XML and SQLite reads of `serve-newznab-feed`, `serve-newznab-grab`, `serve-watch`, `serve-passwords`, `serve-dupes`, `serve-tier3`, `serve-tier3-process`, `series`, `movie-upgrades` and `numbering`, `upgrades` (`xml.etree.ElementTree` is the XML parser: `xmllint` is not needed), which use its standard library, and for the listener of `serve-tier3` that must see no connection, and for `serve-prowlarr-reads`, which reads the shape file of `crates/fusenet-server/tests/shapes/` with `tomllib` (Python 3.11 or later).
 - Chrome (`google-chrome`, `chromium`) and Node 22 or later for `serve-ui`, `serve-settings`, `serve-search-grab` and `serve-connect-app`, which drive the UI in a headless browser and say SKIP without them.
 - Docker for `serve-connect-app` and `serve-seerr` (`docker`, else `sudo -n docker`, or the command `DOCKER` names), which run Sonarr, Radarr and Lidarr, and Seerr, from images pinned by digest and say SKIP without Docker or when the images cannot be pulled.
 - `fallocate`, `flock` and a writable `/dev/shm` for the disk hold of `serve-hold`, which says SKIP without them.
@@ -61,7 +61,7 @@ Isolation: every launch gets its own port, work directory and run directory, so 
 .claude/skills/verify/scripts/doctor.sh [run-dir]
 ```
 
-Read-only. Checks the server pid is alive and is our `serve` binary, that it owns the port, that `fusenet` and `serve` are newer than their sources (a stale binary proves nothing), that the NZB parses, the config is mode 600, and that the port speaks NNTP (a `200` greeting; over TLS, a handshake validated against `fixtures/nntp/tls/ca.pem`). Exit 1 means do not drive; run Cleanup and Launch again. The greeting probe opens one connection, so `connections_opened` in the stats is not a count of downloads; assert on `bodies` and `auth_successes`.
+Read-only. Checks the server pid is alive and is our `serve` binary, that it owns the port, that `fusenet` and `serve` are current with all the inputs in their Cargo `.d` files, including embedded assets, that the NZB parses, the config is mode 600, and that the port speaks NNTP (a `200` greeting; over TLS, a handshake validated against `fixtures/nntp/tls/ca.pem`). Exit 1 means do not drive; run Cleanup and Launch again. The greeting probe opens one connection, so `connections_opened` in the stats is not a count of downloads; assert on `bodies` and `auth_successes`.
 
 ## Drive
 
@@ -90,6 +90,7 @@ Journey scripts, one per mapped feature, each ending in `RESULT: pass` or `RESUL
 | `scripts/direct-unpack-sets-damaged.sh [run]` | `FIXTURE=dod4-stored-multivolume ALSO_FIXTURE=dod9-rar5-compressed launch.sh --slow 40000 --missing 3.3@fusenet.test` | [direct-unpack](features/direct-unpack.md) |
 | `scripts/direct-unpack-obfuscated.sh [run]` | `FIXTURE=dod3-obfuscated-rar launch.sh --slow 40000` | [direct-unpack](features/direct-unpack.md) |
 | `scripts/direct-unpack-obfuscated-damaged.sh [run]` | `FIXTURE=dod3-obfuscated-rar launch.sh --slow 40000 --missing 2.3@fusenet.test` | [direct-unpack](features/direct-unpack.md) |
+| `scripts/archives.sh [run]` | `FIXTURE=archives launch.sh` (Linux with 7z and prlimit) | [archives](features/passthrough.md) |
 | `scripts/passthrough.sh [run]` | `PAYLOAD="post.7z:300000 post.zip:150000 locked.7z:60000 locked.zip:60000 c.bin:12345" launch.sh` (needs `7z` and `zip`) | [passthrough](features/passthrough.md) |
 | `scripts/password.sh [run]` | `FIXTURE=dod5-password-data launch.sh`, then again with `FIXTURE=dod5-password-headers` | [password](features/password.md) |
 | `scripts/unrepairable.sh [run]` | `FIXTURE=dod2-repair PAYLOAD="tail.bin:800000" launch.sh --slow 2000000` plus `--missing 0.N@fusenet.test` for N from 1 to 15 | [unrepairable](features/unrepairable.md) |

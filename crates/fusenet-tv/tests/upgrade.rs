@@ -27,6 +27,7 @@ fn held(picture: Picture) -> Held {
     Held {
         picture,
         first: Some(FIRST),
+        score: None,
         replace: false,
     }
 }

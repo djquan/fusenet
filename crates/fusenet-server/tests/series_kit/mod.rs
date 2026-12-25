@@ -195,6 +195,7 @@ pub async fn grab(rig: &Rig, series: SeriesId, episodes: &[EpisodeId], title: &s
                 guid: format!("guid-{title}"),
                 title: title.to_owned(),
                 pick: SeriesPick {
+                    scene: Default::default(),
                     series,
                     quality: quality(),
                     revision: 1,
@@ -251,6 +252,7 @@ pub fn show(
     episodes: &[(u32, u16, u16, &str, Option<i64>)],
 ) -> Show {
     Show {
+        details: Default::default(),
         id,
         name: name.to_owned(),
         url: None,

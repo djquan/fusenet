@@ -1,19 +1,29 @@
 {% extends "app.html" %}
 {% import "movies_macros.html" as v %}
+{% import "release_rules.html" as rules %}
 {% block title %}{{ movie.heading }} - Movies - fusenet{% endblock %}
 {% block content %}
+{% if let Some(folder) = root %}<div class="count root-path">{{ folder }}</div>{% endif %}
 <div id="movie" class="show">
 <header class="show-head">
 <h1>{{ movie.heading }}</h1>
 {% call v::standing(chrome.base, movie, false) %}{% endcall %}
 <div class="show-tools">
 <form id="resolution-form" class="show-resolution" method="post" action="{{ chrome.base }}/movies/{{ movie.id }}/wish" hx-post="{{ chrome.base }}/movies/{{ movie.id }}/wish" hx-trigger="change" hx-swap="none"><input type="hidden" name="csrf" value="{{ chrome.csrf }}"><label for="movie-resolution">Resolution</label><select id="movie-resolution" name="resolution" autocomplete="off">{% for choice in movie.resolutions() %}<option value="{{ choice.0.value }}"{% if choice.1 %} selected{% endif %}>{{ choice.0.label }}</option>{% endfor %}</select><label class="show-lower"><input type="checkbox" name="upgrade" value="1" autocomplete="off"{% if movie.upgrade %} checked{% endif %}> Accept lower until it is found</label><noscript><button class="btn btn--quiet" type="submit">Save</button></noscript></form>
+<form class="show-resolution" method="post" action="{{ chrome.base }}/movies/{{ movie.id }}/availability" hx-post="{{ chrome.base }}/movies/{{ movie.id }}/availability" hx-trigger="change" hx-swap="none">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+<label for="movie-availability">Search from</label><select id="movie-availability" name="availability" autocomplete="off">{% call v::availability(movie.availability) %}{% endcall %}</select>
+<noscript><button class="btn btn--quiet" type="submit">Save</button></noscript>
+</form>
 <div class="row-actions">
 <button id="monitor-movie" class="toggle" type="button" aria-pressed="{{ movie.monitored }}" hx-post="{{ chrome.base }}/movies/{{ movie.id }}/{% if movie.monitored %}unmonitor{% else %}monitor{% endif %}" hx-swap="none">Monitored</button>
 {% call v::search(chrome.base, movie, false) %}{% endcall %}
 <button class="btn btn--quiet btn--danger" type="button" hx-post="{{ chrome.base }}/movies/{{ movie.id }}/remove" hx-swap="none" hx-confirm="Remove {{ movie.title }}? Its files stay.">Remove</button>
 </div></div>
 </header>
+<a class="compare-link" href="{{ chrome.base }}/search?{{ movie.compare() }}">Compare releases</a>
+{% call rules::edit(movie.resolution.rules(), true) %}{% endcall %}
+{% call rules::saved(profiles, chrome.base, chrome.csrf, "movies", movie.id, "wish") %}{% endcall %}
 {% call v::poll(chrome.base, poller) %}{% endcall %}
 <dl class="facts-line movie-facts" id="movie-facts">
 {% if let Some(original) = movie.original %}<div><dt>Original title</dt><dd>{{ original }}</dd></div>
@@ -25,5 +35,15 @@
 {% if let Some((href, id)) = movie.imdb %}<div><dt>IMDb</dt><dd><a href="{{ href }}" rel="noreferrer noopener" target="_blank">{{ id }}</a></dd></div>
 {% endif %}</dl>
 {% call v::file(chrome.base, movie, false) %}{% endcall %}
+<section class="movie-more">
+{% if let Some(summary) = details.overview %}<blockquote cite="{{ movie.link }}">{{ summary }}</blockquote>{% endif %}
+{% if !details.directors.is_empty() %}<div class="actions"><span>Directed by</span>{% for director in details.directors %}<a href="{{ chrome.base }}/movies/discover/director/{{ director.id }}">{{ director.name }}</a>{% endfor %}</div>{% endif %}
+{% if !details.cast.is_empty() %}<div class="actions"><span>Cast</span>{% for actor in details.cast %}<a href="{{ chrome.base }}/movies/discover/person/{{ actor.id }}">{{ actor.name }}</a>{% endfor %}</div>{% endif %}
+<div class="actions">
+{% if let Some(group) = details.collection %}<a class="btn" href="{{ chrome.base }}/movies/discover/collection/{{ group.id }}">{{ group.name }}</a>{% endif %}
+<a class="btn" href="{{ chrome.base }}/movies/discover/recommendations/{{ movie.tmdb }}">Recommendations</a>
+<a class="btn" href="{{ chrome.base }}/movies/{{ movie.id }}/movie.nfo" download>Download NFO</a>
+</div>
+</section>
 </div>
 {% endblock %}

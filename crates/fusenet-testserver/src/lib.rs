@@ -12,6 +12,7 @@ mod dead;
 mod disk;
 mod faults;
 mod indexer;
+mod notification;
 mod pushover;
 mod server;
 mod session;
@@ -30,6 +31,7 @@ pub use indexer::{
     ErrorReply, IndexerConfig, IndexerFaults, IndexerServer, LinkKey, Malformed, Release, SeenKind,
     SeenRequest, Takedown, dated_episodes, full_caps,
 };
+pub use notification::{Delivery, NotificationServer};
 pub use pushover::{PushedMessage, PushoverConfig, PushoverServer};
 pub use server::{ServerConfig, TestServer};
 pub use source::{ArticleSource, GROUP};

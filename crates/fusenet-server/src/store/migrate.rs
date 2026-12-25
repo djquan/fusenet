@@ -35,6 +35,17 @@ pub(super) const MIGRATIONS: &[&str] = &[
     include_str!("migrations/020_file_placed.sql"),
     include_str!("migrations/021_reads.sql"),
     include_str!("migrations/022_seasons_asked.sql"),
+    include_str!("migrations/023_availability.sql"),
+    include_str!("migrations/024_movie_details.sql"),
+    include_str!("migrations/025_movie_follows.sql"),
+    include_str!("migrations/026_tags.sql"),
+    include_str!("migrations/027_series_details.sql"),
+    include_str!("migrations/028_series_scene.sql"),
+    include_str!("migrations/029_release_delays.sql"),
+    include_str!("migrations/030_library_roots.sql"),
+    include_str!("migrations/031_release_profiles.sql"),
+    include_str!("migrations/032_library_choices.sql"),
+    include_str!("migrations/033_quota_days.sql"),
 ];
 
 /// Takes `conn`'s database to the version of the last of `migrations`, each step in its own
@@ -47,7 +58,7 @@ pub(super) fn migrate_keeping(
     conn: &mut Connection,
     migrations: &[&str],
     backups: &Path,
-    settings: &[PathBuf],
+    settings: &[(&str, PathBuf)],
 ) -> Result<(), StoreError> {
     let found: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
     let supported = u32::try_from(migrations.len()).unwrap_or(u32::MAX);
@@ -58,7 +69,7 @@ pub(super) fn migrate_keeping(
         return Ok(());
     }
     if found > 0 {
-        let backup = back_up(conn, backups, found, settings)?;
+        let backup = back_up(conn, backups, found, settings, Timestamp::now())?;
         tracing::info!(from = found, to = supported, backup = %backup.display(), "migrating the database");
     }
     let pending = usize::try_from(found).unwrap_or(usize::MAX);
@@ -79,6 +90,29 @@ pub(super) fn migrate_keeping(
 /// The next upgrade removes it.
 const UNFINISHED: &str = "unfinished";
 
+/// The store lock serializes upgrades. Reserve the same stem for all three files,
+/// even after a restart between publishing the settings and the database.
+fn unused_stem(dir: &Path, version: u32, now: Timestamp) -> io::Result<String> {
+    let base = format!("fusenet-v{version}-{}", now.secs());
+    'candidate: for n in 0..1000 {
+        let stem = if n == 0 {
+            base.clone()
+        } else {
+            format!("{base}-{n}")
+        };
+        for suffix in ["db", "config.toml", "secrets.toml"] {
+            match dir.join(format!("{stem}.{suffix}")).symlink_metadata() {
+                Ok(meta) if !meta.is_dir() => continue 'candidate,
+                Ok(_) => {} // A directory blocks publication and the upgrade must fail.
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+        return Ok(stem);
+    }
+    Err(io::ErrorKind::AlreadyExists.into())
+}
+
 /// A consistent copy of the database and of the settings files, `fusenet-v13-<time>.db` and
 /// `fusenet-v13-<time>.config.toml`, synced to disk before the migration changes anything. The
 /// database's comes last, so one that is there has its settings beside it.
@@ -86,22 +120,21 @@ fn back_up(
     conn: &Connection,
     dir: &Path,
     version: u32,
-    settings: &[PathBuf],
+    settings: &[(&str, PathBuf)],
+    now: Timestamp,
 ) -> Result<PathBuf, StoreError> {
-    files::create_dir_private(dir)?;
-    files::restrict(dir, 0o700)?;
-    let stem = format!("fusenet-v{version}-{}", Timestamp::now().secs());
+    files::prepare_backups(dir)?;
+    let stem = unused_stem(dir, version, now)?;
     let unfinished = dir.join(UNFINISHED);
     match fs::remove_file(&unfinished) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
         _ => {}
     }
-    for file in settings {
+    for (name, file) in settings {
         let text = match fs::read(file) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             read => read?,
         };
-        let name = file.file_name().unwrap_or_default().to_string_lossy();
         let mut copy = files::create_new_private(&unfinished)?;
         copy.write_all(&text)?;
         copy.sync_all()?;
@@ -206,20 +239,26 @@ mod tests {
                 "indexer_event",
                 "indexer_state",
                 "job",
+                "library_root",
                 "meta",
                 "movie",
                 "movie_block",
+                "movie_follow",
                 "movie_grab",
+                "movie_member",
                 "movie_search",
+                "movie_watchlist",
                 "notice_event",
                 "notice_message",
                 "release",
+                "release_profile",
                 "replaced_file",
                 "series",
                 "series_asked",
                 "series_block",
                 "series_grab",
                 "series_grab_episode",
+                "series_scene",
                 "series_search",
                 "series_title",
                 "server_day",
@@ -251,6 +290,7 @@ mod tests {
                 "movie_folder",
                 "movie_grab_live",
                 "movie_grab_movie",
+                "movie_member_due",
                 "movie_missing",
                 "movie_replace",
                 "movie_search_once",
@@ -264,7 +304,8 @@ mod tests {
                 "series_grab_series",
                 "series_search_episode",
                 "series_search_once",
-                "series_search_series"
+                "series_search_series",
+                "server_day_period"
             ]
         );
         assert!(
@@ -717,6 +758,7 @@ mod tests {
                VALUES ('SABnzbd_nzo_aaaaaaaa', 1, 3, 'g', 't', '720p', 1); \
              INSERT INTO series_grab_episode (nzo_id, episode) VALUES ('SABnzbd_nzo_aaaaaaaa', 1); \
              INSERT INTO series_block (series, title, reason, blocked) VALUES (1, 't', 'r', 1); \
+             INSERT INTO series_scene (series, mapping) VALUES (1, 'S02E02 = S01E01'); \
              INSERT INTO series_search (series, season, episode, asked) \
                VALUES (1, NULL, NULL, 1), (1, 1, NULL, 1), (1, NULL, 1, 1);",
         )
@@ -727,6 +769,7 @@ mod tests {
             "series_grab",
             "series_grab_episode",
             "series_block",
+            "series_scene",
             "series_search",
             "series_title",
         ] {
@@ -1048,6 +1091,41 @@ mod tests {
 
     const V1: &str = "CREATE TABLE t (a INTEGER); INSERT INTO t VALUES (1);";
     const V2: &str = "ALTER TABLE t ADD COLUMN b INTEGER; UPDATE t SET b = a + 1;";
+
+    #[test]
+    fn an_upgrade_refuses_a_link_before_touching_any_previous_files() {
+        let dir = TempDir::new("migrate-link");
+        let mut conn = Connection::open(dir.path().join("db")).unwrap();
+        let backups = dir.path().join("backups");
+        let other = dir.path().join("other");
+        fs::create_dir(&other).unwrap();
+        fs::write(other.join(UNFINISHED), b"keep").unwrap();
+        std::os::unix::fs::symlink(&other, &backups).unwrap();
+        migrate(&mut conn, &[V1], &backups).unwrap();
+        assert!(migrate(&mut conn, &[V1, V2], &backups).is_err());
+        assert_eq!(version(&conn), 1);
+        assert_eq!(fs::read(other.join(UNFINISHED)).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn a_second_upgrade_in_one_second_preserves_the_first_snapshot() {
+        let dir = TempDir::new("migrate-twice");
+        let mut conn = Connection::open(dir.path().join("db")).unwrap();
+        let backups = dir.path().join("backups");
+        migrate(&mut conn, &[V1], &backups).unwrap();
+        let now = Timestamp::from_secs(123);
+        let first = back_up(&conn, &backups, 1, &[], now).unwrap();
+        conn.execute("UPDATE t SET a = 2", []).unwrap();
+        let second = back_up(&conn, &backups, 1, &[], now).unwrap();
+        let value = |path| {
+            Connection::open(path)
+                .unwrap()
+                .query_row("SELECT a FROM t", [], |r| r.get::<_, i64>(0))
+                .unwrap()
+        };
+        assert_eq!(value(first), 1);
+        assert_eq!(value(second), 2);
+    }
 
     #[test]
     fn an_upgrade_copies_the_old_database_into_a_private_backup_first() {

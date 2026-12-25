@@ -17,7 +17,9 @@
 use askama::Template;
 use axum::body::Body;
 use axum::http::{Response, StatusCode};
-use fusenet_config::{Destination, MASK, NoticeKind, SecretSource, Transport, WriteError};
+use fusenet_config::{
+    Destination, MASK, NoticeKind, SecretSource, Transport, TransportKind, WriteError,
+};
 
 use super::form::{Errors, Fact, Field, NO_ERRORS, Rejected, Saved, secret_note, settle};
 use super::{Done, Frame, done_at, plain, saved_at};
@@ -34,7 +36,13 @@ use crate::notify_edit::{self, Change, Fields, Service};
 use crate::settings::Snapshot;
 
 /// The keys of a `[[notify]]` and the field each is.
-const KEYS: [(&str, &str); 6] = [
+const KEYS: [(&str, &str); 12] = [
+    ("endpoint", "endpoint"),
+    ("bot_token", "bot_token"),
+    ("chat_id", "chat_id"),
+    ("plex_token", "plex_token"),
+    ("server_url", "server_url"),
+    ("section", "section"),
     ("name", "name"),
     ("user_key", "user_key"),
     ("app_token", "app_token"),
@@ -89,9 +97,18 @@ const fn label(kind: NoticeKind) -> &'static str {
 }
 
 /// What the form holds, as text: the page's values, or what a submit sent.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 struct Values {
+    kind: TransportKind,
+    invalid_kind: bool,
     name: String,
+    endpoint: Option<String>,
+    bot_token: Option<String>,
+    chat_id: Option<String>,
+    plex_token: Option<String>,
+    server_url: String,
+    section: String,
+    allow_private: bool,
     /// `None`: the form had no field for it, which is a key that is not the form's to change.
     user_key: Option<String>,
     app_token: Option<String>,
@@ -101,14 +118,27 @@ struct Values {
 }
 
 impl Values {
-    fn blank() -> Self {
+    fn blank(kind: TransportKind) -> Self {
         Self {
+            kind,
+            invalid_kind: false,
+            endpoint: None,
+            bot_token: None,
+            chat_id: None,
+            plex_token: None,
+            server_url: String::new(),
+            section: String::new(),
+            allow_private: false,
             name: String::new(),
             user_key: Some(String::new()),
             app_token: Some(String::new()),
             device: String::new(),
             sound: String::new(),
-            events: NoticeKind::DEFAULT.to_vec(),
+            events: if kind == TransportKind::Plex {
+                vec![NoticeKind::Episode, NoticeKind::Movie]
+            } else {
+                NoticeKind::DEFAULT.to_vec()
+            },
         }
     }
 
@@ -116,23 +146,68 @@ impl Values {
         let shown = |source: &SecretSource| {
             matches!(source, SecretSource::Inline(_)).then(|| MASK.to_owned())
         };
+        let mut values = Self::blank(destination.transport.kind());
+        values.name = destination.name.clone();
+        values.events = destination.events.clone();
         match &destination.transport {
-            Transport::Pushover(to) => Self {
-                name: destination.name.clone(),
-                user_key: shown(&to.user_key),
-                app_token: shown(&to.app_token),
-                device: to.device.clone().unwrap_or_default(),
-                sound: to.sound.clone().unwrap_or_default(),
-                events: destination.events.clone(),
-            },
+            Transport::Pushover(to) => {
+                values.user_key = shown(&to.user_key);
+                values.app_token = shown(&to.app_token);
+                values.device = to.device.clone().unwrap_or_default();
+                values.sound = to.sound.clone().unwrap_or_default();
+            }
+            Transport::Webhook {
+                endpoint,
+                allow_private,
+            }
+            | Transport::Discord {
+                endpoint,
+                allow_private,
+            } => {
+                values.endpoint = shown(endpoint);
+                values.allow_private = *allow_private;
+            }
+            Transport::Telegram {
+                bot_token, chat_id, ..
+            } => {
+                values.bot_token = shown(bot_token);
+                values.chat_id = shown(chat_id);
+            }
+            Transport::Plex {
+                server_url,
+                section,
+                plex_token,
+            } => {
+                values.server_url = server_url.as_str().to_owned();
+                values.section = section.to_string();
+                values.plex_token = shown(plex_token);
+            }
         }
+        values
     }
 
     fn from_form(fields: &[(String, String)]) -> Self {
         let has = |name: &str| fields.iter().any(|(key, _)| key == name);
         let typed = |name: &str| field(fields, name).trim().to_owned();
+        let kind = if has("kind") {
+            TransportKind::ALL
+                .iter()
+                .copied()
+                .find(|k| k.name() == field(fields, "kind"))
+        } else {
+            Some(TransportKind::Pushover)
+        };
         Self {
+            invalid_kind: kind.is_none(),
+            kind: kind.unwrap_or(TransportKind::Pushover),
             name: typed("name"),
+            endpoint: has("endpoint").then(|| typed("endpoint")),
+            bot_token: has("bot_token").then(|| typed("bot_token")),
+            chat_id: has("chat_id").then(|| typed("chat_id")),
+            plex_token: has("plex_token").then(|| typed("plex_token")),
+            server_url: typed("server_url"),
+            section: typed("section"),
+            allow_private: has("allow_private"),
             user_key: has("user_key").then(|| typed("user_key")),
             app_token: has("app_token").then(|| typed("app_token")),
             device: typed("device").replace(' ', ""),
@@ -161,26 +236,74 @@ impl Values {
                     errors.field(key, format!("Give the {what}."));
                     None
                 }
-                Some(text) if !text.bytes().all(|b| b.is_ascii_alphanumeric()) => {
+                Some(text)
+                    if self.kind == TransportKind::Pushover
+                        && !text.bytes().all(|b| b.is_ascii_alphanumeric()) =>
+                {
                     errors.field(key, format!("The {what} is letters and digits only."));
                     None
                 }
                 Some(text) => Some(text.to_owned()),
             };
-        let user_key = secret("user_key", &self.user_key, "user key");
-        let app_token = secret("app_token", &self.app_token, "application token");
+        let service = match self.kind {
+            TransportKind::Pushover => Service::Pushover {
+                user_key: secret("user_key", &self.user_key, "user key"),
+                app_token: secret("app_token", &self.app_token, "application token"),
+                device: self.device.clone(),
+                sound: self.sound.clone(),
+            },
+            TransportKind::Webhook | TransportKind::Discord => {
+                let endpoint = secret("endpoint", &self.endpoint, "webhook URL");
+                let allow_private = self.allow_private;
+                if self.kind == TransportKind::Discord {
+                    Service::Discord {
+                        endpoint,
+                        allow_private,
+                    }
+                } else {
+                    Service::Webhook {
+                        endpoint,
+                        allow_private,
+                    }
+                }
+            }
+            TransportKind::Telegram => Service::Telegram {
+                bot_token: secret("bot_token", &self.bot_token, "bot token"),
+                chat_id: secret("chat_id", &self.chat_id, "chat ID"),
+            },
+            TransportKind::Plex => {
+                let plex_token = secret("plex_token", &self.plex_token, "access token");
+                let section = self.section.parse::<u32>().unwrap_or_default();
+                if section == 0 {
+                    errors.field("section", "Invalid library section ID");
+                }
+                let server_url = match self.server_url.parse::<fusenet_config::HttpUrl>() {
+                    Ok(url) => url.as_str().to_owned(),
+                    Err(_) => {
+                        errors.field("server_url", "Invalid server URL");
+                        String::new()
+                    }
+                };
+                Service::Plex {
+                    server_url,
+                    section,
+                    plex_token,
+                }
+            }
+        };
+        if self.invalid_kind || saved.is_some_and(|to| to.transport.kind() != self.kind) {
+            errors.general("Invalid service");
+        }
+        if !service.keeps_token_scope(saved) {
+            errors.field("plex_token", "A new server needs its own token");
+        }
         if !errors.is_empty() {
             return Err(errors);
         }
         Ok(Fields {
             name: self.name.clone(),
             events: self.events.clone(),
-            service: Service::Pushover {
-                user_key,
-                app_token,
-                device: self.device.clone(),
-                sound: self.sound.clone(),
-            },
+            service,
         })
     }
 
@@ -195,6 +318,10 @@ impl Values {
         Self {
             user_key: masked(self.user_key),
             app_token: masked(self.app_token),
+            endpoint: masked(self.endpoint),
+            bot_token: masked(self.bot_token),
+            chat_id: masked(self.chat_id),
+            plex_token: masked(self.plex_token),
             ..self
         }
     }
@@ -202,16 +329,12 @@ impl Values {
 
 /// The refusal of a new key in place of one that is not in the settings file.
 fn refuse_source(saved: &Destination, fields: &Fields) -> Result<(), Rejected> {
-    let Service::Pushover {
-        user_key,
-        app_token,
-        ..
-    } = &fields.service;
+    if saved.transport.kind() != fields.service.kind()
+        || !fields.service.keeps_token_scope(Some(saved))
+    {
+        return Err(Rejected::Stale);
+    }
     for (key, source) in saved.transport.secrets() {
-        let given = match key {
-            "user_key" => user_key,
-            _ => app_token,
-        };
         let error = match source {
             SecretSource::Env(variable) => WriteError::FromEnv {
                 key,
@@ -223,7 +346,7 @@ fn refuse_source(saved: &Destination, fields: &Fields) -> Result<(), Rejected> {
             },
             SecretSource::Inline(_) => continue,
         };
-        if given.is_some() {
+        if fields.service.typed(key).is_some() {
             return Err(Rejected::Message(error.to_string()));
         }
     }
@@ -246,6 +369,7 @@ struct Card {
     /// The name it has in the file.
     was: String,
     service: &'static str,
+    kind: &'static str,
     enabled: bool,
     fields: Vec<Field>,
     kinds: Vec<Field>,
@@ -294,7 +418,11 @@ fn card(
     errors: &Errors,
 ) -> Card {
     let place = saved.map(|(place, _)| place);
-    let number = place.map_or("new".to_owned(), |place| place.to_string());
+    let number = match place {
+        Some(place) => place.to_string(),
+        None if values.kind == TransportKind::Pushover => "new".to_owned(),
+        None => format!("new-{}", values.kind.name()),
+    };
     let prefix = format!("n{number}");
     let secret = |key: &'static str, label: &str, value: &Option<String>| {
         let mut shown = Field::secret(&prefix, key, label, value.as_deref().unwrap_or_default());
@@ -318,26 +446,75 @@ fn card(
     if !sounds.iter().any(|(known, _)| *known == values.sound) {
         sounds.push((&values.sound, &values.sound));
     }
-    let fields = vec![
-        secret("user_key", "User key", &values.user_key),
-        secret("app_token", "Application token", &values.app_token),
-        Field::text(&prefix, "device", "Device", &values.device),
-        Field::select(&prefix, "sound", "Sound", &values.sound, &sounds),
-        Field::text(&prefix, "name", "Name", &values.name),
-    ];
-    let ticks = NoticeKind::ALL.iter().map(|kind| {
+    let private = || {
         Field::check(
             &prefix,
-            kind.name(),
-            label(*kind),
-            values.events.contains(kind),
+            "allow_private",
+            "Allow private addresses",
+            values.allow_private,
         )
-    });
+    };
+    let (service, mut fields) = match values.kind {
+        TransportKind::Pushover => (
+            "Pushover",
+            vec![
+                secret("user_key", "User key", &values.user_key),
+                secret("app_token", "Application token", &values.app_token),
+                Field::text(&prefix, "device", "Device", &values.device),
+                Field::select(&prefix, "sound", "Sound", &values.sound, &sounds),
+            ],
+        ),
+        TransportKind::Webhook => (
+            "Webhook",
+            vec![
+                secret("endpoint", "Webhook URL", &values.endpoint),
+                private(),
+            ],
+        ),
+        TransportKind::Discord => (
+            "Discord",
+            vec![
+                secret("endpoint", "Discord webhook URL", &values.endpoint),
+                private(),
+            ],
+        ),
+        TransportKind::Telegram => (
+            "Telegram",
+            vec![
+                secret("bot_token", "Bot token", &values.bot_token),
+                secret("chat_id", "Chat ID", &values.chat_id),
+            ],
+        ),
+        TransportKind::Plex => (
+            "Plex",
+            vec![
+                Field::text(&prefix, "server_url", "Server URL", &values.server_url),
+                Field::number(&prefix, "section", "Library section ID", &values.section),
+                secret("plex_token", "Access token", &values.plex_token),
+            ],
+        ),
+    };
+    fields.push(Field::text(&prefix, "name", "Name", &values.name));
+    let ticks = NoticeKind::ALL
+        .iter()
+        .filter(|kind| {
+            values.kind != TransportKind::Plex
+                || matches!(kind, NoticeKind::Movie | NoticeKind::Episode)
+        })
+        .map(|kind| {
+            Field::check(
+                &prefix,
+                kind.name(),
+                label(*kind),
+                values.events.contains(kind),
+            )
+        });
     Card {
         place,
         anchor: format!("destination-{number}"),
         was: saved.map_or_else(String::new, |(_, to)| to.name.clone()),
-        service: "Pushover",
+        service,
+        kind: values.kind.name(),
         enabled: saved.is_none_or(|(_, to)| to.enabled),
         fields: fields.into_iter().map(|f| f.with_error(errors)).collect(),
         kinds: ticks.collect(),
@@ -361,13 +538,13 @@ fn facts(destination: &Destination) -> Vec<Fact> {
     };
     let mut facts = vec![Fact::text("Sends", sent)];
     match &destination.transport {
-        Transport::Pushover(to) => {
-            facts.extend(
-                to.device
-                    .iter()
-                    .map(|name| Fact::text("Device", name.replace(',', ", "))),
-            );
-        }
+        Transport::Pushover(to) => facts.extend(
+            to.device
+                .iter()
+                .map(|name| Fact::text("Device", name.replace(',', ", "))),
+        ),
+        Transport::Plex { section, .. } => facts.push(Fact::text("Library", section.to_string())),
+        _ => {}
     }
     facts
 }
@@ -400,7 +577,7 @@ struct Page<'a> {
     chrome: &'a Chrome,
     frame: &'a Frame,
     cards: Vec<Card>,
-    new: Card,
+    new: Vec<Card>,
 }
 
 /// One destination's row, which a button htmx sent swaps for the one it changed.
@@ -427,15 +604,21 @@ async fn view(
     let snap = &visit.snap;
     let cards = cards(visit, snap, edited.as_ref()).await;
     let of_new = edited.filter(|e| e.place.is_none());
-    let blank = Values::blank();
-    let (values, errors) = of_new
-        .as_ref()
-        .map_or((&blank, &NO_ERRORS), |e| (&e.values, &e.errors));
-    let new = Card {
-        open: of_new.is_some() || cards.is_empty(),
-        tested: of_new.as_ref().and_then(|e| e.tested.clone()),
-        ..card(visit, snap, None, values, errors)
-    };
+    let new = TransportKind::ALL
+        .iter()
+        .copied()
+        .map(|kind| {
+            let blank = Values::blank(kind);
+            let own = of_new.as_ref().filter(|e| e.values.kind == kind);
+            let (values, errors) = own.map_or((&blank, &NO_ERRORS), |e| (&e.values, &e.errors));
+            Card {
+                open: own.is_some()
+                    || (of_new.is_none() && cards.is_empty() && kind == TransportKind::Pushover),
+                tested: own.and_then(|e| e.tested.clone()),
+                ..card(visit, snap, None, values, errors)
+            }
+        })
+        .collect();
     let page = Page {
         chrome,
         frame: &frame,
@@ -530,10 +713,10 @@ async fn save(
     if place.is_some() && saved.is_none() {
         return stale(visit, chrome).await;
     }
-    let refused = |values, errors: Errors| {
+    let refused = |values: Values, errors: Errors| {
         let edited = Edited {
             place,
-            values,
+            values: values.without_typed_keys(),
             errors,
             tested: None,
         };
@@ -762,7 +945,10 @@ mod tests {
             user_key,
             app_token,
             ..
-        } = &fields.service;
+        } = &fields.service
+        else {
+            panic!("expected Pushover")
+        };
         (user_key.as_deref(), app_token.as_deref())
     }
 

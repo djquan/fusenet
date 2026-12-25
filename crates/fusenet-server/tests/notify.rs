@@ -80,7 +80,23 @@ async fn a_season_pack_is_one_message_to_each_destination_that_wants_episodes() 
         ("The.Office.S01E01.1080p.WEB.h264-GRP.mkv", 60_000),
         ("The.Office.S01E02.1080p.WEB.h264-GRP.mkv", 70_000),
     ];
-    let mut phone = Phone::start(Spec::new(&files), &destinations()).await;
+    let receiver = fusenet_testserver::NotificationServer::start()
+        .await
+        .unwrap();
+    let routes = format!(
+        r#"{}
+[[notify]]
+name = "TV library"
+kind = "plex"
+server_url = "{}"
+section = 4
+plex_token = "private-token"
+events = ["episode"]
+"#,
+        destinations(),
+        receiver.url()
+    );
+    let mut phone = Phone::start(Spec::new(&files), &routes).await;
     let w = &mut phone.world;
     let show = FakeShow::new(OFFICE, "The Office", Some("2005-03-24"))
         .tvdb(TVDB)
@@ -109,6 +125,9 @@ async fn a_season_pack_is_one_message_to_each_destination_that_wants_episodes() 
     assert_eq!(phone.asked(), 0, "the next episode may be seconds away");
     phone.told().await;
     phone.step().await;
+    let refreshes = receiver.calls();
+    assert_eq!(refreshes.len(), 1, "one refresh for both filed episodes");
+    assert_eq!(refreshes[0].path, "/library/sections/4/refresh");
     let messages = phone.messages();
     assert_eq!(messages.len(), 1, "one message, to the one that wants it");
     assert_eq!(
@@ -325,4 +344,109 @@ async fn what_was_dealt_with_a_month_ago_goes_and_the_last_told_of_a_topic_stays
         .unwrap()
     };
     assert_eq!((count("notice_event"), count("notice_message")), (2, 0));
+}
+
+#[tokio::test]
+async fn providers_route_their_own_payload_and_only_new_media_refreshes_a_library() {
+    use fusenet_server::domain::MovieId;
+    use fusenet_testserver::NotificationServer;
+    let server = NotificationServer::start().await.unwrap();
+    let url = server.url();
+    let destinations = format!(
+        r#"
+[[notify]]
+name = "Hook"
+kind = "webhook"
+endpoint = "{url}/webhook/secret"
+allow_private = true
+events = ["movie","finished"]
+[[notify]]
+name = "Discord"
+kind = "discord"
+endpoint = "{url}/discord/hook"
+allow_private = true
+events = ["movie"]
+[[notify]]
+name = "Bot"
+kind = "telegram"
+api_url = "{url}"
+bot_token = "11:test-bot"
+chat_id = "-111222"
+events = ["movie"]
+[[notify]]
+name = "Plex"
+kind = "plex"
+server_url = "{url}"
+section = 7
+plex_token = "secret-token"
+events = ["movie"]
+"#
+    );
+    let mut phone = Phone::start(Spec::new(&[("test.mkv", 1000)]), &destinations).await;
+    phone
+        .happens(Event::movie_ready(MovieId::new(7), "@everyone", Some(2020)))
+        .await;
+    phone.finishes(3).await;
+    phone.told().await;
+    let calls = server.calls();
+    assert_eq!(calls.len(), 5, "{calls:?}");
+    let call = |path: &str| calls.iter().find(|call| call.path == path).unwrap();
+    let hook = calls
+        .iter()
+        .find(|call| call.json["kind"] == "movie")
+        .unwrap();
+    assert_eq!(hook.path, "/webhook/secret");
+    assert_eq!(hook.json["link"], format!("{SITE}/movies/7"));
+    assert_eq!(hook.method, "POST");
+    assert!(calls.iter().any(|call| call.json["kind"] == "finished"));
+    let discord = call("/discord/hook");
+    assert_eq!(
+        discord.json["allowed_mentions"]["parse"],
+        serde_json::json!([])
+    );
+    assert!(
+        discord.json["content"]
+            .as_str()
+            .unwrap()
+            .contains("@everyone")
+    );
+    let bot = call("/bot11:test-bot/sendMessage");
+    assert_eq!(bot.json["chat_id"], "-111222");
+    assert!(bot.json["text"].as_str().unwrap().contains("/movies/7"));
+    let plex = call("/library/sections/7/refresh");
+    assert_eq!(plex.method, "GET");
+    assert_eq!(plex.token.as_deref(), Some("secret-token"));
+    assert_eq!(phone.waiting().await, 0);
+    assert!(phone.trouble().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_hook_retries_a_rate_limit_but_never_follows_a_redirect_or_quotes_a_key() {
+    use fusenet_testserver::{HttpFaults, NotificationServer};
+    let server = NotificationServer::start().await.unwrap();
+    let url = server.url();
+    let destination = |path: &str| {
+        format!(
+            "[[notify]]\nname = \"Hook\"\nkind = \"webhook\"\nevents = [\"finished\"]\nendpoint = \"{url}/{path}\"\nallow_private = true\n"
+        )
+    };
+    let mut phone = Phone::start(Spec::new(&[("test.mkv", 1000)]), &destination("key")).await;
+    server.set_faults(HttpFaults {
+        too_many: 1,
+        ..Default::default()
+    });
+    phone.finishes(1).await;
+    phone.told().await;
+    assert_eq!(phone.waiting().await, 1);
+    phone.world.advance(600);
+    phone.step().await;
+    assert_eq!(server.calls().len(), 1);
+    phone.tell(&destination("redirect")).await;
+    phone.finishes(2).await;
+    phone.told().await;
+    assert_eq!(server.calls().len(), 2);
+    assert_eq!(phone.waiting().await, 0);
+    let trouble = phone.trouble().await;
+    assert_eq!(trouble.len(), 1);
+    assert!(!trouble[0].1.contains(&url));
 }

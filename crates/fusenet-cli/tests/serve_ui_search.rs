@@ -611,6 +611,44 @@ async fn a_release_that_cannot_be_had_says_why_adds_no_job_and_keeps_its_button(
 /// Each migration after the fifth, newest first, by its file in the server's migrations directory,
 /// with what undoes it.
 const UNDO_AFTER_VERSION_5: &[(&str, &str)] = &[
+    ("033_quota_days.sql", "DROP INDEX server_day_period;"),
+    (
+        "032_library_choices.sql",
+        "ALTER TABLE movie DROP COLUMN adopted; ALTER TABLE series_grab DROP COLUMN scene;",
+    ),
+    ("031_release_profiles.sql", "DROP TABLE release_profile;"),
+    (
+        "030_library_roots.sql",
+        "DROP INDEX series_folder; DROP INDEX movie_folder; \
+         ALTER TABLE series DROP COLUMN root_id; ALTER TABLE movie DROP COLUMN root_id; \
+         CREATE UNIQUE INDEX series_folder ON series(folder COLLATE NOCASE); \
+         CREATE UNIQUE INDEX movie_folder ON movie(folder COLLATE NOCASE); DROP TABLE library_root;",
+    ),
+    (
+        "029_release_delays.sql",
+        "ALTER TABLE movie DROP COLUMN delay_until; ALTER TABLE episode DROP COLUMN delay_until;",
+    ),
+    ("028_series_scene.sql", "DROP TABLE series_scene;"),
+    (
+        "027_series_details.sql",
+        "ALTER TABLE series DROP COLUMN details;",
+    ),
+    (
+        "026_tags.sql",
+        "ALTER TABLE series DROP COLUMN tags; ALTER TABLE movie DROP COLUMN tags;",
+    ),
+    (
+        "025_movie_follows.sql",
+        "DROP TABLE movie_watchlist; DROP TABLE movie_member; DROP TABLE movie_follow;",
+    ),
+    (
+        "024_movie_details.sql",
+        "ALTER TABLE movie DROP COLUMN details;",
+    ),
+    (
+        "023_availability.sql",
+        "ALTER TABLE movie DROP COLUMN availability;",
+    ),
     (
         "022_seasons_asked.sql",
         "DROP TABLE series_asked; ALTER TABLE series DROP COLUMN by_season; \
@@ -2132,4 +2170,137 @@ async fn the_search_page_links_past_the_end_of_a_full_indexer_page() {
     assert_eq!(titles(&results(&last)), [fleet.spec(1).title(101)]);
     assert!(!last.contains("class=\"page-next "));
     assert_eq!(fleet.offsets(1), [0, 100]);
+}
+
+#[tokio::test]
+async fn rss_rules_need_an_enabled_indexer_to_tell_which_releases_are_already_there() {
+    for (name, sources) in [
+        ("rss-empty", vec![]),
+        (
+            "rss-disabled",
+            vec![Spec::new(1, "Alpha", 1001).config("enabled = false")],
+        ),
+    ] {
+        let fleet = Fleet::start(name, sources).await;
+        set_password(&fleet.stack);
+        let visit = Visit::of(&fleet.stack).await;
+        let send = |fields: &[(&str, &str)]| {
+            visit
+                .htmx(&fleet.stack, "/settings/downloads/rss")
+                .form(fields)
+        };
+        for action in ["preview", "add"] {
+            let request = send(&[("query", "Alpha"), ("interval", "30"), ("action", action)]);
+            assert_eq!(
+                fleet.stack.serve.send(&request).await.status,
+                400,
+                "{name} {action}"
+            );
+        }
+        let check = send(&[("action", "check"), ("id", "1")]);
+        assert_eq!(fleet.stack.serve.send(&check).await.status, 404);
+        assert_eq!(fleet.jobs(), 0);
+    }
+}
+
+#[tokio::test]
+async fn rss_rules_preview_without_grabs_and_remember_each_match_after_activation() {
+    let (fleet, visit) = start("rss-rules").await;
+    let send = |fields: &[(&str, &str)]| {
+        visit
+            .htmx(&fleet.stack, "/settings/downloads/rss")
+            .form(fields)
+    };
+    let mut rule = vec![
+        ("query", "Alpha"),
+        ("include", "s01e02, WEB"),
+        ("exclude", "cam"),
+        ("interval", "30"),
+        ("action", "preview"),
+    ];
+    let preview = fleet.stack.serve.send(&send(&rule)).await;
+    assert_eq!(preview.status, 200, "{}", preview.text());
+    assert!(preview.text().contains("Alpha.S01E02.1080p"));
+    assert!(!preview.text().contains("Alpha.S01E01.1080p"));
+    rule.push(("current", "yes"));
+    let checked = fleet.stack.serve.send(&send(&rule)).await;
+    assert!(
+        checked
+            .text()
+            .contains(r#"name="current" value="yes" checked"#)
+    );
+    assert_eq!(fleet.jobs(), 0);
+    rule.pop();
+    rule.pop();
+    rule.push(("action", "add"));
+    let save = fleet.stack.serve.send(&send(&rule)).await;
+    assert_eq!(save.status, 200, "{}", save.text());
+    assert_eq!(fleet.jobs(), 0);
+    let check = [("action", "check"), ("id", "1")];
+    assert_eq!(fleet.stack.serve.send(&send(&check)).await.status, 200);
+    assert_eq!(fleet.jobs(), 0);
+    rule.push(("current", "yes"));
+    rule[1] = ("include", "s01e03, 1080p");
+    let grab = fleet.stack.serve.send(&send(&rule)).await;
+    assert_eq!(grab.status, 200, "{}", grab.text());
+    assert_eq!(fleet.jobs(), 1);
+    for _ in 0..2 {
+        let checked = fleet
+            .stack
+            .serve
+            .send(&send(&[("action", "check"), ("id", "2")]))
+            .await;
+        assert_eq!(checked.status, 200, "{}", checked.text());
+    }
+    assert_eq!(fleet.jobs(), 1);
+    assert_eq!(
+        fleet
+            .stack
+            .serve
+            .send(&send(&[("action", "remove"), ("id", "2")]))
+            .await
+            .status,
+        200
+    );
+    assert_eq!(
+        fleet
+            .stack
+            .serve
+            .send(&send(&[("action", "check"), ("id", "2")]))
+            .await
+            .status,
+        404
+    );
+}
+
+#[tokio::test]
+async fn rss_rules_reach_new_matches_past_a_batch_of_broken_links() {
+    let mut spec = Spec::new(1, "Alpha", 1001).dates(11, NEWEST, 3600);
+    spec.faults.takedowns = (1..=10)
+        .map(|n| (spec.guid(n), Takedown::NotFound))
+        .collect();
+    let fleet = Fleet::start("rss-retry", vec![spec]).await;
+    set_password(&fleet.stack);
+    let visit = Visit::of(&fleet.stack).await;
+    let send = |fields: &[(&str, &str)]| {
+        visit
+            .htmx(&fleet.stack, "/settings/downloads/rss")
+            .form(fields)
+    };
+    let add = send(&[
+        ("query", "Alpha"),
+        ("interval", "30"),
+        ("current", "yes"),
+        ("action", "add"),
+    ]);
+    let saved = fleet.stack.serve.send(&add).await;
+    assert_eq!(saved.status, 200, "{}", saved.text());
+    assert_eq!(fleet.jobs(), 0);
+    let checked = fleet
+        .stack
+        .serve
+        .send(&send(&[("action", "check"), ("id", "1")]))
+        .await;
+    assert_eq!(checked.status, 200, "{}", checked.text());
+    assert_eq!(fleet.jobs(), 1);
 }

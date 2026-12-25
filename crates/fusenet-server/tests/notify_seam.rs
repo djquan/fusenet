@@ -48,7 +48,13 @@ fn files_that_say(word: &str) -> BTreeSet<String> {
                 continue;
             }
             let text = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).to_lowercase();
-            if text.contains(word) {
+            // Match the short service name in identifiers without matching "complex".
+            if text.contains(word)
+                && (word != "plex"
+                    || text
+                        .split(|c: char| !c.is_alphanumeric())
+                        .any(|name| name == word))
+            {
                 let below = path.strip_prefix(&root).unwrap();
                 found.insert(below.to_str().unwrap().to_owned());
             }
@@ -85,7 +91,10 @@ fn services() -> Vec<String> {
 #[test]
 fn the_files_that_know_a_service_are_those_the_readme_lists() {
     let sabnzbd: BTreeSet<String> = SABNZBD.iter().map(|path| (*path).to_owned()).collect();
-    let mut known: BTreeSet<String> = files_that_say("pushover");
+    let mut known: BTreeSet<String> = services()
+        .iter()
+        .flat_map(|name| files_that_say(name))
+        .collect();
     for path in &sabnzbd {
         assert!(known.remove(path), "{path} is no exception any more");
     }

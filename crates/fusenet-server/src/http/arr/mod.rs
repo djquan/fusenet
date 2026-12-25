@@ -36,7 +36,7 @@ use crate::collect::Library;
 use crate::domain::Timestamp;
 use crate::movies::{MovieError, TmdbError};
 use crate::series::{SeriesError, TvmazeError};
-use crate::store::StoreError;
+use crate::store::{LibraryKind, Root, StoreError};
 
 /// The app that is spoken for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,6 +75,13 @@ impl Arr {
         match self {
             Self::Sonarr => "series",
             Self::Radarr => "movie",
+        }
+    }
+
+    fn kind(self) -> LibraryKind {
+        match self {
+            Self::Sonarr => LibraryKind::Series,
+            Self::Radarr => LibraryKind::Movies,
         }
     }
 
@@ -149,6 +156,7 @@ impl From<SeriesError> for Refusal {
             | SeriesError::NotATitle
             | SeriesError::NoCategory
             | SeriesError::NoIndexer
+            | SeriesError::LibraryChanged
             | SeriesError::Fetching => Self::Failed(StatusCode::CONFLICT, error.to_string()),
             SeriesError::Config(_) | SeriesError::Store(_) => Self::of_store(&error),
         }
@@ -176,9 +184,10 @@ impl From<MovieError> for Refusal {
             MovieError::LibraryAway(_) => {
                 Self::Failed(StatusCode::SERVICE_UNAVAILABLE, error.to_string())
             }
-            MovieError::Already(_) | MovieError::NoIndexer | MovieError::Fetching => {
-                Self::Failed(StatusCode::CONFLICT, error.to_string())
-            }
+            MovieError::Already(_)
+            | MovieError::NoIndexer
+            | MovieError::LibraryChanged
+            | MovieError::Fetching => Self::Failed(StatusCode::CONFLICT, error.to_string()),
             MovieError::Config(_) | MovieError::Store(_) => Self::of_store(&error),
         }
     }
@@ -343,9 +352,18 @@ fn tag(id: i64, status: StatusCode, body: Value) -> Answer {
     Ok(reply::json(status, &json!({ "id": id, "label": label })))
 }
 
-/// The one root folder: the library.
+/// Keep id 1 for the category. Removing a root cannot change another root's id.
 async fn folders(app: &AppState, arr: Arr) -> Answer {
-    let library = arr.library(app);
+    let default = arr.library(app);
+    let mut rows = vec![folder(app, 1, &default).await?];
+    for root in app.store().roots_of(arr.kind()).await? {
+        let library = default.clone().at(Some(&root.path));
+        rows.push(folder(app, root.id.saturating_add(1), &library).await?);
+    }
+    Ok(reply::json(StatusCode::OK, &Value::Array(rows)))
+}
+
+async fn folder(app: &AppState, id: i64, library: &Library) -> Result<Value, Refusal> {
     let accessible = library.is_there(app.store()).await?;
     let root = library.root().to_owned();
     let path = root.display().to_string();
@@ -359,37 +377,57 @@ async fn folders(app: &AppState, arr: Arr) -> Answer {
     } else {
         (0, 0)
     };
-    Ok(reply::json(
-        StatusCode::OK,
-        &json!([{
-            "id": 1,
-            "path": path,
-            "accessible": accessible,
-            "freeSpace": space.0,
-            "totalSpace": space.1,
-            "unmappedFolders": [],
-        }]),
-    ))
+    Ok(json!({
+        "id": id,
+        "path": path,
+        "accessible": accessible,
+        "freeSpace": space.0,
+        "totalSpace": space.1,
+        "unmappedFolders": [],
+    }))
 }
 
-/// Refuses a root folder that is not the library. One that is not named is the library.
-fn check_folder(app: &AppState, arr: Arr, asked: Option<&str>) -> Result<(), Refusal> {
+/// A new title can use any registered folder for its kind. A PUT cannot move files.
+async fn check_folder(
+    app: &AppState,
+    arr: Arr,
+    asked: Option<&str>,
+    current: Option<i64>,
+) -> Result<Option<Root>, Refusal> {
+    let Some(path) = asked.filter(|path| !path.is_empty()) else {
+        return Ok(None);
+    };
     let library = arr.library(app);
-    match asked.filter(|path| !path.is_empty()) {
-        Some(path) if Path::new(path) != library.root() => Err(Refusal::Field(
-            "RootFolderPath",
-            format!(
-                "fusenet keeps its {} in {}, not in {}. Choose that root folder.",
-                match arr {
-                    Arr::Sonarr => "shows",
-                    Arr::Radarr => "movies",
-                },
-                library.root().display(),
-                cut(path)
-            ),
-        )),
-        _ => Ok(()),
+    let library = if let Some(id) = current {
+        library.for_title(app.store(), id).await?
+    } else {
+        library
+    };
+    if Path::new(path) == library.root() {
+        return Ok(None);
     }
+    if current.is_none()
+        && let Some(root) = app
+            .store()
+            .roots_of(arr.kind())
+            .await?
+            .into_iter()
+            .find(|root| Path::new(&root.path) == Path::new(path))
+    {
+        return Ok(Some(root));
+    }
+    Err(Refusal::Field(
+        "RootFolderPath",
+        format!(
+            "fusenet keeps its {} in {}, not in {}. Choose that root folder.",
+            match arr {
+                Arr::Sonarr => "shows",
+                Arr::Radarr => "movies",
+            },
+            library.root().display(),
+            cut(path)
+        ),
+    ))
 }
 
 /// A PUT may send back a lookup that predates a change of external id.

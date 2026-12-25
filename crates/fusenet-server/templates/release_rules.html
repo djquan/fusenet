@@ -1,0 +1,39 @@
+{% macro edit(rules, movie) %}
+<details class="release-rules">
+<summary>Release rules</summary>
+<div class="rule-fields">
+<label>Upgrade window (days)<input form="resolution-form" type="number" name="window" value="{{ rules.days() }}" min="1" max="90" required></label>
+<label>Delay (minutes)<input form="resolution-form" type="number" name="delay" value="{{ rules.delay() }}" min="0" max="10080"></label>
+<label>Min size (MiB)<input form="resolution-form" type="number" name="min_size" value="{{ rules.smallest() }}" min="0"></label>
+<label>Max size (MiB, 0 for any)<input form="resolution-form" type="number" name="max_size" value="{{ rules.largest() }}" min="0"></label>
+<label>Minimum score<input form="resolution-form" type="number" name="minimum" value="{{ rules.minimum() }}"></label>
+<label>Upgrade score cutoff (blank for off)<input form="resolution-form" type="number" name="score_cutoff" value="{% if let Some(score) = rules.score_cutoff() %}{{ score }}{% endif %}"></label>
+</div>
+<label for="formats">Custom formats, one per line</label>
+<textarea id="formats" rows="4" form="resolution-form" name="formats" maxlength="4096" spellcheck="false" aria-describedby="format-examples">{{ rules.text() }}</textarea>
+<div id="format-examples"><code>require ENG|MULTI</code> <code>+10 HEVC|H.265|x265</code> <code>+5 HDR10|DV</code> <code>+4 TrueHD|Atmos</code> {% if movie %}<code>+8 edition:Director’s Cut|edition:Extended</code> {% endif %} <code>reject group:BAD</code></div>
+<button class="btn" form="resolution-form" type="submit">Save rules</button>
+</details>
+{% endmacro %}
+
+{% macro saved(profiles, base, csrf, section, id, path) %}
+<details class="release-rules">
+<summary>Saved profiles ({{ profiles.len() }})</summary>
+<form class="row-actions" method="post" action="{{ base }}/{{ section }}/{{ id }}/{{ path }}">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<label>Profile name <input name="profile_name" maxlength="64" required></label>
+<button class="btn" name="profile_action" value="save">Save current profile</button>
+</form>
+{% if !profiles.is_empty() %}
+<form class="row-actions" method="post" action="{{ base }}/{{ section }}/{{ id }}/{{ path }}">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<label>Saved profile <select name="profile_id" required>
+<option value="">Choose profile</option>
+{% for profile in profiles %}<option value="{{ profile.id }}">{{ profile.name }}</option>{% endfor %}
+</select></label>
+<button class="btn" name="profile_action" value="apply">Apply profile</button>
+<button class="btn btn--quiet btn--danger" name="profile_action" value="delete">Delete profile</button>
+</form>
+{% endif %}
+</details>
+{% endmacro %}

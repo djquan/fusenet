@@ -1,0 +1,130 @@
+use crate::{
+    automation::{DAYS, Plan, WINDOWS, Window},
+    domain::Timestamp,
+    http::{
+        ctx::field,
+        pages::render,
+        reply,
+        ui::{Chrome, Visit},
+    },
+};
+use askama::Template;
+use axum::{
+    body::Body,
+    http::{Response, StatusCode},
+};
+
+#[derive(Template)]
+#[template(path = "automation.html")]
+struct Page<'a> {
+    chrome: &'a Chrome,
+    plan: Plan,
+    days: &'static [&'static str],
+    providers: Vec<(String, String)>,
+    saved: bool,
+    warning: bool,
+    status: String,
+}
+
+fn read(v: &Visit, fields: &[(String, String)]) -> Option<Plan> {
+    let value = |key: &str| field(fields, key).trim().to_owned();
+    let mut plan = Plan {
+        period: value("period"),
+        quota: value("quota"),
+        backup: value("backup"),
+        ..Plan::default()
+    };
+    if !matches!(plan.period.as_str(), "day" | "week" | "month") {
+        return None;
+    }
+    for i in 0..WINDOWS {
+        if field(fields, &format!("remove{i}")) == "yes" {
+            continue;
+        }
+        let win = Window {
+            days: value(&format!("days{i}")),
+            start: value(&format!("start{i}")),
+            end: value(&format!("end{i}")),
+            rate: value(&format!("rate{i}")),
+        };
+        if !win.rate.is_empty() || !win.start.is_empty() || !win.end.is_empty() {
+            plan.windows.push(win);
+        }
+    }
+    for (i, s) in v.snap.settings.servers.iter().enumerate() {
+        let quota = value(&format!("provider{i}"));
+        if !quota.is_empty() {
+            if field(fields, &format!("name{i}")) != s.name {
+                return None;
+            }
+            plan.providers.insert(s.name.clone(), quota);
+        }
+    }
+    plan.policy(Timestamp::now(), &[])?;
+    Some(plan)
+}
+
+pub(super) async fn run(
+    v: &Visit,
+    chrome: &Chrome,
+    fields: &[(String, String)],
+    save: bool,
+) -> Response<Body> {
+    let app = &v.app;
+    let engine = app.live().engine();
+    let _guard = engine.automation.lock().await;
+    let busy = || reply::text(StatusCode::SERVICE_UNAVAILABLE, "Schedule unavailable");
+    let mut warning = false;
+    let mut plan = if save {
+        let Some(plan) = read(v, fields) else {
+            return reply::text(StatusCode::BAD_REQUEST, "Invalid time, speed or quota");
+        };
+        let now = Timestamp::now();
+        match plan.apply(app.store(), app.live(), now, true).await {
+            Ok(true) => app.dispatcher().wake(),
+            Ok(false) => {}
+            Err(_) => return busy(),
+        }
+        if let Err(error) = plan.backup_if_due(app, now).await {
+            tracing::warn!(%error,"scheduled backup failed");
+            warning = true;
+        }
+        engine.schedule_changed.notify_one();
+        plan
+    } else {
+        let Ok(plan) = Plan::load(app.store()).await else {
+            return busy();
+        };
+        plan
+    };
+    let providers = v
+        .snap
+        .settings
+        .servers
+        .iter()
+        .map(|s| {
+            (
+                s.name.clone(),
+                plan.providers.get(&s.name).cloned().unwrap_or_default(),
+            )
+        })
+        .collect();
+    let visible = plan.windows.len().max(1);
+    plan.windows
+        .resize_with((visible + 1).min(WINDOWS), || Window {
+            days: "daily".into(),
+            ..Window::default()
+        });
+    reply::html(
+        StatusCode::OK,
+        render(&Page {
+            chrome,
+            plan,
+            days: &DAYS,
+            providers,
+            saved: save,
+            warning,
+            status: engine.policy().summary(),
+        }),
+    )
+}

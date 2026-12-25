@@ -461,6 +461,7 @@ async fn the_resolution_that_is_wanted_is_the_one_that_is_taken() {
         upgrade: false,
     };
     let how = AddMovie {
+        availability: Default::default(),
         wish: only(Resolution::R2160),
         monitored: true,
     };
@@ -931,6 +932,7 @@ async fn a_cached_second_page_still_yields_the_wanted_movie() {
         .add(
             7,
             AddMovie {
+                availability: Default::default(),
                 monitored: true,
                 wish: only(Resolution::R2160),
             },
@@ -991,4 +993,74 @@ async fn a_matching_release_gone_from_a_title_search_rules_out_only_leaks_by_id(
         world.view(id).await.search.unwrap().result.note,
         Some(SearchNote::NothingFound)
     );
+}
+
+#[tokio::test]
+async fn movie_naming_uses_the_catalog_title_year_and_id_and_keeps_the_extension() {
+    let mut spec = Spec::new(&[("film.mkv", 100_000)]);
+    spec.downloads = "movie_format = '{title} - {year} [tmdb-{tmdb}] [{quality}]'";
+    let mut world = World::start(spec).await;
+    world
+        .tmdb
+        .set_movies(vec![world.film(7, "Quiet Harbor", -100, Some(-10))]);
+    offer(&world, &[named(&world, -100, "1080p.WEB-DL.H264")]);
+    let id = world.add(7).await;
+    world.step().await;
+    let job = world.job_of(id).await;
+    world.completed(&job).await;
+    world.step().await;
+    let year = world.year(-100);
+    let path = format!("Quiet Harbor ({year})/Quiet Harbor - {year} [tmdb-7] [1080p WEB-DL].mkv");
+    assert_eq!(world.library_files(), std::slice::from_ref(&path));
+    assert_eq!(
+        std::fs::read(world.library.join(&path)).unwrap(),
+        world.video(0)
+    );
+    assert_eq!(
+        world.view(id).await.movie.file.unwrap().path.to_str(),
+        Some(path.as_str())
+    );
+}
+
+#[tokio::test]
+async fn the_earliest_delayed_movie_that_passes_all_rules_gets_one_new_search() {
+    use fusenet_server::domain::Timestamp;
+    use fusenet_tv::formats::Rules;
+    let mut w = world().await;
+    let now = w.now();
+    w.tmdb
+        .set_movies(vec![w.film(7, "Quiet Harbor", -100, Some(-10))]);
+    let best = named(&w, -100, "1080p.WEB-DL.HEVC");
+    let mut post = release(&best, Some(7), w.nzb(0));
+    post.item.posted = Some(now);
+    let mut other = release(&named(&w, -100, "1080p.WEB-DL.H264"), Some(7), w.nzb(1));
+    other.item.posted = Some(now - 300);
+    w.indexer.set_releases(vec![post, other]);
+    let id = w.add(7).await;
+    let rules = Rules::read(14, 10, 0, 0, 0, "require HEVC").unwrap();
+    w.app
+        .movies()
+        .set_wish(
+            id,
+            Wish {
+                resolution: ResolutionFilter::Any.with_rules(rules),
+                upgrade: false,
+            },
+        )
+        .await
+        .unwrap();
+    w.step().await;
+    assert!(w.downloaded().is_empty());
+    for (after, count) in [(300, 0), (599, 0), (600, 1), (600, 0)] {
+        assert_eq!(
+            w.store
+                .queue_due_movie_searches(Timestamp::from_secs(now + after), 1)
+                .await
+                .unwrap(),
+            count
+        );
+    }
+    w.advance(600);
+    w.step().await;
+    assert_eq!(w.downloaded(), [best]);
 }

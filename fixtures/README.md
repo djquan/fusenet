@@ -18,6 +18,8 @@ not be checked in.
 
 | Path | Exercises | Command(s) | Tool and version |
 |---|---|---|---|
+| `fixtures/e2e/archives/` | Encrypted 7z headers and a ZIP inside a subdirectory. Both passwords are `secret`. | In an empty folder with the absolute case path in `$out`, run `mkdir extras; printf 'a small subtitle\n' > extras/en.srt; printf 'a second subtitle\n' > extras/fr.srt; printf 'movie data\n' > movie.mkv; zip -q -j -P secret extras/tracks.zip extras/en.srt extras/fr.srt; 7z a -psecret -mhe=on "$out/post.7z" movie.mkv extras/tracks.zip; sha256sum movie.mkv extras/*.srt > "$out/expected.sha256"; printf 'secret\n' > "$out/password.txt"` | 7-Zip 26.00 and Info-ZIP 3.0 |
+| `fixtures/e2e/archive-link/` | ZIP holding a symbolic link that leaves its folder. | `ln -s ../escape link; zip -q -y "$out/link.zip" link` in an empty folder with the absolute case path in `$out` | Info-ZIP 3.0 |
 | `fixtures/e2e/dod2-repair/` | Plain payload and its PAR2 set, every file intact: `alpha.bin` (150000 bytes), `beta.bin` (70000) and `gamma.txt` (30000) in 8000-byte slices (19, 9 and 4 slices), and 15 recovery blocks in volumes of 1, 2, 4 and 8 blocks | `par2 c -s8000 -c15 -q post.par2 alpha.bin beta.bin gamma.txt`, run in a scratch directory holding the content | par2cmdline 2.0.0 (Homebrew) |
 | `fixtures/e2e/dod3-obfuscated/` | The files of `dod2-repair`, payload and PAR2 alike, under 24-hex-digit names with no extension, so only their content identifies them; `expected.sha256` has the original names | copy of `fixtures/e2e/dod2-repair/`, every file except `expected.sha256` and `password.txt` renamed to the first 24 hex digits of the SHA-256 of its name, with no extension; `mapping.txt` written by `make-fixtures.py` | renamed copy; no tool run |
 | `fixtures/e2e/dod3-obfuscated-rar/` | The volumes and PAR2 files of `dod4-stored-multivolume` under 24-hex-digit names with no extension, so only their content identifies them; `expected.sha256` has the unpacked names | copy of `fixtures/e2e/dod4-stored-multivolume/`, every file except `expected.sha256` and `password.txt` renamed to the first 24 hex digits of the SHA-256 of its name, with no extension; `mapping.txt` written by `make-fixtures.py` | renamed copy; no tool run |
@@ -736,3 +738,9 @@ openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:prime256v1 -pkeyopt ec_
 
 Made with OpenSSL 3.5.5 on Linux. The window starts in 2024 so a CI clock that is behind the generating
 machine's still accepts the files.
+
+## Library media information
+
+| Case | What it exercises | Command in the case directory | Tool |
+|---|---|---|---|
+| `web/media-info` | One black video frame tagged PQ, a silent French audio track and one English subtitle | `printf '1\n00:00:00,000 --> 00:00:00,200\nFixture\n' > /tmp/fixture.srt` then `ffmpeg -hide_banner -loglevel error -threads 1 -f lavfi -i color=black:s=320x180:r=5:d=0.2 -f lavfi -i anullsrc=r=48000:cl=stereo:d=0.2 -i /tmp/fixture.srt -map 0:v -map 1:a -map 2:s -c:v libx264 -threads:v 1 -pix_fmt yuv420p -color_trc smpte2084 -color_primaries bt2020 -colorspace bt2020nc -c:a aac -metadata:s:a:0 language=fra -c:s srt -metadata:s:s:0 language=eng -f matroska pipe:1 >sample.mkv` | Debian FFmpeg 5.1.9-0+deb12u1 |

@@ -118,27 +118,32 @@ impl Default for Hasher {
 impl Hasher {
     /// [`hash`], waiting for its turn.
     pub async fn hash(&self, password: String) -> io::Result<String> {
-        let _turn = self.turn().await?;
-        tokio::task::spawn_blocking(move || hash(&password))
-            .await
-            .map_err(io::Error::other)?
+        self.run(move || hash(&password)).await?
     }
 
     /// [`verify`], waiting for its turn.
     pub async fn verify(&self, password: String, stored: String) -> bool {
-        let Ok(_turn) = self.turn().await else {
-            return false;
-        };
-        tokio::task::spawn_blocking(move || verify(&password, &stored))
+        self.run(move || verify(&password, &stored))
             .await
             .unwrap_or(false)
     }
 
-    async fn turn(&self) -> io::Result<tokio::sync::OwnedSemaphorePermit> {
-        Arc::clone(&self.one_at_a_time)
+    async fn run<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> io::Result<T> {
+        let turn = Arc::clone(&self.one_at_a_time)
             .acquire_owned()
             .await
-            .map_err(io::Error::other)
+            .map_err(io::Error::other)?;
+        // Dropping the caller does not stop a blocking task. The worker owns the turn
+        // until the password operation actually finishes.
+        tokio::task::spawn_blocking(move || {
+            let _turn = turn;
+            work()
+        })
+        .await
+        .map_err(io::Error::other)
     }
 }
 
@@ -227,6 +232,48 @@ mod tests {
         assert!(check_new("1234567").unwrap_err().contains("at least 8"));
         assert!(check_new("").is_err());
         assert!(check_new("12345678\n").unwrap_err().contains("control"));
+    }
+
+    #[test]
+    fn cancelling_a_request_does_not_release_its_queued_password_work() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let hasher = Hasher::default();
+            for checking in [true, false] {
+                // Occupy the only worker so the real operation stays queued after its
+                // caller is dropped. Dropping the sender releases it even on failure.
+                let (release, held) = std::sync::mpsc::channel::<()>();
+                let (begun, waiting) = tokio::sync::oneshot::channel();
+                let worker = tokio::task::spawn_blocking(move || {
+                    begun.send(()).unwrap();
+                    let _ = held.recv();
+                });
+                waiting.await.unwrap();
+                let request = async {
+                    if checking {
+                        hasher.verify("password".into(), String::new()).await;
+                    } else {
+                        hasher.hash("password".into()).await.unwrap();
+                    }
+                };
+                tokio::select! {
+                    biased;
+                    () = request => panic!("the worker is held"),
+                    () = std::future::ready(()) => {}
+                }
+                assert_eq!(
+                    hasher.one_at_a_time.available_permits(),
+                    0,
+                    "checking={checking}"
+                );
+                drop(release);
+                worker.await.unwrap();
+                drop(hasher.one_at_a_time.acquire().await.unwrap());
+            }
+        });
     }
 
     #[tokio::test]

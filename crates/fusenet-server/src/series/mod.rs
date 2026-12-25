@@ -233,7 +233,12 @@ impl Series {
         let Some(path) = store.episode_file_path(id, episode).await? else {
             return Err(SeriesError::NotFound);
         };
-        let at = self.library().root().join(path);
+        let at = self
+            .library()
+            .for_title(store, id.get())
+            .await?
+            .root()
+            .join(path);
         let seen = tokio::task::spawn_blocking(move || look(&at)).await;
         let size = match seen {
             Ok(Ok(Seen::File(size))) => Some(size),

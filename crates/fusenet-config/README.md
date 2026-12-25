@@ -62,6 +62,13 @@ Every key is optional unless it says required. `x`, `x_env` and `x_file` are one
 | `default_pp` | 3 | 0 to 3 |
 | `permissions` | none | Octal like `0775`, with read, write and execute for the owner |
 | `no_dupes` | `off` | `off`, `discard`, `pause`, `fail`, `tag` |
+| `episode_format` | none | Custom episode file stem in the season folder, for example `"{episode} - {title} [{quality}]"` |
+| `movie_format` | none | Custom movie file stem in its library folder, for example `"{title} - {year} [tmdb-{tmdb}]"` |
+| `sort_format` | none | Sort unpacked downloads inside the job folder, for example `"{category}/{extension}/{index} - {stem}"`. The original extension is added automatically. [Sorting rules](#sorting-downloads) |
+| `unpack_archives` | `false` | [Unpack ZIP, 7z, encrypted single-volume RAR 4 and nested archives](../fusenet-cli/README.md#extended-unpacking) with the system 7-Zip decoder |
+| `cleanup_list` | `[]` | Omit files with these extensions from unpacked jobs, for example `["nfo", "sfv"]`. If every file matches, the job fails and keeps its work directory |
+| `unwanted_extensions` | `[]` | Refuse the whole unpacked job before publication if a file has one of these extensions, for example `["exe", "scr"]`. This takes precedence over cleanup. Both lists ignore case and accept one leading dot |
+| `ignore_samples` | `false` | Omit sample videos from unpacked jobs. A separate word in the file name matches, as in `film.sample.mkv` or `Sample-1.mp4`. `resampled.mkv` stays |
 | `history_retention` | `all` | `all`, `days:N` or `number:N` |
 | `script_timeout` | `1h` | A duration from `1s` to `24h`: how long a job's script may run before it is killed |
 | `local_roots` | empty | Absolute paths |
@@ -78,10 +85,15 @@ Every key is optional unless it says required. `x`, `x_env` and `x_file` are one
 | `metadata_url` | `https://api.themoviedb.org` | As `[series] metadata_url`, for the fake TMDB |
 | `[[notify]]` | none | |
 | `name` | required | Unique, ignoring case |
-| `kind` | required | `pushover` |
+| `kind` | required | `pushover`, `webhook`, `discord`, `telegram` or `plex` |
 | `enabled` | `true` | |
 | `events` | `["episode", "movie", "failed", "stopped"]` | Of `episode`, `movie`, `failed`, `stopped`, `attention` and `finished`. An empty list wants nothing |
-| `user_key`, `app_token` (and `_env`, `_file`) | required | The key of a Pushover user or group, and the token of the application the operator registered |
+| `endpoint` (or `_env`, `_file`) | required for webhook and Discord | The full URL including its credentials |
+| `allow_private` | false | Permit private addresses for webhook and Discord |
+| `bot_token`, `chat_id` (or `_env`, `_file`) | required for Telegram | Bot credentials and one chat ID or channel name |
+| `api_url` | `https://api.telegram.org` | Only the file can point Telegram to a private Bot API server |
+| `server_url`, `section`, `plex_token` | required for Plex | The media server URL, positive numeric library ID and token. The token supports `_env` and `_file`. Only `episode` and `movie` apply, both by default |
+| `user_key`, `app_token` (and `_env`, `_file`) | required for Pushover | The key of a Pushover user or group, and the token of the application the operator registered |
 | `device` | none | Names of up to 25 letters, digits, `-` and `_`, with a comma between them. Every device when there is none |
 | `sound` | none | The name of a sound |
 | `[pushover]` | | |
@@ -193,3 +205,26 @@ A directory this process cannot write in, or a file that is a mount point (a sin
 - The file and `secrets.toml` are read with a 16 MiB limit.
 - A change made by someone else after the last check and before the rename is still lost. The window is the few microseconds between them, and no lock closes it, because an editor would not honour a lock.
 - The crate is Unix only (Linux, macOS, the BSDs), as `fusenet` is: the writer keeps the file's mode, owner and inode.
+
+
+## Sorting downloads
+
+Set **Sort finished files** in **Settings > Downloads** or set `sort_format` under `[downloads]`. A pattern replaces the original path after cleanup. Leave it empty to keep the original directories and names. Downloads grabbed by the series and movie watchers keep their original names until import so episode numbers stay available.
+
+| Field | Value |
+| --- | --- |
+| `{job}` | Job folder name |
+| `{category}` | Category, or `default` for an uncategorized job or the CLI |
+| `{stem}` | Original file name without its last extension |
+| `{extension}` | Lowercase extension without its dot, or `none` |
+| `{index}` | Position among the remaining files, starting at `01` |
+
+For example, `"{extension}/{job} - {index}"` turns the first file `clip.MKV` of the job `Fjord` into `Fjord/mkv/Fjord - 01.MKV`. Paths use `/` and stay inside the job folder. Patterns allow up to eight components and 16 fields in 512 bytes. Two files with the same name get separate numbers. If a job stopped while publishing, restore the original rules before resuming it.
+
+## Naming library files
+
+**Episode name** and **Movie name** in **Settings > Downloads** control future imports. They leave the library folders and existing files in place. Each pattern names one file without its extension. Empty settings keep the original names. Custom patterns require real show, season and movie directories. The default naming mode continues to support libraries split across disks using directory links.
+
+- Start `episode_format` with `{episode}` or `{series} - {episode}` so a restart can identify the video. For example, `"{episode} - {title} - {series} [{quality}]"` gives `S01E02 - Diversity Day - The Office (2005) [1080p WEB-DL].mkv`. The series field uses the folder name, `{season}` gives two digits and `{episode}` includes every episode in the video.
+- Use `{movie}` for the movie folder name, or combine `{title}`, `{year}`, `{tmdb}` and `{quality}`. A missing year gives `unknown`. The movie title and ID come from the catalog.
+- If a field is unusable or a long name would drop the episode number, the importer uses the original naming rule. A restart honors an existing placement claim even if the format changed.

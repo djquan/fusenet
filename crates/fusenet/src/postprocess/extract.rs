@@ -46,7 +46,7 @@ pub(super) struct Unpacked {
 pub(super) struct Archives {
     /// The RAR sets, which are unpacked.
     pub(super) sets: Vec<RarSet>,
-    /// The 7z and zip archives, which stay as they are, as positions in the job's files.
+    /// The 7z and zip archives, left packed by default, as positions in the job's files.
     pub(super) packed: Vec<(usize, ArchiveFormat)>,
 }
 
@@ -84,6 +84,26 @@ pub(super) fn find_archives(held: &[Held]) -> Result<Archives, JobError> {
         sets: group(held, &rars)?,
         packed,
     })
+}
+
+/// Only a single RAR 4 volume that needs a password uses the optional decoder.
+/// Damaged headers and all other unsupported features stay with the native reader.
+pub(super) fn encrypted_rar4(path: &Path) -> bool {
+    let source = Volumes {
+        paths: vec![path.to_owned()],
+        open: None,
+    };
+    match Archive::open(source, &OpenOptions::default()) {
+        Ok(mut archive) => {
+            archive.format() == Format::Rar4
+                && archive.list_all().is_ok()
+                && archive.entries().iter().any(|entry| entry.encrypted)
+        }
+        Err(RarError::UnsupportedArchive {
+            reason: fusenet_rar::Unsupported::Rar4Encryption,
+        }) => true,
+        _ => false,
+    }
 }
 
 /// Splits RAR volumes into sets by their names. Volumes whose names follow no scheme, which is
@@ -145,7 +165,7 @@ fn is_single_volume(path: &Path) -> Result<bool, JobError> {
     }
 }
 
-fn failed(archive: &str, reason: ExtractFailure) -> JobError {
+pub(super) fn failed(archive: &str, reason: ExtractFailure) -> JobError {
     JobError::ExtractFailed {
         archive: archive.to_owned(),
         reason,
@@ -271,7 +291,7 @@ impl Claims {
 
     /// The path under the staging directory for `entry`. The comparison ignores case, as a
     /// case-insensitive filesystem does.
-    fn claim(&mut self, entry: &EntryPath) -> Result<PathBuf, String> {
+    pub(super) fn claim(&mut self, entry: &EntryPath) -> Result<PathBuf, String> {
         let parts: Vec<&str> = entry.as_components().collect();
         let Some((last, above)) = parts.split_last() else {
             return Err(entry.to_string());

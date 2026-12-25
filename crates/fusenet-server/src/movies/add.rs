@@ -16,15 +16,16 @@ use crate::store::{MovieAdded, MovieFile, NewMovie};
 pub const REFRESH_EVERY_SECS: i64 = 24 * 3600;
 /// How long TMDB is not asked after a failure: for the movie the failure is of, or for every movie
 /// when each call may fail the same way.
-const RETRY_AFTER_SECS: i64 = 15 * 60;
+pub(super) const RETRY_AFTER_SECS: i64 = 15 * 60;
 /// How many movies one [`Movies::refresh_due`] reads, one call each.
 pub const REFRESH_PER_CALL: usize = 10;
 /// The longest a search is, in bytes, before TMDB is asked.
 const MAX_QUERY_BYTES: usize = 200;
 
 /// What a person chooses when adding a movie.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AddMovie {
+    pub availability: crate::domain::Availability,
     /// What it is wanted in.
     pub wish: Wish,
     /// Whether it is looked for.
@@ -44,7 +45,7 @@ pub struct RefreshReport {
 #[derive(Debug, Default)]
 pub(super) struct Tried {
     /// When a read failed that every other would fail like: no movie is read for a while after.
-    pause: Option<Timestamp>,
+    pub(super) pause: Option<Timestamp>,
     /// When the last read of this movie failed. Such a movie is read after those that did not fail, so
     /// one that TMDB always fails for holds up no other.
     movies: HashMap<MovieId, Timestamp>,
@@ -76,13 +77,22 @@ impl Movies {
     /// The category is made with no Newznab categories, as [`Series::add`](crate::series::Series::add)
     /// makes its own. Refused with [`MovieError::Already`] when the movie is watched.
     pub async fn add(&self, tmdb: u32, how: AddMovie) -> Result<MovieId, MovieError> {
+        self.add_in(tmdb, how, None).await
+    }
+
+    pub(crate) async fn add_in(
+        &self,
+        tmdb: u32,
+        how: AddMovie,
+        root: Option<crate::store::Root>,
+    ) -> Result<MovieId, MovieError> {
         let store = &self.inner.store;
         if let Some(id) = store.movies_by_tmdb().await?.get(&tmdb) {
             return Err(MovieError::Already(*id));
         }
         let movie = self.inner.tmdb.movie(tmdb).await?;
         self.make_category().await?;
-        self.watch(movie, how).await
+        self.watch(movie, &how, None, root).await
     }
 
     /// Makes the category of the movies' downloads if the file has none.
@@ -100,21 +110,34 @@ impl Movies {
     }
 
     /// Stores the movie, with the file the library has of it.
-    pub(super) async fn watch(&self, movie: Movie, how: AddMovie) -> Result<MovieId, MovieError> {
+    pub(super) async fn watch(
+        &self,
+        movie: Movie,
+        how: &AddMovie,
+        origin: Option<crate::store::Origin>,
+        root: Option<crate::store::Root>,
+    ) -> Result<MovieId, MovieError> {
         let store = &self.inner.store;
+        let library = self.library().at(root.as_ref().map(|r| r.path.as_str()));
         let folder = library_folder(&movie);
         let mut looked_in = folder.clone();
         loop {
-            let file = self.on_disk(looked_in.clone()).await;
+            let file = self.on_disk(&library, looked_in.clone()).await;
             let new = NewMovie {
+                origin,
+                availability: how.availability,
                 movie: movie.clone(),
                 folder: folder.clone(),
                 on_disk: (looked_in, file),
-                wish: how.wish,
+                wish: how.wish.clone(),
                 monitored: how.monitored,
                 now: self.inner.clock.now(),
             };
-            match store.add_movie(new).await? {
+            match store
+                .add_movie_in(new, root.as_ref().map(|r| r.id), false)
+                .await?
+            {
+                MovieAdded::Cancelled => return Err(MovieError::NotFound),
                 MovieAdded::Created(id) => {
                     self.inner.wake.notify_one();
                     return Ok(id);
@@ -126,8 +149,12 @@ impl Movies {
     }
 
     /// The video the library has in `folder`, read off the async runtime.
-    async fn on_disk(&self, folder: String) -> Option<MovieFile> {
-        let library = self.library().root().to_owned();
+    async fn on_disk(
+        &self,
+        library: &crate::collect::Library,
+        folder: String,
+    ) -> Option<MovieFile> {
+        let library = library.root().to_owned();
         let found = tokio::task::spawn_blocking(move || import::on_disk(&library, &folder)).await;
         found.unwrap_or_else(|error| {
             tracing::warn!(%error, "the file a new movie has in the library could not be read");
@@ -136,8 +163,11 @@ impl Movies {
     }
 
     /// Whether the library has something named `folder` already, which is another film's or a person's.
-    async fn is_in_library(&self, folder: String) -> bool {
-        let at = self.library().root().join(folder);
+    async fn is_in_library(&self, id: MovieId, folder: String) -> bool {
+        let Ok(found) = self.library().for_title(&self.inner.store, id.get()).await else {
+            return true;
+        };
+        let at = found.root().join(folder);
         let found = tokio::task::spawn_blocking(move || std::fs::symlink_metadata(at).is_ok());
         found.await.unwrap_or(true)
     }
@@ -196,7 +226,7 @@ impl Movies {
         self.inner.wake.notify_one();
     }
 
-    fn tried(&self) -> std::sync::MutexGuard<'_, Tried> {
+    pub(super) fn tried(&self) -> std::sync::MutexGuard<'_, Tried> {
         self.inner
             .tried
             .lock()
@@ -219,7 +249,7 @@ impl Movies {
             year: movie.year.or(row.year),
             ..movie.clone()
         });
-        if folder != row.folder && self.is_in_library(folder.clone()).await {
+        if folder != row.folder && self.is_in_library(id, folder.clone()).await {
             folder = row.folder;
         }
         if store.refresh_movie(id, movie, folder, now).await? {
@@ -268,12 +298,46 @@ fn library_folder(movie: &Movie) -> String {
     fusenet::folder_name(&format!("{}{year}", title.trim_end())).unwrap_or_else(fallback)
 }
 
+impl Movies {
+    pub(crate) async fn adopt(
+        &self,
+        review: crate::collect::scan::Review,
+        tmdb: u32,
+        folder: String,
+        file: Option<MovieFile>,
+        how: AddMovie,
+    ) -> Result<MovieId, MovieError> {
+        let movie = self.inner.tmdb.movie(tmdb).await?;
+        self.make_category().await?;
+        let root_id = review.root_id;
+        if !review.unchanged(self.library().root()).await {
+            return Err(MovieError::LibraryChanged);
+        }
+        let new = NewMovie {
+            origin: None,
+            availability: how.availability,
+            folder: folder.clone(),
+            movie,
+            on_disk: (folder, file),
+            wish: how.wish,
+            monitored: how.monitored,
+            now: self.inner.clock.now(),
+        };
+        match self.inner.store.add_movie_in(new, root_id, true).await? {
+            MovieAdded::Created(id) => Ok(id),
+            MovieAdded::Existing(id) => Err(MovieError::Already(id)),
+            MovieAdded::Cancelled | MovieAdded::Elsewhere(_) => Err(MovieError::NotFound),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn folder(title: &str, year: Option<u16>) -> String {
         library_folder(&Movie {
+            details: Default::default(),
             id: 7,
             imdb: None,
             title: title.to_owned(),

@@ -1,5 +1,5 @@
-// fusenet's page script. It writes text with textContent and numbers into <progress>, and never
-// builds markup: markup comes from the server, escaped by askama, and htmx swaps it in. The one
+// fusenet's page script. It updates plain text and <progress> values. Markup comes from the
+// server, escaped by askama. The live queue applies its own edits, htmx the rest. The one
 // thing it makes itself is a line of text for each file it sends (<li>, text only).
 //
 // The first part is the frame every page shares, and a page applies it with attributes:
@@ -15,6 +15,77 @@
 
   const body = document.body;
   const base = body.dataset.base || '';
+
+  // Only translate the navigation and the direct text of known controls. Names in
+  // menu choices, content, form values and details for screen readers stay intact.
+  const preference = `fusenet.language:${base}`;
+  const picker = document.getElementById('interface-language');
+  let spanish = false;
+  try {
+    spanish = localStorage.getItem(preference) === 'es';
+  } catch { /* Storage is optional. The page starts in English. */ }
+  const labels = new Map(Object.entries({
+    Home: 'Inicio', Queue: 'Cola', History: 'Historial', Search: 'Buscar',
+    Series: 'Series', Movies: 'Películas', Settings: 'Ajustes', System: 'Sistema', More: 'Más',
+    Servers: 'Servidores', Indexers: 'Indexadores', Categories: 'Categorías',
+    Downloads: 'Descargas', Security: 'Seguridad', Apps: 'Aplicaciones', Import: 'Importar',
+    Notifications: 'Notificaciones', Status: 'Estado', Log: 'Registro', Orphans: 'Huérfanos',
+    Wanted: 'Pendientes', Upcoming: 'Próximos', Library: 'Biblioteca', Calendar: 'Calendario',
+    Save: 'Guardar', Cancel: 'Cancelar', Add: 'Añadir', Remove: 'Quitar', Edit: 'Editar',
+    Delete: 'Eliminar', Close: 'Cerrar', Yes: 'Sí', No: 'No', Back: 'Volver',
+    Pause: 'Pausar', Resume: 'Reanudar', Retry: 'Reintentar', Refresh: 'Actualizar',
+    Details: 'Detalles', Keep: 'Conservar', Replace: 'Reemplazar', Grab: 'Descargar',
+    Copy: 'Copiar', Clear: 'Borrar', Test: 'Probar', Restart: 'Reiniciar', Filters: 'Filtros',
+    'Media info': 'Información multimedia', 'Log out': 'Cerrar sesión',
+    'Add server': 'Añadir servidor', 'Add indexer': 'Añadir indexador',
+    'Add category': 'Añadir categoría', 'Add movie': 'Añadir película', 'Add series': 'Añadir serie',
+    'Test connection': 'Probar conexión', 'Reload config': 'Recargar configuración',
+    'Pause all': 'Pausar todo', 'Resume all': 'Reanudar todo', 'Skip to content': 'Ir al contenido',
+    'Navigation and common actions only': 'Solo navegación y acciones frecuentes',
+  }));
+  const controls = '.nav a, .places a, .tabs a, .skip, .btn:not([data-value]):not([data-grab-into]), #language-scope';
+  const originals = new WeakMap();
+  const translate = (element) => {
+    for (const node of element.childNodes) {
+      if (node.nodeType !== Node.TEXT_NODE) continue;
+      const original = originals.get(node) ?? node.data;
+      const text = original.trim();
+      if (!labels.has(text)) continue;
+      originals.set(node, original);
+      const value = spanish ? original.replace(text, labels.get(text)) : original;
+      if (node.data !== value) node.data = value;
+      if (spanish) element.lang = 'es';
+      else element.removeAttribute('lang');
+    }
+    if (element.matches('.nav a, .places a') && element.querySelector('.nav-badge')) {
+      const count = element.querySelector('.nav-badge').textContent;
+      const name = element.firstChild.textContent;
+      element.setAttribute('aria-label', spanish ? `${name}, ${count} avisos` : `${name}, ${count} need attention`);
+    }
+  };
+  const translateWithin = (root) => {
+    if (root.matches?.(controls)) translate(root);
+    for (const element of root.querySelectorAll(controls)) translate(element);
+    const nav = document.getElementById('nav');
+    if (nav) nav.setAttribute('aria-label', spanish ? 'Principal' : 'Main');
+  };
+  if (spanish) translateWithin(document);
+  body.addEventListener('htmx:load', (event) => {
+    if (spanish && event.target !== body) translateWithin(event.target);
+  });
+  if (picker) {
+    picker.value = spanish ? 'es' : 'en';
+    const languages = document.getElementById('language-choice');
+    document.getElementById('content').append(languages);
+    languages.hidden = false;
+    picker.addEventListener('change', () => {
+      spanish = picker.value === 'es';
+      try {
+        localStorage.setItem(preference, spanish ? 'es' : 'en');
+      } catch { /* A private browser can still switch the current page. */ }
+      translateWithin(document);
+    });
+  }
 
   // Notices. An error is red and stays until it is closed; an ok notice is teal and goes by itself.
   const notice = document.getElementById('notice');
@@ -76,6 +147,10 @@
     const owner = document.getElementById(id);
     return at < 0 ? owner : owner?.getElementsByTagName(tag)[at];
   };
+  // Reading scrollY between a streamed replacement and a move forces the browser
+  // to lay out the intermediate list, even at the top where there is no anchor.
+  let seenAt = scrollY;
+  window.addEventListener('scroll', () => { seenAt = scrollY; }, { passive: true });
   // A list the page scrolled into keeps its place: of the rows on the screen, the first that is
   // still there after a change goes back to the height it had. `moved` are ids of rows that the
   // change itself moves. At the very top nothing is held, so what is new comes into view.
@@ -83,7 +158,7 @@
   // makes up for it (`off`), or a list that grows by a job at a time creeps away.
   let off = 0;
   const hold = (moved = new Set()) => {
-    if (window.scrollY <= 0) return () => {};
+    if (seenAt <= 0) return () => {};
     const long = document.querySelector('#queue, #history');
     const rows = long
       ? [...long.children].filter((row) => !row.hidden)
@@ -117,7 +192,14 @@
   const altered = (field) => {
     if (field.type === 'file') return false;
     if (field.type === 'checkbox' || field.type === 'radio') return field.checked !== field.defaultChecked;
-    if (field.tagName === 'SELECT') return [...field.options].some((option) => option.selected !== option.defaultSelected);
+    if (field.tagName === 'SELECT') {
+      const options = [...field.options];
+      if (field.multiple) return options.some((option) => option.selected !== option.defaultSelected);
+      // With no selected attribute, the browser selects the first enabled option in a dropdown.
+      let original = options.findLastIndex((option) => option.defaultSelected);
+      if (original < 0 && field.size <= 1) original = options.findIndex((option) => !option.matches(':disabled'));
+      return field.selectedIndex !== original;
+    }
     return field.defaultValue !== undefined && field.value !== field.defaultValue;
   };
   const keep = (root) => {
@@ -858,27 +940,37 @@
       }
       if (address.href !== location.href) history.replaceState(history.state, '', address);
     };
+    const report = (shown) => {
+      const total = queueList.childElementCount;
+      const text = shown === total
+        ? `${total} ${total === 1 ? 'job' : 'jobs'}`
+        : `${shown} of ${total} jobs`;
+      if (count.textContent !== text) count.textContent = text;
+    };
     let mixed = false;
     const refresh = () => {
-      const words = search.value.toLowerCase().split(/\s+/);
-      const rows = Array.from(queueList.children);
+      const query = search.value.trim().toLowerCase();
+      const words = query ? query.split(/\s+/) : [];
+      const category = filter.value;
+      const rows = queueList.children;
       let shown = 0;
       for (const row of rows) {
-        const name = row.querySelector('[data-f="name"]')?.textContent.toLowerCase() ?? '';
-        const show = words.every((word) => name.includes(word)) && (!filter.value || row.dataset.cat === filter.value);
-        row.hidden = !show;
+        const name = query ? row.querySelector('[data-f="name"]')?.textContent.toLowerCase() ?? '' : '';
+        const show = (!category || row.dataset.cat === category) && words.every((word) => name.includes(word));
+        row.toggleAttribute('hidden', !show);
         if (show) shown += 1;
         else picked.delete(idOf(row));
         const box = row.querySelector('.pick');
-        if (box) box.checked = picked.has(idOf(row));
+        const checked = picked.has(idOf(row));
+        if (box && box.checked !== checked) box.checked = checked;
       }
       for (const id of [...picked]) if (!document.getElementById(`job-${id}`)) picked.delete(id);
-      count.textContent = shown === rows.length
-        ? `${rows.length} ${rows.length === 1 ? 'job' : 'jobs'}`
-        : `${shown} of ${rows.length} jobs`;
-      bar.hidden = picked.size === 0;
+      report(shown);
+      bar.toggleAttribute('hidden', picked.size === 0);
       body.classList.toggle('is-picking', picked.size > 0);
-      document.getElementById('bulk-count').textContent = `${picked.size} selected`;
+      const selected = document.getElementById('bulk-count');
+      const text = `${picked.size} selected`;
+      if (selected.textContent !== text) selected.textContent = text;
       all.checked = shown > 0 && picked.size === shown;
       mixed = picked.size > 0 && picked.size < shown;
       all.indeterminate = mixed;
@@ -893,7 +985,13 @@
       picked.clear();
       later();
     };
-    new MutationObserver(later).observe(queueList, { childList: true });
+    // With no selection or filter, server rows already have the right state. A move
+    // or replacement then costs one count check regardless of the length of the queue.
+    new MutationObserver(() => {
+      if (scheduled) return;
+      if (picked.size || search.value.trim() || filter.value) later();
+      else report(queueList.childElementCount);
+    }).observe(queueList, { childList: true });
     search.addEventListener('input', () => { remember(); later(); });
     filter.addEventListener('change', () => { remember(); later(); });
     queueList.addEventListener('change', (event) => {
@@ -1234,8 +1332,6 @@
   // again, and it goes to where it was left, which the browser forgets when the list it leaves is
   // the shorter one.
   const stored = (key) => JSON.parse(sessionStorage.getItem(key) ?? 'null');
-  let seenAt = scrollY;
-  window.addEventListener('scroll', () => { seenAt = scrollY; }, { passive: true });
   body.addEventListener('htmx:beforeHistorySave', (event) => {
     sessionStorage.setItem('places', JSON.stringify({ ...stored('places'), [event.detail.path]: seenAt }));
   });
@@ -1263,7 +1359,11 @@
   // The numbers of the live stream: a message a second at most, naming only what moved.
   const write = (root, field, text) => {
     const element = root.querySelector(`[data-f="${field}"]`);
-    if (element && element.textContent !== text) element.textContent = text;
+    if (!element || element.textContent === text) return;
+    // Keep the text node (and its layout object) across ticks. Empty fields
+    // must have no children because the compact layout uses :empty.
+    if (text && element.firstChild instanceof Text) element.firstChild.data = text;
+    else element.textContent = text;
   };
 
   const readouts = document.getElementById('queue-readouts');
@@ -1274,15 +1374,19 @@
   const retitle = () => {
     if (!readouts) return;
     const text = (field) => readouts.querySelector(`[data-f="${field}"]`)?.textContent ?? '';
-    if (document.querySelector('#queue-controls .state--paused')) document.title = 'Paused - fusenet';
-    else if (text('left') !== '-' && text('left') !== '–' && text('left') !== '') document.title = `${text('speed')} - ${text('left')} - fusenet`;
-    else document.title = idleTitle;
+    const left = text('left');
+    let next = idleTitle;
+    if (document.querySelector('#queue-controls .state--paused')) next = 'Paused - fusenet';
+    else if (left && left !== '-' && left !== '–') next = `${text('speed')} - ${left} - fusenet`;
+    if (document.title !== next) document.title = next;
   };
   body.addEventListener('htmx:oobAfterSwap', retitle);
   body.addEventListener('htmx:afterSwap', retitle);
 
   const apply = (numbers) => {
     if (readouts) {
+      // A limit or an estimate with a day count may need an extra line.
+      readouts.classList.toggle('fixed-lines', !numbers.limit && !numbers.left.includes(' '));
       for (const field of ['speed', 'left', 'size_left', 'free', 'limit']) write(readouts, field, numbers[field]);
       retitle();
     }
@@ -1291,11 +1395,12 @@
       if (!row) continue;
       const bar = row.querySelector('[data-f="bar"]');
       if (bar && permille === null) bar.removeAttribute('value');
-      else if (bar) bar.value = permille;
+      else if (bar && (bar.position < 0 || bar.value !== permille)) bar.value = permille;
       write(row, 'pct', percent);
       write(row, 'done', done);
       write(row, 'speed', speed);
       write(row, 'eta', eta);
+      row.querySelector('.job-meters')?.classList.toggle('fixed-lines', !eta.includes(' '));
     }
   };
 
@@ -1329,6 +1434,30 @@
     });
     if (pinned.size === 0) order = null;
   };
+  // Queue rows have delegated buttons and checkboxes. A streamed edit only needs
+  // the changed rows, not htmx setup or a snapshot of every input in the list.
+  const editRows = (sent) => {
+    const settle = hold();
+    let focus;
+    for (const part of [...sent.children]) {
+      if (part.matches('div[hx-swap-oob="beforeend:#queue"]')) {
+        for (const row of [...part.children]) {
+          if (!document.getElementById(row.id)) queueList.append(row);
+        }
+        continue;
+      }
+      const old = document.getElementById(part.id);
+      if (!old || old.parentElement !== queueList) continue;
+      if (old.contains(document.activeElement)) {
+        focus = keyOf(document.activeElement);
+        document.activeElement.blur();
+      }
+      part.removeAttribute('hx-swap-oob');
+      old.replaceWith(part);
+    }
+    settle();
+    findKey(focus)?.focus({ preventScroll: true });
+  };
   // Makes the list the one the server sent whole, whatever the page missed. A row that is the same
   // stays the element it was, and a held one stays where it is.
   const merge = (sent) => {
@@ -1345,6 +1474,7 @@
     }
     arrange(list);
   };
+  let promoted = null;
   const place = (steps) => {
     const list = document.getElementById('queue');
     if (!list) return;
@@ -1372,6 +1502,13 @@
         if (after !== null && !anchor) {
           openAnew();
           return;
+        }
+        // A job brought to the front from far off screen otherwise gets laid out
+        // twice, first as a placeholder. Keep at most one such row eager.
+        if (!anchor || anchor === list.firstElementChild) {
+          promoted?.classList.remove('job--promoted');
+          row.classList.add('job--promoted');
+          promoted = row;
         }
         list.insertBefore(row, anchor ? anchor.nextSibling : list.firstChild);
       }
@@ -1418,9 +1555,12 @@
   body.addEventListener('htmx:sseBeforeMessage', (event) => {
     const { type, data } = event.detail;
     queueMicrotask(recheck);
-    if (type === 'queue' && data.startsWith('<ol')) {
+    if (type === 'queue' && queueList) {
       event.preventDefault();
-      merge(new DOMParser().parseFromString(data, 'text/html').getElementById('queue'));
+      const sent = new DOMParser().parseFromString(data, 'text/html');
+      const list = sent.getElementById('queue');
+      if (list) merge(list);
+      else editRows(sent.body);
       return;
     }
     const same = type === 'controls' && /data-rev="(\w+)"/.exec(data)?.[1] === document.getElementById('queue-controls').dataset.rev;

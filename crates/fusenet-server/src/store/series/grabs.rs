@@ -2,12 +2,13 @@
 
 use std::collections::HashSet;
 
-use fusenet_tv::Quality;
-use fusenet_tv::upgrade::WINDOW_SECS;
+use fusenet_tv::{Quality, Scene};
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::super::library::{Placing, SEARCH_AFTER_FILE, due_sql, rename_grab, resolution_sql};
+use super::super::library::{
+    MAX_WINDOW, Placing, SEARCH_AFTER_FILE, below_sql, due_sql, rename_grab, window_sql,
+};
 use super::super::notices;
 use super::super::replaced::{GaveWay, gave_way};
 use super::{
@@ -24,6 +25,8 @@ use crate::domain::{
 pub struct SeriesPick {
     /// The show.
     pub series: SeriesId,
+    /// The release numbering in effect at selection time.
+    pub scene: std::sync::Arc<Scene>,
     /// What the release's name says of the picture.
     pub quality: Quality,
     /// Its revision: 2 for a `PROPER`.
@@ -55,6 +58,8 @@ pub struct SeriesGrab {
     pub nzo_id: NzoId,
     /// The show.
     pub series: SeriesId,
+    /// The release numbering in effect at selection time.
+    pub scene: Scene,
     /// The indexer the release came from.
     pub indexer: u16,
     /// The indexer's id for the release.
@@ -390,6 +395,22 @@ impl Store {
             .await
     }
 
+    /// Remember each episode's earliest eligible release for the next backlog pass.
+    pub(crate) async fn delay_episodes(
+        &self,
+        times: Vec<(EpisodeId, i64)>,
+    ) -> Result<(), StoreError> {
+        self.sql(move |conn| {
+            let mut save = conn.prepare(
+                "UPDATE episode SET delay_until = ?2 WHERE id = ?1 AND (delay_until IS NULL OR delay_until > ?2)"
+            )?;
+            for (id, at) in times {
+                save.execute(params![id.get(), at])?;
+            }
+            Ok(())
+        }).await
+    }
+
     /// Notes that a search asked the indexers for these episodes at `now`, which is when the
     /// backlog schedule counts from (see [`Store::queue_due_series_searches`]).
     pub async fn mark_series_searched(
@@ -398,7 +419,7 @@ impl Store {
         now: Timestamp,
     ) -> Result<(), StoreError> {
         self.sql(move |conn| {
-            let mut mark = conn.prepare("UPDATE episode SET searched = ?2 WHERE id = ?1")?;
+            let mut mark = conn.prepare("UPDATE episode SET searched = ?2, delay_until = CASE WHEN delay_until > ?2 THEN delay_until END WHERE id = ?1")?;
             for episode in &episodes {
                 mark.execute(params![episode.get(), now.secs()])?;
             }
@@ -422,7 +443,17 @@ impl Store {
         now: Timestamp,
         limit: u32,
     ) -> Result<usize, StoreError> {
-        self.sql(move |conn| queue_due(conn, now, limit)).await
+        self.queue_due_series_searches_in(now, limit, None).await
+    }
+
+    pub(crate) async fn queue_due_series_searches_in(
+        &self,
+        now: Timestamp,
+        limit: u32,
+        online: Option<Vec<i64>>,
+    ) -> Result<usize, StoreError> {
+        self.sql(move |conn| queue_due(conn, now, limit, online.as_deref()))
+            .await
     }
 
     /// The shows that a release of an indexer's newest could be for at `now`, by title: those with an
@@ -466,27 +497,40 @@ impl Store {
     }
 }
 
-fn queue_due(conn: &Connection, now: Timestamp, limit: u32) -> Result<usize, StoreError> {
-    let due = |since: &str, after: &[i64], every| due_sql("e.searched", "?1", since, after, every);
+fn queue_due(
+    conn: &Connection,
+    now: Timestamp,
+    limit: u32,
+    online: Option<&[i64]>,
+) -> Result<usize, StoreError> {
+    let roots = online
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|_| StoreError::Unrepresentable("library roots"))?;
+    let window = window_sql("s.resolution");
+    let due = |since: &str, after: &[i64], every| due_sql("e", "?1", since, after, every);
     Ok(conn
         .prepare(&format!(
             "WITH due AS ( \
-               SELECT e.id, e.series, e.season, {wanted} AS at \
+               SELECT e.id, e.series, e.season, s.root_id, {wanted} AS at \
                  FROM episode e INDEXED BY episode_missing CROSS JOIN series s ON s.id = e.series \
                  WHERE s.monitored = 1 AND e.monitored = 1 AND e.number IS NOT NULL \
-                   AND e.aired <= ?1 - {first} AND e.file IS NULL AND {free} \
-               UNION ALL SELECT e.id, e.series, e.season, {better} \
+                   AND e.aired <= ?1 AND (e.aired <= ?1 - {first} OR e.delay_until <= ?1) \
+                   AND e.file IS NULL AND {free} \
+               UNION ALL SELECT e.id, e.series, e.season, s.root_id, {better} \
                  FROM episode e INDEXED BY episode_arrived CROSS JOIN series s ON s.id = e.series \
                  WHERE s.monitored = 1 AND e.monitored = 1 AND e.number IS NOT NULL \
-                   AND s.upgrade = 1 AND e.file_at > ?1 - {WINDOW_SECS} \
-                   AND e.file_first > ?1 - {WINDOW_SECS} AND e.replace_asked IS NULL \
-                   AND {had} < {wish} AND {free} \
-               UNION ALL SELECT e.id, e.series, e.season, {another} \
-                 FROM episode e INDEXED BY episode_replace \
+                   AND s.upgrade = 1 AND e.file_at > ?1 - {MAX_WINDOW} \
+                   AND e.file_first > ?1 - {window} AND e.replace_asked IS NULL \
+                   AND {below} AND {free} \
+               UNION ALL SELECT e.id, e.series, e.season, s.root_id, {another} \
+                 FROM episode e INDEXED BY episode_replace CROSS JOIN series s ON s.id = e.series \
                  WHERE e.replace_asked IS NOT NULL AND e.number IS NOT NULL AND {free}), \
              seasons AS ( \
                SELECT series, season, MIN(at) AS first, COUNT(*) AS count, MIN(id) AS one \
-               FROM due WHERE at <= ?1 GROUP BY series, season \
+               FROM due WHERE at <= ?1 \
+               AND (?3 IS NULL OR COALESCE(root_id,0) IN (SELECT value FROM json_each(?3))) \
+             GROUP BY series, season \
                ORDER BY first, series, season LIMIT ?2) \
              INSERT OR IGNORE INTO series_search (series, season, episode, asked) \
              SELECT series, CASE WHEN count = 1 THEN NULL ELSE season END, \
@@ -496,14 +540,14 @@ fn queue_due(conn: &Connection, now: Timestamp, limit: u32) -> Result<usize, Sto
             wanted = due("e.aired", &SEARCH_AFTER_AIRING, Some(SEARCH_EVERY)),
             better = due("e.file_first", &SEARCH_AFTER_FILE, None),
             another = due("e.replace_asked", &SEARCH_AFTER_FILE, None),
-            had = resolution_sql("e.file_quality"),
-            wish = resolution_sql("s.resolution"),
+            below = below_sql("e", "s.resolution"),
             free = free_sql("?1"),
         ))?
-        .execute(params![now.secs(), limit])?)
+        .execute(params![now.secs(), limit, roots])?)
 }
 
 fn with_openings(conn: &Connection, now: Timestamp) -> Result<Vec<SeriesId>, StoreError> {
+    let window = window_sql("s.resolution");
     let mut statement = conn.prepare(&format!(
         "SELECT id FROM series WHERE id IN ( \
            SELECT e.series FROM episode e INDEXED BY episode_missing \
@@ -513,8 +557,8 @@ fn with_openings(conn: &Connection, now: Timestamp) -> Result<Vec<SeriesId>, Sto
            UNION ALL SELECT e.series FROM episode e INDEXED BY episode_arrived \
              CROSS JOIN series s ON s.id = e.series \
              WHERE s.monitored = 1 AND e.monitored = 1 AND e.number IS NOT NULL \
-               AND s.upgrade = 1 AND e.file_at > ?1 - {WINDOW_SECS} \
-               AND e.file_first > ?1 - {WINDOW_SECS} AND {open} \
+               AND s.upgrade = 1 AND e.file_at > ?1 - {MAX_WINDOW} \
+               AND e.file_first > ?1 - {window} AND {open} \
            UNION ALL SELECT e.series FROM episode e INDEXED BY episode_replace \
              WHERE e.replace_asked IS NOT NULL AND e.number IS NOT NULL AND {open}) \
          ORDER BY title COLLATE NOCASE, id",
@@ -596,8 +640,8 @@ pub(in crate::store) fn record(
 ) -> Result<(), StoreError> {
     let pick = &grab.pick;
     conn.prepare(
-        "INSERT INTO series_grab (nzo_id, series, indexer, guid, title, quality, revision, grabbed) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        "INSERT INTO series_grab (nzo_id, series, indexer, guid, title, quality, revision, grabbed, scene) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
     )?
     .execute(params![
         nzo.as_str(),
@@ -608,6 +652,7 @@ pub(in crate::store) fn record(
         pick.quality.to_string(),
         pick.revision,
         pick.grabbed.secs(),
+        pick.scene.text(),
     ])?;
     let mut link = conn
         .prepare("INSERT OR IGNORE INTO series_grab_episode (nzo_id, episode) VALUES (?1, ?2)")?;
@@ -624,7 +669,7 @@ pub(in crate::store) fn follow_retry(
     new: &NzoId,
 ) -> Result<(), StoreError> {
     if old != new {
-        const COLUMNS: &str = "series, indexer, guid, title, quality, revision, grabbed";
+        const COLUMNS: &str = "series, indexer, guid, title, quality, revision, grabbed, scene";
         rename_grab(conn, "series_grab", COLUMNS, old, new)?;
         conn.prepare("UPDATE series_grab_episode SET nzo_id = ?2 WHERE nzo_id = ?1")?
             .execute(params![old.as_str(), new.as_str()])?;
@@ -906,7 +951,7 @@ fn grabs_where(
     let tx = conn.unchecked_transaction()?;
     let mut statement = tx.prepare(&format!(
         "SELECT nzo_id, series, indexer, guid, title, quality, grabbed, settled, outcome, \
-         tries, next_try, revision, placing FROM series_grab {condition} ORDER BY grabbed, nzo_id"
+         tries, next_try, revision, placing, scene FROM series_grab {condition} ORDER BY grabbed, nzo_id"
     ))?;
     let mut grabs: Vec<SeriesGrab> = statement
         .query_map(values, |row| {
@@ -923,6 +968,7 @@ fn grabs_where(
                 tries: row.get(9)?,
                 next_try: time_opt(row, 10)?,
                 revision: row.get(11)?,
+                scene: parsed(row, 13)?,
                 placing: match row.get::<_, Option<String>>(12)? {
                     Some(text) => serde_json::from_str(&text)
                         .map_err(|error| column_error(12, Type::Text, error))?,
@@ -956,6 +1002,38 @@ mod tests {
         shows.into_iter().map(SeriesId::get).collect()
     }
 
+    #[test]
+    fn offline_titles_do_not_use_the_backlog_limit() {
+        let (conn, _dir) = with_library(2);
+        conn.execute_batch(
+            "INSERT INTO library_root(kind,path) VALUES ('series','/online');
+             UPDATE series SET root_id=1 WHERE id=2;
+             UPDATE episode SET file=NULL, file_at=NULL, file_first=NULL WHERE id IN (1,51);",
+        )
+        .unwrap();
+        assert_eq!(queue_due(&conn, NOW, 1, Some(&[1])).unwrap(), 1);
+        let chosen: i64 = conn
+            .query_row("SELECT series FROM series_search", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(chosen, 2);
+    }
+
+    #[test]
+    fn a_custom_window_applies_to_both_feed_and_scheduled_upgrades() {
+        let (conn, _dir) = with_library(1);
+        let first = LIBRARY_NOW - 20 * 86_400;
+        conn.execute_batch(&format!(
+            "UPDATE series SET upgrade = 1, resolution = 'balanced|30|0|0|0|0|' WHERE id = 1;
+             UPDATE episode SET file_at = {first}, file_first = {first} WHERE id = 1;"
+        ))
+        .unwrap();
+        assert_eq!(openings(&conn), [1]);
+        assert_eq!(queue_due(&conn, NOW, 10, None).unwrap(), 1);
+        conn.execute_batch("UPDATE series SET resolution = 'balanced|20|0|0|0|0|' WHERE id = 1; DELETE FROM series_search;").unwrap();
+        assert!(openings(&conn).is_empty());
+        assert_eq!(queue_due(&conn, NOW, 10, None).unwrap(), 0);
+    }
+
     /// The watcher asks both questions every minute, of a library of any size.
     #[test]
     fn what_is_due_and_what_a_feed_is_for_cost_what_is_missing_and_not_what_is_here() {
@@ -970,7 +1048,7 @@ mod tests {
             .unwrap();
             steps.push(steps_of(&mut conn, |conn| {
                 assert_eq!(openings(conn), [1, 3, 5, 7]);
-                assert_eq!(queue_due(conn, NOW, 100).unwrap(), 4);
+                assert_eq!(queue_due(conn, NOW, 100, None).unwrap(), 4);
             }));
         }
         assert!(steps[1] < steps[0] + 200, "{steps:?}");

@@ -49,6 +49,8 @@ pub struct Warning {
 /// stays pure.
 #[derive(Debug, Clone, Default)]
 pub struct StatusInput {
+    /// Limit from a currently active bandwidth window.
+    pub scheduled_rate: Option<fusenet::ByteRate>,
     pub uptime: Duration,
     pub pid: u32,
     /// The user's pause.
@@ -184,7 +186,10 @@ struct StatusReply {
 /// The percent of `bandwidth_max` that `rate_limit`, an absolute cap, is: at least 1 and at most
 /// 100, or 100 where there is no cap or no `bandwidth_max` to take a share of.
 pub(super) fn speed_percent(settings: &Settings) -> u8 {
-    let (Some(rate), Some(max)) = (settings.rate_limit, settings.downloads.bandwidth_max) else {
+    percent_of(settings, settings.rate_limit)
+}
+fn percent_of(settings: &Settings, rate: Option<fusenet::ByteRate>) -> u8 {
+    let (Some(rate), Some(max)) = (rate, settings.downloads.bandwidth_max) else {
         return 100;
     };
     let limit = u128::from(rate.bytes_per_second());
@@ -194,11 +199,18 @@ pub(super) fn speed_percent(settings: &Settings) -> u8 {
 
 /// `speedlimit` is a percent of `bandwidth_max` and `speedlimit_abs` bytes a second, both text.
 /// Without a cap the percent is 100 and the absolute limit 0, as in SABnzbd.
-pub(super) fn speed_limit(settings: &Settings) -> (String, String) {
-    let limit = settings
+pub(super) fn speed_limit(facts: &Facts<'_>) -> (String, String) {
+    let rate = facts
+        .settings
         .rate_limit
-        .map_or(0, |rate| rate.bytes_per_second());
-    (speed_percent(settings).to_string(), limit.to_string())
+        .into_iter()
+        .chain(facts.status.scheduled_rate)
+        .min();
+    let limit = rate.map_or(0, |rate| rate.bytes_per_second());
+    (
+        percent_of(facts.settings, rate).to_string(),
+        limit.to_string(),
+    )
 }
 
 /// `pause_int`: `M:SS` of the time a timed pause has left, or `0`.
@@ -238,7 +250,7 @@ pub(super) fn disk_fields(live: &StatusInput) -> DiskFields {
 pub fn full_status(facts: &Facts<'_>, level: Option<KeyLevel>, skip_dashboard: bool) -> SabAnswer {
     let settings = facts.settings;
     let live = facts.status;
-    let (speedlimit, speedlimit_abs) = speed_limit(settings);
+    let (speedlimit, speedlimit_abs) = speed_limit(facts);
     let disks = disk_fields(live);
     let data_dir = facts.data_dir.to_string_lossy().into_owned();
     let servers = settings

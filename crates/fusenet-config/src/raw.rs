@@ -52,6 +52,10 @@ quoted_keys!(
     quoted_nzb_key = "nzb_key",
     quoted_feed_key = "feed_key",
     quoted_calendar_key = "calendar_key",
+    quoted_endpoint = "endpoint",
+    quoted_bot_token = "bot_token",
+    quoted_chat_id = "chat_id",
+    quoted_plex_token = "plex_token",
     quoted_user_key = "user_key",
     quoted_app_token = "app_token",
     quoted_prowlarr_api_key = "prowlarr_api_key",
@@ -150,6 +154,17 @@ struct RawWeb {
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct RawDownloads {
+    sort_format: Option<String>,
+    episode_format: Option<String>,
+    movie_format: Option<String>,
+    #[serde(default)]
+    unpack_archives: bool,
+    #[serde(default)]
+    ignore_samples: bool,
+    #[serde(default)]
+    cleanup_list: Vec<String>,
+    #[serde(default)]
+    unwanted_extensions: Vec<String>,
     complete_dir: Option<String>,
     download_free: Option<String>,
     bandwidth_max: Option<String>,
@@ -194,6 +209,26 @@ struct RawDestination {
     kind: String,
     enabled: Option<bool>,
     events: Option<Vec<String>>,
+    allow_private: Option<bool>,
+    api_url: Option<String>,
+    server_url: Option<String>,
+    section: Option<u32>,
+    #[serde(default, deserialize_with = "quoted_endpoint")]
+    endpoint: Option<String>,
+    endpoint_env: Option<String>,
+    endpoint_file: Option<String>,
+    #[serde(default, deserialize_with = "quoted_bot_token")]
+    bot_token: Option<String>,
+    bot_token_env: Option<String>,
+    bot_token_file: Option<String>,
+    #[serde(default, deserialize_with = "quoted_chat_id")]
+    chat_id: Option<String>,
+    chat_id_env: Option<String>,
+    chat_id_file: Option<String>,
+    #[serde(default, deserialize_with = "quoted_plex_token")]
+    plex_token: Option<String>,
+    plex_token_env: Option<String>,
+    plex_token_file: Option<String>,
     #[serde(default, deserialize_with = "quoted_user_key")]
     user_key: Option<String>,
     user_key_env: Option<String>,
@@ -698,7 +733,95 @@ fn downloads_of(raw: RawDownloads) -> Result<Downloads, ConfigError> {
         Some(text) => retention_of(&text).or_else(|message| refuse(TABLE, message))?,
         None => defaults.history_retention,
     };
+    for (key, entries) in [
+        ("cleanup_list", &raw.cleanup_list),
+        ("unwanted_extensions", &raw.unwanted_extensions),
+    ] {
+        if entries.len() > 256
+            || entries.iter().any(|item| {
+                let ext = item.strip_prefix('.').unwrap_or(item);
+                ext.is_empty()
+                    || ext.len() > 32
+                    || !ext
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            })
+        {
+            return refuse(
+                TABLE,
+                format!(
+                    "`{key}` must list at most 256 file extensions of 1 to 32 letters, digits, dashes or underscores"
+                ),
+            );
+        }
+    }
+    let sort_format = match set(raw.sort_format) {
+        None => None,
+        Some(text) => {
+            let Some(pattern) = fusenet::NamePattern::parse(
+                &text,
+                &["job", "category", "stem", "extension", "index"],
+                true,
+            ) else {
+                return refuse(TABLE, "`sort_format` must be a relative path using {job}, {category}, {stem}, {extension} or {index}".to_owned());
+            };
+            Some(pattern)
+        }
+    };
+    let episode_format = match set(raw.episode_format) {
+        None => None,
+        Some(text) => {
+            // An episode number at the front, optionally after the show, can be read back
+            // after a crash even if the format changed while the server was down.
+            let prefix = text
+                .strip_prefix("{series}")
+                .unwrap_or(&text)
+                .trim_start_matches([' ', '.', '-', '_']);
+            let Some(pattern) = fusenet::NamePattern::parse(
+                &text,
+                &["series", "episode", "title", "quality", "season"],
+                false,
+            )
+            .filter(|_| {
+                prefix.strip_prefix("{episode}").is_some_and(|rest| {
+                    rest.is_empty() || rest.starts_with([' ', '.', '-', '_', '[', '('])
+                })
+            }) else {
+                return refuse(
+                    TABLE,
+                    "`episode_format` must be one file name starting with {episode} or {series} - {episode}, with optional {title}, {season} and {quality}",
+                );
+            };
+            Some(pattern)
+        }
+    };
+    let movie_format = match set(raw.movie_format) {
+        None => None,
+        Some(text) => {
+            let Some(pattern) = fusenet::NamePattern::parse(
+                &text,
+                &["movie", "title", "year", "tmdb", "quality"],
+                false,
+            ) else {
+                return refuse(
+                    TABLE,
+                    "`movie_format` must be one file name using {movie}, {title}, {year}, {tmdb} or {quality}",
+                );
+            };
+            Some(pattern)
+        }
+    };
     Ok(Downloads {
+        episode_format,
+        movie_format,
+        output_policy: fusenet::OutputPolicy {
+            sort_format,
+            category: None,
+            unpack_archives: raw.unpack_archives,
+            cleanup_list: raw.cleanup_list,
+            unwanted_extensions: raw.unwanted_extensions,
+            ignore_samples: raw.ignore_samples,
+        },
         complete_dir: set(raw.complete_dir).map(PathBuf::from),
         download_free: set(raw.download_free)
             .map(|text| value(TABLE, "download_free", parse_size(&text)))
@@ -860,6 +983,7 @@ fn destinations_of(raw: Vec<RawDestination>) -> Result<Vec<Destination>, ConfigE
                     .collect::<Result<_, _>>()?;
                 wanted.into_iter().collect()
             }
+            None if kind == TransportKind::Plex => vec![NoticeKind::Episode, NoticeKind::Movie],
             None => NoticeKind::DEFAULT.to_vec(),
         };
         names.push((position, raw.name.clone()));
@@ -874,7 +998,108 @@ fn destinations_of(raw: Vec<RawDestination>) -> Result<Vec<Destination>, ConfigE
                 Ok,
             )
         };
+        let present = |values: [&Option<String>; 3]| values.iter().any(|v| v.is_some());
+        let wrong = (kind != TransportKind::Pushover
+            && (raw.device.is_some()
+                || raw.sound.is_some()
+                || present([&raw.user_key, &raw.user_key_env, &raw.user_key_file])
+                || present([&raw.app_token, &raw.app_token_env, &raw.app_token_file])))
+            || (!matches!(kind, TransportKind::Discord | TransportKind::Webhook)
+                && (raw.allow_private.is_some()
+                    || present([&raw.endpoint, &raw.endpoint_env, &raw.endpoint_file])))
+            || (kind != TransportKind::Telegram
+                && (raw.api_url.is_some()
+                    || present([&raw.bot_token, &raw.bot_token_env, &raw.bot_token_file])
+                    || present([&raw.chat_id, &raw.chat_id_env, &raw.chat_id_file])))
+            || (kind != TransportKind::Plex
+                && (raw.server_url.is_some()
+                    || raw.section.is_some()
+                    || present([&raw.plex_token, &raw.plex_token_env, &raw.plex_token_file])));
+        if wrong {
+            return refuse(&table, "a setting belongs to another notification service");
+        }
+        let secret = |key: &str, inline, env, file| {
+            required(key, source(&table, key, set(inline), env, file)?)
+        };
         let transport = match kind {
+            TransportKind::Webhook | TransportKind::Discord => {
+                let endpoint = secret(
+                    "endpoint",
+                    raw.endpoint,
+                    raw.endpoint_env,
+                    raw.endpoint_file,
+                )?;
+                if let SecretSource::Inline(value) = &endpoint {
+                    let url = value.expose();
+                    let base = url.split('?').next().unwrap_or_default();
+                    if base.parse::<HttpUrl>().is_err()
+                        || url.contains('#')
+                        || url.chars().any(char::is_whitespace)
+                    {
+                        return refuse(
+                            &table,
+                            "`endpoint` must be an HTTP or HTTPS URL without a fragment",
+                        );
+                    }
+                }
+                let allow_private = raw.allow_private.unwrap_or(false);
+                if kind == TransportKind::Webhook {
+                    Transport::Webhook {
+                        endpoint,
+                        allow_private,
+                    }
+                } else {
+                    Transport::Discord {
+                        endpoint,
+                        allow_private,
+                    }
+                }
+            }
+            TransportKind::Telegram => Transport::Telegram {
+                bot_token: secret(
+                    "bot_token",
+                    raw.bot_token,
+                    raw.bot_token_env,
+                    raw.bot_token_file,
+                )?,
+                chat_id: secret("chat_id", raw.chat_id, raw.chat_id_env, raw.chat_id_file)?,
+                api_url: address(
+                    &table,
+                    "api_url",
+                    raw.api_url,
+                    crate::DEFAULT_TELEGRAM_URL.to_owned(),
+                )?,
+            },
+            TransportKind::Plex => {
+                let Some(section) = raw.section.filter(|id| *id > 0) else {
+                    return refuse(&table, "`section` must be a positive library section ID");
+                };
+                if events
+                    .iter()
+                    .any(|event| !matches!(event, NoticeKind::Episode | NoticeKind::Movie))
+                {
+                    return refuse(
+                        &table,
+                        "only episode and movie events can refresh a library",
+                    );
+                }
+                let server_url = value(
+                    &table,
+                    "server_url",
+                    raw.server_url.unwrap_or_default().parse::<HttpUrl>(),
+                )?;
+                let plex_token = secret(
+                    "plex_token",
+                    raw.plex_token,
+                    raw.plex_token_env,
+                    raw.plex_token_file,
+                )?;
+                Transport::Plex {
+                    server_url,
+                    section,
+                    plex_token,
+                }
+            }
             TransportKind::Pushover => Transport::Pushover(Pushover {
                 user_key: required(
                     "user_key",

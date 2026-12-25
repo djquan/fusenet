@@ -5,7 +5,7 @@
 ## Before you start
 
 - Settings, Movies needs a TMDB API key. Without one, every request for a movie fails.
-- The categories that Series and Movies are set to are the two libraries. Seerr offers each as the one root folder.
+- The series and movie categories supply the default root folders. Register other folders under **Settings → Import** before choosing one in Seerr. A request for an existing title keeps its current folder.
 
 ## In Seerr
 
@@ -21,7 +21,7 @@ In Settings, Services, press **Add Radarr Server** for the movies and **Add Sona
 | URL Base | `/radarr` | `/sonarr` |
 | Quality Profile | what a requested movie is wanted in. `1080p or lower` takes a lower resolution until 1080p is found | the same for shows |
 | Root Folder | the one that is offered | the same |
-| Minimum Availability | any. fusenet looks for a movie from the day it is out at home, whatever this says | |
+| Minimum Availability | Released for the home release, In Cinemas for a theatrical release, or Announced to start looking immediately | |
 | Monitor New Seasons | | `All` to follow the seasons that start later, `None` for the requested ones alone |
 | External URL | the address your browser has for fusenet, with `/radarr`: `http://nas:7272/radarr`. "Open in Radarr" leads to the movie's page | the same with `/sonarr` |
 | Enable Scan | on. Seerr shows no download, and nothing as available, without it | on |

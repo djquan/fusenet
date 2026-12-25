@@ -35,7 +35,14 @@ use crate::http::pages::render;
 use crate::http::reply;
 use crate::http::ui::{Chrome, Visit};
 
-const KEYS: [(&str, &str); 9] = [
+const KEYS: [(&str, &str); 16] = [
+    ("episode_format", "episode_format"),
+    ("movie_format", "movie_format"),
+    ("sort_format", "sort_format"),
+    ("unpack_archives", "unpack_archives"),
+    ("ignore_samples", "ignore_samples"),
+    ("cleanup_list", "cleanup_list"),
+    ("unwanted_extensions", "unwanted_extensions"),
     ("work_dir", "work_dir"),
     ("rate_limit", "rate_limit"),
     ("complete_dir", "complete_dir"),
@@ -79,6 +86,13 @@ fn path_text(path: &Option<PathBuf>) -> String {
 
 #[derive(Debug, Clone)]
 pub struct Values {
+    episode_format: String,
+    movie_format: String,
+    sort_format: String,
+    unpack_archives: bool,
+    ignore_samples: bool,
+    cleanup_list: String,
+    unwanted_extensions: String,
     work_dir: String,
     rate_limit: String,
     complete_dir: String,
@@ -100,6 +114,26 @@ impl Values {
             HistoryRetention::Number(n) => ("number", n.to_string()),
         };
         Self {
+            episode_format: downloads
+                .episode_format
+                .as_ref()
+                .map_or("", fusenet::NamePattern::as_str)
+                .to_owned(),
+            movie_format: downloads
+                .movie_format
+                .as_ref()
+                .map_or("", fusenet::NamePattern::as_str)
+                .to_owned(),
+            sort_format: downloads
+                .output_policy
+                .sort_format
+                .as_ref()
+                .map_or("", fusenet::NamePattern::as_str)
+                .to_owned(),
+            unpack_archives: downloads.output_policy.unpack_archives,
+            ignore_samples: downloads.output_policy.ignore_samples,
+            cleanup_list: downloads.output_policy.cleanup_list.join(", "),
+            unwanted_extensions: downloads.output_policy.unwanted_extensions.join(", "),
             work_dir: path_text(&settings.work_dir),
             rate_limit: rate_text(settings.rate_limit),
             complete_dir: path_text(&downloads.complete_dir),
@@ -123,6 +157,13 @@ impl Values {
     fn from_form(fields: &[(String, String)], prefix: &str) -> Self {
         let text = |name| field(fields, &format!("{prefix}{name}")).trim().to_owned();
         Self {
+            episode_format: text("episode_format"),
+            movie_format: text("movie_format"),
+            sort_format: text("sort_format"),
+            unpack_archives: text("unpack_archives") == "on",
+            ignore_samples: text("ignore_samples") == "on",
+            cleanup_list: text("cleanup_list"),
+            unwanted_extensions: text("unwanted_extensions"),
             work_dir: text("work_dir"),
             rate_limit: text("rate_limit"),
             complete_dir: text("complete_dir"),
@@ -287,7 +328,68 @@ fn apply(document: &mut DocumentMut, change: &Change, now: &Settings, unchanged:
     if edited(change.rate_limit != now.rate_limit, &["rate_limit"]) {
         text_key(root, "rate_limit", &values.rate_limit);
     }
+    let cleanup = super::form::entries(&values.cleanup_list);
+    let unwanted = super::form::entries(&values.unwanted_extensions);
     let edits = [
+        (
+            edited(
+                values.movie_format
+                    != was
+                        .movie_format
+                        .as_ref()
+                        .map_or("", fusenet::NamePattern::as_str),
+                &["movie_format"],
+            ),
+            "movie_format",
+        ),
+        (
+            edited(
+                values.episode_format
+                    != was
+                        .episode_format
+                        .as_ref()
+                        .map_or("", fusenet::NamePattern::as_str),
+                &["episode_format"],
+            ),
+            "episode_format",
+        ),
+        (
+            edited(
+                values.sort_format
+                    != was
+                        .output_policy
+                        .sort_format
+                        .as_ref()
+                        .map_or("", fusenet::NamePattern::as_str),
+                &["sort_format"],
+            ),
+            "sort_format",
+        ),
+        (
+            edited(
+                values.unpack_archives != was.output_policy.unpack_archives,
+                &["unpack_archives"],
+            ),
+            "unpack_archives",
+        ),
+        (
+            edited(
+                values.ignore_samples != was.output_policy.ignore_samples,
+                &["ignore_samples"],
+            ),
+            "ignore_samples",
+        ),
+        (
+            edited(cleanup != was.output_policy.cleanup_list, &["cleanup_list"]),
+            "cleanup_list",
+        ),
+        (
+            edited(
+                unwanted != was.output_policy.unwanted_extensions,
+                &["unwanted_extensions"],
+            ),
+            "unwanted_extensions",
+        ),
         (
             edited(
                 values.complete_dir != path_text(&was.complete_dir),
@@ -343,6 +445,13 @@ fn apply(document: &mut DocumentMut, change: &Change, now: &Settings, unchanged:
     };
     for (_, key) in edits.iter().filter(|(edited, _)| *edited) {
         match *key {
+            "episode_format" => text_key(table, key, &values.episode_format),
+            "movie_format" => text_key(table, key, &values.movie_format),
+            "sort_format" => text_key(table, key, &values.sort_format),
+            "unpack_archives" => put(table, key, Value::from(values.unpack_archives)),
+            "ignore_samples" => put(table, key, Value::from(values.ignore_samples)),
+            "cleanup_list" => super::form::list_key(table, key, &cleanup),
+            "unwanted_extensions" => super::form::list_key(table, key, &unwanted),
             "complete_dir" => text_key(table, key, &values.complete_dir),
             "watch_dir" => text_key(table, key, &values.watch_dir),
             "download_free" => text_key(table, key, &values.download_free),
@@ -414,6 +523,48 @@ fn draw(values: &Values, errors: &Errors) -> Fields {
                 .hint("Empty: never pause. For example 10GB."),
         ]),
         jobs: all(vec![
+            Field::text(
+                p,
+                "movie_format",
+                "Movie name ({title} - {year})",
+                &values.movie_format,
+            ),
+            Field::text(
+                p,
+                "episode_format",
+                "Episode name ({episode} - {title})",
+                &values.episode_format,
+            ),
+            Field::text(
+                p,
+                "sort_format",
+                "Sort finished files ({extension}/{stem})",
+                &values.sort_format,
+            ),
+            Field::check(
+                p,
+                "unpack_archives",
+                "Unpack ZIP, 7z and nested archives with 7-Zip",
+                values.unpack_archives,
+            ),
+            Field::text(
+                p,
+                "cleanup_list",
+                "Remove extensions (nfo, sfv)",
+                &values.cleanup_list,
+            ),
+            Field::text(
+                p,
+                "unwanted_extensions",
+                "Reject jobs with extensions (exe, scr)",
+                &values.unwanted_extensions,
+            ),
+            Field::check(
+                p,
+                "ignore_samples",
+                "Remove sample videos",
+                values.ignore_samples,
+            ),
             Field::text(
                 p,
                 "permissions",

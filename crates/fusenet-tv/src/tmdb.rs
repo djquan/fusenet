@@ -53,9 +53,50 @@ pub struct MovieHit {
     pub year: Option<u16>,
 }
 
+/// A link to a collection or a person on TMDB.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, Deserialize)]
+pub struct Named {
+    pub id: u32,
+    pub name: String,
+}
+
+/// What a movie page shows without having to ask TMDB again.
+#[derive(Default, Debug, Clone, PartialEq, Eq, serde::Serialize, Deserialize)]
+pub struct Details {
+    pub collection: Option<Named>,
+    pub cast: Vec<Named>,
+    #[serde(default)]
+    pub directors: Vec<Named>,
+    pub overview: Option<String>,
+    pub poster: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawNamed {
+    job: Option<String>,
+    id: Option<u64>,
+    name: Option<String>,
+}
+
+impl RawNamed {
+    fn named(self) -> Option<Named> {
+        Some(Named {
+            id: id(self.id)?,
+            name: text(self.name)?,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct Credits {
+    crew: Option<Capped<RawNamed, 1000>>,
+    cast: Capped<RawNamed, 12>,
+}
+
 /// A movie.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Movie {
+    pub details: Details,
     /// TMDB's id.
     pub id: u32,
     /// IMDb's id, with its `tt`.
@@ -86,6 +127,8 @@ struct RawSearch {
 
 #[derive(Deserialize)]
 struct RawHit {
+    job: Option<String>,
+    media_type: Option<String>,
     id: Option<u64>,
     title: Option<String>,
     release_date: Option<String>,
@@ -93,6 +136,10 @@ struct RawHit {
 
 #[derive(Deserialize)]
 struct RawMovie {
+    belongs_to_collection: Option<RawNamed>,
+    credits: Option<Credits>,
+    overview: Option<String>,
+    poster_path: Option<String>,
     id: Option<u64>,
     imdb_id: Option<String>,
     title: Option<String>,
@@ -130,14 +177,18 @@ pub fn read_search(bytes: &[u8]) -> Result<Vec<MovieHit>, ReadError> {
     let raw: RawSearch = serde_json::from_slice(bytes)?;
     Ok(items(raw.results, "hits")?
         .into_iter()
-        .filter_map(|hit| {
-            Some(MovieHit {
-                id: id(hit.id)?,
-                title: text(hit.title)?,
-                year: day(hit.release_date.as_deref()).map(AirDate::year),
-            })
-        })
+        .filter_map(RawHit::movie)
         .collect())
+}
+
+impl RawHit {
+    fn movie(self) -> Option<MovieHit> {
+        Some(MovieHit {
+            id: id(self.id)?,
+            title: text(self.title)?,
+            year: day(self.release_date.as_deref()).map(AirDate::year),
+        })
+    }
 }
 
 /// Reads the answer of `GET /3/movie/{id}?append_to_response=release_dates`, with the days it comes
@@ -175,7 +226,33 @@ pub fn read_movie(bytes: &[u8], region: &str) -> Result<Movie, ReadError> {
     let released = day(raw.release_date.as_deref());
     let english = raw.original_language.is_none_or(|code| code == "en");
     let original = text(raw.original_title).filter(|original| !english || *original != title);
+    let (cast, directors) = match raw.credits {
+        Some(credits) => (
+            credits
+                .cast
+                .items
+                .into_iter()
+                .filter_map(RawNamed::named)
+                .collect(),
+            credits
+                .crew
+                .into_iter()
+                .flat_map(|crew| crew.items)
+                .filter(|credit| credit.job.as_deref() == Some("Director"))
+                .filter_map(RawNamed::named)
+                .take(12)
+                .collect(),
+        ),
+        None => (Vec::new(), Vec::new()),
+    };
     Ok(Movie {
+        details: Details {
+            collection: raw.belongs_to_collection.and_then(RawNamed::named),
+            cast,
+            directors,
+            overview: raw.overview.and_then(|overview| line(&overview, 1500)),
+            poster: raw.poster_path.filter(|path| poster_name(path).is_some()),
+        },
         id,
         imdb: raw.imdb_id.filter(|id| imdb_number(id).is_some()),
         original,
@@ -189,6 +266,114 @@ pub fn read_movie(bytes: &[u8], region: &str) -> Result<Movie, ReadError> {
         cinemas: first(&[3]).or_else(|| first(&[2])).or(released),
         digital: first(&[4, 6]),
         physical: first(&[5]),
+    })
+}
+
+/// The name of a JPEG on TMDB's image host. Never a URL or another path.
+pub fn poster_name(path: &str) -> Option<&str> {
+    let name = path.strip_prefix('/')?;
+    let stem = name.strip_suffix(".jpg")?;
+    (!stem.is_empty()
+        && stem.len() <= 100
+        && stem
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')))
+    .then_some(name)
+}
+
+#[derive(Deserialize)]
+struct RawGroup {
+    id: u32,
+    name: String,
+    parts: Option<Capped<RawHit, 1000>>,
+    items: Option<Capped<RawHit, 1000>>,
+    item_count: Option<usize>,
+    movie_credits: Option<Filmography>,
+}
+
+#[derive(Deserialize)]
+struct Filmography {
+    crew: Option<Capped<RawHit, 1000>>,
+    cast: Capped<RawHit, 1000>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Group {
+    Collection(u32),
+    List(u32),
+    Person(u32),
+    Director(u32),
+}
+
+impl Group {
+    pub fn kind(self) -> &'static str {
+        match self {
+            Self::Collection(_) => "collection",
+            Self::List(_) => "list",
+            Self::Person(_) => "person",
+            Self::Director(_) => "director",
+        }
+    }
+
+    pub fn of(kind: &str, id: u32) -> Option<Self> {
+        match kind {
+            "collection" => Some(Self::Collection(id)),
+            "list" => Some(Self::List(id)),
+            "person" => Some(Self::Person(id)),
+            "director" => Some(Self::Director(id)),
+            _ => None,
+        }
+    }
+
+    pub fn id(self) -> u32 {
+        match self {
+            Self::Collection(id) | Self::List(id) | Self::Person(id) | Self::Director(id) => id,
+        }
+    }
+}
+
+/// A collection, a page of a public list or a person's acting or directing credits.
+pub struct Selection {
+    pub name: String,
+    pub movies: Vec<MovieHit>,
+    pub more: bool,
+}
+
+pub fn read_group(bytes: &[u8], group: Group, page: u32) -> Result<Selection, ReadError> {
+    check_size(bytes)?;
+    let raw: RawGroup = serde_json::from_slice(bytes)?;
+    if raw.id != group.id() {
+        return Err(ReadError::Nameless);
+    }
+    let hits = match group {
+        Group::Collection(_) => raw.parts,
+        Group::List(_) => raw.items,
+        Group::Person(_) => raw.movie_credits.map(|credits| credits.cast),
+        Group::Director(_) => raw.movie_credits.and_then(|credits| credits.crew),
+    }
+    .ok_or(ReadError::Nameless)?;
+    let mut seen = std::collections::HashSet::new();
+    let movies = items(hits, "movies")?
+        .into_iter()
+        .filter(|hit| {
+            !matches!(group, Group::Director(_)) || hit.job.as_deref() == Some("Director")
+        })
+        .filter(|hit| hit.media_type.as_deref().is_none_or(|kind| kind == "movie"))
+        .filter_map(RawHit::movie)
+        .filter(|hit| seen.insert(hit.id))
+        .collect();
+    let name = text(Some(raw.name)).ok_or(ReadError::Nameless)?;
+    Ok(Selection {
+        name: match group {
+            Group::Director(_) => format!("{name} · Director"),
+            Group::Person(_) => format!("{name} · Actor"),
+            _ => name,
+        },
+        more: matches!(group, Group::List(_))
+            && raw
+                .item_count
+                .is_some_and(|count| count as u64 > u64::from(page) * 20),
+        movies,
     })
 }
 
@@ -236,4 +421,66 @@ fn id(id: Option<u64>) -> Option<u32> {
 /// `1999-03-31T00:00:00.000Z`, and an empty text for none.
 fn day(text: Option<&str>) -> Option<AirDate> {
     AirDate::parse_iso(text?.get(..10)?)
+}
+
+/// Only one unambiguous movie match can be used for an IMDb lookup.
+pub fn read_find_movie(bytes: &[u8]) -> Result<Option<u32>, ReadError> {
+    #[derive(Deserialize)]
+    struct Matches {
+        movie_results: Capped<RawHit, 1>,
+    }
+    check_size(bytes)?;
+    let found: Matches = serde_json::from_slice(bytes)?;
+    let mut hits = found.movie_results;
+    Ok(if hits.overflow {
+        None
+    } else {
+        hits.items.pop().and_then(|hit| id(hit.id))
+    })
+}
+
+#[cfg(test)]
+mod discovery_tests {
+    use super::*;
+
+    #[test]
+    fn a_list_has_only_unique_movies_and_must_be_the_one_requested() {
+        let reply = br#"{"id":3,"name":"test","items":[
+            {"id":1,"title":"Keep"}, {"id":1,"title":"Again"},
+            {"id":2,"title":"Skip","media_type":"tv"}, {"id":0,"title":"Skip"}
+        ],"item_count":21}"#;
+        let selected = read_group(reply, Group::List(3), 1).unwrap();
+        assert_eq!(selected.movies.len(), 1);
+        assert_eq!(selected.movies[0].title, "Keep");
+        assert!(selected.more);
+        assert!(read_group(reply, Group::List(4), 1).is_err());
+        assert!(read_group(reply, Group::Collection(3), 1).is_err());
+    }
+
+    #[test]
+    fn a_director_has_only_directing_credits() {
+        let reply = br#"{"id":8,"name":"Ada","movie_credits":{"cast":[],"crew":[
+            {"id":1,"title":"Keep","job":"Director"},
+            {"id":2,"title":"Skip","job":"Assistant Director"},
+            {"id":3,"title":"Skip","job":"Writer"}
+        ]}}"#;
+        let group = Group::of("director", 8).unwrap();
+        let works = read_group(reply, group, 1).unwrap();
+        assert_eq!(works.movies.len(), 1);
+        assert_eq!(works.movies[0].id, 1);
+    }
+
+    #[test]
+    fn poster_names_are_one_component_of_the_image_path() {
+        assert_eq!(poster_name("/one_2.jpg"), Some("one_2.jpg"));
+        for path in [
+            "/.jpg",
+            "/a/b.jpg",
+            "/a?b.jpg",
+            "https://elsewhere/one.jpg",
+            "/%2F.jpg",
+        ] {
+            assert!(poster_name(path).is_none());
+        }
+    }
 }

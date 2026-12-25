@@ -122,6 +122,7 @@ pub(crate) struct Job {
     pub(crate) passwords: Vec<String>,
     /// Keep PAR2 data and unpacked archive volumes in the output.
     pub(crate) keep_intermediates: bool,
+    pub(crate) output_policy: crate::OutputPolicy,
     /// Unpack a RAR set while it downloads, if the NZB's names allow it.
     pub(crate) direct_unpack: bool,
     pub(crate) plan: Plan,

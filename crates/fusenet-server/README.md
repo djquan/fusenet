@@ -1023,6 +1023,28 @@ Settings, Apps connects Sonarr, Radarr and Lidarr in one step: fusenet becomes t
 
 `fusenet-cli`'s `tests/serve_seerr.rs` makes Seerr's calls in its order and judges the answers as its scanner does; `tests/series_request.rs` holds what a refresh does for such a show.
 
+## Additional library roots
+
+In **Settings → Import**, choose **Add library root**, select Movies or Series and enter an existing absolute folder. The server checks that the folder is writable and separate from its work and data folders. Use the folder’s **Preview** button to match files already there. Applying a preview leaves the files in place and adds unmonitored titles.
+
+When importing a Sonarr or Radarr catalogue, select the local root next to **Preview**. The selection applies to that page and follows **Previous** and **Next**. If a file or the selected folder changes before import, review a fresh preview. Each episode number must match the TVmaze record for the chosen show.
+
+Seerr lists the category first and each additional library of the same kind after it. New requests can select any of those folders. Updates to a watched title keep its current location.
+
+When adding a title from search or Discover, select the folder on its row. **Default root** follows the category setting. An additional root stays assigned to the title across restarts. Its downloads go to `.fusenet` inside that folder and the watcher files the video there. An unavailable folder suspends grabs for its titles. **Remove root** unregisters an unused folder and leaves its files alone.
+
+## Discover and browse titles
+
+Open **Movies** and choose **Discover**. Browse popular, top rated or upcoming movies, or enter a public TMDB list, collection, actor or director ID. A movie page links to its collection, directors, cast and recommendations. The count on a collection shows how many of its movies have files in the library.
+
+Choose **Follow** on a collection, director, actor or public list to watch for new movies each day. The default records existing entries without adding them. Choose **All movies and future additions** to add missing titles too. The watcher reads one page and adds at most one movie per step. Each add wakes the next step. An existing movie keeps its settings, and removing a movie keeps that follow from adding it again. **Unfollow** cancels pending additions and keeps the movies already added.
+
+For a one-time import, open **Import watchlist** and paste an IMDb CSV export with its `Const` column or a Trakt JSON array with `movie.ids.tmdb` or `movie.ids.imdb`. Each batch can contain up to 500 rows and must fit the 64 KiB encoded form limit. Only movie IDs and your settings enter the queue. The watcher checks IMDb IDs against TMDB and skips TV entries. **Clear queue** cancels the remaining imports and clears unmatched IDs. Movies already added keep their settings.
+
+**Search from** controls automatic searches on each movie. **At home** uses the first digital or disc release in the configured region. When neither is known it waits 90 days after the cinema release. **In cinemas** accepts the first cinema or home release. **Announced** starts immediately. A manual search can run at any time.
+
+Both **Series** and **Movies** have a **Posters** view. Select a poster for the synopsis and cast, or the title for its page. Only the poster view requests images. The server fetches them without the API key, from the provider's image host or the configured metadata mirror. **Download NFO** on a title page exports the saved metadata as `movie.nfo` or `tvshow.nfo`. It leaves the library unchanged.
+
 ## Watched series
 
 `fusenet serve` watches TV shows the way Sonarr does. [`docs/series/plan.md`](../../docs/series/plan.md) is the plan; this is what exists of it: the store, the TVmaze client, the service, [the watcher](#the-watcher) that searches, grabs and imports, and [the Series pages](#the-series-pages) built on them.
@@ -1132,12 +1154,12 @@ The table and the rules under it are written for an episode, and hold for a movi
 | 3. The old file goes to `<library>/.fusenet/replaced/<row>/<name>`, and `moved` is set | `collect::replaced::retire`, at the end of each settle | It is found in its folder, and `moved` is set then |
 | 4. A week after `moved` it is removed, with its folder, and then its row | the same | The row goes |
 
-- **What replaces a file** is `fusenet_tv::upgrade::Wish::beats`, asked when a release is chosen and again when it is imported, against the file the episode has then. The window is judged at the time of the grab, so one that closed during the download does not waste it.
+- **What replaces a file** is `fusenet_tv::upgrade::Wish::beats_scored`. The picker checks the existing file when choosing a release. The importer repeats that check against the current file and rules. The window is judged at the time of the grab, so one that closed during the download does not waste it.
 - **A file that is not as it was recorded is a person's.** Another size, a link or a folder at the path: the import files nothing, the episode takes the file that is there with no first time, so nothing upgrades it by itself, and `replaced/` gets nothing. A file that is gone leaves nothing to move, and the new one is filed. A file of the same size as the recorded one cannot be told from it.
 - **A release a person picked on the Search page is always filed** (`Stand::of`). A file with `file_placed` that is as it was recorded gives way. Any other is a person's: it stays where it is, the new one gets the next free name, and it is the episode's. `file_placed` is written with each file: 1 by an import that placed it, 0 for one that was found or that a person changed. `file_first` cannot tell them apart, as a file that came by Replace in the place of a person's has no window.
 - **A release that no longer gains** keeps its download in the job's folder, like any video nobody wanted. It is no reason for a block.
 - **Replace** needs an indexer, a file and no live grab of the episode (`Fetching`). In one commit it blocks the release the file came from, marks the episode and queues a person's search. A file whose size is not the recorded one came of no release, so none is blocked, and that file is what gives way. The mark outlives a search that finds nothing: the feed is read for the episode, monitored or not, and it is searched for a day and a week later. `keep` takes back the mark, the block and the search.
-- **It ends.** Each automatic replacement is of a higher resolution, up to the wanted one, or a later revision of the same quality, so there is no way back, and a test reads weeks of a feed of everything. A failed upgrade blocks its release and is one of the five blocks a week that hold an episode, so bad releases cost an indexer five grabs a week at most.
+- **When upgrades stop** depends on the selected [resolution and score targets](../fusenet-tv/README.md#when-a-file-can-change). Automatic replacements raise the resolution or advance the revision of the same quality. With a score target, a release at the same resolution can also win by a strictly higher score without lowering the revision. The picker scores the original release name under the current rules. Missing release names disable this path. A failed upgrade blocks its release and is one of the five blocks a week that hold an episode, so bad releases cost an indexer five grabs a week at most.
 - **A clock that goes back** keeps a replaced file longer. One that jumps ahead ends its week early; the new file is in the library all the same.
 
 ### The Series pages
@@ -1188,7 +1210,11 @@ flowchart LR
 
 ## Notifications
 
-fusenet tells a phone what happened. [`docs/features/plan.md`](../../docs/features/plan.md#notifications) is the plan. An *event* says what happened, a *rule* is the kinds a `[[notify]]` lists, and a *transport* reaches the phone. None of the three knows another.
+Settings, Notifications sends messages through Pushover, generic webhooks, Discord and Telegram. Each destination chooses its events. Plex refreshes one library when a new episode or movie is filed. Configure one destination per section and select the matching media type. A test reads the section without triggering a refresh.
+
+A generic webhook receives an HTTP POST with JSON fields `kind`, `title`, `body`, `link` and `timestamp` (Unix seconds). The link is null unless `[web] public_url` is set. Discord disables mentions and Telegram sends plain text. Webhooks and Discord require an explicit opt-in for private addresses. The [settings reference](../fusenet-config/README.md) lists each service's credentials and how to load them from the environment or a file.
+
+[`docs/features/plan.md`](../../docs/features/plan.md#notifications) is the plan. An *event* says what happened, a *rule* is the kinds a `[[notify]]` lists, and a *transport* reaches the phone. None of the three knows another.
 
 | Module | Owns |
 | --- | --- |
@@ -1197,18 +1223,19 @@ fusenet tells a phone what happened. [`docs/features/plan.md`](../../docs/featur
 | `notify/window.rs` | `judge`: when a topic is told of, and whether it is news. Pure |
 | `notify/health.rs` | What no commit tells of, read every 30 seconds: a news server or an indexer that stops or works again, a full disk, refused settings, an app out of step |
 | `notify/mod.rs` | `Notify`, the task: events to messages by the rules, and each message out, five times at most |
-| `notify/transport.rs`, `notify/pushover.rs` | `Transport`, one variant for each service, and Pushover |
+| `notify/transport.rs` | `Transport`, one variant for each service, and the HTTP client shared by each destination |
 | `notify_edit.rs`, `http/ui/settings/notifications.rs` | What Settings, Notifications may change in the file, and the page |
 
 What a message holds:
 
 - **Names are hostile.** `Told::new` is the one way to make a message. It puts each line on one line and takes out control characters, marks that turn the direction of text and characters with no width. A listed name is cut to 140 characters, so that five of them leave room for "and 35 more".
 - **A service counts for itself.** Pushover takes 250 characters of title, 1,024 of message and 512 of link, and counts characters, not bytes. A text is cut with `…`. A link that is too long is left out.
-- **No key.** The title and the body go through the redactor of the log. The keys are in the form body, which is never logged, and no redirect is followed. The link is `[web] public_url` and a path of numbers.
+- **No key.** The title and the body go through the redactor of the log. The notification clients omit sensitive URLs and request bodies from logs and refuse redirects. The link is `[web] public_url` and a path of numbers.
 
 What is sent again, and what is not:
 
-- A 4xx is given up at once, a used-up month (429) included: Pushover blocks an address that repeats them. A 5xx, no answer, and an answer that is not Pushover's are tried again after 1 minute, 5, 30 and 2 hours.
+- Webhook, Discord, Telegram and Plex retry a timeout, HTTP 429 or a server error. Other refusals, including redirects, end the delivery.
+- Pushover gives up a 4xx at once, a used-up month (429) included: Pushover blocks an address that repeats them. A 5xx, no answer, and an answer that is not Pushover's are tried again after 1 minute, 5, 30 and 2 hours.
 - A destination that does not answer is left until the next step. The others are not kept waiting, and its other messages spend no try.
 - A destination is sent what is routed while it is on. What waits for it when it is turned off is forgotten, and so is a message about something more than a day ago, which waits only when fusenet did not run. So a destination that is turned on after a week is not sent the week.
 - A message that was given up shows on the destination's row and under Needs attention, until one arrives, a row's Test arrives, or the destination is changed.
@@ -1222,13 +1249,18 @@ What counts as stopped:
 
 ### A second service
 
-These files know Pushover, and a second service touches the same ones. `tests/notify_seam.rs` fails when another file does, or when this list is out of date. Whatever writes an event, the rules, the outbox and the windows stay as they are.
+These files know the names of notification services. `tests/notify_seam.rs` fails when another file does, or when this list is out of date. Whatever writes an event, the rules, the outbox and the windows stay as they are.
 
 | File | What a service adds | Who asks for it |
 | --- | --- | --- |
 | `crates/fusenet-config/src/settings.rs` | A variant of `TransportKind`, and one of `Transport` with the service's settings and its arm of `secrets`, which gives the redactor and the snapshot its keys | You start here. The compiler then asks for each `match` below |
 | `crates/fusenet-config/src/raw.rs` | The keys of `[[notify]]` the service has, and the arm that checks them | The compiler, for the arm |
 | `crates/fusenet-config/src/lib.rs` | The export of its settings | The compiler |
+| `crates/fusenet-server/src/notify/webhook.rs` | JSON payload | The outbox |
+| `crates/fusenet-server/src/notify/discord.rs` | [Discord webhook](https://docs.discord.com/developers/resources/webhook) | The outbox |
+| `crates/fusenet-server/src/notify/telegram.rs` | [Telegram sendMessage](https://core.telegram.org/bots/api#sendmessage) | The outbox |
+| `crates/fusenet-server/src/notify/plex.rs` | [Plex section refresh](https://developer.plex.tv/pms/) | The outbox |
+| `crates/fusenet-testserver/src/notification.rs` | A loopback receiver with faults and request capture | Delivery and UI tests |
 | `crates/fusenet-server/src/notify/pushover.rs` | A file like this one: `send`, `check`, its limits, and which answers are `Refused` and which `Later` | `tests/notify_seam.rs` |
 | `crates/fusenet-server/src/notify/mod.rs` | `pub mod` of the file | The compiler |
 | `crates/fusenet-server/src/notify/transport.rs` | A variant of `Transport`, and its arm in `of`, `of_form`, `send` and `check` | The compiler |
@@ -1392,6 +1424,7 @@ Startup order, as the plan has it: lock, `Store::open` (creates the database at 
 | `nzb/tmp/<random>` | 0600 | `Store::stage`; swept at every open |
 | `nzb/<content hex>.nzb` | 0600 | the writer thread only |
 | `backups/fusenet-v<N>-<epoch>.db`, with `.config.toml` and `.secrets.toml` beside it | 0600, in a 0700 directory | the migration runner: `VACUUM INTO` a file created empty first, called `unfinished` until it is whole, synced, before a migration changes a database that holds data, and the settings files as they are then. [Going back](../../README.md#going-back-to-an-older-version) uses them |
+| `backups/fusenet-<version>-<UTC>/` | 0700, files 0600 | Scheduled and API backups save `fusenet.db`, optional `secrets.toml` and finally `config.toml`. See [restore a backup](../../docs/library-and-automation.md#restore-a-backup). |
 
 Modes are converged at every open, so a directory an older run left looser is fixed. An existing `data_dir` keeps its mode, because `/config` belongs to the operator.
 
@@ -1668,3 +1701,11 @@ Decisions the plan left open:
 | `tests/dispatch_crash.rs` (feature `crash-points`) | `mid_script`: the restart fails the job and the script ran once; `before_outcome_commit` with a script: `Moving` redone, the script run once |
 | `src/post/script.rs`, `src/domain/script.rs`, `domain/row/shapes.rs`, `domain/lifecycle/tests.rs` | The line rules, the name rule, the stored shapes and the moves |
 | `fusenet-cli/tests/serve_scripts.rs` | The binary: `get_scripts`, `change_script` and its refusals, an add's and a category's script, a run that sees no secret, a failing and a hanging script |
+
+## Media info
+
+On a movie page or in an episode’s **Details**, choose **Media info**. The server reads the video’s codec, dimensions and HDR transfer function (PQ or HLG), audio languages, codecs and channel counts, embedded subtitles and nearby subtitle files. A sidecar must share the video stem, as in `Fjord.en.forced.srt` beside `Fjord.mkv`.
+
+The [container](../../packaging/README.md#media-inspection) includes ffprobe and prlimit. A standalone Linux installation needs `/usr/bin/ffprobe` and `/usr/bin/prlimit` for embedded tracks. Sidecar names remain available without them. A missing or unreadable file, an unsupported format or a header beyond the read limit can leave the details unavailable.
+
+Only a stored library path can select a file. The server refuses links, opens each component relative to its directory and sends at most 32 MiB of the video through standard input. It pins the input format and allows only the pipe protocol. Each probe has 512 MiB of address space, five CPU seconds and ten seconds of wall time. At most two run at once. The server accepts at most 256 KiB of probe output and shows up to 64 streams and 32 sidecars from the first 4,096 entries in the folder.

@@ -487,6 +487,7 @@ impl Rig {
 
     pub(super) fn input(&self, mode: PostProcess) -> PostInput {
         PostInput {
+            job_name: "post".to_owned(),
             work: self.work.clone(),
             files: self.files.clone(),
             absent: self.absent.clone(),
@@ -494,6 +495,7 @@ impl Rig {
             passwords: self.passwords.clone(),
             mode,
             keep_intermediates: self.keep_intermediates,
+            output_policy: crate::OutputPolicy::default(),
             dictionary_cap: self.dictionary_cap,
             total_segments: 100,
             direct: Vec::new(),

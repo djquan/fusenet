@@ -1,0 +1,62 @@
+{% extends "app.html" %}
+{% import "settings_macros.html" as m %}
+{% block title %}Library import - fusenet{% endblock %}
+{% block content %}
+<h1>Settings</h1>
+{% call m::tabs(frame.tabs, "Settings") %}{% endcall %}
+<h2>{% if movies %}Movies{% else %}Series{% endif %} · {{ total }}</h2>
+{% if let Some(root) = selected %}<div class="root-path">{{ root.path }}</div>{% endif %}
+<form method="post" action="{{ chrome.base }}/settings/library/preview">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+<input type="hidden" name="source" value="{{ source }}">
+{% if let Some(root) = selected %}<input type="hidden" name="root" value="{{ root.id }}">{% endif %}
+<input type="hidden" name="stamp" value="{{ stamp }}">
+<input type="hidden" name="start" value="{{ start }}">
+{% for row in rows %}
+<section class="panel">
+<h3>{{ row.folder.name }}</h3>
+{% if !row.message.is_empty() %}<p role="status">{{ row.message }}</p>{% endif %}
+{% if !applied %}
+<div class="fields">
+{% if let Some(known) = row.known %}<strong>Rescan · {{ known.name }}</strong>
+{% if !row.missing.is_empty() %}<details open><summary>Missing · {{ row.missing.len() }}</summary>
+{% for file in row.missing %}<div class="path">{{ file }}</div>{% endfor %}
+<label><input type="checkbox" name="forget-{{ row.index }}" value="yes"> Forget missing files</label></details>{% endif %}
+{% else %}<div class="field"><label for="match-{{ row.index }}">{% if movies %}TMDB{% else %}TVmaze{% endif %}</label>
+<select id="match-{{ row.index }}" name="match-{{ row.index }}">
+{% if row.hits.len() != 1 %}<option value="">Choose a title</option>{% endif %}
+{% for (id,title) in row.hits %}<option value="{{ id }}">{{ title }} · {{ id }}</option>{% endfor %}
+</select></div>{% endif %}
+{% if movies %}
+<div class="field"><label for="video-{{ row.index }}">File</label>
+<select id="video-{{ row.index }}" name="video-{{ row.index }}">
+{% if row.folder.videos.len() != 1 %}<option value="">Choose a file</option>{% endif %}
+{% for video in row.folder.videos %}<option value="{{ loop.index0 }}">{{ video.path.display() }}</option>{% endfor %}
+</select></div>
+{% else %}
+<details><summary>Episodes · {{ row.folder.episodes().len() }}</summary>
+{% for video in row.folder.videos %}<div class="field"><label for="episode-{{ row.index }}-{{ loop.index0 }}">{{ video.path.display() }}</label>
+<input type="text" id="episode-{{ row.index }}-{{ loop.index0 }}" name="episode-{{ row.index }}-{{ loop.index0 }}" placeholder="S01E02" maxlength="48"></div>{% endfor %}
+</details>
+{% endif %}
+</div>
+<div class="actions"><label><input type="checkbox" name="pick" value="{{ row.index }}"> {% if row.known.is_some() %}Rescan{% else %}Import{% endif %}</label>{% if row.known.is_none() %}
+<details><summary>Find another title</summary>
+<div class="field"><label for="query-{{ row.index }}">Title</label><input id="query-{{ row.index }}" name="query-{{ row.index }}" type="search" maxlength="200"></div>
+<button class="btn" type="submit">Find</button></details>{% endif %}</div>
+{% endif %}
+</section>
+{% endfor %}
+<p class="actions">
+{% if applied %}<button class="btn" type="submit">Preview again</button>
+{% else if !rows.is_empty() %}<button class="btn btn--primary" type="submit" formaction="{{ chrome.base }}/settings/library/apply" data-busy="Importing…">Apply selected</button><span class="hint">Files stay in place · New titles unmonitored</span>{% endif %}
+<a class="btn" href="{{ chrome.base }}/settings/import">Back</a>
+</p>
+</form>
+<form class="actions" method="post" action="{{ chrome.base }}/settings/library/preview">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}"><input type="hidden" name="source" value="{{ source }}">
+{% if let Some(root) = selected %}<input type="hidden" name="root" value="{{ root.id }}">{% endif %}
+{% if let Some(n) = previous %}<button class="btn" name="start" value="{{ n }}">Previous</button>{% endif %}
+{% if let Some(n) = next %}<button class="btn" name="start" value="{{ n }}">Next</button>{% endif %}
+</form>
+{% endblock %}

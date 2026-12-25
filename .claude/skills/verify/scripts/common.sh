@@ -15,11 +15,12 @@ USER_PASSWORD=verify-pw
 
 # A TCP port on 127.0.0.1 that nothing listens on now.
 free_port() {
-  local port
-  for port in $(seq 20000 20400 | awk 'BEGIN { srand() } { print rand() " " $0 }' | sort | cut -d' ' -f2); do
-    (exec 3<> "/dev/tcp/127.0.0.1/$port") 2> /dev/null || { echo "$port"; return 0; }
-  done
-  return 1
+  python3 -I - <<'PYPORT'
+import socket
+with socket.socket() as listener:
+    listener.bind(("127.0.0.1", 0))
+    print(listener.getsockname()[1])
+PYPORT
 }
 
 # Sets RUN from $1, then $RUN, then the newest launch, and loads that run's env.sh.

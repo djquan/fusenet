@@ -19,6 +19,7 @@
 //! the first sweep. What fusenet made in each app is not in memory but in `app_remote`.
 
 pub mod arr;
+pub(crate) mod catalogue;
 mod report;
 pub mod wire;
 

@@ -11,18 +11,20 @@ use std::str::FromStr;
 
 use fusenet_tv::choose::ResolutionFilter;
 use fusenet_tv::tmdb::Movie;
-use fusenet_tv::upgrade::{Held, Picture, WINDOW_SECS, Wish};
+use fusenet_tv::upgrade::{Held, Picture, Wish};
 use fusenet_tv::{AirDate, Quality};
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-use super::library::{Placing, SEARCH_AFTER_FILE, due_sql, rename_grab, resolution_sql};
+use super::library::{
+    MAX_WINDOW, Placing, SEARCH_AFTER_FILE, below_sql, due_sql, rename_grab, window_sql,
+};
 use super::replaced::{GaveWay, gave_way};
 use super::{FileAge, LastSearch, SearchResult, SettledGrab, Store, StoreError, notices};
 use crate::domain::notice::Event;
 use crate::domain::{
-    Asker, BlockReason, GrabOutcome, HOME_AFTER_CINEMAS_SECS, MovieId, NzoId, ReleaseDates,
-    SearchId, SearchNote, Timestamp,
+    Asker, Availability, BlockReason, GrabOutcome, HOME_AFTER_CINEMAS_SECS, MovieId, NzoId,
+    ReleaseDates, SearchId, SearchNote, Timestamp,
 };
 
 /// A watched movie.
@@ -75,6 +77,7 @@ impl MovieRow {
                 quality: file.quality,
                 revision: self.age.revision,
             },
+            score: self.age.score,
             first: self.age.first.map(Timestamp::secs),
             replace: self.age.replace_asked.is_some(),
         })
@@ -110,6 +113,8 @@ pub struct MovieStanding {
 /// A movie to store.
 #[derive(Debug, Clone)]
 pub struct NewMovie {
+    pub availability: Availability,
+    pub(crate) origin: Option<super::Origin>,
     /// What TMDB says of it.
     pub movie: Movie,
     /// The folder it wants in the library. The store gives it the first free one: when another
@@ -129,6 +134,8 @@ pub struct NewMovie {
 /// What storing a new movie came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MovieAdded {
+    /// The follow was removed while this movie was being looked up.
+    Cancelled,
     /// The movie is stored, under this id.
     Created(MovieId),
     /// The movie was stored already, under this id. Nothing was written.
@@ -264,13 +271,16 @@ const MOVIES_OF_JOBS: &str = "SELECT g.nzo_id, m.id, m.title FROM json_each(?1) 
 const MOVIE_COLUMNS: &str = "id, tmdb, imdb, title, original, year, year_was, status, runtime, \
                              cinemas, digital, physical, folder, resolution, upgrade, monitored, \
                              added, refreshed, file, file_size, file_quality, \
-                             file_revision, file_first, replace_asked, file_placed";
+                             file_revision, file_first, replace_asked, file_placed, availability, file_release";
 
 /// The day the movie `m` is sought from, in SQL: `ReleaseDates::sought_from`.
 fn sought_sql() -> String {
     format!(
-        "COALESCE(min(m.digital, m.physical), m.digital, m.physical, \
-         m.cinemas + {HOME_AFTER_CINEMAS_SECS})"
+        "CASE m.availability WHEN 'announced' THEN 0 \
+         WHEN 'inCinemas' THEN min(coalesce(m.cinemas, m.digital, m.physical), \
+             coalesce(m.digital, m.physical, m.cinemas), coalesce(m.physical, m.cinemas, m.digital)) \
+         ELSE COALESCE(min(m.digital, m.physical), m.digital, m.physical, \
+         m.cinemas + {HOME_AFTER_CINEMAS_SECS}) END"
     )
 }
 
@@ -308,12 +318,22 @@ impl Store {
     /// monitored, has no file and is out. A movie that is stored already is left as it is and
     /// named, so two adds of one movie make one.
     pub async fn add_movie(&self, new: NewMovie) -> Result<MovieAdded, StoreError> {
-        self.sql(move |conn| add(conn, &new)).await
+        self.add_movie_in(new, None, false).await
+    }
+
+    pub(crate) async fn add_movie_in(
+        &self,
+        new: NewMovie,
+        root_id: Option<i64>,
+        adopted: bool,
+    ) -> Result<MovieAdded, StoreError> {
+        self.sql(move |conn| add(conn, &new, root_id, adopted))
+            .await
     }
 
     /// Takes the movie `id` from what TMDB says now, in one commit. A year that moved is kept as
     /// `year_was`, and one that is gone stays. `folder` is the folder the movie would have, which
-    /// it gets while nothing was ever grabbed for it and it has no file. One that got a folder of its
+    /// it gets while it owns no adopted folder, grab or file. One that got a folder of its
     /// own (`[<tmdb id>]`) for that title keeps it when the other movie is removed, whose files are
     /// still in the first. `false` when no such movie is stored.
     pub async fn refresh_movie(
@@ -363,11 +383,21 @@ impl Store {
 
     /// Monitors the movie, or stops. `false` when no such movie is stored.
     pub async fn set_movie_monitored(&self, id: MovieId, on: bool) -> Result<bool, StoreError> {
+        self.set_movie_policy(id, None, Some(on)).await
+    }
+
+    pub(crate) async fn set_movie_policy(
+        &self,
+        id: MovieId,
+        when: Option<Availability>,
+        monitored: Option<bool>,
+    ) -> Result<bool, StoreError> {
         self.sql(move |conn| {
-            Ok(conn
-                .prepare("UPDATE movie SET monitored = ?2 WHERE id = ?1")?
-                .execute(params![id.get(), on])?
-                > 0)
+            Ok(conn.execute(
+                "UPDATE movie SET availability = COALESCE(?2,availability),
+                                  monitored = COALESCE(?3,monitored) WHERE id = ?1",
+                params![id.get(), when.map(Availability::name), monitored],
+            )? > 0)
         })
         .await
     }
@@ -392,6 +422,22 @@ impl Store {
                     .prepare(&format!("SELECT {MOVIE_COLUMNS} FROM movie WHERE id = ?1"))?
                     .query_row([id.get()], movie_row)
                     .optional()?)
+            })
+            .await
+    }
+
+    pub(crate) async fn movie_inventory(
+        &self,
+    ) -> Result<HashMap<u32, (MovieId, bool)>, StoreError> {
+        self.inner
+            .readers
+            .read(|conn| {
+                let mut statement = conn.prepare("SELECT tmdb, id, file IS NOT NULL FROM movie")?;
+                Ok(statement
+                    .query_map([], |row| {
+                        Ok((row.get(0)?, (MovieId::new(row.get(1)?), row.get(2)?)))
+                    })?
+                    .collect::<Result<_, _>>()?)
             })
             .await
     }
@@ -709,6 +755,15 @@ impl Store {
             .await
     }
 
+    /// Remember the earliest eligible release for the next backlog pass.
+    pub(crate) async fn delay_movie(&self, id: MovieId, at: i64) -> Result<(), StoreError> {
+        self.sql(move |conn| {
+            conn.execute("UPDATE movie SET delay_until = ?2 WHERE id = ?1 AND (delay_until IS NULL OR delay_until > ?2)",
+                params![id.get(), at])?;
+            Ok(())
+        }).await
+    }
+
     /// Notes that the indexers were asked for the movie at `now`, which is when the schedule counts
     /// from (see [`Store::queue_due_movie_searches`]).
     pub async fn mark_movie_searched(
@@ -717,7 +772,7 @@ impl Store {
         now: Timestamp,
     ) -> Result<(), StoreError> {
         self.sql(move |conn| {
-            conn.prepare("UPDATE movie SET searched = ?2 WHERE id = ?1")?
+            conn.prepare("UPDATE movie SET searched = ?2, delay_until = CASE WHEN delay_until > ?2 THEN delay_until END WHERE id = ?1")?
                 .execute(params![movie.get(), now.secs()])?;
             Ok(())
         })
@@ -737,7 +792,17 @@ impl Store {
         now: Timestamp,
         limit: u32,
     ) -> Result<usize, StoreError> {
-        self.sql(move |conn| queue_due(conn, now, limit)).await
+        self.queue_due_movie_searches_in(now, limit, None).await
+    }
+
+    pub(crate) async fn queue_due_movie_searches_in(
+        &self,
+        now: Timestamp,
+        limit: u32,
+        online: Option<Vec<i64>>,
+    ) -> Result<usize, StoreError> {
+        self.sql(move |conn| queue_due(conn, now, limit, online.as_deref()))
+            .await
     }
 
     /// Whether a release of an indexer's newest could be for some movie at `now`: one that is wanted,
@@ -803,16 +868,33 @@ impl Store {
     }
 }
 
-fn add(conn: &Connection, new: &NewMovie) -> Result<MovieAdded, StoreError> {
+fn details(movie: &Movie) -> Result<String, StoreError> {
+    serde_json::to_string(&movie.details).map_err(|_| StoreError::Unrepresentable("movie details"))
+}
+
+fn add(
+    conn: &Connection,
+    new: &NewMovie,
+    root_id: Option<i64>,
+    adopted: bool,
+) -> Result<MovieAdded, StoreError> {
     let movie = &new.movie;
+    if let Some(origin) = new.origin
+        && !origin.pending(conn, movie.id)?
+    {
+        return Ok(MovieAdded::Cancelled);
+    }
     if let Some(id) = conn
         .prepare("SELECT id FROM movie WHERE tmdb = ?1")?
         .query_row([movie.id], |row| row.get(0))
         .optional()?
     {
+        if let Some(super::Origin::Watchlist(entry)) = new.origin {
+            conn.execute("DELETE FROM movie_watchlist WHERE id = ?1", [entry])?;
+        }
         return Ok(MovieAdded::Existing(MovieId::new(id)));
     }
-    let folder = free_folder(conn, &new.folder, movie.id)?;
+    let folder = free_folder(conn, &new.folder, movie.id, root_id)?;
     let (looked_in, file) = &new.on_disk;
     if *looked_in != folder {
         return Ok(MovieAdded::Elsewhere(folder));
@@ -822,9 +904,9 @@ fn add(conn: &Connection, new: &NewMovie) -> Result<MovieAdded, StoreError> {
         .prepare(
             "INSERT INTO movie (tmdb, imdb, title, original, year, status, runtime, cinemas, \
              digital, physical, folder, resolution, upgrade, monitored, added, refreshed, \
-             file, file_size, file_quality) \
+             file, file_size, file_quality, availability, details, root_id, adopted) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15, \
-             ?16, ?17, ?18) RETURNING id",
+             ?16, ?17, ?18, ?19, ?20, ?21, ?22) RETURNING id",
         )?
         .query_row(
             params![
@@ -846,6 +928,10 @@ fn add(conn: &Connection, new: &NewMovie) -> Result<MovieAdded, StoreError> {
                 file.as_ref().map(|(path, _, _)| path),
                 file.as_ref().map(|(_, size, _)| size),
                 file.as_ref().map(|(_, _, quality)| quality),
+                new.availability.name(),
+                details(movie)?,
+                root_id,
+                adopted,
             ],
             |row| row.get(0),
         )?;
@@ -855,17 +941,30 @@ fn add(conn: &Connection, new: &NewMovie) -> Result<MovieAdded, StoreError> {
         sought_sql()
     ))?
     .execute(params![id, new.now.secs()])?;
+    conn.execute(
+        "UPDATE movie_member SET due = NULL WHERE tmdb = ?1 AND due IS NOT NULL",
+        [movie.id],
+    )?;
+    conn.execute(
+        "DELETE FROM movie_watchlist WHERE tmdb = ?1 OR imdb = ?2",
+        params![movie.id, movie.imdb],
+    )?;
     Ok(MovieAdded::Created(MovieId::new(id)))
 }
 
 /// `wanted` when no other movie than the one TMDB knows as `tmdb` has it (in any case), else
 /// `wanted [<tmdb>]`.
-fn free_folder(conn: &Connection, wanted: &str, tmdb: u32) -> Result<String, StoreError> {
+fn free_folder(
+    conn: &Connection,
+    wanted: &str,
+    tmdb: u32,
+    root_id: Option<i64>,
+) -> Result<String, StoreError> {
     let taken: bool = conn
         .prepare(
-            "SELECT EXISTS (SELECT 1 FROM movie WHERE folder = ?1 COLLATE NOCASE AND tmdb <> ?2)",
+            "SELECT EXISTS (SELECT 1 FROM movie WHERE folder = ?1 COLLATE NOCASE AND tmdb <> ?2 AND root_id IS ?3)",
         )?
-        .query_row(params![wanted, tmdb], |row| row.get(0))?;
+        .query_row(params![wanted, tmdb, root_id], |row| row.get(0))?;
     Ok(if taken {
         with_id(wanted, tmdb)
     } else {
@@ -892,15 +991,21 @@ fn refresh(
     let folder = if has_own {
         own
     } else {
-        free_folder(conn, folder, movie.id)?
+        let root_id = conn
+            .query_row("SELECT root_id FROM movie WHERE id=?1", [id.get()], |row| {
+                row.get(0)
+            })
+            .optional()?
+            .flatten();
+        free_folder(conn, folder, movie.id, root_id)?
     };
     Ok(conn
         .prepare(
             "UPDATE movie SET imdb = ?2, title = ?3, original = ?4, \
                year_was = CASE WHEN ?5 IS NOT NULL AND year IS NOT ?5 THEN year ELSE year_was END, \
                year = COALESCE(?5, year), status = ?6, runtime = ?7, cinemas = ?8, \
-               digital = ?9, physical = ?10, refreshed = ?11, \
-               folder = CASE WHEN file IS NULL AND NOT EXISTS \
+               digital = ?9, physical = ?10, refreshed = ?11, details = ?13, \
+               folder = CASE WHEN adopted = 0 AND file IS NULL AND NOT EXISTS \
                  (SELECT 1 FROM movie_grab g WHERE g.movie = movie.id) THEN ?12 ELSE folder END \
              WHERE id = ?1",
         )?
@@ -917,45 +1022,58 @@ fn refresh(
             movie.physical.map(AirDate::unix),
             now.secs(),
             folder,
+            details(movie)?,
         ])?
         > 0)
 }
 
-fn queue_due(conn: &Connection, now: Timestamp, limit: u32) -> Result<usize, StoreError> {
-    let due = |since: &str, after: &[i64], every| due_sql("m.searched", "?1", since, after, every);
+fn queue_due(
+    conn: &Connection,
+    now: Timestamp,
+    limit: u32,
+    online: Option<&[i64]>,
+) -> Result<usize, StoreError> {
+    let roots = online
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|_| StoreError::Unrepresentable("library roots"))?;
+    let window = window_sql("m.resolution");
+    let due = |since: &str, after: &[i64], every| due_sql("m", "?1", since, after, every);
     Ok(conn
         .prepare(&format!(
             "INSERT OR IGNORE INTO movie_search (movie, asked) \
              SELECT id, ?1 FROM ( \
-               SELECT m.id, {wanted} AS at FROM movie m INDEXED BY movie_missing \
+               SELECT m.id, m.root_id, {wanted} AS at FROM movie m INDEXED BY movie_missing \
                  WHERE m.monitored = 1 AND m.file IS NULL AND {from} <= ?1 AND {free} \
-               UNION ALL SELECT m.id, {better} FROM movie m INDEXED BY movie_arrived \
+               UNION ALL SELECT m.id, m.root_id, {better} FROM movie m INDEXED BY movie_arrived \
                  WHERE m.monitored = 1 AND m.file IS NOT NULL AND m.upgrade = 1 \
-                   AND m.file_at > ?1 - {WINDOW_SECS} \
-                   AND m.file_first > ?1 - {WINDOW_SECS} AND m.replace_asked IS NULL \
-                   AND {had} < {wish} AND {free} \
-               UNION ALL SELECT m.id, {another} FROM movie m INDEXED BY movie_replace \
+                   AND m.file_at > ?1 - {MAX_WINDOW} \
+                   AND m.file_first > ?1 - {window} AND m.replace_asked IS NULL \
+                   AND {below} AND {free} \
+               UNION ALL SELECT m.id, m.root_id, {another} FROM movie m INDEXED BY movie_replace \
                  WHERE m.replace_asked IS NOT NULL AND {free}) \
-             WHERE at <= ?1 ORDER BY at, id LIMIT ?2",
+             WHERE at <= ?1 \
+               AND (?3 IS NULL OR COALESCE(root_id,0) IN (SELECT value FROM json_each(?3))) \
+             ORDER BY at, id LIMIT ?2",
             from = sought_sql(),
             wanted = due(&sought_sql(), &SEARCH_AFTER_OUT, Some(SEARCH_EVERY)),
             better = due("m.file_first", &SEARCH_AFTER_FILE, None),
             another = due("m.replace_asked", &SEARCH_AFTER_FILE, None),
-            had = resolution_sql("m.file_quality"),
-            wish = resolution_sql("m.resolution"),
+            below = below_sql("m", "m.resolution"),
             free = free_sql("?1"),
         ))?
-        .execute(params![now.secs(), limit])?)
+        .execute(params![now.secs(), limit, roots])?)
 }
 
 fn have_openings(conn: &Connection, now: Timestamp) -> Result<bool, StoreError> {
+    let window = window_sql("m.resolution");
     Ok(conn
         .prepare(&format!(
             "SELECT EXISTS (SELECT 1 FROM movie m INDEXED BY movie_missing \
                  WHERE m.monitored = 1 AND m.file IS NULL AND {from} <= ?1 AND {open}) \
                OR EXISTS (SELECT 1 FROM movie m INDEXED BY movie_arrived \
                  WHERE m.monitored = 1 AND m.file IS NOT NULL AND m.upgrade = 1 \
-                   AND m.file_at > ?1 - {WINDOW_SECS} AND m.file_first > ?1 - {WINDOW_SECS} \
+                   AND m.file_at > ?1 - {MAX_WINDOW} AND m.file_first > ?1 - {window} \
                    AND {open}) \
                OR EXISTS (SELECT 1 FROM movie m INDEXED BY movie_replace \
                  WHERE m.replace_asked IS NOT NULL AND {open})",
@@ -1266,7 +1384,14 @@ fn ask_replace(
     Ok(search.map_or(MovieReplace::NoFile, MovieReplace::Asked))
 }
 
+pub(super) fn availability(row: &Row<'_>, column: usize) -> rusqlite::Result<Availability> {
+    let value: String = row.get(column)?;
+    Availability::parse(&value).ok_or(rusqlite::Error::InvalidQuery)
+}
+
 fn movie_row(row: &Row<'_>) -> rusqlite::Result<MovieRow> {
+    let resolution = parsed::<ResolutionFilter>(row, 13)?;
+    let score = super::library::held_score(row, 26, &resolution)?;
     Ok(MovieRow {
         id: MovieId::new(row.get(0)?),
         tmdb: row.get(1)?,
@@ -1278,13 +1403,14 @@ fn movie_row(row: &Row<'_>) -> rusqlite::Result<MovieRow> {
         status: row.get(7)?,
         runtime: row.get(8)?,
         dates: ReleaseDates {
+            availability: availability(row, 25)?,
             cinemas: time_opt(row, 9)?,
             digital: time_opt(row, 10)?,
             physical: time_opt(row, 11)?,
         },
         folder: row.get(12)?,
         wish: Wish {
-            resolution: parsed::<ResolutionFilter>(row, 13)?,
+            resolution,
             upgrade: row.get(14)?,
         },
         monitored: row.get(15)?,
@@ -1299,6 +1425,7 @@ fn movie_row(row: &Row<'_>) -> rusqlite::Result<MovieRow> {
             None => None,
         },
         age: FileAge {
+            score,
             revision: row.get(21)?,
             first: time_opt(row, 22)?,
             replace_asked: time_opt(row, 23)?,
@@ -1351,7 +1478,7 @@ fn nzo_id(row: &Row<'_>, index: usize) -> rusqlite::Result<NzoId> {
     })
 }
 
-fn parsed<T: FromStr>(row: &Row<'_>, index: usize) -> rusqlite::Result<T>
+pub(super) fn parsed<T: FromStr>(row: &Row<'_>, index: usize) -> rusqlite::Result<T>
 where
     T::Err: std::error::Error + Send + Sync + 'static,
 {
@@ -1427,6 +1554,67 @@ mod tests {
 
     const NOW: Timestamp = Timestamp::from_secs(LIBRARY_NOW);
 
+    #[test]
+    fn an_adopted_empty_movie_folder_survives_metadata_refresh() {
+        let (conn, _dir) = with_library(1);
+        let movie = fusenet_tv::tmdb::read_movie(br#"{"id":603,"title":"Harbor"}"#, "US").unwrap();
+        let new = NewMovie {
+            movie,
+            origin: None,
+            availability: Availability::Released,
+            folder: "Custom".into(),
+            on_disk: ("Custom".into(), None),
+            wish: Wish {
+                resolution: ResolutionFilter::Any,
+                upgrade: false,
+            },
+            monitored: false,
+            now: NOW,
+        };
+        let MovieAdded::Created(id) = add(&conn, &new, None, true).unwrap() else {
+            panic!("movie not added")
+        };
+        assert!(refresh(&conn, id, &new.movie, "Harbor", NOW).unwrap());
+        let folder: String = conn
+            .query_row("SELECT folder FROM movie WHERE id=?1", [id.get()], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(folder, "Custom");
+    }
+
+    #[test]
+    fn offline_titles_do_not_use_the_backlog_limit() {
+        let (conn, _dir) = with_library(2);
+        conn.execute_batch(
+            "INSERT INTO library_root(kind,path) VALUES ('movies','/online');
+             UPDATE movie SET root_id=1 WHERE id=2;
+             UPDATE movie SET file=NULL, file_at=NULL, file_first=NULL WHERE id IN (1,2);",
+        )
+        .unwrap();
+        assert_eq!(queue_due(&conn, NOW, 1, Some(&[1])).unwrap(), 1);
+        let chosen: i64 = conn
+            .query_row("SELECT movie FROM movie_search", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(chosen, 2);
+    }
+
+    #[test]
+    fn a_custom_window_applies_to_both_feed_and_scheduled_upgrades() {
+        let (conn, _dir) = with_library(1);
+        let first = LIBRARY_NOW - 20 * 86_400;
+        conn.execute_batch(&format!(
+            "UPDATE movie SET upgrade = 1, resolution = 'balanced|30|0|0|0|0|' WHERE id = 1;
+             UPDATE movie SET file_at = {first}, file_first = {first} WHERE id = 1;"
+        ))
+        .unwrap();
+        assert!(have_openings(&conn, NOW).unwrap());
+        assert_eq!(queue_due(&conn, NOW, 10, None).unwrap(), 1);
+        conn.execute_batch("UPDATE movie SET resolution = 'balanced|20|0|0|0|0|' WHERE id = 1; DELETE FROM movie_search;").unwrap();
+        assert!(!have_openings(&conn, NOW).unwrap());
+        assert_eq!(queue_due(&conn, NOW, 10, None).unwrap(), 0);
+    }
+
     /// The watcher asks both questions every minute, of a library of any size.
     #[test]
     fn what_is_due_and_whether_a_feed_is_read_cost_what_is_missing_and_not_what_is_here() {
@@ -1441,7 +1629,7 @@ mod tests {
             .unwrap();
             steps.push(steps_of(&mut conn, |conn| {
                 assert!(have_openings(conn, NOW).unwrap());
-                assert_eq!(queue_due(conn, NOW, 100).unwrap(), 3);
+                assert_eq!(queue_due(conn, NOW, 100, None).unwrap(), 3);
             }));
         }
         assert!(steps[1] < steps[0] + 200, "{steps:?}");

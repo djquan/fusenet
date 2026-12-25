@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
 
+use crate::profile::Profile;
 use crate::quality::TextError;
 use crate::release::{Numbering, Release, parse_as};
 use crate::title::Name;
@@ -12,12 +13,32 @@ use crate::upgrade::{Held, Picture, Wish};
 use crate::{Numbers, Quality, Resolution, Scheme};
 
 /// What resolution a show is wanted in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResolutionFilter {
     /// Any resolution, the best one first.
     Any,
     /// Only this one. `Only(Resolution::Unknown)` takes only a release that states none.
     Only(Resolution),
+    /// A named resolution and format preference.
+    Profile(Profile),
+    /// A choice with additional release filters.
+    Custom(std::sync::Arc<crate::formats::Custom>),
+}
+
+impl ResolutionFilter {
+    /// The wanted resolution, if the choice sets one.
+    pub fn cutoff(&self) -> Option<Resolution> {
+        match self {
+            Self::Any => None,
+            Self::Only(resolution) => Some(*resolution),
+            Self::Custom(custom) => custom.base.cutoff(),
+            Self::Profile(profile) => Some(profile.cutoff()),
+        }
+    }
+    /// Whether a picture falls below the requested resolution.
+    pub fn below(&self, resolution: Resolution) -> bool {
+        self.cutoff().is_some_and(|wanted| resolution < wanted)
+    }
 }
 
 impl fmt::Display for ResolutionFilter {
@@ -25,6 +46,8 @@ impl fmt::Display for ResolutionFilter {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ResolutionFilter::Any => f.write_str("any"),
+            ResolutionFilter::Profile(profile) => f.write_str(profile.key()),
+            Self::Custom(custom) => write!(f, "{}|{}", custom.base, custom.rules),
             ResolutionFilter::Only(resolution) => write!(f, "{resolution}"),
         }
     }
@@ -35,8 +58,19 @@ impl FromStr for ResolutionFilter {
 
     /// What [`Display`](fmt::Display) writes, in any case.
     fn from_str(text: &str) -> Result<Self, TextError> {
+        if let Some((base, extra)) = text.split_once('|') {
+            let rules = crate::formats::Rules::parse(extra)
+                .ok_or_else(|| TextError::new("release rules", text))?;
+            return Ok(base.parse::<Self>()?.with_rules(rules));
+        }
         if text.eq_ignore_ascii_case("any") {
             return Ok(ResolutionFilter::Any);
+        }
+        if let Some(profile) = Profile::ALL
+            .into_iter()
+            .find(|p| p.key().eq_ignore_ascii_case(text))
+        {
+            return Ok(Self::Profile(profile));
         }
         text.parse()
             .map(ResolutionFilter::Only)
@@ -112,8 +146,9 @@ pub struct Wants {
 #[derive(Clone, Copy)]
 struct Gain<'a> {
     wants: &'a Wants,
-    wish: Wish,
+    wish: &'a Wish,
     picture: Picture,
+    score: Option<i32>,
     now: i64,
 }
 
@@ -121,13 +156,21 @@ impl Gain<'_> {
     /// Whether the episode gains by the release: it is wanted, or has a file the release beats.
     fn has(self, episode: &(u16, u16)) -> bool {
         self.wants.episodes.contains(episode)
-            || (self.wants.held.get(episode))
-                .is_some_and(|held| self.wish.beats(self.picture, held, self.now))
+            || (self.wants.held.get(episode)).is_some_and(|held| {
+                self.wish
+                    .beats_scored(self.picture, self.score, held, self.now)
+            })
     }
 
     /// The episodes a pack of the whole `season` would give: those that gain, when the season has
     /// fully aired and every monitored episode of it gains.
     fn pack(self, season: u16) -> Option<Vec<(u16, u16)>> {
+        if let Some(pack) = self.wants.numbers.mapped_pack(season) {
+            let gains = pack.iter().all(|key| {
+                self.has(key) && self.wants.seasons.get(&key.0).is_some_and(|s| s.aired)
+            });
+            return (!pack.is_empty() && gains).then(|| pack.to_vec());
+        }
         let facts = self.wants.seasons.get(&season)?;
         let of_season = (season, 0)..=(season, u16::MAX);
         let held = self.wants.held.range(of_season.clone()).map(|(key, _)| key);
@@ -225,9 +268,9 @@ pub fn choose(show: &Show, wants: &Wants, offers: &[Offer], now: i64) -> Vec<Pic
     let mut candidates: Vec<Candidate> = offers
         .iter()
         .enumerate()
-        .filter_map(|(index, offer)| Candidate::accept(index, offer, show, wants, now))
+        .filter_map(|(index, offer)| Candidate::accept(index, offer, show, wants, now).ok())
         .collect();
-    candidates.sort_by_key(|candidate| candidate.rank(show.wish));
+    candidates.sort_by_key(|candidate| candidate.rank(&show.wish));
     let mut taken = BTreeSet::new();
     let mut picks = Vec::new();
     for candidate in candidates {
@@ -272,11 +315,72 @@ fn numbered_release(show: &Show, numbers: &Numbers, offer: &Offer) -> Option<Rel
     is_this_show.then_some(release)
 }
 
+/// Why the automatic picker passed over an offer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rejection {
+    /// No matching title, identifier, year or numbering.
+    Identity,
+    /// An unwanted movie release such as a leak, extra or disc.
+    Flaw(crate::movie::Flaw),
+    /// A dub in a language the profile did not ask for.
+    Dubbed,
+    /// A release that failed before.
+    Blocked,
+    /// Outside the resolutions allowed by this profile.
+    Resolution,
+    /// The season has not finished airing.
+    Unaired,
+    /// Some of the covered episodes are missing from the monitored set or would not improve.
+    Coverage,
+    /// The current file would stay.
+    Held,
+    /// Outside a custom limit.
+    Format(crate::formats::Refusal),
+}
+
+/// The picture, format score and number of episodes that would gain, before ranking.
+pub fn assess(
+    show: &Show,
+    wants: &Wants,
+    offer: &Offer,
+    now: i64,
+) -> Result<(Picture, i32, usize), Rejection> {
+    let candidate = Candidate::accept(0, offer, show, wants, now)?;
+    let (Reverse(score), _, _) = candidate.format;
+    Ok((candidate.picture, score, candidate.episodes.len()))
+}
+
+/// The earliest time a delayed release would satisfy each episode, checking all other
+/// rules including the upgrade window at that time.
+pub fn delayed(
+    show: &Show,
+    wants: &Wants,
+    offers: &[Offer],
+    now: i64,
+) -> BTreeMap<(u16, u16), i64> {
+    let rules = show.wish.resolution.rules();
+    let mut times = BTreeMap::new();
+    if rules.delay() > 0 {
+        for offer in offers {
+            if let Some(at) = rules.delayed_until(offer, now)
+                && let Ok(pick) = Candidate::accept(0, offer, show, wants, at)
+            {
+                for key in pick.episodes {
+                    let first = times.entry(key).or_insert(at);
+                    *first = (*first).min(at);
+                }
+            }
+        }
+    }
+    times
+}
+
 /// An offer that passed every rule.
 struct Candidate {
     offer: usize,
     episodes: Vec<(u16, u16)>,
     picture: Picture,
+    format: (Reverse<i32>, bool, u64),
     priority: u8,
     posted: Option<i64>,
 }
@@ -288,34 +392,48 @@ impl Candidate {
         show: &Show,
         wants: &Wants,
         now: i64,
-    ) -> Option<Candidate> {
-        let release = numbered_release(show, &wants.numbers, offer)?;
+    ) -> Result<Candidate, Rejection> {
+        let release = numbered_release(show, &wants.numbers, offer).ok_or(Rejection::Identity)?;
         let picture = Picture {
             quality: release.quality,
             revision: release.revision,
         };
-        if offer.blocked || !show.wish.takes(picture.quality.resolution) {
-            return None;
+        if offer.blocked {
+            return Err(Rejection::Blocked);
         }
+        if !show.wish.takes(picture.quality.resolution) {
+            return Err(Rejection::Resolution);
+        }
+        if let Numbering::Season { season } = release.numbering
+            && wants.numbers.mapped_pack(season).is_none()
+            && wants.seasons.get(&season).is_some_and(|facts| !facts.aired)
+        {
+            return Err(Rejection::Unaired);
+        }
+        let format = show.wish.format(offer, now);
         let gain = Gain {
+            score: format.as_ref().ok().map(|(Reverse(score), _, _)| *score),
             wants,
-            wish: show.wish,
+            wish: &show.wish,
             picture,
             now,
         };
-        Some(Candidate {
+        Ok(Candidate {
             offer: index,
-            episodes: gain.episodes(&release, offer.posted)?,
+            episodes: gain
+                .episodes(&release, offer.posted)
+                .ok_or(Rejection::Coverage)?,
             picture,
+            format: format.map_err(Rejection::Format)?,
             priority: offer.priority,
             posted: offer.posted,
         })
     }
 
     /// Smaller is better.
-    fn rank(&self, wish: Wish) -> impl Ord + use<> {
+    fn rank(&self, wish: &Wish) -> impl Ord + use<> {
         (
-            wish.rank(self.picture),
+            wish.offer_rank(self.picture, self.format),
             Reverse(self.episodes.len()),
             self.priority,
             self.posted.unwrap_or(i64::MAX),

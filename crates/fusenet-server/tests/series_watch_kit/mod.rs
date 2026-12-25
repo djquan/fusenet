@@ -415,7 +415,7 @@ impl World {
     /// until it is found.
     pub async fn add_up_to(&self, tvmaze: u32, resolution: Resolution) -> SeriesId {
         let resolution = ResolutionFilter::Only(resolution);
-        let id = self.add(tvmaze, resolution, Monitor::All).await;
+        let id = self.add(tvmaze, resolution.clone(), Monitor::All).await;
         let wish = Wish {
             resolution,
             upgrade: true,
@@ -488,6 +488,7 @@ impl World {
                     guid: format!("had-{season}-{number}"),
                     title: format!("Had.S{season:02}E{number:02}.720p.HDTV-OLD"),
                     pick: SeriesPick {
+                        scene: Default::default(),
                         series,
                         quality,
                         revision: 1,
@@ -798,6 +799,7 @@ fn rules_of(live: &Arc<Live>) -> Rules {
             permissions: snapshot.settings.downloads.permissions,
             download_free: None,
             history_retention: snapshot.settings.downloads.history_retention,
+            output_policy: fusenet::OutputPolicy::default(),
             scripts: ScriptRules {
                 dir: snapshot.dirs.scripts.clone(),
                 timeout: snapshot.settings.downloads.script_timeout,

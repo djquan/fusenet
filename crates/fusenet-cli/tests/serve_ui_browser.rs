@@ -955,6 +955,17 @@ async fn a_running_job_moves_in_the_page_as_text_and_in_its_progress_element() {
          status: {row}.querySelector('[data-f=status]').textContent }})"
     );
     let parse = |text: Value| -> Value { serde_json::from_str(text.as_str().unwrap()).unwrap() };
+    browser
+        .wait_for(
+            &format!("{row}.querySelector('[data-f=done]').textContent.length > 0"),
+            20,
+        )
+        .await;
+    browser
+        .eval(&format!(
+            "window.doneNode = {row}.querySelector('[data-f=done]').firstChild; true"
+        ))
+        .await;
     let first = parse(browser.eval(&read_expr).await);
     // Wait for the numbers to move: the bar, its text, and the speed readout, from the stream.
     // The job says Starting… until the engine has measured its speed, so the wait covers that.
@@ -975,6 +986,15 @@ async fn a_running_job_moves_in_the_page_as_text_and_in_its_progress_element() {
     );
     assert!(later["pct"].as_str().unwrap().ends_with('%'), "{later}");
     assert_ne!(later["pct"], first["pct"], "{first} then {later}");
+    assert_eq!(
+        browser
+            .eval(&format!(
+                "doneNode !== null && doneNode === {row}.querySelector('[data-f=done]').firstChild"
+            ))
+            .await,
+        true,
+        "a progress tick updates the text in place"
+    );
     assert!(later["speed"].as_str().unwrap().ends_with("/s"), "{later}");
     assert!(later["eta"].as_str().unwrap().contains(':'), "{later}");
     assert!(later["header"].as_str().unwrap().ends_with("/s"), "{later}");
@@ -1036,6 +1056,25 @@ async fn a_reorder_moves_the_rows_that_changed_place_and_leaves_every_other_row_
         .eval("document.querySelectorAll('#queue > li').forEach((e) => { e.dataset.kept = e.id; })")
         .await;
 
+    // A change of order does not change the totals. Watch the actual DOM writes, since
+    // replacing an identical text node still invalidates layout and announces it again.
+    browser
+        .eval(
+            r"(() => {
+                window.countWrites = 0;
+                window.queueSwaps = 0;
+                document.body.addEventListener('htmx:oobBeforeSwap', ({detail}) => {
+                    if (detail.target.closest('#queue')) window.queueSwaps++;
+                });
+                const observer = new MutationObserver(changes => { window.countWrites += changes.length; });
+                for (const id of ['queue-count', 'bulk-count']) {
+                    observer.observe(document.getElementById(id), {childList: true, subtree: true, characterData: true});
+                }
+                return true;
+            })()",
+        )
+        .await;
+
     // Whether each of `ids` is the element the page had at the start. A row whose priority
     // changed is sent again, and is a new element in the same place.
     let kept = |ids: Vec<String>| {
@@ -1070,6 +1109,11 @@ async fn a_reorder_moves_the_rows_that_changed_place_and_leaves_every_other_row_
     assert_eq!(order[0], ids[9]);
     assert_eq!(order[11], ids[2]);
     assert_eq!(
+        browser.eval("window.countWrites").await,
+        0,
+        "moving a row leaves the queue and selection counts untouched"
+    );
+    assert_eq!(
         browser.eval(&untouched(&[&ids[9]])).await.as_str().unwrap(),
         serde_json::to_string(&vec![true; 11]).unwrap(),
         "no other row was made again: the page moved the nodes it had"
@@ -1089,6 +1133,11 @@ async fn a_reorder_moves_the_rows_that_changed_place_and_leaves_every_other_row_
     settled(&browser, api_order(&stack).await).await;
     let order = dom_order(&browser).await;
     assert!(order.contains(&high));
+    assert_eq!(
+        browser.eval("window.queueSwaps").await,
+        0,
+        "streamed rows with delegated actions need no htmx setup or teardown"
+    );
     assert_eq!(
         browser
             .eval(&untouched(&[&ids[9], &ids[4], &ids[5]]))
@@ -4454,6 +4503,24 @@ async fn on_a_phone_the_list_is_the_page_and_a_row_is_dense_with_targets_a_finge
         (format!("/series/{id}"), 4),
     ] {
         browser.goto(&format!("{url}{path}")).await;
+        if path == format!("/series/{id}") {
+            for face in ["own", "wide"] {
+                browser.face(face).await;
+                let controls = browser
+                    .eval(
+                        r"(() => {
+                    const box = id => document.getElementById(id).getBoundingClientRect();
+                    const numbering = box('show-numbering'), resolution = box('show-resolution');
+                    return [Math.abs(numbering.top - resolution.top) < 1,
+                            Math.min(numbering.height, resolution.height) >= 44,
+                            numbering.right < resolution.left];
+                })()",
+                    )
+                    .await;
+                assert_eq!(controls, json!([true, true, true]), "{face}: show controls");
+            }
+            browser.face("own").await;
+        }
         let seen = browser.eval(PHONE_ROWS).await;
         assert!(seen["first"].as_f64().unwrap() <= 300.0, "{path}: {seen}");
         assert_eq!(seen["wide"], 0, "{path}: nothing is wider than the phone");

@@ -367,11 +367,20 @@ fn database_of_version_13(path: &Path) {
 /// secrets. What they were is kept beside the database as it was, so the older one can run again.
 #[tokio::test]
 async fn an_upgrade_keeps_the_settings_as_they_were_beside_the_database_as_it_was() {
+    check_upgrade("config.toml").await;
+}
+
+#[tokio::test]
+async fn an_upgrade_preserves_the_settings_even_if_their_input_name_is_db() {
+    check_upgrade("db").await;
+}
+
+async fn check_upgrade(filename: &str) {
     let scratch = support::Scratch::new("backup-upgrade");
     let port = support::serve::reserve();
     let data = scratch.root.join("conf");
     std::fs::create_dir_all(&data).unwrap();
-    let config = data.join("config.toml");
+    let config = data.join(filename);
     let key = |n: u8| format!("{n}").repeat(32);
     let settings = config_text(&format!(
         "# mine\napi_key = \"{}\"\nnzb_key = \"{}\"\n",

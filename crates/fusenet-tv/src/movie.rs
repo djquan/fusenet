@@ -6,9 +6,10 @@
 //!   └── title ──────┘ year └── says of the picture, the cut, the language ──┘
 //! ```
 
-use crate::choose::Offer;
+use crate::choose::{Offer, Rejection};
 use crate::upgrade::{Held, Picture, Wish};
 use crate::{AirDate, Quality, Resolution, Source, title};
+use std::cmp::Reverse;
 
 /// The longest name [`parse`] reads, in bytes.
 pub const MAX_NAME_BYTES: usize = 1024;
@@ -158,31 +159,106 @@ pub fn choose_listed(
     let keys = movie.keys();
     listed
         .iter()
-        .filter(|listed| movie.foreign || !listed.release.dubbed)
-        .filter(|listed| listed.is_of(movie, &keys) && !is_out(listed.index))
         .filter_map(|listed| {
-            let picture = Picture {
-                quality: listed.release.quality,
-                revision: listed.release.revision,
-            };
-            let taken = match held {
-                Some(held) => movie.wish.beats(picture, held, now),
-                None => movie.wish.takes(picture.quality.resolution),
-            };
-            taken.then_some((listed, picture))
+            let (picture, format) = listed.assess(movie, &keys, held, &is_out, now).ok()?;
+            Some((listed, picture, format))
         })
-        .min_by_key(|(listed, picture)| {
+        .min_by_key(|(listed, picture, format)| {
             (
-                movie.wish.rank(*picture),
+                movie.wish.offer_rank(*picture, *format),
                 listed.offer.priority,
                 listed.offer.posted.unwrap_or(i64::MAX),
                 listed.index,
             )
         })
-        .map(|(listed, picture)| Pick {
+        .map(|(listed, picture, _)| Pick {
             offer: listed.index,
             picture,
         })
+}
+
+/// The earliest time a delayed release would pass the movie's other rules, including
+/// its upgrade window. A later search must check eligibility afresh.
+pub fn delayed(
+    movie: &Wanted,
+    held: Option<&Held>,
+    listed: &[Listed<'_>],
+    is_out: impl Fn(usize) -> bool,
+    now: i64,
+) -> Option<i64> {
+    let rules = movie.wish.resolution.rules();
+    if rules.delay() == 0 {
+        return None;
+    }
+    let keys = movie.keys();
+    listed
+        .iter()
+        .filter_map(|listed| {
+            let at = rules.delayed_until(listed.offer, now)?;
+            listed.assess(movie, &keys, held, &is_out, at).ok()?;
+            Some(at)
+        })
+        .min()
+}
+
+/// The picture and format score the picker would rank, or the rule the release fails.
+pub fn assess(
+    movie: &Wanted,
+    held: Option<&Held>,
+    offer: &Offer,
+    now: i64,
+) -> Result<(Picture, i32), Rejection> {
+    let listed = read_all(std::slice::from_ref(offer))
+        .pop()
+        .ok_or(Rejection::Identity)?;
+    let (picture, (Reverse(score), _, _)) =
+        listed.assess(movie, &movie.keys(), held, &|_| offer.blocked, now)?;
+    Ok((picture, score))
+}
+
+type RankedPicture = (Picture, (Reverse<i32>, bool, u64));
+
+impl Listed<'_> {
+    fn allowed_language(&self, movie: &Wanted) -> bool {
+        movie.foreign
+            || !self.release.dubbed
+            || movie.wish.resolution.rules().permits_dub(&self.offer.title)
+    }
+
+    fn assess(
+        &self,
+        movie: &Wanted,
+        keys: &[String],
+        held: Option<&Held>,
+        is_out: &impl Fn(usize) -> bool,
+        now: i64,
+    ) -> Result<RankedPicture, Rejection> {
+        if let Some(flaw) = self.release.flaw {
+            return Err(Rejection::Flaw(flaw));
+        }
+        if !self.is_of(movie, keys) {
+            return Err(Rejection::Identity);
+        }
+        if !self.allowed_language(movie) {
+            return Err(Rejection::Dubbed);
+        }
+        if is_out(self.index) {
+            return Err(Rejection::Blocked);
+        }
+        let picture = Picture {
+            quality: self.release.quality,
+            revision: self.release.revision,
+        };
+        if !movie.wish.takes(picture.quality.resolution) {
+            return Err(Rejection::Resolution);
+        }
+        let format = movie.wish.format(self.offer, now);
+        let score = format.as_ref().ok().map(|(Reverse(score), _, _)| *score);
+        if held.is_some_and(|file| !movie.wish.beats_scored(picture, score, file, now)) {
+            return Err(Rejection::Held);
+        }
+        Ok((picture, format.map_err(Rejection::Format)?))
+    }
 }
 
 /// What the name of a release says of its picture, when it can be the file of a movie: it reads as
@@ -210,7 +286,7 @@ pub fn refused(movie: &Wanted, offers: &[Offer]) -> Option<Refused> {
     let keys = movie.keys();
     let own = read_all(offers)
         .into_iter()
-        .filter(|listed| (movie.foreign || !listed.release.dubbed) && listed.is_of(movie, &keys));
+        .filter(|listed| listed.allowed_language(movie) && listed.is_of(movie, &keys));
     let mut reason = None;
     for listed in own {
         match listed.release.flaw {
@@ -499,6 +575,23 @@ pub fn parse(name: &str) -> Option<MovieRelease> {
             .flaw(0..title_end)
             .or_else(|| said.years_run(title_end).then_some(Flaw::Several)),
         dubbed: is_dubbed(&words[rest]),
+    })
+}
+
+/// A cut can come just before the year or among the tags after it.
+/// Keep the same title boundary as the picker and exclude the trailing scene group.
+pub(crate) fn edition_labels(name: &str) -> Option<&str> {
+    let release = parse(name)?;
+    let title = words(&release.title);
+    let start = title
+        .get(title.len() - cut_name(&title))
+        .map_or(release.title.len(), |word| word.start);
+    let rest = without_group(name);
+    let (prefix, _) = rest.split_once(&release.title)?;
+    let labels = rest.get(prefix.len() + start..)?;
+    Some(match labels.rsplit_once('-') {
+        Some((before, group)) if group.chars().all(char::is_alphanumeric) => before,
+        _ => labels,
     })
 }
 
@@ -864,56 +957,57 @@ impl Said<'_> {
     }
 }
 
+pub(crate) const LANGUAGES: [&str; 46] = [
+    "german",
+    "french",
+    "truefrench",
+    "vff",
+    "vfq",
+    "vostfr",
+    "subfrench",
+    "italian",
+    "ita",
+    "spanish",
+    "castellano",
+    "latino",
+    "hindi",
+    "tamil",
+    "telugu",
+    "malayalam",
+    "kannada",
+    "bengali",
+    "punjabi",
+    "russian",
+    "rus",
+    "ukrainian",
+    "polish",
+    "dutch",
+    "flemish",
+    "danish",
+    "swedish",
+    "norwegian",
+    "finnish",
+    "icelandic",
+    "czech",
+    "slovak",
+    "hungarian",
+    "romanian",
+    "bulgarian",
+    "turkish",
+    "greek",
+    "portuguese",
+    "dublado",
+    "korean",
+    "japanese",
+    "chinese",
+    "mandarin",
+    "cantonese",
+    "thai",
+    "dubbed",
+];
+
 /// Whether the words name a language, and neither English nor several beside it.
 fn is_dubbed(words: &[Word]) -> bool {
-    const LANGUAGES: [&str; 46] = [
-        "german",
-        "french",
-        "truefrench",
-        "vff",
-        "vfq",
-        "vostfr",
-        "subfrench",
-        "italian",
-        "ita",
-        "spanish",
-        "castellano",
-        "latino",
-        "hindi",
-        "tamil",
-        "telugu",
-        "malayalam",
-        "kannada",
-        "bengali",
-        "punjabi",
-        "russian",
-        "rus",
-        "ukrainian",
-        "polish",
-        "dutch",
-        "flemish",
-        "danish",
-        "swedish",
-        "norwegian",
-        "finnish",
-        "icelandic",
-        "czech",
-        "slovak",
-        "hungarian",
-        "romanian",
-        "bulgarian",
-        "turkish",
-        "greek",
-        "portuguese",
-        "dublado",
-        "korean",
-        "japanese",
-        "chinese",
-        "mandarin",
-        "cantonese",
-        "thai",
-        "dubbed",
-    ];
     let several = words.iter().enumerate().any(|(at, word)| {
         let before = at.checked_sub(1).map_or("", |at| words[at].text.as_str());
         let text = word.text.as_str();

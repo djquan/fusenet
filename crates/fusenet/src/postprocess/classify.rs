@@ -27,7 +27,7 @@ pub(super) enum Signature {
     Par2,
     /// A RAR 4 or RAR 5 volume.
     Rar,
-    /// An archive the engine does not unpack.
+    /// An archive the engine leaves packed by default.
     Packed(ArchiveFormat),
     /// Anything else: a result as it is.
     Other,

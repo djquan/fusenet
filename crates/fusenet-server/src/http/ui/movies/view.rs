@@ -18,6 +18,7 @@ pub fn tabs(base: &str, current: &str) -> Vec<Tab> {
         ("Movies", "/movies"),
         ("Wanted", "/movies/wanted"),
         ("Upcoming", "/movies/upcoming"),
+        ("Discover", "/movies/discover"),
     ]
     .into_iter()
     .map(|(label, path)| Tab {
@@ -80,6 +81,7 @@ pub struct ReplaceFragment<'a> {
 
 /// The headers of the list, which sort it.
 pub struct Headers {
+    pub sort: String,
     pub title: Header,
     pub cinemas: Header,
     pub home: Header,
@@ -89,6 +91,7 @@ pub struct Headers {
 impl Headers {
     pub fn of(base: &str, sort: Sort) -> Self {
         Self {
+            sort: sort.value(),
             title: sort.header(base, SortKey::Title),
             cinemas: sort.header(base, SortKey::Cinemas),
             home: sort.header(base, SortKey::Home),
@@ -128,13 +131,14 @@ pub struct UpcomingPage<'a> {
 #[derive(Template)]
 #[template(path = "movies_add.html")]
 pub struct AddPage<'a> {
+    pub(crate) roots: Vec<crate::store::Root>,
     pub chrome: &'a Chrome,
     pub q: String,
     /// The results, once there was something to look for, with their count line.
     pub hits: Option<(String, Vec<Hit>)>,
     /// Why TMDB gave none.
     pub error: Option<String>,
-    pub resolutions: [Choice<ResolutionFilter>; 6],
+    pub resolutions: [Choice<ResolutionFilter>; 11],
 }
 
 impl<'a> AddPage<'a> {
@@ -150,6 +154,7 @@ impl<'a> AddPage<'a> {
             hits: hits.map(|hits| (super::model::count_text(hits.len()), hits)),
             error,
             resolutions: RESOLUTIONS,
+            roots: Vec::new(),
         }
     }
 }
@@ -158,6 +163,9 @@ impl<'a> AddPage<'a> {
 #[derive(Template)]
 #[template(path = "movies_movie.html")]
 pub struct MoviePage<'a> {
+    pub(crate) root: Option<String>,
+    pub details: fusenet_tv::tmdb::Details,
+    pub profiles: Vec<crate::store::ReleaseProfile>,
     pub chrome: &'a Chrome,
     pub movie: &'a Movie,
     pub poller: Poller,

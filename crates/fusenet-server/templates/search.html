@@ -4,6 +4,7 @@
 {% block content %}
 <h1>Search</h1>
 <form id="search-form" class="search" method="get" action="{{ chrome.base }}/search" data-indexers="{{ form.asks }}">
+{% if let Some(whose) = compare %}<input type="hidden" name="compare" value="{{ whose }}">{% endif %}
 <fieldset class="search-set"{% if form.closed.is_some() %} disabled{% endif %}>
 {% if !form.sort.is_empty() %}<input type="hidden" name="sort" value="{{ form.sort }}"><input type="hidden" name="order" value="{{ form.order }}">
 {% endif %}<div class="search-row">
@@ -37,6 +38,7 @@
 {% when Outcome::Problem with (problem) %}
 <p class="alert" role="alert" data-f="problem">{{ problem }}</p>
 {% when Outcome::Found with (found) %}
+{% if let Some(heading) = found.comparison %}<h2>{{ heading }}</h2>{% endif %}
 {% if let Some(failed) = found.failed %}<details id="search-notes" class="alert search-notes" role="alert" open>
 <summary data-f="failed-head">{{ failed.head }}</summary>
 <ul>{% for note in failed.notes %}<li data-indexer="{{ note.indexer }}">{{ note.text }}{% if let Some(fix) = note.fix %} <a href="{{ chrome.base }}/settings/indexers#indexer-{{ note.indexer }}">{{ fix }}</a>{% endif %}</li>
@@ -55,7 +57,7 @@
 <thead><tr>{% for head in found.heads %}<th scope="col" class="col-{{ head.key }}"{% if !head.aria.is_empty() %} aria-sort="{{ head.aria }}"{% endif %}>{% if let Some(link) = head.link %}<a href="{{ chrome.base }}/search?{{ link }}" data-sort="{{ head.key }}">{{ head.label }}</a>{% else %}{{ head.label }}{% endif %}</th>{% endfor %}</tr></thead>
 <tbody>
 {% for row in found.rows %}<tr class="release" id="release-{{ row.id }}">
-<td class="col-title"><span class="row-name" data-f="title">{{ row.title_breaks() }}</span>{% if row.cam %}<span class="release-cam chip chip--wait">Cam</span>{% endif %}<span class="row-facts release-facts">{% if row.cam %}<span class="chip chip--wait">Cam</span>{% endif %}{% if row.copies.is_empty() %}<span>{{ row.indexer }}</span>{% endif %}{% if !row.age.is_empty() %}<span>{{ row.age }}</span>{% endif %}{% if !row.size.is_empty() %}<span>{{ row.size }}</span>{% endif %}{% if !row.grabs.is_empty() %}<span>{{ row.grabs }} grabs</span>{% endif %}</span><span class="release-lands">Goes in {% call s::lands(chrome.base, row.of, row.lands) %}{% endcall %}</span>{% if let Some(url) = row.info %}<a class="result-info" href="{{ url }}" rel="noreferrer noopener" target="_blank" aria-label="Details of {{ row.title }}">Details ↗</a>{% endif %}
+<td class="col-title"><span class="row-name" data-f="title">{{ row.title_breaks() }}</span>{% if !row.comparison.is_empty() %}<span class="release-comparison" data-f="comparison">{{ row.comparison }}</span>{% endif %}{% if row.cam %}<span class="release-cam chip chip--wait">Cam</span>{% endif %}<span class="row-facts release-facts">{% if row.cam %}<span class="chip chip--wait">Cam</span>{% endif %}{% if row.copies.is_empty() %}<span>{{ row.indexer }}</span>{% endif %}{% if !row.age.is_empty() %}<span>{{ row.age }}</span>{% endif %}{% if !row.size.is_empty() %}<span>{{ row.size }}</span>{% endif %}{% if !row.grabs.is_empty() %}<span>{{ row.grabs }} grabs</span>{% endif %}</span><span class="release-lands">Goes in {% call s::lands(chrome.base, row.of, row.lands) %}{% endcall %}</span>{% if let Some(url) = row.info %}<a class="result-info" href="{{ url }}" rel="noreferrer noopener" target="_blank" aria-label="Details of {{ row.title }}">Details ↗</a>{% endif %}
 {% if !row.copies.is_empty() %}{% call s::sources(chrome.base, row) %}{% endcall %}{% endif %}</td>
 <td class="col-indexer" title="{{ row.indexer }}"><span data-f="indexer">{{ row.indexer }}</span></td>
 <td class="col-age"><span data-f="age">{{ row.age }}</span></td>

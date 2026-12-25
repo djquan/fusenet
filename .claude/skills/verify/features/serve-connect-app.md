@@ -34,9 +34,9 @@ Preconditions: `FIXTURE=sonarr-import-video scripts/launch.sh --serve --serve-ne
 
 ## Gotchas
 
-- The apps run on the host network, so they reach fusenet at `127.0.0.1:<port>`, and a port that the script picks is free when it picks it. A host where something else holds the `20000` to `20400` range says so as a failed launch.
+- The apps run on the host network. The journey asks the operating system for a free loopback port for each app and checks that its API answers there.
 - An app lists a key as `********`, so the journey never reads a key back: it shows a key is right by the app's own test passing, and wrong by it failing.
 - Sonarr tests an indexer and a client when it saves them, so each step of the journey that adds or changes one costs the fake indexer a request, and `$RUN/indexer.requests` has them.
 - Radarr and Lidarr refuse an indexer that returns nothing in their categories, even with `forceSave`. The harness's indexer lists episodes, so the journey adds a third indexer (`--movies 3 --albums 3`) and turns the first off, which is what a user with TV-only and movie indexers sees.
 - The series is looked up by Sonarr on the internet (`skyhook.sonarr.tv`), so the grab and import needs a machine that reaches it. Random bytes named `.mkv` are not imported, whatever their size: Sonarr cannot read their media information and stays `importPending` with `Unable to determine if file is a sample`, and a video with no audio track stays there with `No audio tracks detected`, which is why the fixture is a real video with a track of silence.
-- Sonarr looks at its download clients once a minute, and the journey asks it to every 3 seconds with `CheckForFinishedDownload`, so the import is seen within seconds of the download.
+- The journey pauses the Fusenet queue before the grab and resumes it once Sonarr shows the job. This keeps the small fixture visible until the queue check completes. The journey asks Sonarr to check its download clients with `CheckForFinishedDownload` after the grab and every three seconds while waiting for the import.

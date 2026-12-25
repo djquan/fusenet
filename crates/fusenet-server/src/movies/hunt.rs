@@ -15,7 +15,6 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use fusenet_newznab::{Function, Request};
-use fusenet_tv::choose::ResolutionFilter;
 use fusenet_tv::movie::{self, Listed, Pick, Wanted};
 use fusenet_tv::tmdb::imdb_number;
 use fusenet_tv::upgrade::Held;
@@ -56,7 +55,7 @@ pub(super) fn wanted(row: &MovieRow) -> Wanted {
         year: row.year,
         year_was: row.year_was,
         foreign: row.original.is_some(),
-        wish: row.wish,
+        wish: row.wish.clone(),
     }
 }
 
@@ -141,6 +140,7 @@ enum Answer {
 
 /// One step's looking: what it has asked and what it has grabbed.
 pub(super) struct Hunter<'a> {
+    locations: crate::collect::Locations,
     app: &'a AppState,
     snap: Arc<Snapshot>,
     who: Who,
@@ -155,10 +155,16 @@ pub(super) struct Hunter<'a> {
 }
 
 impl<'a> Hunter<'a> {
-    pub(super) fn new(app: &'a AppState, gone: &'a mut Gone, searching: &'a mut Searching) -> Self {
+    pub(super) fn new(
+        app: &'a AppState,
+        gone: &'a mut Gone,
+        searching: &'a mut Searching,
+        locations: crate::collect::Locations,
+    ) -> Self {
         gone.forget(app.movies().clock().now());
         Self {
             app,
+            locations,
             snap: app.snapshot(),
             who: Who::default(),
             taken: HashSet::new(),
@@ -196,7 +202,7 @@ impl<'a> Hunter<'a> {
         let limit = u32::try_from(ASKS_PER_STEP).unwrap_or(u32::MAX);
         self.app
             .store()
-            .queue_due_movie_searches(self.now(), limit)
+            .queue_due_movie_searches_in(self.now(), limit, Some(self.locations.online.clone()))
             .await
             .reached("queue the searches that are due")?;
         Ok(())
@@ -314,6 +320,9 @@ impl<'a> Hunter<'a> {
     }
 
     async fn run(&mut self, search: MovieSearch, asked: &mut usize) -> Result<Ran, Stopped> {
+        if !self.locations.ready(search.movie.get()) {
+            return self.over(search, Some(SearchNote::NoLibrary)).await;
+        }
         let view = match self.app.movies().detail(search.movie).await {
             Ok(Some(view)) => view,
             Ok(None) => return self.over(search, Some(SearchNote::NothingWanted)).await,
@@ -421,13 +430,29 @@ impl<'a> Hunter<'a> {
             posts.extend(found.posts);
             let listed = offers(&posts, |_| false);
             let pick = self.pick(hunt, &movie::read(&listed), &posts, &HashSet::new());
-            let wanted = hunt.wanted.wish.resolution;
-            let as_wanted = |pick: Pick| !matches!(wanted, ResolutionFilter::Only(best) if pick.picture.quality.resolution < best);
+            let wanted = &hunt.wanted.wish.resolution;
+            let as_wanted = |pick: Pick| !wanted.below(pick.picture.quality.resolution);
             if !more || pick.is_some_and(as_wanted) {
                 break;
             }
         }
         Ok(Answer::Heard(posts))
+    }
+
+    fn excluded(
+        &self,
+        hunt: &Hunt,
+        posts: &[Post],
+        index: usize,
+        blocked: &HashSet<String>,
+    ) -> bool {
+        posts.get(index).is_none_or(|post| {
+            self.misses.lack(self.gone, post)
+                || post.copies().any(|copy| {
+                    let title = &copy.item.title;
+                    hunt.out.contains(title) || blocked.contains(title)
+                })
+        })
     }
 
     /// The release of `posts` the movie takes, without those that `failed`. `listed` is what the
@@ -441,14 +466,7 @@ impl<'a> Hunter<'a> {
     ) -> Option<Pick> {
         let without = |last_resort: &HashSet<String>| {
             let is_out = |index: usize| {
-                failed.contains(&index)
-                    || posts.get(index).is_none_or(|post| {
-                        self.misses.lack(self.gone, post)
-                            || post.copies().any(|copy| {
-                                let title = &copy.item.title;
-                                hunt.out.contains(title) || last_resort.contains(title)
-                            })
-                    })
+                failed.contains(&index) || self.excluded(hunt, posts, index, last_resort)
             };
             movie::choose_listed(
                 &hunt.wanted,
@@ -484,6 +502,7 @@ impl<'a> Hunter<'a> {
         let now = self.now();
         let wanted: Vec<MovieView> = movies
             .into_iter()
+            .filter(|v| self.locations.ready(v.movie.id.get()))
             .filter(|view| {
                 let is_open = view.state == MovieState::Wanted
                     || view.may_give_way(Asker::Watcher, now).is_some();
@@ -538,6 +557,20 @@ impl<'a> Hunter<'a> {
         listed: &[Listed<'_>],
         posts: &[Post],
     ) -> Result<bool, Stopped> {
+        let blocked = |index| self.excluded(hunt, posts, index, &hunt.last_resort);
+        if let Some(at) = movie::delayed(
+            &hunt.wanted,
+            hunt.held.as_ref(),
+            listed,
+            blocked,
+            self.now().secs(),
+        ) {
+            self.app
+                .store()
+                .delay_movie(hunt.id, at)
+                .await
+                .reached("schedule a delayed movie")?;
+        }
         let mut failed = HashSet::new();
         while let Some(pick) = self.pick(hunt, listed, posts, &failed) {
             if let Some(post) = posts.get(pick.offer)

@@ -13,19 +13,22 @@
 //!
 //! With no key of TMDB, Add goes to Settings, Movies, and a save from there comes back.
 
+mod discovery;
 pub mod model;
 pub mod view;
 
+use super::series::wish_of;
 use axum::body::Body;
 use axum::http::{HeaderValue, Response, StatusCode};
 use fusenet_tv::choose::ResolutionFilter;
-use fusenet_tv::upgrade::Wish;
 
 use super::notice::{Kind, with_notice};
 use super::series::model::{Job, Jobs, resolution, upcoming_count, wanted_count, wish_label};
 use super::settings::go;
 use super::{Chrome, Visit};
-use crate::domain::{MovieId, MovieState, Outcome, Phase, SearchId, SearchNote, Timestamp};
+use crate::domain::{
+    Availability, MovieId, MovieState, Outcome, Phase, SearchId, SearchNote, Timestamp,
+};
 use crate::http::calendar;
 use crate::http::ctx::field;
 use crate::http::pages::render;
@@ -40,6 +43,7 @@ pub enum Place {
     List,
     /// `/movies/add`.
     Add,
+    Discover(Option<crate::movies::Source>),
     /// `/movies/wanted`.
     Wanted,
     /// `/movies/upcoming`.
@@ -82,6 +86,10 @@ pub fn place(rest: &str) -> Option<Place> {
     let parts: Vec<&str> = rest.split('/').collect();
     match parts.as_slice() {
         ["add"] => Some(Place::Add),
+        ["discover"] => Some(Place::Discover(None)),
+        ["discover", path @ ..] => {
+            discovery::source(path).map(|source| Place::Discover(Some(source)))
+        }
         ["wanted"] => Some(Place::Wanted),
         ["upcoming"] => Some(Place::Upcoming),
         ["live"] => Some(Place::Live(Polled::List)),
@@ -97,6 +105,9 @@ pub fn place(rest: &str) -> Option<Place> {
 pub enum Action {
     /// Watch the movie TMDB knows as this, as the row's choices say.
     Add(u32),
+    Follow(fusenet_tv::tmdb::Group, bool),
+    ImportWatchlist,
+    ClearWatchlist,
     /// Stop watching the movie. Its file stays.
     Remove(MovieId),
     /// Ask the watcher to search for it now.
@@ -105,8 +116,10 @@ pub enum Action {
     Monitor(MovieId, bool),
     /// Want it in what the form says from now on: a resolution, and whether a lower one is taken.
     Wish(MovieId),
+    Availability(MovieId),
     /// Ask for another file in the place of the one it has, or keep that one.
     Replace(MovieId, bool),
+    Media(MovieId),
 }
 
 /// The action a path under `/movies/` names, if it names one.
@@ -114,6 +127,12 @@ pub fn parse(path: &str) -> Option<Action> {
     let parts: Vec<&str> = path.strip_prefix("/movies/")?.split('/').collect();
     match parts.as_slice() {
         ["add", tmdb] => plain_number(tmdb).map(Action::Add),
+        ["discover", "import"] => Some(Action::ImportWatchlist),
+        ["discover", "clear"] => Some(Action::ClearWatchlist),
+        ["discover", kind, id, verb @ ("follow" | "unfollow")] => {
+            let group = fusenet_tv::tmdb::Group::of(kind, plain_number(id)?)?;
+            Some(Action::Follow(group, *verb == "follow"))
+        }
         [id, verb] => {
             let id = movie_id(id)?;
             match *verb {
@@ -122,6 +141,8 @@ pub fn parse(path: &str) -> Option<Action> {
                 "monitor" => Some(Action::Monitor(id, true)),
                 "unmonitor" => Some(Action::Monitor(id, false)),
                 "wish" => Some(Action::Wish(id)),
+                "availability" => Some(Action::Availability(id)),
+                "media" => Some(Action::Media(id)),
                 "replace" => Some(Action::Replace(id, true)),
                 "keep" => Some(Action::Replace(id, false)),
                 _ => None,
@@ -153,9 +174,10 @@ pub(in crate::http::ui) fn refused(error: &MovieError) -> Response<Body> {
     let status = match error {
         MovieError::NotFound | MovieError::Tmdb(TmdbError::NotFound) => StatusCode::NOT_FOUND,
         MovieError::LibraryAway(_) => StatusCode::SERVICE_UNAVAILABLE,
-        MovieError::Already(_) | MovieError::NoIndexer | MovieError::Fetching => {
-            StatusCode::CONFLICT
-        }
+        MovieError::Already(_)
+        | MovieError::NoIndexer
+        | MovieError::LibraryChanged
+        | MovieError::Fetching => StatusCode::CONFLICT,
         MovieError::Tmdb(_) => StatusCode::BAD_GATEWAY,
         MovieError::Config(_) | MovieError::Store(_) => {
             tracing::warn!(%error, "a page of Movies could not do what it was asked");
@@ -217,9 +239,13 @@ async fn draw(visit: &Visit, views: Vec<MovieView>) -> Result<Vec<Movie>, MovieE
 pub async fn page(visit: &Visit, chrome: &Chrome, place: Place) -> Response<Body> {
     let page = match place {
         Place::List => list(visit, chrome).await,
+        Place::Wanted if visit.params.get("cutoff") == Some("1") => {
+            return super::cutoff::page(visit, chrome, crate::store::LibraryKind::Movies).await;
+        }
         Place::Wanted => wanted(visit, chrome).await,
         Place::Upcoming => upcoming(visit, chrome).await,
         Place::Add => add_page(visit, chrome).await,
+        Place::Discover(source) => discovery::page(visit, chrome, source).await,
         Place::Movie(id) => match movie_page(visit, chrome, id).await {
             Ok(Some(page)) => Ok(page),
             Ok(None) => Ok(super::not_found(chrome)),
@@ -234,6 +260,26 @@ async fn list(visit: &Visit, chrome: &Chrome) -> Result<Response<Body>, MovieErr
     let mut movies = draw(visit, visit.app.movies().list().await?).await?;
     let sort = Sort::parse(visit.params.get("sort").unwrap_or_default());
     sort.apply(&mut movies);
+    if visit.params.get("view") == Some("posters") {
+        let count = model::count_text(movies.len());
+        let cards = movies
+            .into_iter()
+            .map(|movie| super::media::Card {
+                id: movie.id.get(),
+                title: movie.heading,
+                status: movie.state.word.to_owned(),
+            })
+            .collect();
+        return Ok(super::media::gallery(
+            visit,
+            chrome,
+            crate::store::LibraryKind::Movies,
+            cards,
+            count,
+            sort.value(),
+        )
+        .await?);
+    }
     Ok(fragment(&view::ListPage {
         chrome,
         name: "Movies",
@@ -306,7 +352,13 @@ async fn add_page(visit: &Visit, chrome: &Chrome) -> Result<Response<Body>, Movi
             Err(error) => (None, Some(words(&error))),
         }
     };
-    Ok(fragment(&view::AddPage::new(chrome, q, hits, error)))
+    let mut page = view::AddPage::new(chrome, q, hits, error);
+    page.roots = visit
+        .app
+        .store()
+        .roots_of(crate::store::LibraryKind::Movies)
+        .await?;
+    Ok(fragment(&page))
 }
 
 /// Where Add goes when there is no key of TMDB.
@@ -317,8 +369,18 @@ async fn movie_page(
     chrome: &Chrome,
     id: MovieId,
 ) -> Result<Option<Response<Body>>, MovieError> {
+    let profiles = visit.app.store().release_profiles().await?;
+    let root = visit
+        .app
+        .store()
+        .title_root(crate::store::LibraryKind::Movies, id.get())
+        .await?;
+    let details = visit.app.store().movie_details(id).await?;
     Ok(open(visit, id).await?.map(|movie| {
         fragment(&view::MoviePage {
+            root,
+            details,
+            profiles,
             chrome,
             poller: view::poller(Polled::Movie(id), [&movie]),
             movie: &movie,
@@ -420,6 +482,43 @@ pub async fn run(
     let movies = visit.app.movies();
     let done = match action {
         Action::Add(tmdb) => add(visit, tmdb, fields).await,
+        Action::ImportWatchlist => {
+            let Some(how) = choices(fields) else {
+                return not_valid();
+            };
+            let Some(entries) = fusenet_tv::watchlist::read(field(fields, "watchlist")) else {
+                return reply::text(StatusCode::BAD_REQUEST, "Invalid watchlist");
+            };
+            movies
+                .import_watchlist(entries, how)
+                .await
+                .map(|()| go(visit, "/movies/discover"))
+        }
+        Action::ClearWatchlist => visit
+            .app
+            .store()
+            .clear_watchlist()
+            .await
+            .map(|()| go(visit, "/movies/discover"))
+            .map_err(MovieError::from),
+        Action::Follow(group, true) => {
+            let all = match field(fields, "mode") {
+                "all" => true,
+                "new" => false,
+                _ => return not_valid(),
+            };
+            let Some(how) = choices(fields) else {
+                return not_valid();
+            };
+            movies
+                .follow(group, all, how)
+                .await
+                .map(|()| go(visit, "/movies/discover"))
+        }
+        Action::Follow(group, false) => movies
+            .unfollow(group)
+            .await
+            .map(|()| go(visit, "/movies/discover")),
         Action::Remove(id) => match movies.remove(id).await {
             Ok(()) | Err(MovieError::NotFound) => {
                 visit.app.hub().show_left().await;
@@ -432,7 +531,28 @@ pub async fn run(
             Ok(()) => Ok(go(visit, &format!("/movies/{id}"))),
             Err(error) => Err(error),
         },
+        Action::Availability(id) => {
+            let Some(when) = Availability::parse(field(fields, "availability")) else {
+                return not_valid();
+            };
+            movies
+                .set_availability(id, when)
+                .await
+                .map(|()| go(visit, &format!("/movies/{id}")))
+        }
         Action::Wish(id) => wish(visit, id, fields).await,
+        Action::Media(id) => {
+            let path = visit
+                .app
+                .store()
+                .movie(id)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|row| row.file)
+                .map(|file| file.path);
+            return super::tracks::details(visit, movies.library(), id.get(), path).await;
+        }
         Action::Replace(id, on) => replace(visit, id, on).await,
     };
     done.unwrap_or_else(|error| refused(&error))
@@ -447,31 +567,35 @@ async fn add(
     tmdb: u32,
     fields: &[(String, String)],
 ) -> Result<Response<Body>, MovieError> {
-    let resolution = match field(fields, "resolution") {
-        "" => ResolutionFilter::Any,
-        value => match resolution(value) {
-            Some(resolution) => resolution,
-            None => return Ok(not_valid()),
-        },
+    let Some(how) = choices(fields) else {
+        return Ok(not_valid());
     };
-    let how = AddMovie {
-        wish: wish_of(resolution, fields),
-        monitored: true,
-    };
-    match visit.app.movies().add(tmdb, how).await {
+    let root =
+        match super::media::selected_root(visit, fields, crate::store::LibraryKind::Movies).await {
+            Ok(found) => found,
+            Err(response) => return Ok(response),
+        };
+    match visit.app.movies().add_in(tmdb, how, root).await {
         Ok(id) | Err(MovieError::Already(id)) => Ok(go(visit, &format!("/movies/{id}"))),
         Err(MovieError::Tmdb(TmdbError::NoKey)) => Ok(go(visit, NO_KEY)),
         Err(error) => Err(error),
     }
 }
 
-/// `resolution`, with a lower one until it is found when the form says so. The tick is of a
-/// resolution, so with any it says nothing.
-fn wish_of(resolution: ResolutionFilter, fields: &[(String, String)]) -> Wish {
-    Wish {
-        resolution,
-        upgrade: resolution != ResolutionFilter::Any && !field(fields, "upgrade").is_empty(),
-    }
+fn choices(fields: &[(String, String)]) -> Option<AddMovie> {
+    let resolution = match field(fields, "resolution") {
+        "" => ResolutionFilter::Any,
+        value => resolution(value)?,
+    };
+    let availability = match field(fields, "availability") {
+        "" => Availability::default(),
+        value => Availability::parse(value)?,
+    };
+    Some(AddMovie {
+        availability,
+        wish: wish_of(resolution, fields)?,
+        monitored: true,
+    })
 }
 
 /// Asks for a search of the movie, and answers with its button, which is busy while the search waits.
@@ -535,11 +659,25 @@ async fn wish(
     id: MovieId,
     fields: &[(String, String)],
 ) -> Result<Response<Body>, MovieError> {
+    if !field(fields, "profile_action").is_empty() {
+        return Ok(super::profiles::edit(
+            visit,
+            crate::store::LibraryKind::Movies,
+            id.get(),
+            fields,
+        )
+        .await);
+    }
     let Some(resolution) = resolution(field(fields, "resolution")) else {
         return Ok(not_valid());
     };
-    let wish = wish_of(resolution, fields);
-    visit.app.movies().set_wish(id, wish).await?;
+    let Some(wish) = wish_of(resolution, fields) else {
+        return Ok(reply::text(
+            StatusCode::BAD_REQUEST,
+            "Invalid release rules",
+        ));
+    };
+    visit.app.movies().set_wish(id, wish.clone()).await?;
     if !visit.htmx {
         return Ok(go(visit, &format!("/movies/{id}")));
     }

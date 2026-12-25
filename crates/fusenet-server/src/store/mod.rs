@@ -14,18 +14,21 @@
 
 mod apps;
 mod arrivals;
+pub(crate) mod bulk;
 mod commands;
 mod dupes;
 mod edit;
 mod error;
 mod events;
 pub(crate) mod files;
+mod follows;
 mod history;
 mod indexers;
 mod job;
 mod library;
 mod lock;
 mod marks;
+mod media;
 mod meta;
 mod metrics;
 mod migrate;
@@ -35,14 +38,18 @@ mod narrate;
 mod notices;
 mod nzb;
 mod pause;
+mod profiles;
 mod readers;
 mod replaced;
+pub(crate) mod rescan;
+mod roots;
 mod series;
 mod session;
 mod stats;
 mod target;
 #[cfg(test)]
 pub(crate) mod testing;
+mod watchlist;
 mod writer;
 
 use std::path::{Path, PathBuf};
@@ -63,12 +70,14 @@ pub use error::StoreError;
 pub use events::{
     EventCounts, EventPage, EventPageQuery, EventRow, EventScope, FailureSpan, KindTotals, Tally,
 };
+pub(crate) use follows::Follow;
 pub use history::{Counted, Failed, HISTORY_LIMIT, HistoryPage, HistoryQuery, Taking};
 pub use indexers::{
     EVENT_KEEP_SECS, EventKind, GrabLink, GrabRecord, NZB_KEEP_SECS, NewEvent, NewRelease, Pruned,
     RELEASE_KEEP_SECS, ReleaseRow, StateRow, WARNING_KEEP,
 };
 pub use job::{Added, Fetch, JobRelease, NewGrab, NewJob};
+pub(crate) use library::BelowCutoff;
 pub use library::{LibraryGrab, LibraryKind, LibraryPick, Placing};
 pub use lock::{
     DataDirLock, Holder, LOCK_FILE, LockError, RUNNING_FILE, lock_holder, record_listen,
@@ -84,14 +93,18 @@ pub use movies::{
 };
 pub use notices::{ClaimedMessage, NoticeTopic, WaitingEvent};
 pub use nzb::StagedNzb;
+pub(crate) use profiles::{ProfileChange, ReleaseProfile};
 pub use replaced::{GaveWay, ReplacedFile};
+pub(crate) use roots::Root;
 pub use series::{
     AcrossRow, EpisodeFile, EpisodeRow, FileAge, LastSearch, NamedShow, NewSeries, NewSeriesGrab,
-    OnDisk, Refreshed, ReplaceAsked, SearchResult, SearchRow, SearchScope, SeasonCounts,
-    SeasonsTaken, SeriesAdded, SeriesCounts, SeriesEpisodes, SeriesGrab, SeriesPick, SeriesRow,
-    SeriesSearch, SeriesSeasons, SettledGrab, Settlement, SpecialRow, TitleRow, WantedShows,
+    OnDisk, Refreshed, ReplaceAsked, SceneSaved, SearchResult, SearchRow, SearchScope,
+    SeasonCounts, SeasonsTaken, SeriesAdded, SeriesCounts, SeriesEpisodes, SeriesGrab, SeriesPick,
+    SeriesRow, SeriesSearch, SeriesSeasons, SettledGrab, Settlement, SpecialRow, TitleRow,
+    WantedShows,
 };
 pub use session::{SessionRow, WarningRow};
+pub(crate) use watchlist::Origin;
 
 use crate::domain::{JobRow, NzoId, Said, Timestamp};
 use files::Layout;
@@ -567,9 +580,12 @@ fn open_writer(layout: &Layout, config: Option<&Path>) -> Result<Connection, Sto
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "cache_size", CACHE_SIZE)?;
     conn.pragma_update_and_check(None, "journal_size_limit", WAL_KEPT, |_| Ok(()))?;
-    let mut settings = vec![layout.data_dir().join("secrets.toml")];
-    settings.extend(config.map(Path::to_owned));
+    let mut settings = vec![("secrets.toml", layout.data_dir().join("secrets.toml"))];
+    if let Some(config) = config {
+        settings.push(("config.toml", config.to_owned()));
+    }
     migrate::migrate_keeping(&mut conn, migrate::MIGRATIONS, &layout.backups(), &settings)?;
+    library::register_score(&conn)?;
     count_changes(&conn)?;
     for path in layout.db_files() {
         files::restrict_existing(&path, 0o600)?;

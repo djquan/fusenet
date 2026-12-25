@@ -43,6 +43,21 @@ cargo build --release -p fusenet-cli
 cargo build --release -p fusenet-testserver --examples
 
 "$here/down.sh" > /dev/null
+# Check before replacing the seed data. Bind both ports on the actual interface
+# so a service on a different address does not prevent the demo from starting.
+python3 -I - "$LISTEN_IP" "$PORT" "$PHONE_PORT" <<'PYPORT'
+import socket
+import sys
+
+for port in sys.argv[2:]:
+    with socket.socket() as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            listener.bind((sys.argv[1], int(port)))
+            listener.listen()
+        except OSError as error:
+            sys.exit(f"Cannot use demo port {port} ({error}). Choose another FUSENET_DEMO_PORT.")
+PYPORT
 BIN=$DEMO_HOME/bin/$version
 mkdir -p "$BIN"
 install -m 755 "$TARGET/release/fusenet" "$BIN/fusenet"
@@ -197,6 +212,11 @@ done
 if ! curl -fs -m 2 "$local_url/ping" > /dev/null; then
   echo "fusenet serve did not answer on port $PORT:" >&2
   journalctl --user -u "$(unit_of web)" -n 30 --no-pager >&2 || true
+  exit 1
+fi
+
+if ! owns_port web "$PORT" || ! owns_port phone "$PHONE_PORT"; then
+  echo "the demo does not own both ports. Check FUSENET_DEMO_PORT." >&2
   exit 1
 fi
 

@@ -48,6 +48,9 @@ pub struct DownloadArgs {
     /// Verify and repair, but leave archives packed. The output then holds the archive volumes.
     #[arg(long, conflicts_with = "download_only")]
     no_unpack: bool,
+    /// Also unpack ZIP, 7z, encrypted RAR 4 and nested archives with the system 7-Zip decoder.
+    #[arg(long, conflicts_with_all = ["no_unpack", "download_only"])]
+    unpack_archives: bool,
     /// Fetch every file of the post, PAR2 recovery volumes included, and stop. Nothing is
     /// verified, repaired or unpacked.
     #[arg(long)]
@@ -146,6 +149,7 @@ async fn download(args: DownloadArgs) -> u8 {
         Ok(nzb) => nzb,
         Err(error) => return sink.fail(&unreadable(&args.file, &error)),
     };
+    loaded.output_policy.unpack_archives |= args.unpack_archives;
     let engine = match loaded.start() {
         Ok(engine) => engine,
         Err(failure) => return sink.fail(&failure),
@@ -160,6 +164,7 @@ async fn download(args: DownloadArgs) -> u8 {
         passwords: args.password.clone().into_iter().collect(),
         post_process,
         keep_intermediates: args.keep,
+        output_policy: loaded.output_policy,
         direct_unpack: !args.no_direct_unpack,
         ..JobOptions::new(&args.output)
     };
@@ -329,7 +334,7 @@ fn print_summary(report: &JobReport, elapsed: Duration) {
     }
     for archive in &report.left_packed {
         print_line(&format!(
-            "Left {} packed: fusenet does not unpack {} archives",
+            "Left {} packed: use --unpack-archives to extract {} archives",
             archive.name, archive.format
         ));
     }
@@ -692,7 +697,7 @@ pub fn warning_text(warning: &JobWarning) -> String {
         }
         JobWarning::UncoveredSegmentsMissing(uncovered) => uncovered_missing(uncovered),
         JobWarning::ArchiveLeftPacked { name, format } => format!(
-            "{name} is a {format} archive; fusenet does not unpack that format, so it is in the output as it was posted"
+            "{name} is a {format} archive; it stays packed by default. Use --unpack-archives to extract it"
         ),
         JobWarning::EventsDropped { count } => format!("{count} events were dropped"),
         _ => "an unknown warning".to_owned(),

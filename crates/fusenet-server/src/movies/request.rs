@@ -34,15 +34,24 @@ impl Movies {
     /// Watches the movie, and says whether it is new. One that is watched already is monitored when
     /// `how` says so, and is wanted in what it was. Refused when the library is away.
     pub async fn request(&self, tmdb: u32, how: AddMovie) -> Result<(MovieId, bool), MovieError> {
+        self.request_in(tmdb, how, None).await
+    }
+
+    pub(crate) async fn request_in(
+        &self,
+        tmdb: u32,
+        how: AddMovie,
+        root: Option<crate::store::Root>,
+    ) -> Result<(MovieId, bool), MovieError> {
         let added = match self.by_tmdb(tmdb).await? {
             Found::Watched(id) => Err(MovieError::Already(id)),
             Found::Unwatched(movie) => {
                 self.make_category().await?;
-                let library = self.library();
+                let library = self.library().at(root.as_ref().map(|r| r.path.as_str()));
                 if !library.is_there(&self.inner.store).await? {
                     return Err(MovieError::LibraryAway(library.root().to_owned()));
                 }
-                self.watch(*movie, how).await
+                self.watch(*movie, &how, None, root).await
             }
         };
         match added {

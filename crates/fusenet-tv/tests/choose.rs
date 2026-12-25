@@ -1251,6 +1251,7 @@ fn file(resolution: R) -> Held {
     Held {
         picture: picture(resolution, S::WebDl, 1),
         first: Some(NOW - 3_600),
+        score: None,
         replace: false,
     }
 }
@@ -1386,6 +1387,7 @@ fn whatever_the_feeds_list_an_episode_is_fetched_a_handful_of_times_and_no_more(
                             revision: pick.revision,
                         },
                         first: Some(NOW),
+                        score: None,
                         replace: false,
                     };
                     wants.held.insert((1, 1), held);
@@ -1540,4 +1542,274 @@ fn rule_2_a_title_two_shows_have_needs_an_id_or_what_tells_them_apart() {
             "{title} with another id"
         );
     }
+}
+
+#[test]
+fn profiles_pick_by_resolution_source_and_size_and_accept_lower_only_when_asked() {
+    let offers = [
+        offer("Show.Name.S01E01.2160p.REMUX-GRP"),
+        offer("Show.Name.S01E01.2160p.WEB-DL-GRP"),
+        offer("Show.Name.S01E01.1080p.BluRay-GRP"),
+        offer("Show.Name.S01E01.1080p.WEB-DL-GRP"),
+        offer("Show.Name.S01E01.720p.BluRay-GRP"),
+        Offer {
+            size: 400_000,
+            ..offer("Show.Name.S01E01.720p.WEB-DL-GRP")
+        },
+    ];
+    let wants = one((1, 1));
+    for (name, expected) in [
+        ("efficient", 5),
+        ("balanced", 3),
+        ("high-quality", 2),
+        ("uhd", 1),
+        ("maximum", 0),
+        ("any", 2),
+    ] {
+        let mut show = show();
+        show.wish.resolution = name.parse().unwrap();
+        assert_eq!(show.wish.resolution.to_string(), name);
+        assert_eq!(picks(&show, &wants, &offers), [expected], "{name}");
+    }
+    let mut show = show();
+    show.wish.resolution = "uhd".parse().unwrap();
+    assert!(picks(&show, &wants, &offers[2..]).is_empty());
+    show.wish.upgrade = true;
+    assert_eq!(picks(&show, &wants, &offers[2..]), [1]);
+}
+
+#[test]
+fn custom_formats_require_or_reject_terms_and_sum_weights_before_source() {
+    let mut show = show();
+    let rules = "balanced|30|60|1|10|5|require ENG|MULTI\nreject CAM\n+10 x265|HEVC\n+4 HDR10\n+3 Atmos\n-30 group:BAD";
+    show.wish.resolution = rules.parse().unwrap();
+    assert_eq!(show.wish.resolution.to_string(), rules);
+    let release = |format: &str| Offer {
+        size: 5 * 1024 * 1024,
+        posted: Some(NOW - 3600),
+        ..offer(&format!("Show.Name.S01E01.1080p.{format}"))
+    };
+    let offers = [
+        release("ENG.x265.WEB-DL-A"),
+        release("MULTI.HEVC.HDR10.Atmos.BluRay-B"),
+        release("MULTI.HEVC.HDR10.Atmos.WEB-DL-BAD"),
+        release("ENG.CAM.x265.HDR10.Atmos.WEB-DL-C"),
+        release("BENGALI.HEVC.HDR10.Atmos.WEB-DL-D"),
+    ];
+    assert_eq!(picks(&show, &one((1, 1)), &offers), [1]);
+    for bad in &offers[2..] {
+        assert!(picks(&show, &one((1, 1)), std::slice::from_ref(bad)).is_empty());
+    }
+    let mut candidate = release("ENG.x265.WEB-DL-A");
+    for (size, age, accepted) in [
+        (1, 3600, true),
+        (10, 3600, true),
+        (11, 3600, false),
+        (0, 3600, false),
+        (5, 3599, false),
+    ] {
+        candidate.size = size * 1024 * 1024;
+        candidate.posted = Some(NOW - age);
+        assert_eq!(
+            !picks(&show, &one((1, 1)), std::slice::from_ref(&candidate)).is_empty(),
+            accepted
+        );
+    }
+    candidate.posted = None;
+    assert!(picks(&show, &one((1, 1)), &[candidate]).is_empty());
+}
+
+#[test]
+fn a_profile_window_is_counted_from_the_first_file() {
+    let mut show = show();
+    show.wish.resolution = "uhd|30|0|0|0|0|".parse().unwrap();
+    show.wish.upgrade = true;
+    let held = Held {
+        first: Some(NOW - 30 * 86_400 + 1),
+        picture: Picture {
+            quality: Quality {
+                resolution: R::R720,
+                source: S::WebDl,
+            },
+            revision: 1,
+        },
+        score: None,
+        replace: false,
+    };
+    assert!(show.wish.seeks(&held, NOW));
+    assert!(!show.wish.seeks(&held, NOW + 1));
+    let mut wants = one((1, 1));
+    wants.episodes.clear();
+    wants.held.insert((1, 1), held);
+    assert_eq!(
+        picks(&show, &wants, &[offer("Show.Name.S01E01.2160p.WEB-DL-GRP")]),
+        [0]
+    );
+}
+
+#[test]
+fn malformed_or_excessive_release_rules_are_refused() {
+    for rules in [
+        "any|0|0|0|0|0|",
+        "any|366|0|0|0|0|",
+        "any|1|10081|0|0|0|",
+        "any|1|0|5|4|0|",
+        "any|1|0|0|0|0|require ",
+        "any|1|0|0|0|0|+200000 x265",
+        "any|1|0|0|0|0|+1 WEB||DV",
+        "any|1|0|0|0|0|reject ...",
+        "any|1|0|0|0|0|unknown ENG",
+        &format!("any|1|0|0|0|0|+1 {}", "a".repeat(4097)),
+    ] {
+        assert!(rules.parse::<ResolutionFilter>().is_err(), "{rules}");
+    }
+}
+
+#[test]
+fn a_split_season_maps_episode_ranges_and_packs_to_the_episodes_the_library_lists() {
+    use fusenet_tv::{Listed, Scene, Scheme};
+    let listed = (1..=4).map(|number| Listed {
+        season: 1,
+        number: Some(number),
+        airdate: None,
+        aired: None,
+    });
+    let map = "S02E01-02 = S01E03";
+    let scene = map.parse::<Scene>().unwrap();
+    assert_eq!(scene.text(), map);
+    assert_eq!(scene.source((1, 3)), Some((2, 1)));
+    let mut wanted = wants(&[(1, 1), (1, 2), (1, 3), (1, 4)]);
+    wanted.numbers = Numbers::with_scene(Scheme::Seasons, listed, scene);
+    let episodes = |tag: &str| {
+        let offers = [offer(&format!("Show.Name.{tag}.1080p.WEB-DL"))];
+        choose(&show(), &wanted, &offers)
+            .into_iter()
+            .flat_map(|p| p.episodes)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(episodes("S02E01"), [(1, 3)]);
+    assert_eq!(episodes("S02E01-E02"), [(1, 3), (1, 4)]);
+    assert_eq!(episodes("S01"), [(1, 1), (1, 2)]);
+    assert_eq!(episodes("S02"), [(1, 3), (1, 4)]);
+    assert!(
+        episodes("S01E03").is_empty(),
+        "the old number no longer names it"
+    );
+    wanted.episodes.remove(&(1, 3));
+    assert!(choose(&show(), &wanted, &[offer("Show.Name.S02.1080p.WEB-DL")]).is_empty());
+}
+
+#[test]
+fn a_scene_double_episode_cannot_put_one_video_in_two_library_seasons() {
+    use fusenet_tv::{Listed, Scheme};
+    let keys = [(1, 1), (2, 1)];
+    let mut wanted = wants(&keys);
+    let listed = keys.map(|(season, number)| Listed {
+        season,
+        number: Some(number),
+        airdate: None,
+        aired: None,
+    });
+    wanted.numbers =
+        Numbers::with_scene(Scheme::Seasons, listed, "S01E02 = S02E01".parse().unwrap());
+    let double = offer("Show.Name.S01E01-E02.1080p.WEB-DL");
+    assert!(choose(&show(), &wanted, &[double]).is_empty());
+    let separate = [
+        offer("Show.Name.S01E01.1080p.WEB-DL"),
+        offer("Show.Name.S01E02.1080p.WEB-DL"),
+    ];
+    assert_eq!(choose(&show(), &wanted, &separate).len(), 2);
+}
+
+#[test]
+fn an_absolute_exception_works_beyond_a_gap_without_aliasing_another_episode() {
+    use fusenet_tv::{Listed, Scene, Scheme, release};
+    let scene: Scene = "#21-22 = S03E01".parse().unwrap();
+    let listed = [(1, 1), (3, 1), (3, 2)].map(|(season, number)| Listed {
+        season,
+        number: Some(number),
+        airdate: None,
+        aired: None,
+    });
+    let numbers = Numbers::with_scene(Scheme::Absolute, listed, scene);
+    assert_eq!(numbers.absolute_of((3, 1)), Some(21));
+    let named = release::parse_as("Show Name - 22 [1080p]", Scheme::Absolute).unwrap();
+    assert_eq!(numbers.episodes(&named, None), Some(vec![(3, 2)]));
+    assert_eq!(numbers.absolute_of((1, 1)), Some(1));
+}
+
+#[test]
+fn scene_ranges_are_bounded_and_must_be_unambiguous_in_both_directions() {
+    use fusenet_tv::Scene;
+    for bad in [
+        "x",
+        "S01E02-01 = S02E01",
+        "S01E01-5000 = S02E01",
+        "S01E01-02 = S01E65535",
+        "#0 = S01E01",
+        "S01E01 = S01E02\nS01E01 = S02E05",
+        "S01E01-02 = S01E02\nS02E01 = S01E03",
+        "#1 = S01E01\n#2 = S01E01",
+    ] {
+        assert!(bad.parse::<Scene>().is_err(), "{bad}");
+    }
+    assert!(" ".repeat(4097).parse::<Scene>().is_err());
+}
+
+#[test]
+fn a_score_cutoff_cannot_override_the_upgrade_window_or_a_better_picture() {
+    let mut show = up_to(R::R1080);
+    let text = "balanced|14|0|0|0|@10:0|+10 HEVC\n+3 Atmos";
+    show.wish.resolution = text.parse().unwrap();
+    assert_eq!(show.wish.resolution.to_string(), text);
+    let mut have = file(R::R1080);
+    let offers = [
+        offer("Show.Name.S01E01.1080p.WEB-DL.HEVC.Atmos"),
+        offer("Show.Name.S01E01.720p.WEB-DL.HEVC.Atmos"),
+    ];
+    let gains = |show: &Show, file| picks(show, &holding(&[((1, 1), file)]), &offers);
+    assert!(gains(&show, have).is_empty(), "no release name");
+    have.score = Some(3);
+    assert!(show.wish.seeks(&have, NOW));
+    assert_eq!(gains(&show, have), [0]);
+    for old in [10, 13, 14] {
+        let satisfied = Held {
+            score: Some(old),
+            ..have
+        };
+        assert!(gains(&show, satisfied).is_empty());
+        assert!(!show.wish.seeks(&satisfied, NOW));
+    }
+    assert!(
+        gains(
+            &show,
+            Held {
+                first: Some(NOW - WINDOW_SECS),
+                ..have
+            }
+        )
+        .is_empty()
+    );
+    assert!(
+        gains(
+            &show,
+            Held {
+                first: None,
+                ..have
+            }
+        )
+        .is_empty()
+    );
+    assert!(
+        gains(
+            &show,
+            Held {
+                picture: picture(R::R1080, S::WebDl, 2),
+                ..have
+            }
+        )
+        .is_empty()
+    );
+    show.wish.upgrade = false;
+    assert!(gains(&show, have).is_empty());
 }

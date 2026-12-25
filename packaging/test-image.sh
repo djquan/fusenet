@@ -89,6 +89,28 @@ size=$(docker image inspect --format '{{.Size}}' "$image") || die "no image $ima
 echo "image size: $(docker image ls --format '{{.Size}}' "$image") as docker lists it ($size bytes by docker image inspect)"
 expect "the image is under 100 MB" test "$size" -lt 100000000
 
+# Decrypt a real fixture on a read-only filesystem with the decoder limits the engine uses.
+check_decoder() {
+  docker run --rm -i --network none --read-only \
+    -v "$root/fixtures/e2e/archives/post.7z:/post.7z:ro" \
+    --entrypoint /usr/bin/prlimit "$image" \
+    --as=1073741824 --core=0 --fsize=0 --cpu=30 -- /usr/bin/7z x -so -t7z -mmt1 -bse0 -bsp0 -- /post.7z \
+    < "$root/fixtures/e2e/archives/password.txt" > "$work/extracted" &&
+    echo "3684189c5143f2f8dcff58744f504e3e0e510d99e146614df5b5c77d2cfc7711  $work/extracted" | sha256sum -c -
+}
+expect "the non-root image decodes an encrypted archive through a bounded pipe" check_decoder
+
+check_probe() {
+  local protocols
+  protocols=$(docker run --rm --network none --read-only --entrypoint /usr/bin/ffprobe "$image" -v error -protocols) || return 1
+  [ "$(printf '%s\n' "$protocols" | awk '/^  / {print $1}' | sort -u)" = pipe ] || return 1
+  docker run --rm -i --network none --read-only --entrypoint /usr/bin/prlimit "$image" \
+    --as=536870912 --core=0 --fsize=0 --cpu=5 -- /usr/bin/ffprobe -v error -protocol_whitelist pipe -f matroska \
+    -show_entries stream=codec_name,color_transfer:stream_tags=language -of json -i pipe:0 \
+    < "$root/fixtures/web/media-info/sample.mkv" | jq -e '.streams[0].color_transfer == "smpte2084" and .streams[1].tags.language == "fra" and .streams[2].tags.language == "eng"'
+}
+expect "the pipe-only media reader recognizes the local HDR fixture and its languages" check_probe
+
 # --- the test servers
 target=${CARGO_TARGET_DIR:-$root/target}
 (cd "$root" && cargo build -q -p fusenet-testserver --example serve --example serve-indexer) \
@@ -177,6 +199,10 @@ expect "the image holds a CA bundle of public roots" \
 docker cp "$a:/usr/share/doc/fusenet/." "$work/image-doc" 2> /dev/null
 expect "the image holds LICENSE and THIRD-PARTY-NOTICES as the repository has them" \
   sh -c "cmp '$work/image-doc/LICENSE' '$root/LICENSE' && cmp '$work/image-doc/THIRD-PARTY-NOTICES' '$root/THIRD-PARTY-NOTICES'"
+for package in 7zip util-linux libsmartcols1 libstdc++6; do
+  expect "the image keeps the $package copyright notice with fusenet" \
+    test -s "$work/image-doc/archive/$package/copyright"
+done
 expect "docker stop (SIGTERM) ends the server with exit 0 and it logs 'stopped'" \
   sh -c "docker stop -t 10 '$a' > /dev/null && [ \"\$(docker inspect --format '{{.State.ExitCode}}' '$a')\" = 0 ] && docker logs '$a' 2>&1 | grep -q 'fusenet_server::serve: stopped'"
 docker start "$a" > /dev/null

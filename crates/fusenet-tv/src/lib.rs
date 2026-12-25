@@ -8,18 +8,23 @@
 
 pub mod choose;
 mod date;
+pub mod formats;
 mod json;
 pub mod movie;
+pub mod profile;
 mod quality;
 pub mod release;
+mod scene;
 mod scheme;
 pub mod title;
 pub mod tmdb;
 pub mod tvmaze;
 pub mod upgrade;
+pub mod watchlist;
 
 pub use date::{AirDate, parse_rfc3339};
 pub use quality::{Quality, Resolution, Source, TextError};
+pub use scene::{Scene, SceneError};
 pub use scheme::{Listed, Numbers, Scheme};
 
 /// The README's examples, compiled and run as doctests.

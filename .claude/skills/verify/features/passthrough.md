@@ -1,13 +1,15 @@
 # Pass 7z and zip archives through
 
-`fusenet` does not unpack 7z or zip. A post that holds one downloads, verifies and repairs as usual, the archive goes into the output byte for byte, a warning says so, and the job exits 0. A post that holds a RAR set as well unpacks the RAR and passes the 7z or zip through. A password-protected 7z or zip is passed through too, because fusenet never opens it. A zip is told by its `.zip` name as well as its signature, so an `.epub` or `.jar` is an ordinary file and draws no warning.
+With `--unpack-archives` or `[downloads] unpack_archives = true`, the Linux build uses the system 7-Zip decoder for ZIP, 7z, encrypted single-volume RAR 4 and archives inside archives. Run `FIXTURE=archives scripts/launch.sh`, then `scripts/archives.sh` to check password failure, a retry without new BODY requests and the exact bytes of the unpacked movie and subtitles.
+
+By default, `fusenet` leaves 7z and ZIP files packed. A post that holds one downloads, verifies and repairs as usual, the archive goes into the output byte for byte, a warning says so, and the job exits 0. A post that holds a RAR set as well unpacks the RAR and passes the 7z or zip through. A password-protected 7z or zip is passed through too, because fusenet never opens it. A zip is told by its `.zip` name as well as its signature, so an `.epub` or `.jar` is an ordinary file and draws no warning.
 
 ## Sub-features
 
 - `pass-bytes` the output holds every file the server was given, byte-identical, the archives included, with exit 0 and the states `queued>downloading>verifying>completed`.
-- `pass-warning` one `warning` event per archive, of kind `archive_left_packed`, whose message is `<name> is a <7z|zip> archive; fusenet does not unpack that format, so it is in the output as it was posted`.
+- `pass-warning` one `warning` event per archive, of kind `archive_left_packed`, whose message is `<name> is a <7z|zip> archive; it stays packed by default. Use --unpack-archives to extract it`.
 - `pass-completed` `completed` has `left_packed`, a list of `{name, format}` with `format` `7z` or `zip`, and `extracted_files` is 0.
-- `pass-text` without `--json` stderr has one `warning: ...` line per archive, and stdout has a `Left <name> packed: fusenet does not unpack <format> archives` line for each.
+- `pass-text` without `--json` stderr has one `warning: ...` line per archive, and stdout has a `Left <name> packed: use --unpack-archives to extract <format> archives` line for each.
 - `pass-no-unpack` with `--no-unpack` or `--download-only` the output is the same, there is no warning, and `left_packed` is empty: the user asked for the archives as they are.
 
 Exit 6 is for a RAR feature fusenet cannot unpack, such as a symbolic link in the archive, and it no longer covers 7z or zip.

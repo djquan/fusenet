@@ -25,6 +25,7 @@ import re
 import shutil
 import sqlite3
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -130,10 +131,11 @@ def forget(app, slot):
 
 def post_of(args, scenario):
     folder, missing = POSTS[scenario]
+    expected = run.read_expected(args.data / f"{folder}.sha256")
     server = run.Server(args.examples / "serve", args.scratch / f"news-{scenario}",
                         dir=args.data / f"post-{folder}", threads=8, cache=True,
                         missing_percent=missing)
-    return server, run.read_expected(args.data / f"{folder}.sha256")
+    return server, expected
 
 
 def part_posts(args, apps, results):
@@ -231,6 +233,11 @@ def measure(app, what, over, results, phones=1):
           f"{worst.split('&output')[0]}, {len(row['polls'])} polls of Home", flush=True)
 
 
+def film_library(other, label):
+    other.mkdir(parents=True, exist_ok=True)
+    return tempfile.TemporaryDirectory(dir=other.resolve(), prefix=f"films-{label}-")
+
+
 def film(app, args):
     """A finished job with a film that a movie grabbed, whose library is on another file system."""
     folder = app.home / "complete" / "films" / "Big.Film.2020.1080p.WEB.H264-GRP"
@@ -293,32 +300,34 @@ def situations(args, app, server, rows):
         forget(app, ended(app, nzo))
         app.stop()
     if app.has_movies and args.other:
-        library = args.other / f"films-{app.label}"
-        shutil.rmtree(library, ignore_errors=True)
-        # The folder a library is known by: one that had files and is empty is a disk that is away.
-        (library / ".fusenet" / "replaced").mkdir(parents=True)
-        movie = film(app, args)
-        config = app.home / "config.toml"
-        config.write_text(config.read_text().replace(str(app.home / "films"), str(library)))
-        os.sync()
-        app.start()
-        app.login()
-        there = lambda: b'class="movie-file"><dl' in app.page(f"/movies/{movie}")[2]
-        measure(app, "a film copied between disks", there, rows)
-        app.stop()
+        with film_library(args.other, app.label) as folder:
+            library = Path(folder)
+            (library / ".fusenet" / "replaced").mkdir(parents=True)
+            movie = film(app, args)
+            config = app.home / "config.toml"
+            config.write_text(config.read_text().replace(str(app.home / "films"), str(library)))
+            os.sync()
+            try:
+                app.start()
+                app.login()
+                there = lambda: b'class="movie-file"><dl' in app.page(f"/movies/{movie}")[2]
+                measure(app, "a film copied between disks", there, rows)
+            finally:
+                app.stop()
         db = sqlite3.connect(pages.database(app.home))
         db.execute("UPDATE movie SET file = NULL, file_size = NULL, file_at = NULL, "
                    "file_first = NULL, file_placed = 0 WHERE id = ?", [movie])
         db.commit()
         db.close()
-        shutil.rmtree(library)
         shutil.rmtree(app.home / "complete", ignore_errors=True)
 
 
 def part_pages(args, apps, results):
     rows = results["busy"] = []
-    server = {scenario: post_of(args, scenario)[0] for scenario in ("missing", "compressed")}
+    server = {}
     try:
+        for scenario in ("missing", "compressed"):
+            server[scenario] = post_of(args, scenario)[0]
         order = list(apps)
         for round_number in range(args.rounds):
             print(f"round {round_number}, load {run.load_average()[0]:.1f}", flush=True)
@@ -381,6 +390,22 @@ def part_idle(args, apps, results):
         app.stop()
 
 
+def prepare_stores(apps):
+    """Seed only missing stores. Adding a build leaves every earlier home intact."""
+    now = int(time.time())
+    for app in apps:
+        if next(app.home.glob("**/fusenet.db"), None):
+            continue
+        if app.home.exists() and any(app.home.iterdir()):
+            raise SystemExit(f"no benchmark database in nonempty directory {app.home}")
+        if app is apps[0]:
+            pages.seed(app, now)
+        else:
+            if app.home.exists():
+                app.home.rmdir()
+            pages.clone_store(apps[0], app, now)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -401,18 +426,23 @@ def main():
     parser.add_argument("--scenario", nargs="+", choices=list(POSTS), default=list(POSTS))
     args = parser.parse_args()
     args.scratch, args.examples = args.scratch.resolve(), args.examples.resolve()
+    builds = {}
+    for build in args.build:
+        label, _, binary = build.partition("=")
+        home = args.scratch / label
+        if (not binary or not re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]*", label)
+                or label in builds or label in ("fakes", "busy.json", "pages.json")
+                or label in {f"news-{name}" for name in POSTS} or home.is_symlink()):
+            parser.error(f"--build needs a unique NAME=BIN with a plain directory name: {build!r}")
+        builds[label] = binary
     args.scratch.mkdir(parents=True, exist_ok=True)
     results = {"started": time.strftime("%F %T"), "load": [run.load_average()]}
     fakes = pages.Fakes(args.examples, args.scratch)
     apps = []
-    for number, build in enumerate(args.build):
-        label, _, binary = build.partition("=")
-        apps.append(Busy(label, binary, args.scratch / label, 18311 + number, fakes))
     try:
-        args_of = argparse.Namespace(rounds=0)
-        for app in apps[1:] or apps:
-            if not list(app.home.glob("**/fusenet.db")):
-                pages.prepare(args_of, apps[0], app, {})
+        for number, (label, binary) in enumerate(builds.items()):
+            apps.append(Busy(label, binary, args.scratch / label, 18311 + number, fakes))
+        prepare_stores(apps)
         for name, part in (("posts", part_posts), ("pages", part_pages),
                            ("idle", part_idle)):
             if not args.parts or name in args.parts:

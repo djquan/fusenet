@@ -346,6 +346,7 @@ pub struct Held {
 /// What the pause button and the notices say, which change when the user or the disk does.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Controls {
+    pub automation: String,
     /// Whether a news server is configured.
     pub engine: bool,
     /// Whether the user has paused the queue.
@@ -419,6 +420,7 @@ impl QueueState {
                 limit: None,
             },
             controls: Controls {
+                automation: String::new(),
                 engine: false,
                 paused: false,
                 minutes_left: None,
@@ -740,6 +742,7 @@ pub fn build(inputs: &Inputs<'_>) -> QueueState {
             limit: inputs.limit,
         },
         controls: Controls {
+            automation: String::new(),
             engine: inputs.engine,
             paused: user_paused,
             minutes_left,

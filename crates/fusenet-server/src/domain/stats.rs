@@ -74,6 +74,9 @@ impl Sums {
     /// Counts `bytes` of `day` into the sums that day is in.
     fn add(&mut self, bytes: u64, day: &str, calendar: &Calendar) {
         self.total = self.total.saturating_add(bytes);
+        if day > calendar.today.as_str() {
+            return;
+        }
         if day >= calendar.month_start.as_str() {
             self.month = self.month.saturating_add(bytes);
         }
@@ -218,6 +221,26 @@ mod tests {
             count("b", "2026-12-05", 50_000, 50, 50),
             count("gone", "2025-01-01", 600_000, 60, 60),
         ]
+    }
+
+    #[test]
+    fn a_clock_correction_keeps_later_days_out_of_the_current_week_and_month() {
+        let today = Calendar::of(at(0, 0));
+        let rows = [
+            count("news", "2026-12-05", 9, 2, 2),
+            count("news", "2026-12-06", 17, 1, 1),
+        ];
+        let stats = server_stats(&rows, &[], &today);
+        let expected = Sums {
+            total: 26,
+            month: 9,
+            week: 9,
+            day: 9,
+        };
+        assert_eq!(stats.sums, expected);
+        assert_eq!(stats.servers["news"].sums, expected);
+        assert_eq!(stats.servers["news"].daily["2026-12-06"], 17);
+        assert_eq!(sums(&rows, &Calendar::of(at(1, 0))).week, 26);
     }
 
     #[test]

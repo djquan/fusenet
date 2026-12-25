@@ -68,6 +68,7 @@ pub fn tabs(base: &str, current: &str) -> Vec<Tab> {
 
 /// The headers of the list of shows that sort it.
 pub struct Headers {
+    pub sort: String,
     pub title: Header,
     pub status: Header,
     pub missing: Header,
@@ -77,6 +78,7 @@ pub struct Headers {
 impl Headers {
     pub fn of(base: &str, sort: Sort) -> Self {
         Self {
+            sort: sort.value(),
             title: sort.header(base, SortKey::Title),
             status: sort.header(base, SortKey::Status),
             missing: sort.header(base, SortKey::Missing),
@@ -101,13 +103,14 @@ pub struct ListPage<'a> {
 #[derive(Template)]
 #[template(path = "series_add.html")]
 pub struct AddPage<'a> {
+    pub(crate) roots: Vec<crate::store::Root>,
     pub chrome: &'a Chrome,
     pub q: String,
     /// The results, once there was something to look for.
     pub hits: Option<Vec<Hit>>,
     /// Why TVmaze gave none.
     pub error: Option<String>,
-    pub resolutions: [Choice<ResolutionFilter>; 6],
+    pub resolutions: [Choice<ResolutionFilter>; 11],
     pub monitors: [Choice<Monitor>; 3],
     /// TVmaze's own address, which the credit its data asks for links to.
     pub credit: &'static str,
@@ -135,6 +138,7 @@ impl<'a> AddPage<'a> {
             hits,
             error,
             resolutions: RESOLUTIONS,
+            roots: Vec::new(),
             monitors: MONITORS,
             credit: TVMAZE,
         }
@@ -145,6 +149,9 @@ impl<'a> AddPage<'a> {
 #[derive(Template)]
 #[template(path = "series_show.html")]
 pub struct ShowPage<'a> {
+    pub(crate) root: Option<String>,
+    pub details: fusenet_tv::tvmaze::Details,
+    pub profiles: Vec<crate::store::ReleaseProfile>,
     pub chrome: &'a Chrome,
     pub show: &'a Show,
     pub titles: Vec<Title>,

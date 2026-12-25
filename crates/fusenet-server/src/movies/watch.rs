@@ -155,12 +155,18 @@ impl Watch {
     async fn step(&self, state: &mut State) -> Result<(), Stopped> {
         self.settle().await?;
         self.refresh().await?;
+        if let Err(error) = self.app.movies().sync_follows(self.now()).await {
+            if error.is_closed() {
+                return Err(Stopped);
+            }
+            tracing::warn!(%error, "could not refresh a movie subscription");
+        }
         let library = self.app.movies().library();
-        let there = library.is_there(self.app.store()).await;
+        let there = library.locations(self.app.store()).await;
         let Some(there) = there.reached("read where the libraries are")? else {
             return Ok(());
         };
-        if !there {
+        if !there.any() {
             let text = format!(
                 "The library {} is not a folder that is there, so no movie is grabbed.",
                 library.root().display()
@@ -170,10 +176,10 @@ impl Watch {
             if watches.reached("read whether anything is watched")? == Some(true) {
                 self.say(&text).await?;
             }
-            let hunter = Hunter::new(&self.app, &mut state.gone, &mut state.searching);
+            let hunter = Hunter::new(&self.app, &mut state.gone, &mut state.searching, there);
             return hunter.end_asked(SearchNote::NoLibrary).await;
         }
-        let mut hunter = Hunter::new(&self.app, &mut state.gone, &mut state.searching);
+        let mut hunter = Hunter::new(&self.app, &mut state.gone, &mut state.searching, there);
         hunter.backlog().await?;
         hunter.searches().await?;
         let now = self.now();
@@ -266,7 +272,15 @@ impl Watch {
         let Some(Some(movie)) = movie.reached("read a movie")? else {
             return Ok(());
         };
-        let found = self.app.movies().library();
+        let root = self
+            .app
+            .movies()
+            .library()
+            .for_title(self.app.store(), grab.movie.get())
+            .await;
+        let Some(found) = root.reached("read the movie library")? else {
+            return Ok(());
+        };
         let library = found.root().to_owned();
         let there = found.is_there(self.app.store()).await;
         let Some(there) = there.reached("read where the libraries are")? else {
@@ -288,12 +302,33 @@ impl Watch {
                 file.size,
                 &held,
                 placed,
-                movie.wish,
-                grab.picture,
+                &movie.wish,
+                (grab.picture, &grab.title),
                 grab.grabbed,
             )
         });
+        let snapshot = self.app.snapshot();
+        let stem = snapshot
+            .settings
+            .downloads
+            .movie_format
+            .as_ref()
+            .and_then(|pattern| {
+                pattern.render(&[
+                    ("movie", &movie.folder),
+                    ("title", &movie.title),
+                    (
+                        "year",
+                        &movie
+                            .year
+                            .map_or_else(|| "unknown".to_owned(), |year| year.to_string()),
+                    ),
+                    ("tmdb", &movie.tmdb.to_string()),
+                    ("quality", &grab.picture.quality.to_string()),
+                ])
+            });
         let plan = Plan {
+            stem,
             library,
             folder: movie.folder,
             storage: storage.to_owned(),

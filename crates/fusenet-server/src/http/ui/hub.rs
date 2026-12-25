@@ -379,7 +379,7 @@ impl Hub {
         };
         let down = servers_down(&shared.status, &snapshot.settings);
         let view = shared.board.view();
-        let state = model::build(&Inputs {
+        let mut state = model::build(&Inputs {
             rows: &builder.rows,
             watched: &builder.watched,
             pause: &builder.pause,
@@ -398,6 +398,11 @@ impl Hub {
             servers_down: down.as_ref(),
             disk: disk.as_ref(),
         });
+        let policy = shared.live.engine().policy();
+        state.controls.automation = policy.summary();
+        state.header.limit = policy
+            .limit(snapshot.settings.rate_limit)
+            .map(|rate| rate.bytes_per_second());
         let latest = self.latest();
         if *latest.state == state && failed.is_empty() {
             return latest;

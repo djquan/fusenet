@@ -302,7 +302,7 @@ pub enum JobWarning {
     /// is complete. An obfuscated post names its PAR2 files that way, so the job still
     /// succeeds, but if they were payload the set does not cover, the output lacks them.
     UncoveredSegmentsMissing(UncoveredMissing),
-    /// The post holds an archive in a format the engine does not unpack. It goes into the
+    /// The post holds an archive in a format the engine leaves packed by default. It goes into the
     /// output as it was posted, and the job still succeeds.
     ArchiveLeftPacked {
         /// The archive's name in the output directory.

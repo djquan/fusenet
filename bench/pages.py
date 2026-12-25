@@ -16,6 +16,7 @@ DIR/pages.json and to stdout. It uses the standard library, node and Chrome, and
 """
 
 import argparse
+import contextlib
 import hashlib
 import html
 import http.client
@@ -27,6 +28,7 @@ import sqlite3
 import statistics
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -210,21 +212,33 @@ class Fakes:
     """The news server and the indexers every server under test is given."""
 
     def __init__(self, examples, scratch):
-        folder = run.fresh(scratch / "fakes")
-        self.news = run.Server(examples / "serve", folder / "news",
-                               synthetic=[("a.bin", run.PART_SIZE)], threads=1)
-        self.indexers = run.FakeIndexers(examples / "serve-indexer", folder / "indexers", INDEXERS,
-                                         releases=100)
+        with contextlib.ExitStack() as stack:
+            folder = Path(stack.enter_context(tempfile.TemporaryDirectory(dir=scratch)))
+            self.news = run.Server(examples / "serve", folder / "news",
+                                   synthetic=[("a.bin", run.PART_SIZE)], threads=1)
+            stack.callback(self.news.stop)
+            self.indexers = run.FakeIndexers(examples / "serve-indexer", folder / "indexers",
+                                             INDEXERS, releases=100)
+            stack.callback(self.indexers.stop)
+            self.resources = stack.pop_all()
 
     def stop(self):
-        self.news.stop()
-        self.indexers.stop()
+        self.resources.close()
 
 
 class App:
     """`fusenet serve` of one build in one home."""
 
     def __init__(self, label, binary, home, port, fakes):
+        # A fresh comparison replaces these homes. Only reuse folders created by
+        # this harness, including the ones from before the current build.
+        if home.is_symlink() or (home.exists() and not home.is_dir()):
+            raise SystemExit(f"expected a benchmark directory at {home}")
+        if home.exists() and any(home.iterdir()):
+            config = home / "config.toml"
+            if (any(entry.is_symlink() for entry in home.iterdir()) or not config.is_file()
+                    or f'api_key = "{run.SERVE_KEY}"' not in config.read_text().splitlines()):
+                raise SystemExit(f"refusing to replace a non-benchmark directory: {home}")
         self.label, self.binary, self.home, self.port = label, Path(binary), home, port
         # The base may be a build from before there were movies, whose settings refuse them.
         self.has_movies = b"/movies/wanted" in Path(binary).read_bytes()
@@ -261,11 +275,11 @@ class App:
 
     def start(self):
         """Starts it and answers the seconds until it takes a request."""
-        self.log = open(self.home / "stdout.log", "ab")
-        started = time.perf_counter()
-        self.process = subprocess.Popen(
-            [str(self.binary), "serve", "--config", str(self.home / "config.toml")],
-            stdout=self.log, stderr=subprocess.STDOUT, env=dict(os.environ, **run.package_env()))
+        with (self.home / "stdout.log").open("ab") as log:
+            started = time.perf_counter()
+            self.process = subprocess.Popen(
+                [str(self.binary), "serve", "--config", str(self.home / "config.toml")],
+                stdout=log, stderr=subprocess.STDOUT, env=dict(os.environ, **run.package_env()))
         while True:
             try:
                 status, _, _ = self.get("/ping", timeout=1)
@@ -285,7 +299,6 @@ class App:
         if self.process and self.process.poll() is None:
             self.process.terminate()
             self.process.wait(60)
-            self.log.close()
 
     def get(self, path, headers=None, timeout=60, method="GET", body=None):
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
@@ -354,22 +367,32 @@ def database(home):
     return next(iter(home.glob("**/fusenet.db")))
 
 
-def prepare(args, base, new, results):
-    """Fills a home for each build, and times the first start of the new one on the base's."""
-    now = int(time.time())
-    for app in (base, new):
-        shutil.rmtree(app.home, ignore_errors=True)
+def seed(base, now):
     base.configure()
     base.start()
     add_queue(base)
     base.stop()
     fill(database(base.home), now)
+
+
+def clone_store(base, new, now):
     shutil.copytree(base.home, new.home)
     new.configure()
     # The settings name the folder of the base; the database's own rows name neither.
     first = new.start()
     new.stop()
     fill(database(new.home), now)
+    return first
+
+
+def prepare(args, base, new, results):
+    """Fills a home for each build, and times the first start of the new one on the base's."""
+    now = int(time.time())
+    for app in (base, new):
+        if app.home.exists():
+            shutil.rmtree(app.home)
+    seed(base, now)
+    first = clone_store(base, new, now)
     results["migrate"] = {"db_mb": database(base.home).stat().st_size / 1e6, "first_s": first,
                           "after_s": [], "base_s": []}
     for _ in range(args.rounds):
@@ -416,16 +439,33 @@ def part_pages(args, apps, results):
         app.start()
         app.login()
     time.sleep(args.settle)
-    for path in PAGES + polls(apps[-1]):
-        name = re.sub(r"[?&](apikey|key|jobs|seen)=[\w.,]*", "", path) + (
-            " (poll)" if path.startswith("/?") else "")
+    # Calendar links and Home poll cursors belong to a single store. Pair the
+    # requests by their public labels and keep the original paths with each app.
+    requests = {}
+    for app in apps:
+        for path in PAGES + polls(app):
+            parts = urllib.parse.urlsplit(path)
+            query = urllib.parse.urlencode([
+                (key, value) for key, value in urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
+                if key not in ("apikey", "key", "jobs", "seen")
+            ])
+            name = parts.path + ("?" + query if query else "")
+            if path.startswith("/?"):
+                name += " (poll)"
+            requests.setdefault(name, {})[app.label] = path
+    for name, paths in requests.items():
+        if len(paths) != len(apps):
+            print(f"  {name}: skipped, no matching link on both builds")
+            continue
         rows = {app.label: [] for app in apps}
         seen = {}
         loads = []
         for _ in range(args.rounds + 1):
             loads.append(run.load_average()[0])
             for app in apps:
-                took, status, body = app.page(path)
+                took, status, body = app.page(paths[app.label])
+                if status in (401, 403):
+                    raise SystemExit(f"{app.label} {name} refused the benchmark request ({status})")
                 rows[app.label].append(took)
                 seen[app.label] = (status, len(body))
         out[name] = {label: {"ms": took[1:], "status": seen[label][0], "bytes": seen[label][1]}
@@ -457,8 +497,7 @@ class Chrome:
         return answer["value"]
 
     def close(self):
-        self.process.stdin.close()
-        self.process.wait(20)
+        self.process.communicate(timeout=20)
 
 
 TIMES = """(() => { const n = performance.getEntriesByType('navigation')[0];
@@ -617,9 +656,10 @@ def main():
     parts = args.parts or ["migrate", "pages", "phone", "open"]
     results = {"load": [run.load_average()], "started": time.strftime("%F %T")}
     fakes = Fakes(args.examples.resolve(), args.scratch)
-    apps = (App("base", args.base, args.scratch / "base", 18301, fakes),
-            App("new", args.new, args.scratch / "new", 18302, fakes))
+    apps = []
     try:
+        apps.append(App("base", args.base, args.scratch / "base", 18301, fakes))
+        apps.append(App("new", args.new, args.scratch / "new", 18302, fakes))
         if not args.reuse:
             prepare(args, *apps, results)
         for app in apps:

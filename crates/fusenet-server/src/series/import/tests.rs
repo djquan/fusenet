@@ -18,7 +18,7 @@ fn adopt(
     season: u16,
     number: u16,
 ) -> io::Result<Option<(String, u64, Quality)>> {
-    Ok(filed(season_dir, folder, season)?
+    Ok(filed(season_dir, folder, season, |_| false)?
         .into_iter()
         .find(|file| file.episodes.contains(&number))
         .map(|file| (file.name, file.size, file.quality)))
@@ -27,12 +27,13 @@ fn adopt(
 /// An import whose notes are kept beside the library, as the row of its grab keeps them: a second run
 /// of the same plan reads what the first one wrote.
 fn import(plan: &Plan) -> Result<Imported, ImportError> {
-    let notes = plan.storage.with_extension("placing");
+    let notes = plan.library.with_extension("placing");
     let noted = fs::read_to_string(&notes).map_or_else(
         |_| plan.placing.clone(),
         |text| serde_json::from_str(&text).unwrap(),
     );
     let plan = Plan {
+        format: plan.format.clone(),
         placing: noted,
         library: plan.library.clone(),
         folder: plan.folder.clone(),
@@ -277,6 +278,7 @@ fn plan(tmp: &TempDir, parts: Vec<Part>) -> Plan {
     let library = tmp.path().join("library");
     fs::create_dir_all(&library).unwrap();
     Plan {
+        format: None,
         library,
         folder: "Show (2005)".to_owned(),
         storage: tmp.path().join("complete/Show.S01.1080p.WEB-GRP"),
@@ -695,7 +697,7 @@ fn an_empty_video_is_no_episode_and_stays_where_it_is() {
         .join(season)
         .join("Show (2005) - S01E01 - Title 1 [720p HDTV].mkv");
     write(&empty, b"");
-    let of = |library: &Path| on_disk(library, "Show (2005)", &BTreeSet::from([(1, 1)]));
+    let of = |library: &Path| on_disk(library, "Show (2005)", &BTreeSet::from([(1, 1)]), false);
 
     assert!(
         of(&plan.library).is_empty(),
@@ -925,5 +927,81 @@ fn the_one_video_of_an_animes_episode_is_it_unless_its_name_says_another() {
     }
     for name in ["Show - 05.mkv", "Show S2 - 02.mkv", "Show.S01E01.mkv"] {
         assert_eq!(read(&[name], &parts, &counted()), [], "{name}");
+    }
+}
+
+#[test]
+fn a_split_seasons_scene_filenames_are_assigned_in_library_order() {
+    let parts = [part(7, 1, 7), part(8, 1, 8)];
+    let videos = [
+        video("/j/Show.S02E02.mkv", 1),
+        video("/j/Show.S02E01.mkv", 2),
+    ];
+    let naming = Naming {
+        numbers: Numbers::with_scene(Scheme::Seasons, [], "S02E01-02 = S01E07".parse().unwrap()),
+        ..Naming::default()
+    };
+    let mapped = assign(&videos, &parts, &naming);
+    assert_eq!(mapped.len(), 2);
+    assert_eq!(mapped[0].0.path, videos[1].path);
+    assert_eq!(mapped[0].1, [&parts[0]]);
+    assert_eq!(mapped[1].1, [&parts[1]]);
+}
+
+#[test]
+fn a_custom_claim_is_recovered_after_the_format_changes_and_copying_stopped_halfway() {
+    let tmp = TempDir::new("import-naming-crash");
+    let mut plan = plan(&tmp, parts()[..2].to_vec());
+    let path = PathBuf::from("Show (2005)/Season 01/S01E01-E02 - Title 1 + Title 2.mkv");
+    plan.placing = vec![Placing {
+        path: path.clone(),
+        size: 3,
+    }];
+    write(&plan.library.join(&path), b"one");
+    write(&plan.storage.join("Show.S01E01E02.mkv"), b"one");
+    let first = import(&plan).unwrap();
+    let again = import(&plan).unwrap();
+    for result in [first, again] {
+        assert_eq!(result.files.len(), 2);
+        for (_, file) in result.files {
+            assert_eq!(file.path, path);
+            assert_eq!(file.quality, WEB_1080);
+        }
+    }
+    assert_eq!(
+        fs::read_dir(plan.library.join(path.parent().unwrap()))
+            .unwrap()
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn the_settings_refuse_paths_and_episode_patterns_that_lose_the_number() {
+    for line in [
+        "movie_format = '../{title}'",
+        "episode_format = '{series} - {title}'",
+        "episode_format = '{episode}/{title}'",
+        "movie_format = '{episode}'",
+    ] {
+        let error = fusenet_config::Settings::parse(&format!("[downloads]\n{line}")).unwrap_err();
+        assert!(error.to_string().contains("format"));
+    }
+}
+
+#[test]
+fn custom_episode_names_cannot_follow_a_link_in_the_show_or_season_directory() {
+    for below in ["Show (2005)", "Show (2005)/Season 01"] {
+        let tmp = TempDir::new("library-linked-destination");
+        let mut plan = plan(&tmp, parts()[..1].to_vec());
+        plan.format = fusenet::NamePattern::parse("{episode}", &["episode"], false);
+        let elsewhere = tmp.path().join("elsewhere");
+        fs::create_dir(&elsewhere).unwrap();
+        let link = plan.library.join(below);
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, link).unwrap();
+        write(&plan.storage.join("Show.S01E01.mkv"), b"one");
+        assert!(import(&plan).is_err());
+        assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
     }
 }

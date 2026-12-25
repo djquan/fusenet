@@ -1,0 +1,36 @@
+{% extends "app.html" %}
+{% block title %}RSS rules - fusenet{% endblock %}
+{% block content %}
+<div class="list-head"><h1>RSS rules</h1><a class="btn" href="{{ chrome.base }}/settings/downloads">Downloads</a></div>
+{% for feed in feeds %}
+<form method="post" action="{{ chrome.base }}/settings/downloads/rss" class="group">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}"><input type="hidden" name="id" value="{{ feed.id }}">
+<strong>{{ feed.filter.query }} {{ feed.filter.include }}</strong>
+{% if !feed.filter.exclude.is_empty() %} · Exclude {{ feed.filter.exclude }}{% endif %}
+<p class="count">{{ feed.filter.interval }} min · {{ feed.grabbed }} added{% if feed.failed %} · Check failed{% endif %}</p>
+<div class="actions"><button class="btn" name="action" value="check" data-busy="Checking…">Check now</button><button class="btn btn--quiet" name="action" value="remove">Remove</button></div>
+</form>
+{% endfor %}
+<form method="post" action="{{ chrome.base }}/settings/downloads/rss">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+<fieldset class="group"><legend>New rule</legend>
+<div class="fields">
+<label>Search<input type="text" name="query" maxlength="200" value="{{ filter.query }}"></label>
+<label>Indexer<select name="indexer"><option value="">All</option>
+{% for (id,name) in indexers %}<option value="{{ id }}"{% if filter.indexer.as_ref()==Some(id) %} selected{% endif %}>{{ name }}</option>{% endfor %}
+</select></label>
+<label>Include all<input type="text" name="include" value="{{ filter.include }}" placeholder="1080p, WEB"></label>
+<label>Exclude any<input type="text" name="exclude" value="{{ filter.exclude }}" placeholder="CAM, sample"></label>
+<label>Minimum<input type="text" name="min" value="{{ filter.min }}" placeholder="100MB"></label>
+<label>Maximum<input type="text" name="max" value="{{ filter.max }}" placeholder="8GB"></label>
+<label>Category<select name="category"><option value="">Automatic</option>
+{% for name in categories %}<option{% if *name==filter.category.as_str() %} selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>
+<label>Check every (min)<input type="number" name="interval" min="15" max="1440" value="{{ filter.interval }}" required></label>
+</div>
+<label><input type="checkbox" name="current" value="yes"{% if current %} checked{% endif %}> Include current matches</label>
+</fieldset>
+<div class="actions"><button class="btn" name="action" value="preview" data-busy="Reading…">Preview</button>
+<button class="btn btn--primary" name="action" value="add" data-busy="Saving…">Subscribe</button></div>
+</form>
+{% if preview %}<h2>Matches · {{ matches.len() }}</h2>{% for title in matches %}<p class="break">{{ title }}</p>{% endfor %}{% endif %}
+{% endblock %}

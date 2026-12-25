@@ -1436,3 +1436,21 @@ async fn a_refresh_in_the_middle_of_an_import_ends_as_one_right_after_it() {
     );
     assert_eq!((outcome.as_deref(), *folder), (Some("imported"), false));
 }
+
+#[tokio::test]
+async fn episode_naming_waits_until_the_watcher_has_matched_the_original_video() {
+    let mut spec = Spec::new(&[("The.Office.S01E01.mkv", 30_000)]);
+    spec.downloads =
+        "sort_format = 'flattened'\nepisode_format = '{episode} - {title} - {series} [{quality}]'";
+    let (mut w, id) = pilot(spec).await;
+    let (_, folder) = grabbed_and_completed(&mut w).await;
+    assert!(folder.join("The.Office.S01E01.mkv").is_file());
+    w.step().await;
+    let expected =
+        "The Office (2005)/Season 01/S01E01 - Pilot - The Office (2005) [1080p WEB-DL].mkv";
+    assert_eq!(
+        file_of(&w, id, 1, 1).await,
+        Some((expected.to_owned(), 30_000))
+    );
+    assert_eq!(fs::read(w.library.join(expected)).unwrap(), w.video(0));
+}

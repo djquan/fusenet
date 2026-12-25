@@ -43,16 +43,17 @@ pub(super) fn days(conn: &Connection) -> Result<Vec<DayCount>, StoreError> {
         "SELECT server, day, bytes, articles_tried, articles_ok FROM server_day
          ORDER BY day, server",
     )?;
-    let rows = statement.query_map([], |row| {
-        Ok(DayCount {
-            server: row.get(0)?,
-            day: row.get(1)?,
-            bytes: counted(row.get(2)?),
-            tried: counted(row.get(3)?),
-            ok: counted(row.get(4)?),
-        })
-    })?;
-    Ok(rows.collect::<Result<_, _>>()?)
+    Ok(statement.query_map([], day)?.collect::<Result<_, _>>()?)
+}
+
+fn day(row: &rusqlite::Row<'_>) -> rusqlite::Result<DayCount> {
+    Ok(DayCount {
+        server: row.get(0)?,
+        day: row.get(1)?,
+        bytes: counted(row.get(2)?),
+        tried: counted(row.get(3)?),
+        ok: counted(row.get(4)?),
+    })
 }
 
 /// The sums over all servers, in one read: for all time, from the first of the month, from the
@@ -60,8 +61,8 @@ pub(super) fn days(conn: &Connection) -> Result<Vec<DayCount>, StoreError> {
 pub(super) fn sums(conn: &Connection, calendar: &Calendar) -> Result<Sums, StoreError> {
     let mut statement = conn.prepare(
         "SELECT COALESCE(SUM(bytes), 0),
-                COALESCE(SUM(CASE WHEN day >= ?1 THEN bytes END), 0),
-                COALESCE(SUM(CASE WHEN day >= ?2 THEN bytes END), 0),
+                COALESCE(SUM(CASE WHEN day BETWEEN ?1 AND ?3 THEN bytes END), 0),
+                COALESCE(SUM(CASE WHEN day BETWEEN ?2 AND ?3 THEN bytes END), 0),
                 COALESCE(SUM(CASE WHEN day = ?3 THEN bytes END), 0)
          FROM server_day",
     )?;
@@ -76,4 +77,68 @@ pub(super) fn sums(conn: &Connection, calendar: &Calendar) -> Result<Sums, Store
             })
         },
     )?)
+}
+
+/// Usage in the active quota period, including both calendar boundaries.
+pub(super) fn quota_days(
+    conn: &Connection,
+    from: &str,
+    through: &str,
+) -> Result<Vec<DayCount>, StoreError> {
+    let mut statement = conn.prepare(
+        "SELECT server, day, bytes, articles_tried, articles_ok FROM server_day
+         WHERE day BETWEEN ?1 AND ?2 ORDER BY day, server",
+    )?;
+    Ok(statement
+        .query_map([from, through], day)?
+        .collect::<Result<_, _>>()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::testing::{steps_of, with_history};
+
+    #[test]
+    fn usage_and_quota_windows_end_on_the_same_day_after_a_clock_correction() {
+        let (conn, _dir) = with_history(1);
+        conn.execute_batch(
+            "INSERT INTO server_day VALUES
+                ('news', '2026-11-30', 2, 1, 1),
+                ('news', '2026-12-05', 9, 1, 1),
+                ('news', '2026-12-06', 17, 1, 1);",
+        )
+        .unwrap();
+        let calendar = Calendar::of(crate::domain::Timestamp::from_secs(1_796_428_800));
+        let bytes = |start: &str| {
+            quota_days(&conn, start, &calendar.today)
+                .unwrap()
+                .iter()
+                .map(|day| day.bytes)
+                .sum::<u64>()
+        };
+        let usage = sums(&conn, &calendar).unwrap();
+        assert_eq!(usage.total, 28);
+        assert_eq!(usage.month, bytes(&calendar.month_start));
+        assert_eq!(usage.week, bytes(&calendar.week_start));
+        assert_eq!(usage.day, 9);
+    }
+
+    #[test]
+    fn quota_checks_only_read_the_current_period() {
+        let (mut conn, _dir) = with_history(1);
+        conn.execute_batch(
+            "WITH RECURSIVE days(d) AS (
+               SELECT '2010-01-01' UNION ALL SELECT date(d,'+1 day') FROM days WHERE d < '2030-01-01'
+             )
+             INSERT INTO server_day SELECT 'news', d, 1000, 1, 1 FROM days;"
+        ).unwrap();
+        let steps = steps_of(&mut conn, |conn| {
+            let rows = quota_days(conn, "2026-11-30", "2026-12-06").unwrap();
+            assert_eq!(rows.len(), 7);
+            assert_eq!(rows[0].day, "2026-11-30");
+            assert_eq!(rows[6].day, "2026-12-06");
+        });
+        assert!(steps < 400, "{steps} SQLite steps for a single week");
+    }
 }

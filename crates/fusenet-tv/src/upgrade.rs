@@ -2,14 +2,14 @@
 
 use std::cmp::Reverse;
 
-use crate::choose::ResolutionFilter;
+use crate::choose::{Offer, ResolutionFilter};
 use crate::{Quality, Resolution, Source};
 
 /// How long after its first file an episode or a movie is upgraded, in seconds: 14 days.
 pub const WINDOW_SECS: i64 = 14 * 86_400;
 
 /// What a show or a movie is wanted in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Wish {
     /// The resolution wanted.
     pub resolution: ResolutionFilter,
@@ -30,6 +30,8 @@ pub struct Picture {
 /// The file an episode or a movie has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Held {
+    /// The original release's current format points, when it is known and scoring upgrades are on.
+    pub score: Option<i32>,
     /// What the release it came from said.
     pub picture: Picture,
     /// When the first file of the episode or the movie arrived, in unix seconds. `None` for a
@@ -42,10 +44,10 @@ pub struct Held {
 impl Wish {
     /// Whether a release of `resolution` may be taken: the wanted one, and with upgrades every
     /// lower one too. A release that states none may be of any, so it is not a lower one.
-    pub fn takes(self, resolution: Resolution) -> bool {
-        match self.resolution {
-            ResolutionFilter::Any => true,
-            ResolutionFilter::Only(wanted) => {
+    pub fn takes(&self, resolution: Resolution) -> bool {
+        match self.resolution.cutoff() {
+            None => true,
+            Some(wanted) => {
                 resolution == wanted
                     || (self.upgrade && resolution != Resolution::Unknown && resolution < wanted)
             }
@@ -62,50 +64,96 @@ impl Wish {
     ///
     /// A better source of the same resolution replaces nothing: the wanted resolution is where an
     /// upgrade ends.
-    pub fn beats(self, offer: Picture, held: &Held, now: i64) -> bool {
+    pub fn beats(&self, offer: Picture, held: &Held, now: i64) -> bool {
         let (new, old) = (offer.quality.resolution, held.picture.quality.resolution);
         if !self.takes(new) {
             return false;
         }
         if held.replace {
-            return new >= old || self.resolution == ResolutionFilter::Only(new);
+            return new >= old || self.resolution.cutoff() == Some(new);
         }
         if !self.may_give_way(held, now) {
             return false;
         }
-        let larger = matches!(self.resolution, ResolutionFilter::Only(_)) && new > old;
+        let larger = self.resolution.cutoff().is_some() && new > old;
         let fixed = offer.quality == held.picture.quality && offer.revision > held.picture.revision;
         larger || fixed
     }
 
+    /// Also permits a strictly higher score at the same resolution inside the upgrade
+    /// window. A score cannot undo a revision or start a cycle of equal-score replacements.
+    pub fn beats_scored(&self, offer: Picture, score: Option<i32>, held: &Held, now: i64) -> bool {
+        self.beats(offer, held, now)
+            || (self.may_give_way(held, now)
+                && self.below_score(held)
+                && offer.quality.resolution == held.picture.quality.resolution
+                && offer.revision >= held.picture.revision
+                && score > held.score)
+    }
+
+    fn below_score(&self, held: &Held) -> bool {
+        self.takes(held.picture.quality.resolution)
+            && held
+                .score
+                .zip(self.resolution.rules().score_cutoff())
+                .is_some_and(|(score, target)| score < target)
+    }
+
     /// Whether some release could replace the file `held` at `now`: a person asked for another, or
     /// the wish has upgrades and the file's window is open.
-    pub fn may_give_way(self, held: &Held, now: i64) -> bool {
-        let open = held
-            .first
-            .is_some_and(|first| now < first.saturating_add(WINDOW_SECS));
+    pub fn may_give_way(&self, held: &Held, now: i64) -> bool {
+        let open = held.first.is_some_and(|first| {
+            now < first.saturating_add(i64::from(self.resolution.rules().days()) * 86_400)
+        });
         held.replace || (self.upgrade && open)
     }
 
     /// Whether a better file than `held` is searched for, and not only taken when a feed lists it:
     /// a person asked for another, or the file [may give way](Self::may_give_way) and is below the
-    /// wanted resolution.
-    pub fn seeks(self, held: &Held, now: i64) -> bool {
-        let below = matches!(self.resolution, ResolutionFilter::Only(wanted)
-            if held.picture.quality.resolution < wanted);
-        self.may_give_way(held, now) && (held.replace || below)
+    /// wanted resolution or format score.
+    pub fn seeks(&self, held: &Held, now: i64) -> bool {
+        let below = self.resolution.below(held.picture.quality.resolution);
+        self.may_give_way(held, now) && (held.replace || below || self.below_score(held))
     }
 
     /// The order releases are taken in, the smallest first: by resolution (from the wanted one
     /// down, or for any 1080p, 720p, 2160p, 576p, 480p, none stated), then source (remux,
     /// Blu-ray, WEB-DL, WEBRip, TV, none stated), then revision.
-    pub fn rank(self, picture: Picture) -> impl Ord + use<> {
-        let Picture { quality, revision } = picture;
-        let resolution = match self.resolution {
-            ResolutionFilter::Any => liked(quality.resolution),
-            ResolutionFilter::Only(_) => Reverse(quality.resolution as u8),
+    pub fn rank(&self, picture: Picture) -> impl Ord + use<> {
+        self.offer_rank(picture, (Reverse(0), false, 0))
+    }
+
+    pub(crate) fn format(
+        &self,
+        offer: &Offer,
+        now: i64,
+    ) -> Result<(Reverse<i32>, bool, u64), crate::formats::Refusal> {
+        let score = self.resolution.rules().score(offer, now)?;
+        let (fallback, size) = match self.resolution.base() {
+            ResolutionFilter::Profile(profile) => profile.format(offer),
+            _ => (false, 0),
         };
-        (resolution, source_rank(quality.source), Reverse(revision))
+        Ok((Reverse(score), fallback, size))
+    }
+
+    pub(crate) fn offer_rank(
+        &self,
+        picture: Picture,
+        format: (Reverse<i32>, bool, u64),
+    ) -> impl Ord + use<> {
+        let Picture { quality, revision } = picture;
+        let resolution = match self.resolution.base() {
+            ResolutionFilter::Any => liked(quality.resolution),
+            _ => Reverse(quality.resolution as u8),
+        };
+        let fallback = matches!(self.resolution.base(), ResolutionFilter::Profile(profile) if !profile.prefers(quality.source));
+        (
+            resolution,
+            format,
+            fallback,
+            source_rank(quality.source),
+            Reverse(revision),
+        )
     }
 }
 

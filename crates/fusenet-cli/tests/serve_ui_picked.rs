@@ -151,14 +151,18 @@ impl World {
         files
     }
 
-    /// Waits until `grabs` releases of shows are filed and stored as such, which is a moment after
-    /// their files are there.
+    /// Filing records a replacement before the watcher moves the old file out of the season.
+    /// Wait for both steps before listing the files.
     async fn settled(&self, grabs: i64) {
         let file = self.stack.serve.config.with_file_name("fusenet.db");
         let looks = async {
-            let count = "SELECT count(*) FROM series_grab WHERE settled IS NOT NULL";
+            let ready = "SELECT (SELECT count(*) FROM series_grab WHERE settled IS NOT NULL) >= ?1 \
+                         AND NOT EXISTS (SELECT 1 FROM replaced_file WHERE moved IS NULL)";
             let db = rusqlite::Connection::open(file).unwrap();
-            while db.query_row(count, [], |row| row.get::<_, i64>(0)).unwrap() < grabs {
+            while !db
+                .query_row(ready, [grabs], |row| row.get::<_, bool>(0))
+                .unwrap()
+            {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
         };

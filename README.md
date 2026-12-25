@@ -7,7 +7,7 @@ fusenet is a usenet downloader written in Rust. Give it an NZB file and your new
 fusenet is at version 0.1.0.
 
 - **Usable today:** the `fusenet` command line (`download`, `inspect`, `config check` and `import`) and `fusenet serve`. Each feature below has an end-to-end test that runs the real binary against a real NNTP test server.
-- **`fusenet serve`:** one process that downloads like SABnzbd, searches indexers like Prowlarr, and speaks both APIs, so that Sonarr and Radarr can use it. Its web UI has Queue, History, Search, Series, Settings and System pages. A first run makes the config file and its keys, `/setup` and a login set the password, and `fusenet auth` manages both. It takes jobs by upload, by link and from a watched folder, queues them by priority and category, and runs them through the engine, with a pause, a speed limit and `no_dupes`. It lists your Newznab indexers, serves their feeds and one merged feed, and grabs a release as a job. Sonarr, Radarr, Lidarr, Prowlarr and NZBHydra2 use it as a download client, and dashboards such as Home Assistant and Homepage use the SABnzbd and Prowlarr reads, `set_config` and `/metrics` of the second tier. Settings, Apps connects Sonarr, Radarr and Lidarr to it in one step. It also [watches TV series](#watching-a-series) itself, with no Sonarr: it learns a show's episodes from TVmaze, finds and downloads each one that has aired, and files it in a library folder. [`docs/web-server/plan.md`](docs/web-server/plan.md) is its build plan, and [`crates/fusenet-server/README.md`](crates/fusenet-server/README.md) says what exists and what is not built yet.
+- **`fusenet serve`:** one process that downloads like SABnzbd, searches indexers like Prowlarr, and speaks both APIs, so that Sonarr and Radarr can use it. Its web UI has Home, Queue, History, Search, Series, Movies, Settings and System pages. A first run makes the config file and its keys, `/setup` and a login set the password, and `fusenet auth` manages both. It takes jobs by upload, by link and from a watched folder, queues them by priority and category, and runs them through the engine, with a pause, a speed limit and `no_dupes`. It lists your Newznab indexers, serves their feeds and one merged feed, and grabs a release as a job. Sonarr, Radarr, Lidarr, Prowlarr and NZBHydra2 use it as a download client, and dashboards such as Home Assistant and Homepage use the SABnzbd and Prowlarr reads, `set_config` and `/metrics` of the second tier. Settings, Apps connects Sonarr, Radarr and Lidarr to it in one step. It also [watches TV series](#watching-a-series) itself, with no Sonarr: it learns a show's episodes from TVmaze, finds and downloads each one that has aired, and files it in a library folder. [`docs/web-server/plan.md`](docs/web-server/plan.md) is its build plan, and [`crates/fusenet-server/README.md`](crates/fusenet-server/README.md) says what exists and what is not built yet.
 - **Platforms:** Unix only (Linux, macOS, the BSDs). CI builds and tests on Linux only. The benchmarks ran on Linux and macOS.
 - **Releases:** none yet. Build from source.
 
@@ -21,6 +21,8 @@ Each link goes to the feature's page in the verification map, which says exactly
 - Verifies every file against the PAR2 set while it downloads, then fetches only as many recovery blocks as the damage needs and repairs it ([repair](.claude/skills/verify/features/repair.md)). A post that cannot be repaired fails early, with a message that says how many blocks are short ([unrepairable](.claude/skills/verify/features/unrepairable.md)).
 - Gives obfuscated files their real names from the PAR2 data ([rename](.claude/skills/verify/features/rename.md)).
 - Unpacks RAR5 and RAR4 sets: stored and compressed, solid, multi-volume ([extract](.claude/skills/verify/features/extract.md)). Unpacks password-protected RAR5 sets, with the password from `--password`, the NZB's `password` meta, or `{{password}}` in the NZB's file name ([passwords](.claude/skills/verify/features/password.md)).
+- On Linux, `--unpack-archives` or `[downloads] unpack_archives = true` also unpacks ZIP, 7z, encrypted single-volume RAR 4 and nested archives with [the system 7-Zip decoder](crates/fusenet-cli/README.md#extended-unpacking). By default ZIP, 7z and nested archives [stay packed](.claude/skills/verify/features/passthrough.md).
+- In **Settings > Downloads**, omit sample videos, remove files by extension or reject the entire job if an extension is unwanted. These rules apply to unpack jobs. All are off by default.
 - Starts unpacking a RAR set while its last volumes are still arriving, and uses the result only if nothing about the volumes is in doubt ([unpack while downloading](.claude/skills/verify/features/direct-unpack.md)).
 - Resumes an interrupted or failed job when you run the same command again, without fetching what it already has ([resume](.claude/skills/verify/features/resume.md), [interrupt](.claude/skills/verify/features/interrupt.md)).
 - Takes requests from Seerr for shows and movies, as its Sonarr and its Radarr ([connecting Seerr](docs/seerr.md)).
@@ -30,9 +32,7 @@ Each link goes to the feature's page in the verification map, which says exactly
 
 ## What it does not do
 
-- It does not unpack 7z or zip archives. It puts them in the output as they were posted and prints a warning ([passthrough](.claude/skills/verify/features/passthrough.md)).
-- It does not unpack an archive found inside an archive.
-- It does not unpack RAR 4 encrypted archives, archives made with the RAR 1.5 and 2.0 methods, or archives that hold symbolic or hard links. Such a job exits 6; run it again with `--no-unpack` to get the archive as it was posted.
+- It does not unpack encrypted multi-volume RAR 4 sets, the RAR 1.5 and 2.0 methods, symbolic links or hard links. Use `--no-unpack` to get an archive as posted.
 - It does not use STARTTLS. TLS is implicit, on port 563 by default.
 - `fusenet download` has no command to pause or cancel a running job. `fusenet serve` and the `fusenet` library crate can do both.
 
@@ -155,6 +155,10 @@ The file lands in `/tmp/fusenet-try/out/demo/demo.bin`. `cargo run -p fusenet-te
 
 `fusenet serve` is one process with nothing else to run beside it. However you start it, the first start makes `config.toml` (mode 0600, in a directory of mode 0700) with its API keys, and prints a setup token on its output: in `docker logs`, in `journalctl -u fusenet`, or on the terminal. Open the address it prints, enter the token, set a password and add your news server. The engine starts when the server is saved, with no restart. [`packaging/README.md`](packaging/README.md) has the details of each way, and says what is tested.
 
+In **Settings**, choose **Language / Idioma** to use English or Spanish for navigation and common actions. Other text, including help and errors, stays in English. Each browser remembers the choice separately for each URL base. With JavaScript off, the pages stay in English. If browser storage is blocked, a change lasts until you leave the page.
+
+See [Library and download automation](docs/library-and-automation.md) for importing a library, following movies, comparing releases, scheduling downloads and backups, setting quotas and subscribing to RSS.
+
 ### Moving from SABnzbd and Prowlarr
 
 `fusenet import` brings what you set up in SABnzbd and Prowlarr into the config file, so Sonarr and Radarr go on working without being touched. Each command takes `--dry-run` (say what would be imported and what would not, and write nothing), `--replace` (use the imported value where the config has another) and `--config`:
@@ -167,7 +171,7 @@ fusenet import prowlarr /path/to/prowlarr_backup_*.zip
 
 - **SABnzbd** gives both its keys (`api_key` and `nzb_key`), the web password (hashed), the news servers (a password SABnzbd stored as `!!!encoded!!!` is decoded), the categories, the folders and the limits.
 - **Prowlarr** (the zip that System, Backup makes, or the folder it was unzipped into) gives the Newznab indexers with the numbers Prowlarr gave them, so the addresses your apps hold for them keep their meaning, its API key as a second full key, and the apps it syncs to, with the address they use for Prowlarr as the address they use for fusenet. Make `[web] listen` that address if you want fusenet to answer there.
-- What fusenet has no place for (RSS feeds, sorting, schedules, notifications, torrent indexers) is listed with the reason. A key or password is never printed.
+- The importer lists settings it skips, including RSS rules, sorting, schedules and notifications. Configure these separately after importing. Torrent indexers are unsupported. A key or password is never printed.
 - A second import changes nothing. What the config holds with other values is left alone and listed until you pass `--replace`. A running server is asked to read the file again.
 
 ### Watching a series
@@ -213,7 +217,7 @@ docker logs fusenet        # the setup token, once
 
 Or with Compose, from a clone: `docker compose -f packaging/compose.yaml up -d --build`. [`packaging/compose.yaml`](packaging/compose.yaml) builds the same image and sets the restart policy, the stop timeout, the open-file limit, a `/config` volume and a bind mount for `/downloads` (`FUSENET_DOWNLOADS`, default `/srv/downloads`).
 
-- The image is Google's distroless `cc-debian12` with the release binary, about 65 MB unpacked and 18 MB to pull. It has no shell. It runs as the user 65532, reads `FUSENET_CONFIG=/config/config.toml`, declares the volume `/config` and listens on port 7272. Its health check is `fusenet health`, which asks the server for `/ping`. It sets `MALLOC_ARENA_MAX=1` and `MALLOC_TRIM_THRESHOLD_=131072`, which keep the server's memory near its idle size after a burst of adds or searches ([packaging](packaging/README.md#memory)).
+- The image is Google's distroless `cc-debian12` with the release binary and the tools for [ZIP and 7z unpacking](packaging/README.md#archive-tools) and [library media inspection](crates/fusenet-server/README.md#media-info). It has no shell. It runs as the user 65532, reads `FUSENET_CONFIG=/config/config.toml`, declares the volume `/config` and listens on port 7272. Its health check is `fusenet health`, which asks the server for `/ping`. It sets `MALLOC_ARENA_MAX=1` and `MALLOC_TRIM_THRESHOLD_=131072`, which keep the server's memory near its idle size after a burst of adds or searches ([packaging](packaging/README.md#memory)).
 - The setup page offers `/downloads/incomplete` and `/downloads/complete` when `/downloads` exists, so mount your downloads folder there, at the same path in Sonarr, Radarr and Lidarr.
 - A category whose folder is outside `/downloads` (`/media/books`, say) must be mounted into the container too, with `-v /srv/media/books:/media/books` or one more line under `volumes:` in the Compose file, and be writable by the container's user. fusenet refuses a full path that is not there or that it cannot write to, and does not make it.
 - A named volume is owned by 65532 from the start. A folder from the host is not: give it to that user (`chown -R 65532:65532 /srv/fusenet`), or run the container as the folder's owner with `--user "$(id -u):$(id -g)"`.
@@ -238,16 +242,11 @@ The unit runs `fusenet serve --config /var/lib/fusenet/config.toml` as the user 
 
 ### Going back to an older version
 
-The first start of a new version changes the database, and may add keys to the config file that an older version refuses to read (`unknown field`). Before it does, it keeps what was there in `backups/` of the data directory (`/config` in the container, `/var/lib/fusenet` with the unit), named by the version of the database and the time in seconds: `fusenet-v13-1797919990.db`, `fusenet-v13-1797919990.config.toml`, and `fusenet-v13-1797919990.secrets.toml` when there is a `secrets.toml`. An older version refuses the database of a newer one, also when only indexes came with it, as from version 20 to 21. To go back:
+Before a database upgrade, Fusenet saves a snapshot in `backups/` under the data directory. The default data directory is the folder containing the configuration file, usually `/config` in the container or `/var/lib/fusenet` with the systemd unit. Check `[web] data_dir` for an override.
 
-1. Stop fusenet.
-2. In the data directory, delete `fusenet.db-wal` and `fusenet.db-shm`, and copy the `.db` over `fusenet.db`.
-3. Copy the `.config.toml` over the config file and the `.secrets.toml`, if there is one, over `secrets.toml`. Without a copy of `secrets.toml`, delete a `secrets.toml` that is there now.
-4. Give the three files to the user fusenet runs as, with mode 0600, and start the older version.
+An older version refuses a newer database even if the only change was an index. [Restore the matching pre-upgrade snapshot](docs/library-and-automation.md#restore-a-backup) with the service stopped. Keep the current database, its SQLite side files and the settings together until you have checked the restored server. Changes made since the snapshot will be absent from the restored database. Media files stay on disk.
 
-A `url_base` that starts with `/sonarr` or `/radarr` is refused since both are fusenet's own paths: [change it before the upgrade](docs/seerr.md#upgrading).
-
-What happened since the upgrade is not in the copies: jobs, shows and films that were added, and settings that were changed. No file in a library is touched. Files that gave way to a better one stay in `.fusenet/replaced/` of the library, which the older version never empties.
+If `url_base` starts with `/sonarr` or `/radarr`, [change it before the upgrade](docs/seerr.md#upgrading). Fusenet reserves those paths for its own API.
 
 ### Behind a reverse proxy
 

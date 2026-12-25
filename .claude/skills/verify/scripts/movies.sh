@@ -111,7 +111,13 @@ expect "TMDB is credited once, on Settings, Movies" \
   test "$(grep -c 'not endorsed, certified' "$d/settings.html") $(grep -c 'not endorsed, certified' "$d/add-results.html")" = '1 0'
 expect "Film is added at 1080p, and the page goes to it" \
   test "$(post /movies/add/603 resolution=1080p)" = "303 $WEB_URL/movies/1"
-expect "Film Returns is added too" test "$(post /movies/add/604)" = "303 $WEB_URL/movies/2"
+watchlist='[{"movie":{"ids":{"tmdb":603}}},{"movie":{"ids":{"tmdb":604}}}]'
+expect "a Trakt watchlist queues the second movie" \
+  test "$(post /movies/discover/import "watchlist=$watchlist")" = "303 $WEB_URL/movies/discover"
+imported() { test "$(db 'SELECT count(*) FROM movie WHERE tmdb = 604')" = 1; }
+wait_until 60 imported
+expect "Film Returns is added and the first movie keeps its resolution" \
+  test "$(db 'SELECT count(*) FROM movie_watchlist') $(db 'SELECT resolution FROM movie WHERE tmdb = 603')" = '0 1080p'
 expect "their rows have their folders and what they are wanted in" \
   test "$(db "SELECT group_concat(folder || '|' || resolution, ' ') FROM (SELECT * FROM movie ORDER BY id)")" = "Film (2020)|1080p Film Returns ($year)|any"
 expect "the add made the category films, with no Newznab category" \
@@ -126,6 +132,12 @@ expect "and it is the only file in the library" test "$(cat "$d/library-tree.txt
 has_it() { [ "$(state_of /movies/1)" = have ]; }
 wait_until 60 has_it
 expect "its page says Have" has_it
+page "/movies?view=posters&preview=1" > "$d/posters.html"
+expect "the poster view opens a preview of Film" grep -q '<h2>Film (2020)</h2>' "$d/posters.html"
+page /movies/1/movie.nfo > "$d/movie.nfo"
+expect "the metadata names Film and its TMDB id" grep -q '<movie><title>Film</title>.*>603</uniqueid>' "$d/movie.nfo"
+page /movies/discover/recommendations/603 > "$d/recommendations.html"
+expect "the other movie is a recommendation and already watched" grep -q 'href="/movies/2">Added' "$d/recommendations.html"
 requests() { indexer_synced "$url" "$RUN/movies-indexer.requests" && grep -v '^other ' "$RUN/movies-indexer.requests" > "$1"; }
 requests "$d/indexer-requests.txt"
 expect "it was asked for by its ids, in the movies category" \
@@ -140,8 +152,8 @@ expect "and its folder below .fusenet is gone" test -z "$(find "$library/.fusene
 expect "Film Returns says that it is in cinemas" sh -c "printf %s \"\$1\" | grep -q '>In cinemas<'" _ "$(page /movies/2)"
 expect "the watcher never asked for it" test "$(grep -c 'tmdbid=604' "$d/indexer-requests.txt")" = 0
 expect "a person's Search of it is taken" test "$(post /movies/2/search | cut -d' ' -f1)" = 303
-searched() { test "$(db 'SELECT note FROM movie_search WHERE movie = 2 AND finished IS NOT NULL')" = 'nothing found'; }
-wait_until 60 searched
+searched() { test "$(db 'SELECT note FROM movie_search WHERE movie = 2 AND finished IS NOT NULL')" = 'only a cam found'; }
+expect "the manual search finishes with only a cam found" wait_until 60 searched
 requests "$d/indexer-requests-after-search.txt"
 expect "it asks the indexer, finds only a telesync, and leaves it" \
   sh -c "grep -q 'tmdbid=604' '$d/indexer-requests-after-search.txt' && [ \$(grep -c '^download ' '$d/indexer-requests-after-search.txt') = 1 ]"
@@ -155,6 +167,24 @@ expect "and is had at once, from the file in its folder" \
   test "$(db 'SELECT file, file_size, file_quality FROM movie WHERE id = 3')" = 'Film (2020)/Film (2020) [1080p WEB-DL].mkv|300000|1080p WEB-DL'
 requests "$d/indexer-requests-after-readd.txt"
 expect "with no other download" test "$(grep -c '^download ' "$d/indexer-requests-after-readd.txt")" = 1
+
+# --- an extra library keeps a separate copy of the same title
+extra=$RUN/extra-films
+mkdir -p "$extra/Film (2020)"
+cp "$filed" "$extra/Film (2020)/copy.mkv"
+expect "Settings accepts a separate movie library" \
+  test "$(post /settings/library/roots source=movies "path=$extra")" = "303 $WEB_URL/settings/import"
+expect "the default copy stays in place on removal" \
+  test "$(post /movies/3/remove)" = "303 $WEB_URL/movies"
+send /settings/library/preview source=movies root=1 > "$d/extra-preview.html"
+stamp=$(sed -n 's/.*name="stamp" value="\([0-9a-f]*\)".*/\1/p' "$d/extra-preview.html" | head -1)
+expect "the second library offers its copy for import" grep -q 'copy.mkv' "$d/extra-preview.html"
+send /settings/library/apply source=movies root=1 "stamp=$stamp" pick=0 match-0=603 video-0=0 > "$d/extra-imported.html"
+expect "the second copy is stored against its own root" \
+  test "$(db 'SELECT root_id, file FROM movie WHERE tmdb = 603')" = '1|Film (2020)/copy.mkv'
+expect "a root with a movie cannot be removed" \
+  test "$(post /settings/library/roots/remove root=1 | cut -d' ' -f1)" = 409
+expect "both copies are unchanged" cmp "$filed" "$extra/Film (2020)/copy.mkv"
 
 expect "no key of TMDB or the indexer, the refused one included, is in a log, an output or the database" \
   sh -c "! grep -rqE '$TMDB_KEY|$wrong_key|$indexer_key' '$WEB_DIR/fusenet.db'* '$WEB_DIR/logs' '$RUN/web.out' '$RUN/web.err'"

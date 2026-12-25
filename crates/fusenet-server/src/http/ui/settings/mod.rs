@@ -17,13 +17,18 @@
 //! that a typo in one field does not cost the others; it is `no-store`, and no other answer has it.
 
 mod apps;
+mod automation;
+mod bulk;
 mod categories;
 mod downloads;
 mod form;
 pub mod import;
 mod library;
+mod migrate;
 mod movies;
 mod notifications;
+mod rss;
+mod scan;
 mod security;
 mod series;
 mod servers;
@@ -93,6 +98,12 @@ impl Which {
 /// What a button of a Settings page asks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
+    Automation(bool),
+    Bulk(bool),
+    Rss,
+    Scan(bool),
+    Root(bool),
+    Migrate(bool),
     Servers(servers::Action),
     Categories(categories::Action),
     Downloads,
@@ -112,7 +123,18 @@ pub fn parse(path: &str) -> Option<Action> {
     match parts.as_slice() {
         ["servers", rest @ ..] => servers::parse(rest).map(Action::Servers),
         ["categories", rest @ ..] => categories::parse(rest).map(Action::Categories),
+        ["downloads", "automation"] => Some(Action::Automation(false)),
+        ["downloads", "schedule"] => Some(Action::Automation(true)),
+        ["downloads", "rss"] => Some(Action::Rss),
         ["downloads", "save"] => Some(Action::Downloads),
+        ["library", "catalogue"] => Some(Action::Migrate(false)),
+        ["library", "migrate"] => Some(Action::Migrate(true)),
+        ["library", "roots"] => Some(Action::Root(false)),
+        ["library", "roots", "remove"] => Some(Action::Root(true)),
+        ["library", "preview"] => Some(Action::Scan(false)),
+        ["library", "manage"] => Some(Action::Bulk(false)),
+        ["library", "edit"] => Some(Action::Bulk(true)),
+        ["library", "apply"] => Some(Action::Scan(true)),
         ["series", "save"] => Some(Action::Series),
         ["movies", rest @ ..] => movies::parse(rest).map(Action::Movies),
         ["notifications", rest @ ..] => notifications::parse(rest).map(Action::Notifications),
@@ -262,6 +284,12 @@ pub async fn run(
         Action::Categories(action) => categories::run(visit, chrome, who, action, fields).await,
         Action::Downloads => downloads::run(visit, chrome, fields).await,
         Action::Series => series::run(visit, chrome, fields).await,
+        Action::Automation(save) => automation::run(visit, chrome, fields, save).await,
+        Action::Rss => rss::run(visit, chrome, fields).await,
+        Action::Bulk(apply) => bulk::run(visit, chrome, fields, apply).await,
+        Action::Migrate(apply) => migrate::run(visit, chrome, fields, apply).await,
+        Action::Root(remove) => import::root(visit, fields, remove).await,
+        Action::Scan(apply) => scan::run(visit, chrome, fields, apply).await,
         Action::Movies(action) => movies::run(visit, chrome, action, fields).await,
         Action::Notifications(action) => notifications::run(visit, chrome, action, fields).await,
         Action::Apps(action) => apps::run(visit, chrome, who, action, fields).await,

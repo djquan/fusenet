@@ -12,7 +12,7 @@ The hostile input here is a release name from an indexer and a JSON answer from 
 | `release::Numbering` | `Episodes { season, episodes }` for `S01E02`, `S01E02E03`, `S01E02-E04`, `S01E02-04`, `S01E01-S01E03`, `1x02`, `S01.E02`, `S01.EP02` and `Season 1 Episode 2`; `Season { season }` for `S01`, `S01.COMPLETE` and `Season 1`, never for a part of a season (`S01.Vol.1`, `S01.Part.1`, `S01.Disc.1`, `S01.Extras`); `Daily(AirDate)` for `2024.01.15` and `2024-01-15` |
 | `release::parse_as`, `Scheme` | The same for a show whose releases number its episodes by `Seasons` (what `parse` does), by `Daily` air date or by `Absolute` number. It also reads `Numbering::Absolute` (`Show - 05`, `Show - 01-12`), `Numbering::InSeason` (`Show S2 - 05`), more forms of a date (`15.01.2024`, `20240115`, `15 Jan 2024`) and a second numbering beside the first (`Release::also`) |
 | `Numbers` | Which episodes of a show those are, from the episodes TVmaze lists: `episodes(release, posted)` is one answer or `None`, never a guess between two |
-| `Quality`, `Resolution`, `Source` | `480p`, `576p`, `720p`, `1080p` (and `1080i`), `2160p` (`4K`, `UHD`); `HDTV` (and `PDTV`, `SDTV`) as `Tv`, `WEBRip`, `WEB-DL` (and `WEB`), `BluRay` (and `BDRip`, `BRRip`) and `REMUX`. Read from the words after the numbering, the first of each. Each has one text (`1080p`, `WEB-DL`, `1080p WEB-DL`, `unknown`, and `any` or a resolution for `choose::ResolutionFilter`) that `Display` writes and `FromStr` reads in any case, which is how a store keeps them |
+| `Quality`, `Resolution`, `Source` | `480p`, `576p`, `720p`, `1080p` (and `1080i`), `2160p` (`4K`, `UHD`); `HDTV` (and `PDTV`, `SDTV`) as `Tv`, `WEBRip`, `WEB-DL` (and `WEB`), `BluRay` (and `BDRip`, `BRRip`) and `REMUX`. Read from the words after the numbering, the first of each. Each has one text (`1080p`, `WEB-DL`, `1080p WEB-DL`, `unknown`, and `any`, a profile key or a resolution for `choose::ResolutionFilter`) that `Display` writes and `FromStr` reads in any case, which is how a store keeps them |
 | `title::key` | The key two spellings of a title share: lowercase, `&` read as `and`, a Latin letter with a mark (Latin-1 Supplement and Latin Extended-A) read as the letter without it, every run of other characters dropped, a last word that is a year (1900 to 2099) dropped when a word comes before it |
 | `title::Name::new` | A title or a release's show part read for comparing: its `key`, the `year` that ended it, which the key leaves out, and the key `without_country` when its last word is `us`, `uk`, `au`, `nz` or `ca` and a word comes before it |
 | `title::worth` -> `Worth` | What another title of a show is good for: a release that has it is the show, or is it only when an id agrees (too short, or of common words), or never (a season's or a part's title, or one of another year) |
@@ -193,9 +193,58 @@ fn main() {
 
 These examples run as doctests (`cargo test -p fusenet-tv --doc`).
 
+## Scene numbering
+
+On a show's page, **Scene numbering** maps release numbers on the left to TVmaze numbers on the right. For example, if the second half of season one starts at episode 9 and is released as season two, enter `S02E01-08 = S01E09`. The watcher searches for S02E01 and saves it under S01E09. With absolute numbering, `#13-24 = S02E01` maps releases 13 through 24 to season two, episodes 1 through 12.
+
+Each line maps one episode or a contiguous range within one season. Enter every range that changes. A reassigned number no longer names its former episode. In each numbering system, each source and each destination can appear only once. The destination episodes must exist. Clear the field to restore the listing. The form accepts up to 64 lines, 4096 bytes and 1024 mapped episodes. A live download prevents a change until it finishes.
+
+**Compare releases** on a season or movie opens Search with that title's rules. The best choices are relative to the visible page. A rejected release shows the first rule it failed. **Below cutoff** on Wanted includes monitored files below their resolution or score target with upgrades enabled, even after their upgrade window closes.
+
 ## What replaces a file
 
-`upgrade::Wish` is the resolution wanted and whether a lower one is taken until it is found. `takes(resolution)` says what may be taken, `rank(picture)` in which order, and `beats(offer, held, now)` whether an offer replaces the file that is here: within 14 days of the first file a higher resolution up to the wanted one or a `PROPER` of the same quality, and at any time any release of at least the file's resolution once a person asked for another. `may_give_way(held, now)` says whether anything could replace the file, and `seeks(held, now)` whether a better one is searched for and not only taken from a feed: it is below the wanted resolution, or a person asked. Series and movies both ask it.
+The default `Any` keeps the order above. Both pickers also take the following profiles. A profile aims for one resolution. The option to accept lower resolutions works as it does for an exact resolution.
+
+| Profile | Key | Cutoff | Preference at the same resolution |
+| --- | --- | --- | --- |
+| Efficient | `efficient` | 720p | HEVC, then smaller known size |
+| Balanced | `balanced` | 1080p | WEB-DL |
+| High quality | `high-quality` | 1080p | Blu-ray encode |
+| 4K | `uhd` | 2160p | HDR or Dolby Vision, then WEB-DL |
+| Maximum | `maximum` | 2160p | Remux |
+
+The Release rules panel on a show or movie sets an upgrade window of 1 to 90 days, a delay of 0 to 10,080 minutes from posting, whole-release size limits in MiB, and a minimum format score. A delay requires a posting date and a size limit requires a known size. Zero disables a size limit. For a monitored item the watcher schedules a new search when the earliest otherwise eligible release reaches the minimum age. The search checks current offers and rules again, including the upgrade window.
+
+### Saved profiles
+
+After saving a show's or movie's release rules, open **Saved profiles** and enter a name. **Save current profile** copies its resolution, upgrade setting, window, delay, size limits and custom formats. Use **Apply profile** on another title to copy the saved settings. Later edits to either title and deletion of the saved profile leave other copies unchanged. Names must be unique and at most 64 characters. You can save up to 128 profiles.
+
+### Custom formats
+
+Enter one rule per line in **Release rules**, up to 64 lines and 4096 bytes in total. Each line tests words in the indexer's release name. The picker has no access to the audio tracks or video stream before download. Use `|` to list spellings that count as a single match. Each term can be up to 128 bytes. Matching ignores case and treats punctuation as spaces.
+
+| Goal | Example |
+| --- | --- |
+| Require an English or multilingual tag | `require English\|ENG\|MULTI` |
+| Prefer HEVC video | `+10 HEVC\|H.265\|H265\|x265` |
+| Prefer TrueHD, DTS-HD MA or Atmos audio | `+6 TrueHD\|DTS-HD MA\|Atmos` |
+| Prefer HDR10 or Dolby Vision | `+4 HDR10\|HDR10Plus\|Dolby Vision\|DV\|DoVi` |
+| Prefer a release group | `+3 group:GREAT` |
+| Exclude a group | `reject group:BAD` |
+| Prefer a movie cut | `+8 edition:Director's Cut\|edition:Extended` |
+| Penalize a theatrical release | `-2 edition:Theatrical` |
+
+Every `require` line must match and any `reject` match rules the release out. A required or positively weighted language such as `German` permits a matching movie dub. A `group:` term matches the final group after a hyphen. A movie's `edition:` term looks for cut names before the year and tags after it. It recognizes `Directors.Cut`, `Director's.Cut` and `DC` as the same cut. Extended editions can also be labelled `Extended.Cut`, `Extended.Edition` or `Extended.Version`.
+
+Each matching weight adds to the score once, even if two alternatives match. For example, the video, audio and HDR preferences above award 20 points to a release tagged `HEVC.TrueHD.Atmos.HDR10`. The default minimum is zero. Lower it to admit negative scores. **Compare releases** shows the score or the first rejection. The picker ranks accepted releases by resolution, then score, then the profile's preferences, source and revision.
+
+### When a file can change
+
+With upgrades enabled, the picker can take a lower resolution until the selected profile or exact resolution is available. The window starts at the first file and defaults to 14 days. During it, the watcher searches for files below the resolution cutoff and can take a later revision of identical quality from a feed. By default a better source or a higher format score alone leaves the file in place. Use **Replace** to request another release after the window closes or at the same resolution. See `upgrade::Wish` for the shared movie and series rules.
+
+For same-resolution upgrades, select a resolution or quality profile, enable **Accept lower until it is found** and enter an **Upgrade score cutoff**. Leave the field blank to turn these upgrades off. For example, with a target of 10 and rules `+6 HEVC` and `+4 Atmos`, a file at zero points can improve to 6 and then 10. The score must increase and the revision cannot decrease. At 10 points the watcher stops looking for extra points. Resolution upgrades and newer revisions stay eligible under their own rules.
+
+The watcher rescores the original release name under the current rules. A file without a known release name or a file found on disk gets no automatic score upgrade. The minimum score still applies to every new release. When the score target is set, **Below cutoff** shows the known file score and target.
 
 ## Tests
 

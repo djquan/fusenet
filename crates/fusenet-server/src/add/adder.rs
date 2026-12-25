@@ -300,8 +300,30 @@ impl Adder {
         );
         // The import files what is in the post, so a release of a library is unpacked whatever the
         // settings leave to another program.
-        let (output_dir, pp) = if matches!(along, Along::Library(..)) {
-            let incoming = chosen.output_dir.join(crate::collect::INCOMING);
+        let (output_dir, pp) = if let Along::Library(_, grab) = &along {
+            let (kind, id) = match grab {
+                LibraryGrab::Movie(entry) => {
+                    (crate::store::LibraryKind::Movies, entry.pick.movie.get())
+                }
+                LibraryGrab::Series(entry) => {
+                    (crate::store::LibraryKind::Series, entry.pick.series.get())
+                }
+            };
+            let root = self.store.title_root(kind, id).await?;
+            let target = match root {
+                None => chosen.output_dir,
+                Some(path) => {
+                    let root = crate::collect::Library::of(snap, kind, chosen.category.as_str())
+                        .at(Some(&path));
+                    if !root.is_there(&self.store).await? {
+                        return Err(
+                            StoreError::Io(std::io::Error::other("library unavailable")).into()
+                        );
+                    }
+                    root.root().to_owned()
+                }
+            };
+            let incoming = target.join(crate::collect::INCOMING);
             (incoming, chosen.pp.max(Pp::Unpack))
         } else {
             (chosen.output_dir, chosen.pp)

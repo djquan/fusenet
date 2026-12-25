@@ -519,6 +519,36 @@ exit 6 unsupported_archive
 fusenet: unsupported archive: more than 1048576 entries
   run the same command with --no-unpack to put the archive in the output, then unpack it with another tool
 
+## UnwantedFile
+exit 4 extract_failed
+fusenet: the download contains an unwanted file: setup.exe
+  the files are kept in the work directory. Check the cleanup rules in [downloads] before retrying
+
+## EmptyOutput
+exit 4 extract_failed
+fusenet: cleanup would remove every file in the download
+  the files are kept in the work directory. Check the cleanup rules in [downloads] before retrying
+
+## ExtractFailed: DecoderUnavailable
+exit 4 extract_failed
+fusenet: cannot unpack post.part1.rar: extended unpacking needs /usr/bin/7z and /usr/bin/prlimit
+  the volumes are kept in the work directory; run the same command with --no-unpack to put them in the output as they are
+
+## ExtractFailed: DecoderFailed
+exit 4 extract_failed
+fusenet: cannot unpack post.part1.rar: 7-Zip could not read the archive or verify its contents
+  the volumes are kept in the work directory; run the same command with --no-unpack to put them in the output as they are
+
+## ExtractFailed: ArchiveLimit
+exit 4 extract_failed
+fusenet: cannot unpack post.part1.rar: the archive exceeds the limits for extended unpacking
+  the volumes are kept in the work directory; run the same command with --no-unpack to put them in the output as they are
+
+## ExtractFailed: SpecialFile
+exit 4 extract_failed
+fusenet: cannot unpack post.part1.rar: the archive contains a link or a special file
+  the volumes are kept in the work directory; run the same command with --no-unpack to put them in the output as they are
+
 ## ExtractFailed: MissingVolume { volume: 2 }
 exit 4 extract_failed
 fusenet: cannot unpack post.part1.rar: volume 2 is missing
@@ -793,11 +823,11 @@ warning: 2 files (5 segments) never arrived and their names gave no clue; every 
 json kind: uncovered_segments_missing
 
 ## download: ArchiveLeftPacked { name: "post.7z", format: SevenZip }
-warning: post.7z is a 7z archive; fusenet does not unpack that format, so it is in the output as it was posted
+warning: post.7z is a 7z archive; it stays packed by default. Use --unpack-archives to extract it
 json kind: archive_left_packed
 
 ## download: ArchiveLeftPacked { name: "post.zip", format: Zip }
-warning: post.zip is a zip archive; fusenet does not unpack that format, so it is in the output as it was posted
+warning: post.zip is a zip archive; it stays packed by default. Use --unpack-archives to extract it
 json kind: archive_left_packed
 
 ## download: EventsDropped { count: 12 }

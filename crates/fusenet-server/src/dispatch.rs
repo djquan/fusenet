@@ -526,10 +526,15 @@ impl Actor {
             if self.watch_disks(engine.as_ref()).await? {
                 continue;
             }
-            let pause = self.store.pause_state().await?;
+            let mut pause = self.store.pause_state().await?;
             if pause_over(&pause, now) {
                 self.store.resume_user().await?;
                 continue;
+            }
+            let policy = self.slot.policy();
+            let exhausted = policy.exhausted(&self.status);
+            if policy.paused || exhausted {
+                pause.pause_user(None);
             }
             let rows = self.queue().await?;
             self.board.holds(hold::held(&rows));
@@ -549,7 +554,7 @@ impl Actor {
             let world = World {
                 rows: &rows,
                 pause: &pause,
-                engine: engine.is_some(),
+                engine: engine.is_some() && !exhausted,
                 owned: &owned,
                 running: &running,
                 preemption: self.timing.preemption,
@@ -633,7 +638,7 @@ impl Actor {
             if let Some(Run::Following(run)) =
                 self.runs.iter_mut().find(|run| run.nzo() == &row.nzo_id)
             {
-                let want = paused_in_place(row, pause);
+                let want = paused_in_place(row, pause) || self.slot.policy().quota;
                 if want != run.paused {
                     if want {
                         run.control.pause().await;
@@ -765,7 +770,17 @@ impl Actor {
         let Some(nzb) = row.nzb().cloned() else {
             return Ok(());
         };
-        let servers = self.status.usable();
+        let mut servers = self.status.usable();
+        let policy = self.slot.policy();
+        if policy.quota {
+            return Ok(());
+        }
+        if !servers.is_empty() {
+            servers.retain(|s| !policy.blocked.contains(&s.name));
+            if servers.is_empty() {
+                return Ok(());
+            }
+        }
         if servers.is_empty() {
             return self.stop_row(&row, refused_logins(), row.bytes_done).await;
         }
@@ -792,10 +807,17 @@ impl Actor {
                     return self.stop_row(&row, stopped, row.bytes_done).await;
                 }
             };
-            match engine
-                .submit_to(configs.clone(), bytes, engine_options(&row, &target))
-                .await
-            {
+            let mut options = engine_options(&row, &target);
+            options.output_policy = (self.rules)().output_policy;
+            // The library importer needs the original video names to match episode numbers.
+            if row.source.is_library_grab() {
+                options.output_policy.sort_format = None;
+            }
+            let category = row.category.as_str();
+            if category != "*" {
+                options.output_policy.category = Some(category.to_owned());
+            }
+            match engine.submit_to(configs.clone(), bytes, options).await {
                 Ok(handle) => {
                     return self
                         .follow(row, target, nzb.content, handle, engine, servers)

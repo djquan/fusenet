@@ -474,3 +474,81 @@ async fn an_answer_that_is_no_movie_changes_nothing() {
     ));
     assert!(world.app.movies().list().await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn following_a_collection_adds_only_new_entries_and_leaves_removals_alone() {
+    use fusenet_tv::tmdb::Group;
+    let mut world = world().await;
+    let movies = world.app.movies().clone();
+    let collection = Group::Collection(9);
+    let series = |n| {
+        (1..=n)
+            .map(|id| FakeMovie::new(id, format!("Part {id}"), None).collection(9, "Harbor"))
+            .collect()
+    };
+    world.tmdb.set_movies(series(2));
+    movies.follow(collection, false, any()).await.unwrap();
+    world.step().await;
+    assert!(
+        movies.list().await.unwrap().is_empty(),
+        "the first two are excluded"
+    );
+    let asked = world.tmdb.requests();
+    world.tmdb.set_movies(series(3));
+    world.step().await;
+    assert_eq!(
+        world.tmdb.requests(),
+        asked,
+        "a wake is not a reason to poll"
+    );
+    world.advance(DAY);
+    world.step().await;
+    let third = movies.watched_as(3).await.unwrap().unwrap();
+    assert!(world.view(third).await.movie.monitored);
+    movies.remove(third).await.unwrap();
+    world.advance(DAY);
+    world.step().await;
+    assert!(movies.list().await.unwrap().is_empty());
+    movies.unfollow(collection).await.unwrap();
+    world.tmdb.set_movies(series(4));
+    world.advance(DAY);
+    world.step().await;
+    assert!(movies.list().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_followed_list_checks_every_page_and_keeps_existing_choices() {
+    use fusenet_tv::tmdb::Group;
+    let mut world = world().await;
+    world.tmdb.set_movies(
+        (1..=21)
+            .map(|id| FakeMovie::new(id, format!("Part {id}"), None).list(4, "List"))
+            .collect(),
+    );
+    let movies = world.app.movies().clone();
+    let first = movies
+        .add(
+            1,
+            AddMovie {
+                monitored: false,
+                ..any()
+            },
+        )
+        .await
+        .unwrap();
+    movies.follow(Group::List(4), true, any()).await.unwrap();
+    for _ in 0..22 {
+        world.step().await;
+    }
+    assert_eq!(movies.list().await.unwrap().len(), 21);
+    assert!(!world.view(first).await.movie.monitored);
+    assert_eq!(
+        world
+            .tmdb
+            .requests()
+            .iter()
+            .filter(|path| path.contains("/3/list/4"))
+            .count(),
+        2
+    );
+}

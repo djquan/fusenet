@@ -392,3 +392,127 @@ async fn a_hostile_name_is_text_and_every_button_wants_the_token() {
     assert_eq!(world.config(), before);
     assert!(world.pushover.requests().is_empty());
 }
+
+#[tokio::test]
+async fn a_local_hook_is_tested_added_and_edited_without_revealing_its_url() {
+    let receiver = fusenet_testserver::NotificationServer::start()
+        .await
+        .unwrap();
+    let w = World::start("notify-hook", "").await;
+    let endpoint = format!("{}/sensitive-hook-secret", receiver.url());
+    let fields = [
+        ("kind", "webhook"),
+        ("name", "Local"),
+        ("endpoint", endpoint.as_str()),
+        ("allow_private", "on"),
+        ("finished", "on"),
+    ];
+    let page = w.page().await;
+    for name in ["Webhook", "Discord", "Telegram", "Plex"] {
+        assert!(page.contains(&format!("Add {name}")), "{name}");
+    }
+    assert!(w.htmx("test", &fields).await.text().contains("Sent."));
+    assert_eq!(receiver.calls()[0].json["kind"], "test");
+    assert_eq!(w.post("add", &fields).await.status, 303);
+    assert!(w.config().contains(&endpoint));
+    let edit = [
+        ("kind", "webhook"),
+        ("name", "Another"),
+        ("was", "Local"),
+        ("endpoint", MASK),
+        ("allow_private", "on"),
+        ("movie", "on"),
+    ];
+    assert_eq!(w.post("0/save", &edit).await.status, 303);
+    assert!(w.config().contains(&endpoint));
+    assert!(!w.page().await.contains("sensitive-hook-secret"));
+    assert!(!w.stack.serve.log().contains("sensitive-hook-secret"));
+    assert!(
+        w.htmx("0/test", &[("where", "row"), ("was", "Another")])
+            .await
+            .text()
+            .contains("Sent.")
+    );
+    assert_eq!(receiver.calls().len(), 2);
+}
+
+#[tokio::test]
+async fn a_media_server_test_reads_the_section_and_cannot_send_a_saved_token_to_another_host() {
+    let receiver = fusenet_testserver::NotificationServer::start()
+        .await
+        .unwrap();
+    let other = fusenet_testserver::NotificationServer::start()
+        .await
+        .unwrap();
+    let w = World::start("notify-library", "").await;
+    let server = receiver.url();
+    let fields = [
+        ("kind", "plex"),
+        ("name", "TV"),
+        ("server_url", server.as_str()),
+        ("section", "5"),
+        ("plex_token", TOKEN),
+        ("episode", "on"),
+    ];
+    assert_eq!(w.post("add", &fields).await.status, 303);
+    let reply = w.htmx("0/test", &[("where", "row"), ("was", "TV")]).await;
+    assert!(reply.text().contains("Sent."));
+    assert_eq!(receiver.calls()[0].path, "/library/sections/5");
+    assert_eq!(receiver.calls()[0].token.as_deref(), Some(TOKEN));
+    let url = other.url();
+    let changed = [
+        ("kind", "plex"),
+        ("name", "TV"),
+        ("was", "TV"),
+        ("server_url", url.as_str()),
+        ("section", "5"),
+        ("plex_token", MASK),
+        ("episode", "on"),
+    ];
+    assert_eq!(w.post("0/save", &changed).await.status, 422);
+    assert!(!w.htmx("0/test", &changed).await.text().contains("Sent."));
+    assert!(other.calls().is_empty());
+    assert!(!w.page().await.contains(TOKEN));
+    assert!(!w.stack.serve.log().contains(TOKEN));
+}
+
+#[tokio::test]
+async fn bot_and_channel_tests_use_their_saved_credentials_and_hide_the_destinations() {
+    let receiver = fusenet_testserver::NotificationServer::start()
+        .await
+        .unwrap();
+    let provider = format!(
+        r#"[[notify]]
+name = "Bot"
+kind = "telegram"
+bot_token = "777:private-bot"
+chat_id = "-7711223"
+api_url = "{}"
+"#,
+        receiver.url()
+    );
+    let w = World::start("notify-bot-and-channel", &provider).await;
+    let endpoint = format!("{}/discord/hook", receiver.url());
+    let add = [
+        ("kind", "discord"),
+        ("name", "Channel"),
+        ("allow_private", "on"),
+        ("endpoint", endpoint.as_str()),
+        ("movie", "on"),
+    ];
+    assert_eq!(w.post("add", &add).await.status, 303);
+    for (row, name) in [(0, "Bot"), (1, "Channel")] {
+        let res = w
+            .htmx(&format!("{row}/test"), &[("where", "row"), ("was", name)])
+            .await;
+        assert!(res.text().contains("Sent."));
+    }
+    let calls = receiver.calls();
+    assert_eq!(calls[0].path, "/bot777:private-bot/sendMessage");
+    assert_eq!(calls[1].path, "/discord/hook");
+    let page = w.page().await;
+    for secret in ["private-bot", "-7711223", endpoint.as_str()] {
+        assert!(!page.contains(secret));
+        assert!(!w.stack.serve.log().contains(secret));
+    }
+}

@@ -387,7 +387,7 @@ fn a_leak_is_never_taken_whatever_its_id_picture_or_wish_says() {
                 ResolutionFilter::Only(Resolution::Unknown),
             ] {
                 movie.wish = Wish {
-                    resolution,
+                    resolution: resolution.clone(),
                     upgrade: true,
                 };
                 let is = parse(name).unwrap();
@@ -473,6 +473,7 @@ fn a_blocked_release_is_left_and_a_file_is_replaced_by_what_beats_it_alone() {
             revision: 1,
         },
         first: Some(NOW - 60),
+        score: None,
         replace: false,
     };
     assert_eq!(choose(&movie, Some(&held), &[offer(name)], NOW), None);
@@ -527,4 +528,110 @@ fn a_blocked_match_rules_out_both_only_leaks_and_only_other_resolutions() {
         offers.reverse();
         assert_eq!(refused(&movie, &offers), None);
     }
+}
+
+#[test]
+fn a_movies_profile_selects_the_source_at_the_cutoff() {
+    let mut movie = wanted("Quiet Harbor", 2019);
+    let names = [
+        "Quiet.Harbor.2019.2160p.BluRay.x265-A",
+        "Quiet.Harbor.2019.2160p.WEB-DL.H265-B",
+        "Quiet.Harbor.2019.1080p.WEB-DL.H264-C",
+    ];
+    for (profile, which) in [("maximum", 0), ("uhd", 1), ("balanced", 2)] {
+        movie.wish.resolution = profile.parse().unwrap();
+        assert_eq!(best(&movie, &names), Some(names[which]));
+    }
+}
+
+#[test]
+fn efficient_prefers_hevc_and_4k_prefers_hdr() {
+    let mut movie = wanted("Quiet Harbor", 2019);
+    for (profile, size, preferred) in [
+        ("efficient", "720p", "HEVC"),
+        ("efficient", "720p", "H.265"),
+        ("uhd", "2160p", "HDR10"),
+        ("uhd", "2160p", "Dolby.Vision"),
+    ] {
+        movie.wish.resolution = profile.parse().unwrap();
+        let plain = format!("Quiet.Harbor.2019.{size}.WEB-DL.x264-A");
+        let better = format!("Quiet.Harbor.2019.{size}.WEB-DL.{preferred}-B");
+        assert_eq!(best(&movie, &[&plain, &better]), Some(better.as_str()));
+    }
+}
+
+#[test]
+fn a_preferred_edition_beats_a_better_source_and_an_explicit_language_permits_a_dub() {
+    let mut movie = wanted("Quiet Harbor", 2019);
+    movie.wish.resolution = "1080p|14|0|0|0|0|+10 Director's Cut\nrequire German"
+        .parse()
+        .unwrap();
+    let names = [
+        "Quiet.Harbor.2019.GERMAN.1080p.BluRay.x265-A",
+        "Quiet.Harbor.2019.Director.s.Cut.German.1080p.WEB-DL.x264-B",
+        "Quiet.Harbor.2019.Director.s.Cut.1080p.REMUX.x265-C",
+    ];
+    assert_eq!(best(&movie, &names), Some(names[1]));
+    movie.wish.resolution = "1080p|14|0|0|0|0|+10 x265".parse().unwrap();
+    assert_eq!(best(&movie, &names), Some(names[2]));
+}
+
+#[test]
+fn edition_rules_recognize_scene_spellings_and_ignore_the_movie_title_and_group() {
+    let mut movie = wanted("Quiet Harbor", 2019);
+    let profile = "balanced|14|0|0|0|0|+20 edition:Director’s Cut\n+10 edition:Extended\nreject edition:Theatrical";
+    movie.wish.resolution = profile.parse().unwrap();
+    assert_eq!(movie.wish.resolution.to_string(), profile);
+    let plain = "Quiet.Harbor.2019.1080p.WEB-DL-DC";
+    let extended = "Quiet.Harbor.2019.EXTENDED.EDITION.1080p.BluRay-HIGH";
+    let theatrical = "Quiet.Harbor.2019.THEATRICAL.1080p.WEB-DL-GRP";
+    assert_eq!(best(&movie, &[plain, extended]), Some(extended));
+    assert_eq!(best(&movie, &[theatrical]), None);
+    for spelling in ["DIRECTORS.CUT", "Director's.Cut", "Director.s.Cut", "DC"] {
+        let name = format!("Quiet.Harbor.2019.{spelling}.1080p.BluRay-DC");
+        assert_eq!(
+            best(&movie, &[extended, &name]),
+            Some(name.as_str()),
+            "{spelling}"
+        );
+    }
+    let pre_year = "Quiet.Harbor.Directors.Cut.2019.1080p.BluRay-GRP";
+    assert_eq!(best(&movie, &[extended, pre_year]), Some(pre_year));
+    let mut named = wanted("Extended Stay", 2019);
+    named.wish.resolution = "1080p|14|0|0|0|0|require edition:Extended".parse().unwrap();
+    assert_eq!(best(&named, &["Extended.Stay.2019.1080p.WEB-DL-GRP"]), None);
+    assert_eq!(
+        best(&named, &["Extended.Stay.2019.1080p.WEB-DL-EXTENDED"]),
+        None
+    );
+    assert!(
+        "any|14|0|0|0|0|require edition:"
+            .parse::<fusenet_tv::choose::ResolutionFilter>()
+            .is_err()
+    );
+}
+
+#[test]
+fn a_scored_movie_reports_the_same_format_points_it_uses_to_choose() {
+    let mut movie = wanted("Quiet Harbor", 2019);
+    movie.wish.resolution =
+        "uhd|30|0|0|0|17|require English|ENG|MULTI\n+8 HEVC|H.265|x265\n+6 TrueHD|DTS-HD MA|Atmos\n+4 HDR10|Dolby Vision|DV\n+3 group:GREAT"
+            .parse().unwrap();
+    let preferred = "Quiet.Harbor.2019.ENG.2160p.WEB-DL.H.265.HEVC.TrueHD.Atmos.Dolby.Vision-GREAT";
+    let other = "Quiet.Harbor.2019.MULTI.2160p.BluRay.x265.DTS-HD.MA.DV-OTHER";
+    let wrong = "Quiet.Harbor.2019.MULTI.2160p.WEB-DL.x265.DV-GREAT";
+    assert_eq!(
+        fusenet_tv::movie::assess(&movie, None, &offer(preferred), 0)
+            .unwrap()
+            .1,
+        21
+    );
+    assert_eq!(
+        fusenet_tv::movie::assess(&movie, None, &offer(other), 0)
+            .unwrap()
+            .1,
+        18
+    );
+    assert_eq!(best(&movie, &[wrong]), None);
+    assert_eq!(best(&movie, &[other, wrong, preferred]), Some(preferred));
 }

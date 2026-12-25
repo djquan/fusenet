@@ -166,11 +166,11 @@ const CALENDAR: &str = concat!(
 );
 
 /// The movies that are looked for and are not here, each with whether a live grab is of it.
-const MOVIES_AWAITED: &str = "SELECT id, title, year, cinemas, digital, physical, \
+const MOVIES_AWAITED: &str = "SELECT id, title, year, cinemas, digital, physical, availability, \
        EXISTS (SELECT 1 FROM movie_grab g WHERE g.movie = movie.id AND g.settled IS NULL) \
      FROM movie INDEXED BY movie_missing WHERE monitored = 1 AND file IS NULL ORDER BY id";
 
-const CALENDAR_MOVIES: &str = "SELECT id, title, year, cinemas, digital, physical, tmdb, \
+const CALENDAR_MOVIES: &str = "SELECT id, title, year, cinemas, digital, physical, availability, tmdb, \
        coalesce(refreshed, added) FROM movie WHERE monitored = 1 ORDER BY id";
 
 fn time(row: &Row<'_>, at: usize) -> rusqlite::Result<Option<Timestamp>> {
@@ -207,6 +207,7 @@ fn movie(row: &Row<'_>) -> rusqlite::Result<MovieDays> {
         title: row.get(1)?,
         year: row.get(2)?,
         dates: ReleaseDates {
+            availability: super::movies::availability(row, 6)?,
             cinemas: time(row, 3)?,
             digital: time(row, 4)?,
             physical: time(row, 5)?,
@@ -260,7 +261,7 @@ fn week(
         })
     })?;
     let awaited = all(conn, MOVIES_AWAITED, [], |row| {
-        Ok((movie(row)?, row.get::<_, bool>(6)?))
+        Ok((movie(row)?, row.get::<_, bool>(7)?))
     })?;
     let mut coming_movies = Vec::new();
     let mut wanted_movies = 0;
@@ -332,9 +333,9 @@ impl Store {
                 };
                 let movies = all(&tx, CALENDAR_MOVIES, [], |row| {
                     Ok(CalendarMovie {
-                        tmdb: row.get(6)?,
+                        tmdb: row.get(7)?,
                         movie: movie(row)?,
-                        read: Timestamp::from_secs(row.get(7)?),
+                        read: Timestamp::from_secs(row.get(8)?),
                     })
                 })?;
                 Ok((episodes.into_iter().filter(within).collect(), movies))

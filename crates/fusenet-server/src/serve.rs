@@ -273,6 +273,10 @@ pub async fn run(options: ServeOptions) -> Result<Stopped, ServeError> {
         .map_err(io_error("cannot start the config writer"))?;
     remember_credentials(&store, &writer, &live).await?;
     seed_default_categories(&store, &writer).await?;
+    crate::automation::Plan::load(&store)
+        .await?
+        .apply(&store, &live, crate::domain::Timestamp::now(), false)
+        .await?;
     let dispatcher = start_dispatcher(&store, &live).await?;
 
     let indexers = Indexers::open(store.clone(), Arc::clone(&live), Clock::system())
@@ -368,6 +372,8 @@ pub async fn run(options: ServeOptions) -> Result<Stopped, ServeError> {
     Watch::new(app.clone()).spawn();
     movies::Watch::new(app.clone()).spawn();
     Notify::new(app.clone()).spawn();
+    let rss = tokio::spawn(crate::rss::run(app.clone()));
+    let automation = tokio::spawn(crate::automation::run(app.clone()));
     tracing::info!(%listen, "listening");
 
     let stopped = loop {
@@ -382,6 +388,8 @@ pub async fn run(options: ServeOptions) -> Result<Stopped, ServeError> {
         }
     };
     tracing::info!(?stopped, "stopping");
+    rss.abort();
+    automation.abort();
     app.hub().close();
     let _ = stop.send(());
     tokio::select! {
@@ -449,6 +457,7 @@ async fn start_dispatcher(store: &Store, live: &Arc<Live>) -> Result<Dispatcher,
                     .download_free
                     .map(ByteSize::bytes),
                 history_retention: snapshot.settings.downloads.history_retention,
+                output_policy: snapshot.settings.downloads.output_policy.clone(),
                 scripts: ScriptRules {
                     dir: snapshot.dirs.scripts.clone(),
                     timeout: snapshot.settings.downloads.script_timeout,

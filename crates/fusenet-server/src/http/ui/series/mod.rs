@@ -12,7 +12,7 @@
 //!   GET  /series/{id}/live?since=&rows=&searches=&later=&open=   the poller of a show's page: what differs now
 //!   GET  /series/wanted/live?show7=&searches=        the poller of Wanted, the same
 //!   POST /series/add/{tvmaze}            Series::add ──► /series/{id}
-//!   POST /series/{id}/remove | search | monitor | unmonitor | resolution | numbering
+//!   POST /series/{id}/remove | search | monitor | unmonitor | resolution | numbering | scene
 //!   POST /series/{id}/title | title/{tid}/remove    another title of the show
 //!   POST /series/{id}/season/{n}/search | monitor | unmonitor
 //!   POST /series/{id}/episode/{eid}/search | monitor | unmonitor | replace | keep
@@ -108,12 +108,15 @@ pub enum Action {
     Resolution(SeriesId),
     /// Number the show as the form says from now on.
     Numbering(SeriesId),
+    /// Set the release numbers that differ from TVmaze.
+    Scene(SeriesId),
     /// Find the show by the title the form names too.
     AddTitle(SeriesId),
     /// Find the show by this other title of it no more.
     RemoveTitle(SeriesId, TitleId),
     /// Ask for another file in the place of the one the episode has, or keep that one.
     Replace(SeriesId, EpisodeId, bool),
+    Media(SeriesId, EpisodeId),
 }
 
 #[derive(Clone, Copy)]
@@ -173,6 +176,7 @@ pub fn parse(path: &str) -> Option<Action> {
         [id, "remove"] => show_id(id).map(Action::Remove),
         [id, "resolution"] => show_id(id).map(Action::Resolution),
         [id, "numbering"] => show_id(id).map(Action::Numbering),
+        [id, "scene"] => show_id(id).map(Action::Scene),
         [id, "title"] => show_id(id).map(Action::AddTitle),
         [id, "title", title, "remove"] => {
             Some(Action::RemoveTitle(show_id(id)?, TitleId::new(row(title)?)))
@@ -181,6 +185,9 @@ pub fn parse(path: &str) -> Option<Action> {
         [id, "season", season, verb] => {
             let season = u16::try_from(number(season)?).ok()?;
             Some(Verb::of(verb)?.on(SeriesTarget::Season(show_id(id)?, season)))
+        }
+        [id, "episode", episode, "media"] => {
+            Some(Action::Media(show_id(id)?, episode_id(episode)?))
         }
         [id, "episode", episode, "replace"] => {
             Some(Action::Replace(show_id(id)?, episode_id(episode)?, true))
@@ -212,6 +219,7 @@ pub(in crate::http::ui) fn refused(error: &SeriesError) -> Response<Body> {
         SeriesError::Already(_)
         | SeriesError::TwoShows(..)
         | SeriesError::NoIndexer
+        | SeriesError::LibraryChanged
         | SeriesError::Fetching => StatusCode::CONFLICT,
         SeriesError::NotATitle => {
             return reply::text(StatusCode::BAD_REQUEST, "the form is not valid");
@@ -313,6 +321,26 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
     let sort = Sort::parse(visit.params.get("sort").unwrap_or_default());
     let mut lines: Vec<Line> = shows.into_iter().map(Line::of).collect();
     sort.apply(&mut lines);
+    if visit.params.get("view") == Some("posters") {
+        let cards = lines
+            .into_iter()
+            .map(|show| super::media::Card {
+                id: show.id.get(),
+                title: show.heading,
+                status: format!("{} · {}/{}", show.status, show.had, show.aired),
+            })
+            .collect();
+        return super::media::gallery(
+            visit,
+            chrome,
+            crate::store::LibraryKind::Series,
+            cards,
+            count,
+            sort.value(),
+        )
+        .await
+        .unwrap_or_else(|error| read_failed(&SeriesError::Store(error)));
+    }
     reply::html(
         StatusCode::OK,
         render(&view::ListPage {
@@ -331,6 +359,9 @@ const WANTED_PER_PAGE: u32 = 20;
 /// `/series/wanted`, at `?page=`: the watched shows with episodes that aired and have no file, each
 /// with those episodes.
 pub async fn wanted_page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
+    if visit.params.get("cutoff") == Some("1") {
+        return super::cutoff::page(visit, chrome, crate::store::LibraryKind::Series).await;
+    }
     let page = visit
         .params
         .get("page")
@@ -410,10 +441,17 @@ pub async fn add_page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
             Err(error) => (None, Some(words(&error))),
         }
     };
-    reply::html(
-        StatusCode::OK,
-        render(&view::AddPage::new(chrome, q, hits, error)),
-    )
+    let mut page = view::AddPage::new(chrome, q, hits, error);
+    page.roots = match visit
+        .app
+        .store()
+        .roots_of(crate::store::LibraryKind::Series)
+        .await
+    {
+        Ok(roots) => roots,
+        Err(error) => return read_failed(&error.into()),
+    };
+    reply::html(StatusCode::OK, render(&page))
 }
 
 /// `/series/{id}`, or `None` for a show that is not watched.
@@ -423,6 +461,19 @@ pub async fn show_page(visit: &Visit, chrome: &Chrome, id: SeriesId) -> Option<R
         Err(SeriesError::NotFound) => return None,
         Err(error) => return Some(read_failed(&error)),
     };
+    let root = match visit
+        .app
+        .store()
+        .title_root(crate::store::LibraryKind::Series, id.get())
+        .await
+    {
+        Ok(found) => found,
+        Err(error) => return Some(read_failed(&error.into())),
+    };
+    let details = match visit.app.store().series_details(id).await {
+        Ok(details) => details,
+        Err(error) => return Some(read_failed(&SeriesError::Store(error))),
+    };
     match load(visit, id).await {
         Ok(Some(mut show)) => {
             if let Some(season) = visit.params.get("season") {
@@ -431,6 +482,12 @@ pub async fn show_page(visit: &Visit, chrome: &Chrome, id: SeriesId) -> Option<R
             Some(reply::html(
                 StatusCode::OK,
                 render(&view::ShowPage {
+                    root,
+                    details,
+                    profiles: match visit.app.store().release_profiles().await {
+                        Ok(profiles) => profiles,
+                        Err(error) => return Some(read_failed(&error.into())),
+                    },
                     chrome,
                     show: &show,
                     titles: titles.into_iter().map(model::Title::of).collect(),
@@ -686,6 +743,7 @@ pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> 
         Action::Monitor(target, on) => monitor(visit, target, on).await,
         Action::Resolution(id) => resolution(visit, id, fields).await,
         Action::Numbering(id) => numbering(visit, id, fields).await,
+        Action::Scene(id) => scene(visit, id, fields).await,
         Action::AddTitle(id) => {
             let title = field(fields, "title");
             let done = visit.app.series().add_title(id, title).await;
@@ -695,27 +753,66 @@ pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> 
             let done = visit.app.series().remove_title(id, title).await;
             retitled(visit, id, done, false).await
         }
+        Action::Media(id, episode) => {
+            let path = visit
+                .app
+                .store()
+                .series_episodes(id)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|rows| rows.episodes.into_iter().find(|row| row.id == episode))
+                .and_then(|row| row.file)
+                .map(|file| file.path);
+            super::tracks::details(visit, visit.app.series().library(), id.get(), path).await
+        }
         Action::Replace(id, episode, on) => replace(visit, id, episode, on, fields).await,
     }
 }
 
-/// The resolution a form chose, with its tick. The tick is of a resolution, so with any it says
-/// nothing.
-fn wish_of(resolution: ResolutionFilter, fields: &[(String, String)]) -> Wish {
-    Wish {
-        resolution,
+/// Both detail pages and both add forms use the same release preferences.
+pub(super) fn wish_of(resolution: ResolutionFilter, fields: &[(String, String)]) -> Option<Wish> {
+    let read = |key, default| match field(fields, key) {
+        "" => Some(default),
+        value => value.parse::<u32>().ok(),
+    };
+    let minimum = match field(fields, "minimum") {
+        "" => 0,
+        value => value.parse().ok()?,
+    };
+    let score_cutoff = match field(fields, "score_cutoff") {
+        "" => None,
+        value => Some(value.parse().ok()?),
+    };
+    let rules = fusenet_tv::formats::Rules::read(
+        read("window", 14)?.try_into().ok()?,
+        read("delay", 0)?.try_into().ok()?,
+        read("min_size", 0)?,
+        read("max_size", 0)?,
+        minimum,
+        field(fields, "formats"),
+    )?
+    .with_score_cutoff(score_cutoff);
+    Some(Wish {
         upgrade: resolution != ResolutionFilter::Any && !field(fields, "upgrade").is_empty(),
-    }
+        resolution: resolution.with_rules(rules),
+    })
 }
 
 /// What the resolution of a show's page and its tick ask. The page shows the choice already, so the
 /// answer changes nothing on it and says that it was taken.
 async fn resolution(visit: &Visit, id: SeriesId, fields: &[(String, String)]) -> Response<Body> {
+    if !field(fields, "profile_action").is_empty() {
+        return super::profiles::edit(visit, crate::store::LibraryKind::Series, id.get(), fields)
+            .await;
+    }
     let Some(resolution) = model::resolution(field(fields, "resolution")) else {
         return reply::text(StatusCode::BAD_REQUEST, "the form is not valid");
     };
-    let wish = wish_of(resolution, fields);
-    if let Err(error) = visit.app.series().set_wish(id, wish).await {
+    let Some(wish) = wish_of(resolution, fields) else {
+        return reply::text(StatusCode::BAD_REQUEST, "Invalid release rules");
+    };
+    if let Err(error) = visit.app.series().set_wish(id, wish.clone()).await {
         return refused(&error);
     }
     if !visit.htmx {
@@ -745,6 +842,27 @@ async fn retitled(
             added,
         }),
         Err(error) => refused(&error),
+    }
+}
+
+async fn scene(visit: &Visit, id: SeriesId, fields: &[(String, String)]) -> Response<Body> {
+    use crate::store::SceneSaved;
+    let Some((_, text)) = fields.iter().find(|(field, _)| field == "scene") else {
+        return reply::text(StatusCode::BAD_REQUEST, "the form is not valid");
+    };
+    let scene = match text.parse::<fusenet_tv::Scene>() {
+        Ok(scene) => scene,
+        Err(error) => return reply::message(StatusCode::BAD_REQUEST, error.to_string()),
+    };
+    match visit.app.store().set_series_scene(id, scene).await {
+        Ok(SceneSaved::Saved) => reply::redirect(&visit.at(&format!("/series/{id}"))),
+        Ok(SceneSaved::Fetching) => refused(&SeriesError::Fetching),
+        Ok(SceneSaved::NoShow) => refused(&SeriesError::NotFound),
+        Ok(SceneSaved::NoEpisode(season, number)) => reply::message(
+            StatusCode::BAD_REQUEST,
+            format!("No listed episode S{season:02}E{number:02}"),
+        ),
+        Err(error) => refused(&SeriesError::Store(error)),
     }
 }
 
@@ -788,11 +906,18 @@ async fn add(visit: &Visit, tvmaze: u32, fields: &[(String, String)]) -> Respons
     ) else {
         return reply::text(StatusCode::BAD_REQUEST, "the form is not valid");
     };
-    let wish = wish_of(resolution, fields);
+    let Some(wish) = wish_of(resolution, fields) else {
+        return reply::text(StatusCode::BAD_REQUEST, "Invalid release rules");
+    };
+    let root =
+        match super::media::selected_root(visit, fields, crate::store::LibraryKind::Series).await {
+            Ok(found) => found,
+            Err(response) => return response,
+        };
     match visit
         .app
         .series()
-        .add(tvmaze, AddHow { wish, monitor })
+        .add_in(tvmaze, AddHow { wish, monitor }, root)
         .await
     {
         Ok(id) | Err(SeriesError::Already(id)) => landed(visit, &format!("/series/{id}")),

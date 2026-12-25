@@ -1,0 +1,1 @@
+ALTER TABLE movie ADD COLUMN details TEXT;

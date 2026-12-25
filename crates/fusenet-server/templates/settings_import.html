@@ -15,4 +15,43 @@
 <p class="actions"><button class="btn btn--primary" type="submit" data-busy="Reading…">Read file</button></p>
 </form>
 <div id="import-result" aria-live="polite"></div>
+<h2>Library</h2>
+<form class="actions" method="post" action="{{ chrome.base }}/settings/library/preview">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+<button class="btn" type="submit" name="source" value="series">Preview series</button>
+<button class="btn" type="submit" name="source" value="movies">Preview movies</button>
+</form>
+{% for root in roots %}
+<form class="actions library-root" method="post" action="{{ chrome.base }}/settings/library/preview">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+<input type="hidden" name="root" value="{{ root.id }}">
+<input type="hidden" name="source" value="{{ root.kind.source() }}">
+<span class="root-path">{{ root.path }}</span>
+<button class="btn" type="submit">Preview {{ root.kind.source() }}</button>
+<button class="btn btn--quiet" type="submit" formaction="{{ chrome.base }}/settings/library/roots/remove">Remove root</button>
+</form>
+{% endfor %}
+<details class="library-roots">
+<summary>Add library root</summary>
+<form method="post" action="{{ chrome.base }}/settings/library/roots">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+<div class="fields">
+<label class="field">Library<select name="source"><option value="movies">Movies</option><option value="series">Series</option></select></label>
+<label class="field">Absolute path<input type="text" name="path" required maxlength="4096"></label>
+</div>
+<button class="btn btn--primary" type="submit">Add root</button>
+</form>
+</details>
+{% for source in sources %}
+<form class="actions library-root" method="post" action="{{ chrome.base }}/settings/library/catalogue">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+{% if !source.roots.is_empty() %}
+<select class="root-choice" name="root" aria-label="Library root for {{ source.name }}">
+<option value="">Default root</option>
+{% for root in source.roots %}<option value="{{ root.id }}">{{ root.path }}</option>{% endfor %}
+</select>
+{% endif %}
+<button class="btn" type="submit" name="app" value="{{ source.name }}">Preview {{ source.name }}</button>
+</form>
+{% endfor %}
 {% endblock %}

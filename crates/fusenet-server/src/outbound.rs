@@ -234,6 +234,12 @@ pub struct Outbound {
 }
 
 impl Outbound {
+    pub(crate) async fn poster(&self, url: &str) -> Option<Vec<u8>> {
+        let reply = self.get(url, BodyCap::Poster).await.ok()?;
+        let is_jpeg = reply.body.starts_with(&[0xff, 0xd8, 0xff]);
+        (reply.status == StatusCode::OK && is_jpeg).then_some(reply.body)
+    }
+
     /// A client for `purpose` that logs through `redactor`, with the default [`Timeouts`].
     pub fn new(purpose: Purpose, redactor: Redactor) -> Result<Self, BuildError> {
         Self::with_timeouts(purpose, redactor, Timeouts::default())
@@ -326,6 +332,18 @@ impl Outbound {
             }
         }
         result
+    }
+
+    /// A notification URL may itself be a secret, including a token submitted for a test
+    /// that the settings redactor has never seen. Never log the URL or the response.
+    pub(crate) async fn send_notification(
+        &self,
+        method: Method,
+        url: Url,
+        payload: Option<Payload>,
+    ) -> Result<Reply, Error> {
+        self.fetch(&method, url, payload, BodyCap::Notify, Instant::now())
+            .await
     }
 
     async fn fetch(

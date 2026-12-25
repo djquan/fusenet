@@ -186,6 +186,8 @@ struct Page<'a> {
     chrome: &'a Chrome,
     frame: Frame,
     upload: String,
+    roots: &'a [crate::store::Root],
+    sources: Vec<Catalogue<'a>>,
     done: bool,
 }
 
@@ -208,12 +210,34 @@ struct DonePiece {
     d: Done,
 }
 
+struct Catalogue<'a> {
+    name: &'a str,
+    roots: Vec<&'a crate::store::Root>,
+}
+
 pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
+    let Ok(roots) = visit.app.store().library_roots().await else {
+        return reply::empty(StatusCode::SERVICE_UNAVAILABLE);
+    };
     reply::html(
         StatusCode::OK,
         render(&Page {
             chrome,
             frame: Frame::of(visit, "import").await,
+            roots: &roots,
+            sources: visit
+                .snap
+                .settings
+                .apps
+                .iter()
+                .filter_map(|app| {
+                    let kind = super::migrate::library(app.kind)?;
+                    Some(Catalogue {
+                        name: &app.name,
+                        roots: roots.iter().filter(|root| root.kind == kind).collect(),
+                    })
+                })
+                .collect(),
             upload: visit.at("/settings/import/upload"),
             done: visit.params.has("done"),
         }),
@@ -467,6 +491,60 @@ async fn renewed(visit: &Visit, who: &Who) -> Response<Body> {
             tracing::warn!(%error, "could not start a session after the credentials changed");
             super::go(visit, "/login")
         }
+    }
+}
+
+pub(super) async fn root(
+    visit: &Visit,
+    fields: &[(String, String)],
+    remove: bool,
+) -> Response<Body> {
+    let store = visit.app.store();
+    let invalid = || reply::text(StatusCode::BAD_REQUEST, "Invalid library root");
+    let result = if remove {
+        let Ok(id) = field(fields, "root").parse::<i64>() else {
+            return invalid();
+        };
+        store.remove_root(id).await
+    } else {
+        let Some(kind) = crate::store::LibraryKind::from_source(field(fields, "source")) else {
+            return invalid();
+        };
+        let path = field(fields, "path").trim();
+        if path.len() > 4096 || path.chars().any(char::is_control) {
+            return invalid();
+        }
+        let Some(dir) = crate::category_dir::AbsoluteDir::new(path) else {
+            return invalid();
+        };
+        let root = std::path::PathBuf::from(dir.as_str());
+        let path = dir.as_str().to_owned();
+        let dirs = &visit.snap.dirs;
+        let overlaps =
+            |other: &std::path::Path| root.starts_with(other) || other.starts_with(&root);
+        let own = crate::category_dir::OwnFolders {
+            work: dirs.work.clone(),
+            data: visit.app.startup().data_dir.clone(),
+            complete: dirs.complete.clone(),
+        };
+        if overlaps(&dirs.work)
+            || dirs.complete.starts_with(&root)
+            || overlaps(visit.app.movies().library().root())
+            || overlaps(visit.app.series().library().root())
+            || !tokio::task::spawn_blocking(move || {
+                crate::collect::Library::valid_root(&root) && dir.probe(&own).is_ok()
+            })
+            .await
+            .unwrap_or(false)
+        {
+            return invalid();
+        }
+        store.add_root(kind, path).await
+    };
+    match result {
+        Ok(true) => super::go(visit, "/settings/import"),
+        Ok(false) => reply::text(StatusCode::CONFLICT, "Library root in use"),
+        Err(_) => reply::empty(StatusCode::SERVICE_UNAVAILABLE),
     }
 }
 

@@ -219,6 +219,15 @@ pub enum JobError {
         /// What went wrong.
         reason: ExtractFailure,
     },
+    /// A file matched the job's list of unwanted extensions.
+    #[error("the download contains an unwanted file: {file}")]
+    UnwantedFile {
+        /// Its path in the output.
+        file: String,
+    },
+    /// Cleanup would leave the job with no files.
+    #[error("cleanup would remove every file in the download")]
+    EmptyOutput,
     /// The caller cancelled the job. Its work directory is gone.
     #[error("the job was cancelled")]
     Cancelled,
@@ -295,6 +304,18 @@ pub enum RepairFailure {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ExtractFailure {
+    /// The optional system decoder or its resource limiter is missing.
+    #[error("extended unpacking needs /usr/bin/7z and /usr/bin/prlimit")]
+    DecoderUnavailable,
+    /// The decoder refused the archive, or the listing did not describe its output.
+    #[error("7-Zip could not read the archive or verify its contents")]
+    DecoderFailed,
+    /// An archive exceeded a limit on expanded bytes, entries, nesting or processing time.
+    #[error("the archive exceeds the limits for extended unpacking")]
+    ArchiveLimit,
+    /// An archive contains a link or another special file.
+    #[error("the archive contains a link or a special file")]
+    SpecialFile,
     /// A volume of the set is not in the job.
     #[error("volume {volume} is missing")]
     MissingVolume {
@@ -407,7 +428,7 @@ pub enum FailureKind {
     /// Repair could not be completed, or its result does not verify
     /// ([`JobError::RepairFailed`]).
     RepairFailed,
-    /// An archive could not be unpacked ([`JobError::ExtractFailed`]).
+    /// An archive could not be unpacked, or a cleanup rule refused the output.
     ExtractFailed,
     /// An archive is encrypted and the job has no password ([`JobError::PasswordRequired`]).
     PasswordRequired,
@@ -537,7 +558,9 @@ impl JobError {
             Self::PasswordRequired => FailureKind::PasswordRequired,
             Self::WrongPassword => FailureKind::WrongPassword,
             Self::UnsupportedArchive { .. } => FailureKind::UnsupportedArchive,
-            Self::ExtractFailed { .. } => FailureKind::ExtractFailed,
+            Self::ExtractFailed { .. } | Self::EmptyOutput | Self::UnwantedFile { .. } => {
+                FailureKind::ExtractFailed
+            }
             Self::Cancelled => FailureKind::Cancelled,
             Self::Interrupted { .. } => FailureKind::Interrupted,
             Self::Suspended { .. } => FailureKind::Suspended,
@@ -863,6 +886,18 @@ mod tests {
                 },
                 FailureKind::UnsupportedArchive,
                 "unsupported_archive",
+            ),
+            (
+                JobError::EmptyOutput,
+                FailureKind::ExtractFailed,
+                "extract_failed",
+            ),
+            (
+                JobError::UnwantedFile {
+                    file: "setup.exe".into(),
+                },
+                FailureKind::ExtractFailed,
+                "extract_failed",
             ),
             (
                 JobError::ExtractFailed {

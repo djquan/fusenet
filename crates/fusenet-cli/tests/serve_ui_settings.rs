@@ -4110,3 +4110,249 @@ async fn the_server_form_has_host_first_the_name_last_no_use_this_server_box_and
         "a save leaves a server that is off off"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cleanup_rules_saved_on_downloads_are_visible_to_apps() {
+    let (stack, visit) = signed_in("cleanup", true, "").await;
+    let saved = post(
+        &stack,
+        &visit,
+        "/settings/downloads/save",
+        &[
+            ("no_dupes", "off"),
+            ("retention", "all"),
+            ("ignore_samples", "on"),
+            ("sort_format", "{extension}/{stem}"),
+            ("episode_format", "{episode} - {title}"),
+            ("movie_format", "{title} - {year}"),
+            ("unpack_archives", "on"),
+            ("cleanup_list", "nfo, sfv"),
+            ("unwanted_extensions", "exe, scr"),
+        ],
+    )
+    .await;
+    assert_eq!(saved.status, 303, "{}", saved.text());
+    let html = page(&stack, &visit, "/settings/downloads").await;
+    assert_eq!(input_value(&html, "d-cleanup_list"), "nfo, sfv");
+    assert_eq!(input_value(&html, "d-sort_format"), "{extension}/{stem}");
+    assert_eq!(
+        input_value(&html, "d-episode_format"),
+        "{episode} - {title}"
+    );
+    assert_eq!(input_value(&html, "d-movie_format"), "{title} - {year}");
+    assert_eq!(input_value(&html, "d-unwanted_extensions"), "exe, scr");
+    assert!(tag_of(&html, "d-unpack_archives").contains("checked"));
+    assert!(tag_of(&html, "d-ignore_samples").contains("checked"));
+    let api = stack.call("mode=get_config").await;
+    let misc = api.get("config").get("misc");
+    assert_eq!(misc.get("ignore_samples").uint(), 1);
+    assert_eq!(misc.get("cleanup_list").arr()[1].str(), "sfv");
+    assert_eq!(misc.get("unwanted_extensions").arr()[0].str(), "exe");
+}
+
+#[tokio::test]
+async fn schedules_validate_before_saving_and_back_up_only_once_a_day() {
+    let (stack, visit) = signed_in("schedule", false, "").await;
+    let original = config(&stack);
+    let edit = "/settings/downloads/automation";
+    let save = "/settings/downloads/schedule";
+    let settings = page(&stack, &visit, "/settings/downloads").await;
+    assert!(settings.contains(edit));
+    assert_eq!(post(&stack, &visit, edit, &[]).await.status, 200);
+    let fields = [
+        ("days0", "daily"),
+        ("start0", "00:00"),
+        ("end0", "00:00"),
+        ("rate0", "2MiB/s"),
+        ("period", "month"),
+        ("quota", "800GB"),
+        ("backup", "00:00"),
+    ];
+    for _ in 0..2 {
+        let saved = post(&stack, &visit, save, &fields).await;
+        assert_eq!(saved.status, 200, "{}", saved.text());
+        assert!(saved.text().contains("2MiB/s"));
+        assert!(saved.text().contains("800GB"));
+    }
+    let copies: Vec<_> = std::fs::read_dir(stack.serve.data_dir().join("backups"))
+        .unwrap()
+        .map(|item| item.unwrap().path())
+        .collect();
+    assert_eq!(copies.len(), 1);
+    assert!(copies[0].join("fusenet.db").is_file());
+    assert!(copies[0].join("config.toml").is_file());
+    for (key, bad) in [
+        ("start0", "25:00"),
+        ("rate0", "fast"),
+        ("quota", "-1"),
+        ("backup", "7"),
+    ] {
+        let mut invalid = fields;
+        invalid.iter_mut().find(|field| field.0 == key).unwrap().1 = bad;
+        assert_eq!(post(&stack, &visit, save, &invalid).await.status, 400);
+    }
+    let saved = post(&stack, &visit, edit, &[]).await.text();
+    assert!(saved.contains("2MiB/s") && saved.contains("800GB"));
+    assert_eq!(config(&stack), original);
+}
+
+#[tokio::test]
+async fn a_scheduled_pause_survives_resume_and_clearing_it_preserves_manual_pause() {
+    let (stack, visit) = signed_in("schedule-pause", false, "").await;
+    let save = "/settings/downloads/schedule";
+    let paused = [
+        ("days0", "daily"),
+        ("start0", "00:00"),
+        ("end0", "00:00"),
+        ("rate0", "pause"),
+        ("period", "day"),
+    ];
+    assert_eq!(post(&stack, &visit, save, &paused).await.status, 200);
+    stack.call("mode=resume").await;
+    let id = stack.add("During.Schedule").await;
+    assert!(
+        page(&stack, &visit, "/queue")
+            .await
+            .contains("Scheduled pause")
+    );
+    stack.call("mode=pause").await;
+    assert_eq!(
+        post(&stack, &visit, save, &[("period", "day")])
+            .await
+            .status,
+        200
+    );
+    assert!(
+        stack
+            .call("mode=queue")
+            .await
+            .get("queue")
+            .get("paused")
+            .bool()
+    );
+    assert_eq!(stack.news.stats().body_bytes, 0);
+    stack.call("mode=resume").await;
+    stack.completed(&id).await;
+}
+
+#[tokio::test]
+async fn a_fold_keeps_automation_forms_readable_and_shows_one_new_window_at_a_time() {
+    use serde_json::json;
+    use support::browser::{Browser, FACES};
+    let Some(browser) = Browser::start(346, 780, "dark").await else {
+        return;
+    };
+    let (stack, visit) = signed_in("automation-fold", false, "").await;
+    let base = format!("http://{}", stack.serve.addr);
+    browser.sign_in(&base, &visit.session).await;
+    for (button, wait) in [
+        (
+            "#automation button:not([formaction])",
+            "input[name='rate0']",
+        ),
+        ("#automation button[formaction]", "input[name='include']"),
+    ] {
+        browser.goto(&format!("{base}/settings/downloads")).await;
+        browser.click(button).await;
+        browser
+            .wait_for(&format!("!!document.querySelector(\"{wait}\")"), 15)
+            .await;
+        for width in [346, 768, 882] {
+            browser
+                .call(json!({"cmd":"viewport","width":width,"height":790,"mobile":true}))
+                .await;
+            for face in FACES {
+                browser.face(face).await;
+                let overflow=browser.eval(r#"(() => Array.from(document.querySelectorAll('main input,main select,main button,main summary')).filter(e=>{const b=e.getBoundingClientRect();return b.width&&(b.left<0||b.right>innerWidth+1)}).map(e=>e.name||e.textContent))()"#).await;
+                assert_eq!(overflow, json!([]), "{width} {face}");
+                assert_eq!(
+                    browser
+                        .eval("document.documentElement.scrollWidth <= innerWidth")
+                        .await,
+                    json!(true),
+                    "{width} {face}"
+                );
+            }
+        }
+        if wait.contains("rate0") {
+            assert_eq!(
+                browser
+                    .eval("document.querySelectorAll('main details').length")
+                    .await,
+                json!(1),
+                "unused windows should collapse into a single action"
+            );
+            browser.click("main details > summary").await;
+            browser.wait_for("!!document.querySelector('input[name=rate1]') && document.querySelector('input[name=rate1]').getBoundingClientRect().width>0",10).await;
+        }
+        browser.assert_clean("automation layout").await;
+    }
+}
+
+#[tokio::test]
+async fn the_sab_api_reports_the_effective_schedule_and_exhausted_provider_until_it_is_cleared() {
+    let (stack, visit) = signed_in("schedule-status", false, "").await;
+    let path = "/settings/downloads/schedule";
+    let base = [
+        ("days0", "daily"),
+        ("start0", "00:00"),
+        ("end0", "00:00"),
+        ("rate0", "2MiB/s"),
+        ("period", "day"),
+    ];
+    let saved = post(&stack, &visit, path, &base).await;
+    assert_eq!(saved.status, 200);
+    assert_eq!(
+        stack
+            .call("mode=queue")
+            .await
+            .get("queue")
+            .get("speedlimit_abs")
+            .str(),
+        "2097152"
+    );
+    assert_eq!(
+        stack
+            .call("mode=fullstatus&skip_dashboard=1")
+            .await
+            .get("status")
+            .get("speedlimit_abs")
+            .str(),
+        "2097152"
+    );
+    let id = stack.add("Count.These.Bytes").await;
+    stack.completed(&id).await;
+    let fields = [("name0", "news"), ("provider0", "1KB"), ("period", "month")];
+    let response = post(&stack, &visit, path, &fields).await;
+    assert_eq!(response.status, 200);
+    assert!(
+        response.text().contains("Quota reached"),
+        "{}",
+        response.text()
+    );
+    assert!(
+        stack
+            .call("mode=queue")
+            .await
+            .get("queue")
+            .get("paused")
+            .bool()
+    );
+    let another = stack.add("Waiting.For.Quota").await;
+    assert_eq!(stack.find(&another).await.unwrap().0, "queue");
+    assert_eq!(
+        post(&stack, &visit, path, &[("period", "day")])
+            .await
+            .status,
+        200
+    );
+    stack.completed(&another).await;
+    assert!(
+        !stack
+            .call("mode=queue")
+            .await
+            .get("queue")
+            .get("paused")
+            .bool()
+    );
+}

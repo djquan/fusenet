@@ -110,7 +110,11 @@ impl Tvmaze {
     /// (`/shows/{id}/episodes?specials=1`): TVmaze embeds no special in a show. Then its other titles
     /// (`/shows/{id}/akas`), which it can do without: `titles` is `None` when they are not had.
     pub async fn show(&self, id: u32) -> Result<Show, TvmazeError> {
-        let show = read_show(&self.get(&format!("/shows/{id}"), &[]).await?)?;
+        let show = read_show(
+            &self
+                .get(&format!("/shows/{id}"), &[("embed", "cast")])
+                .await?,
+        )?;
         self.with_episodes(show).await
     }
 
@@ -165,5 +169,21 @@ impl Tvmaze {
             StatusCode::TOO_MANY_REQUESTS => Err(TvmazeError::RateLimited),
             other => Err(TvmazeError::Status(other.as_u16())),
         }
+    }
+}
+
+impl super::Series {
+    pub(crate) async fn poster(&self, path: &str) -> Option<Vec<u8>> {
+        let inner = &self.inner.tvmaze.inner;
+        let snapshot = inner.live.snapshot();
+        let base = &snapshot.settings.series.metadata_url;
+        let (client, origin) = if base == DEFAULT_METADATA_URL {
+            (&inner.public, "https://static.tvmaze.com")
+        } else {
+            (&inner.own, base.as_str())
+        };
+        let suffix = format!("/uploads/images/medium_portrait/{path}");
+        fusenet_tv::tvmaze::poster_path(&format!("https://static.tvmaze.com{suffix}"))?;
+        client.poster(&format!("{origin}{suffix}")).await
     }
 }

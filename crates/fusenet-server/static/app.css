@@ -392,6 +392,7 @@ button[data-busy]:disabled {
 }
 
 input[type="text"],
+input[type="time"],
 input[type="password"],
 input[type="url"],
 input[type="search"],
@@ -2485,7 +2486,8 @@ a.chip {
 .job {
   --wire: var(--ink-soft);
   display: grid;
-  grid-template-columns: 1.5rem minmax(0, 1fr) 8rem 8.5rem 5rem 9rem;
+  --meter-columns: 8rem 8.5rem 5rem;
+  grid-template-columns: 1.5rem minmax(0, 1fr) var(--meter-columns) 9rem;
   grid-template-areas: "pick id wire size rate actions";
   gap: var(--space-1) var(--space-4);
   align-items: baseline;
@@ -2497,7 +2499,43 @@ a.chip {
 
 @media (min-width: 90rem) {
   .job {
-    grid-template-columns: 1.5rem minmax(20rem, 1fr) 14rem 10rem 7rem 9rem;
+    --meter-columns: 14rem 10rem 7rem;
+    grid-template-columns: 1.5rem minmax(20rem, 1fr) var(--meter-columns) 9rem;
+  }
+}
+
+/* On wide screens the live columns have fixed widths and two lines. A block
+   inside the grid cell gives the browser a layout boundary for each tick.
+   The name and facts still set the height of the row when they wrap. */
+@media (width > 72rem) {
+  .job-live {
+    grid-area: 1 / wire-start / 2 / rate-end;
+    align-self: start;
+  }
+
+  .job-meters {
+    display: grid;
+    grid-template-columns: var(--meter-columns);
+    grid-template-areas: "wire size rate";
+    column-gap: var(--space-4);
+    align-items: baseline;
+  }
+
+  .job-meters.fixed-lines {
+    contain: layout size;
+    height: calc(1lh + 1.45 * var(--text-small));
+  }
+
+  #queue-readouts.fixed-lines dd {
+    contain: layout size;
+    height: 1lh;
+  }
+}
+
+@media (width <= 72rem) {
+  .job-live,
+  .job-meters {
+    display: contents;
   }
 }
 
@@ -2506,6 +2544,11 @@ a.chip {
 :is(.job, .entry) > .row-actions,
 .entry-panel > summary {
   margin-block: calc(-1 * var(--space-2));
+}
+
+.job--promoted {
+  content-visibility: visible;
+  contain: layout style paint;
 }
 
 .job--run {
@@ -3418,6 +3461,24 @@ progress::-moz-progress-bar {
 /* Settings and System: forms and facts in the same rules-not-cards vocabulary as the Queue. A
    section is a rule with a heading over it; the lit fuse is reused for how full a disk is. */
 
+#language-choice {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+  margin-top: var(--space-4);
+}
+
+#interface-language {
+  width: auto;
+  max-width: 100%;
+}
+
+#language-scope {
+  color: var(--ink-soft);
+  font-size: var(--text-small);
+}
+
 .tabs {
   display: flex;
   flex-wrap: wrap;
@@ -3677,6 +3738,33 @@ h2.count {
   align-items: start;
   gap: var(--space-4) var(--space-5);
   margin-bottom: var(--space-4);
+}
+
+.fields > label:not(.check) {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--text-small);
+  font-weight: 600;
+}
+
+.fields > label > :is(input, select) {
+  min-width: 0;
+  font-weight: 400;
+  font-size: 1rem;
+}
+
+.schedule-more > summary {
+  color: var(--signal);
+  padding-block: var(--space-2);
+  min-height: var(--control);
+  cursor: pointer;
+}
+
+.window {
+  grid-template-columns: repeat(auto-fit, minmax(min(11rem, 100%), 1fr));
+  align-items: end;
 }
 
 .fields .field,
@@ -4368,6 +4456,23 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   border-bottom: 1px solid var(--rule);
 }
 
+.show-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.show-heading a {
+  align-content: center;
+  min-height: var(--row-control);
+  font-size: var(--text-small);
+}
+
+#show-rules {
+  scroll-margin-block-start: var(--space-4);
+}
+
 .show-head h1 {
   overflow-wrap: anywhere;
   margin-bottom: var(--space-1);
@@ -4628,6 +4733,11 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
 
 .episode-detail > div {
   grid-template-columns: auto minmax(0, 1fr);
+}
+
+.media-info {
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
 }
 
 .episode-detail dd {
@@ -5008,9 +5118,11 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
     margin-left: auto;
   }
 
-  /* Only the TVmaze number needs its label in the line of facts. */
+  /* The selected numbering says “By season”, “By air date” or “By absolute number”.
+     Keep the label for assistive technology and leave room for the resolution beside it. */
   .show-facts > div:not(:last-child) > dt,
-  .show-resolution > label[for],
+  .show-numbering > label[for],
+  .show-resolution > label[for]:not([for="movie-availability"]),
   .episodes--wanted .state--wanted {
     position: absolute;
     width: 1px;
@@ -5023,6 +5135,7 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
     gap: 0 var(--space-3);
   }
 
+  .show-numbering > select,
   .show-resolution > select {
     padding-inline: var(--space-1);
   }
@@ -5569,4 +5682,275 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   #log .list-tools {
     order: 3;
   }
+}
+
+.release-rules {
+  margin-block: var(--space-3);
+  font-size: var(--text-small);
+}
+
+.release-rules > summary {
+  cursor: pointer;
+}
+
+.release-rules > .row-actions {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  align-items: end;
+  margin-block: var(--space-3);
+}
+
+.release-rules > .row-actions :is(label, input, select) {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.release-rules > .row-actions :is(input, select) {
+  display: block;
+}
+
+.rule-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: var(--space-3);
+  margin-block: var(--space-3);
+}
+
+.rule-fields input,
+.release-rules textarea {
+  display: block;
+  width: 100%;
+  margin-top: var(--space-1);
+}
+
+#format-examples,
+#scene-examples {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+  color: var(--ink-soft);
+  margin-block: var(--space-2);
+}
+
+.movie-more,
+.discover-tools {
+  display: grid;
+  gap: var(--space-3);
+  margin-block: var(--space-4);
+  overflow-wrap: anywhere;
+}
+
+.movie-more blockquote {
+  max-width: 72ch;
+  margin: 0;
+}
+
+.movie-more .actions,
+.discover-tools .actions {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+}
+
+.discover-tools :is(input, select) {
+  width: auto;
+  max-width: 100%;
+}
+
+.discover-tools input {
+  flex: 1 1 6rem;
+  min-width: 6rem;
+  max-width: 10rem;
+}
+
+.watchlist > form {
+  margin-top: var(--space-3);
+}
+
+.discover-tools + details {
+  display: block;
+}
+
+:is(.discover-tools ~ .show-options, .watchlist .show-options) {
+  align-items: end;
+  margin-block: var(--space-3);
+}
+
+:is(.discover-tools ~ .show-options, .watchlist .show-options) label {
+  display: grid;
+  gap: var(--space-1);
+  max-width: 100%;
+  color: var(--ink-soft);
+  font-size: var(--text-small);
+}
+
+:is(.discover-tools ~ .show-options, .watchlist .show-options) select {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.poster-browser {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(15rem, 2fr);
+  gap: var(--space-5);
+  align-items: start;
+}
+
+.poster-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 8rem), 1fr));
+  gap: var(--space-4) var(--space-3);
+}
+
+.poster-card,
+#media-preview {
+  display: grid;
+  min-width: 0;
+  gap: var(--space-1);
+  align-content: start;
+  overflow-wrap: anywhere;
+}
+
+.poster-art {
+  display: grid;
+  align-items: center;
+  aspect-ratio: 2 / 3;
+  width: 100%;
+  overflow: hidden;
+  border: 1px solid var(--edge);
+  border-radius: 5px;
+  background: var(--panel);
+  color: var(--ink-soft);
+  font-weight: 600;
+  text-align: center;
+  text-decoration: none;
+}
+
+.poster-art > span {
+  display: -webkit-box;
+  padding-inline: var(--space-2);
+  overflow: hidden;
+  -webkit-line-clamp: 5;
+  -webkit-box-orient: vertical;
+}
+
+.poster-art[aria-current] {
+  outline: 2px solid var(--signal);
+  outline-offset: 2px;
+}
+
+.poster-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+#media-preview {
+  position: sticky;
+  top: var(--space-4);
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border-left: 1px solid var(--edge);
+}
+
+#media-preview :is(h2, blockquote) {
+  margin: 0;
+}
+
+#media-preview .btn {
+  justify-self: start;
+}
+
+@media (width <= 43rem) {
+  .poster-browser {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .poster-grid {
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 7rem), 1fr));
+  }
+
+  #media-preview {
+    position: static;
+    grid-row: 1;
+    border: 0;
+    padding: 0;
+  }
+}
+
+.bulk-pick {
+  display: flex;
+  align-items: center;
+  gap: .85rem;
+  min-block-size: 3.5rem;
+  padding: .65rem .75rem;
+  border-bottom: 1px solid var(--rule);
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.bulk-pick:has(:checked) {
+  background: var(--selected);
+}
+
+.cutoff-table {
+  table-layout: fixed;
+  overflow-wrap: anywhere;
+}
+
+.cutoff-table th:first-child {
+  width: 40%;
+}
+
+@media (max-width: 40rem) {
+  .cutoff-table {
+    font-size: var(--text-small);
+  }
+  .cutoff-table :is(th, td) {
+    padding-inline: var(--space-1);
+  }
+}
+
+.compare-link,
+.release-comparison {
+  display: block;
+  font-size: var(--text-small);
+  margin-block: var(--space-2);
+}
+
+.release-comparison {
+  color: var(--ink-soft);
+  white-space: normal;
+}
+
+.library-roots,
+.library-root {
+  margin-block: var(--space-3);
+}
+
+.library-roots form {
+  display: grid;
+  gap: var(--space-3);
+  margin-block: var(--space-3);
+  justify-items: start;
+}
+
+.library-root {
+  flex-wrap: wrap;
+  justify-content: start;
+}
+
+.root-path {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.library-root .root-choice {
+  min-width: 0;
+  max-width: min(100%, 24rem);
+  text-overflow: ellipsis;
+}
+
+.hits .root-choice {
+  max-width: min(100%, 12rem);
+  text-overflow: ellipsis;
 }

@@ -1,4 +1,5 @@
 {% extends "app.html" %}
+{% import "movies_macros.html" as v %}
 {% block title %}Add - Movies - fusenet{% endblock %}
 {% block content %}
 <h1>Add movie</h1>
@@ -10,18 +11,5 @@
 <div id="add-results">
 {% if let Some(error) = error %}<div class="alert" role="alert" data-f="problem">{{ error }}</div>
 {% endif %}{% if let Some((count, hits)) = hits %}<div class="list-head"><p class="count" data-f="total">{{ count }}</p></div>
-{% if !hits.is_empty() %}<table id="hits" class="series-table hits">
-<thead><tr><th scope="col" class="col-title">Title</th><th scope="col" class="col-year">Year</th><th scope="col" class="col-link">TMDB</th><th scope="col" class="col-resolution">Resolution</th><th scope="col" class="col-add"><span class="sr-only">Add</span></th></tr></thead>
-<tbody>
-{% for hit in hits %}<tr class="hit" id="hit-{{ hit.tmdb }}">
-<td class="col-title">{{ hit.title }}</td>
-<td class="col-year">{{ hit.year }}</td>
-<td class="col-link" data-label="TMDB"><a href="{{ hit.link }}" rel="noreferrer noopener" target="_blank">{{ hit.tmdb }}</a></td>
-{% if let Some(id) = hit.watched %}<td class="col-resolution"></td>
-<td class="col-add"><a class="btn" href="{{ chrome.base }}/movies/{{ id }}">Added</a></td>{% else %}<td class="col-resolution"><select name="resolution" form="add-{{ hit.tmdb }}" aria-label="Resolution of {{ hit.title }}">{% for choice in resolutions %}<option value="{{ choice.value }}">{{ choice.label }}</option>{% endfor %}</select><label class="show-lower"><input type="checkbox" name="upgrade" value="1" form="add-{{ hit.tmdb }}"> Accept lower until it is found</label></td>
-<td class="col-add"><form id="add-{{ hit.tmdb }}" method="post" action="{{ chrome.base }}/movies/add/{{ hit.tmdb }}" hx-post="{{ chrome.base }}/movies/add/{{ hit.tmdb }}" hx-swap="none"><input type="hidden" name="csrf" value="{{ chrome.csrf }}"><button class="btn btn--act" type="submit" data-busy="Adding…" aria-label="Add {{ hit.title }}">Add</button></form></td>{% endif %}
-</tr>
-{% endfor %}</tbody>
-</table>
-{% endif %}{% endif %}</div>
+{% include "movies_hits.html" %}{% endif %}</div>
 {% endblock %}

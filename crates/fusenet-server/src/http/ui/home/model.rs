@@ -539,6 +539,7 @@ mod tests {
                 title: "Harbor".to_owned(),
                 year: None,
                 dates: ReleaseDates {
+                    availability: Default::default(),
                     cinemas: on(-60),
                     digital: on(2),
                     physical: on(6),

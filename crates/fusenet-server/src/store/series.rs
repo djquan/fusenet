@@ -20,7 +20,7 @@ use std::str::FromStr;
 use fusenet_tv::choose::ResolutionFilter;
 use fusenet_tv::tvmaze::Show;
 use fusenet_tv::upgrade::Wish;
-use fusenet_tv::{AirDate, Quality, Scheme};
+use fusenet_tv::{AirDate, Quality, Scene, Scheme};
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -157,6 +157,8 @@ pub struct EpisodeFile {
 /// What the store knows of the file of an episode beside where it is and what it shows.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FileAge {
+    /// The release's current format score, when the file has a source and a score target.
+    pub score: Option<i32>,
     /// The revision of the release it came from: 2 for a `PROPER`.
     pub revision: u8,
     /// When the first file of the episode came. `None` for one that was found in the library.
@@ -278,10 +280,25 @@ pub struct SeriesCounts {
     pub next_day: Option<AirDate>,
 }
 
+/// Whether new release numbers could safely take effect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SceneSaved {
+    /// The mapping was saved or cleared.
+    Saved,
+    /// The show is gone.
+    NoShow,
+    /// A destination is missing.
+    NoEpisode(u16, u16),
+    /// Changing the meaning of names during a download could file the wrong video.
+    Fetching,
+}
+
 /// A show, its episodes in order, and the live grab that holds each episode it holds: what the
 /// state of every episode is worked out from, read as one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeriesEpisodes {
+    /// How a release's numbers differ from the listing.
+    pub scene: Scene,
     /// The show.
     pub series: SeriesRow,
     /// Its other titles, in the order they came.
@@ -382,7 +399,7 @@ const EPISODE_COLUMNS: &str = concat!(
     "e.id, e.series, e.tvmaze, e.season, e.number, e.title, e.aired, e.monitored, \
      e.file, e.file_size, e.file_quality, ",
     asked_columns!(),
-    ", e.airdate, e.timed, e.file_revision, e.file_first, e.replace_asked, e.file_placed"
+    ", e.airdate, e.timed, e.file_revision, e.file_first, e.replace_asked, e.file_placed, e.file_release"
 );
 
 /// Whether the episode `e` aired by `?2`, is monitored and has no file, or `?2` is NULL.
@@ -392,7 +409,17 @@ impl Store {
     /// Stores a show with its episodes, as [`NewSeries`] says, in one commit. A show that is
     /// stored already is left as it is and named, so two adds of one show make one.
     pub async fn add_series(&self, new: NewSeries) -> Result<SeriesAdded, StoreError> {
-        self.sql(move |conn| add(conn, &new)).await
+        self.add_series_in(new, None, true).await
+    }
+
+    pub(crate) async fn add_series_in(
+        &self,
+        new: NewSeries,
+        root_id: Option<i64>,
+        monitored: bool,
+    ) -> Result<SeriesAdded, StoreError> {
+        self.sql(move |conn| add(conn, &new, root_id, monitored))
+            .await
     }
 
     /// Takes the show `id` from what TVmaze says now, in one commit: its fields, and its
@@ -437,6 +464,46 @@ impl Store {
                 )?
                 .execute(params![id.get(), scheme.to_string()])?
                 > 0)
+        })
+        .await
+    }
+
+    /// Saves explicit release numbers. Validate against the same snapshot the writer updates.
+    pub async fn set_series_scene(
+        &self,
+        id: SeriesId,
+        scene: Scene,
+    ) -> Result<SceneSaved, StoreError> {
+        self.sql(move |conn| {
+            if series_by_id(conn, id)?.is_none() {
+                return Ok(SceneSaved::NoShow);
+            }
+            let live: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM series_grab WHERE series = ?1 AND settled IS NULL)",
+                [id.get()],
+                |row| row.get(0),
+            )?;
+            if live {
+                return Ok(SceneSaved::Fetching);
+            }
+            let mut episode = conn.prepare(
+                "SELECT 1 FROM episode WHERE series = ?1 AND season = ?2 AND number = ?3",
+            )?;
+            for (season, number) in scene.targets() {
+                if !episode.exists(params![id.get(), season, number])? {
+                    return Ok(SceneSaved::NoEpisode(season, number));
+                }
+            }
+            if scene.text().is_empty() {
+                conn.execute("DELETE FROM series_scene WHERE series = ?1", [id.get()])?;
+            } else {
+                conn.execute(
+                    "INSERT INTO series_scene (series, mapping) VALUES (?1, ?2) \
+                              ON CONFLICT (series) DO UPDATE SET mapping = excluded.mapping",
+                    params![id.get(), scene.text()],
+                )?;
+            }
+            Ok(SceneSaved::Saved)
         })
         .await
     }
@@ -567,6 +634,7 @@ impl Store {
                 let Some(series) = series_by_id(&tx, id)? else {
                     return Ok(None);
                 };
+                let scene: Scene = tx.query_row("SELECT mapping FROM series_scene WHERE series = ?1", [id.get()], |row| parsed(row, 0)).optional()?.unwrap_or_default();
                 let missing = missing.filter(|_| series.numbering != Scheme::Absolute);
                 let of = params![id.get(), missing.map(Timestamp::secs)];
                 let mut statement = tx.prepare(&format!(
@@ -576,7 +644,7 @@ impl Store {
                 ))?;
                 let silent = unanswered(&tx, id)?;
                 let episodes = statement
-                    .query_map(of, |row| episode_row(row, &silent))?
+                    .query_map(of, |row| episode_row(row, &silent, &series.resolution))?
                     .collect::<Result<_, _>>()?;
                 let mut statement = tx.prepare(
                     "SELECT id, tvmaze, season, title, aired, file, file_size, file_quality, airdate, \
@@ -625,6 +693,7 @@ impl Store {
                     .collect::<Result<_, _>>()?;
                 let (search, season_searches) = searches::of_show(&tx, id)?;
                 Ok(Some(SeriesEpisodes {
+                    scene,
                     titles: titles::of_show(&tx, id)?,
                     search,
                     season_searches,
@@ -819,7 +888,16 @@ fn series_by_id(conn: &Connection, id: SeriesId) -> Result<Option<SeriesRow>, St
         .optional()?)
 }
 
-fn add(conn: &Connection, new: &NewSeries) -> Result<SeriesAdded, StoreError> {
+fn details(show: &Show) -> Result<String, StoreError> {
+    serde_json::to_string(&show.details).map_err(|_| StoreError::Unrepresentable("series details"))
+}
+
+fn add(
+    conn: &Connection,
+    new: &NewSeries,
+    root_id: Option<i64>,
+    monitored: bool,
+) -> Result<SeriesAdded, StoreError> {
     let show = &new.show;
     if let Some(id) = conn
         .prepare("SELECT id FROM series WHERE tvmaze = ?1")?
@@ -828,7 +906,7 @@ fn add(conn: &Connection, new: &NewSeries) -> Result<SeriesAdded, StoreError> {
     {
         return Ok(SeriesAdded::Existing(SeriesId::new(id)));
     }
-    let folder = free_folder(conn, &new.folder, show.id)?;
+    let folder = free_folder(conn, &new.folder, show.id, root_id)?;
     if new
         .on_disk
         .as_ref()
@@ -840,8 +918,8 @@ fn add(conn: &Connection, new: &NewSeries) -> Result<SeriesAdded, StoreError> {
         .prepare(
             "INSERT INTO series (tvmaze, tvdb, imdb, title, year, status, network, country, \
              folder, resolution, monitored, monitor_new, added, refreshed, numbering, upgrade, \
-             by_season) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, ?11, ?12, ?12, ?13, ?14, ?15) \
+             by_season, details, root_id) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?18, ?11, ?12, ?12, ?13, ?14, ?15, ?16, ?17) \
              RETURNING id",
         )?
         .query_row(
@@ -865,6 +943,9 @@ fn add(conn: &Connection, new: &NewSeries) -> Result<SeriesAdded, StoreError> {
                 show.numbering.to_string(),
                 new.wish.upgrade,
                 matches!(new.monitor, Monitor::Seasons(_)),
+                details(show)?,
+                root_id,
+                monitored,
             ],
             |row| row.get(0),
         )?;
@@ -922,10 +1003,15 @@ fn add(conn: &Connection, new: &NewSeries) -> Result<SeriesAdded, StoreError> {
 }
 
 /// `wanted` when no show has it (in any case), else `wanted [<tvmaze>]`.
-fn free_folder(conn: &Connection, wanted: &str, tvmaze: u32) -> Result<String, StoreError> {
+fn free_folder(
+    conn: &Connection,
+    wanted: &str,
+    tvmaze: u32,
+    root_id: Option<i64>,
+) -> Result<String, StoreError> {
     let taken: bool = conn
-        .prepare("SELECT EXISTS (SELECT 1 FROM series WHERE folder = ?1 COLLATE NOCASE)")?
-        .query_row([wanted], |row| row.get(0))?;
+        .prepare("SELECT EXISTS (SELECT 1 FROM series WHERE folder = ?1 COLLATE NOCASE AND root_id IS ?2)")?
+        .query_row(params![wanted, root_id], |row| row.get(0))?;
     Ok(if taken {
         format!("{wanted} [{tvmaze}]")
     } else {
@@ -992,7 +1078,11 @@ fn series_row(row: &Row<'_>) -> rusqlite::Result<SeriesRow> {
     })
 }
 
-fn episode_row(row: &Row<'_>, silent: &[Unanswered]) -> rusqlite::Result<EpisodeRow> {
+fn episode_row(
+    row: &Row<'_>,
+    silent: &[Unanswered],
+    filter: &ResolutionFilter,
+) -> rusqlite::Result<EpisodeRow> {
     let id = EpisodeId::new(row.get(0)?);
     let series = SeriesId::new(row.get(1)?);
     let season = row.get(3)?;
@@ -1010,6 +1100,7 @@ fn episode_row(row: &Row<'_>, silent: &[Unanswered]) -> rusqlite::Result<Episode
         airdate: day(row, 13)?,
         timed: row.get(14)?,
         age: FileAge {
+            score: super::library::held_score(row, 19, filter)?,
             revision: row.get(15)?,
             first: time_opt(row, 16)?,
             replace_asked: time_opt(row, 17)?,

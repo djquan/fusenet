@@ -170,6 +170,16 @@ impl World {
         no_server: bool,
         indexer: Option<IndexerServer>,
     ) -> Self {
+        Self::build_with_file(name, library, no_server, indexer, "a.bin").await
+    }
+
+    async fn build_with_file(
+        name: &str,
+        library: bool,
+        no_server: bool,
+        indexer: Option<IndexerServer>,
+        video: &'static str,
+    ) -> Self {
         let indexer_lines = indexer.as_ref().map_or_else(String::new, |indexer| {
             format!(
                 "\n[[indexer]]\nid = 3\nname = \"Fake\"\nurl = \"{}\"\napi_key = \"{INDEXER_KEY}\"\n\
@@ -193,7 +203,7 @@ impl World {
         let stack = Stack::start(
             name,
             Make {
-                files: vec![("a.bin", 300_000)],
+                files: vec![(video, 300_000)],
                 part_size: 100_000,
                 no_server,
                 downloads: format!(
@@ -1392,6 +1402,11 @@ async fn the_search_finds_shows_and_each_row_is_a_form_that_adds_one() {
         choices(hits[0], "resolution"),
         [
             "any=Any",
+            "efficient=Efficient",
+            "balanced=Balanced",
+            "high-quality=High quality",
+            "uhd=4K",
+            "maximum=Maximum",
             "2160p=2160p",
             "1080p=1080p",
             "720p=720p",
@@ -2553,11 +2568,15 @@ async fn the_resolution_of_a_show_is_a_choice_on_its_page_whichever_way_it_is_se
     );
     assert_eq!(resolution(&show().await), "1080p");
 
+    let chosen = world.htmx(&path, &[("resolution", "balanced")]).await;
+    assert_eq!(chosen.status, 204);
+    assert_eq!(resolution(&show().await), "balanced");
+
     for wrong in ["", "4k", "unknown"] {
         let refused = world.htmx(&path, &[("resolution", wrong)]).await;
         assert_eq!(refused.status, 400, "{wrong:?}");
     }
-    assert_eq!(resolution(&show().await), "1080p");
+    assert_eq!(resolution(&show().await), "balanced");
     let nobody = world
         .htmx("/series/999/resolution", &[("resolution", "any")])
         .await;
@@ -3172,4 +3191,1017 @@ async fn the_pages_keep_every_address_they_write_under_the_url_base() {
         )
         .await;
     assert_eq!(remove.header("hx-redirect"), Some("/fusenet/series"));
+}
+
+#[tokio::test]
+async fn library_preview_adopts_selected_files_in_place_and_rejects_a_stale_scan() {
+    let world = World::start("library-preview-series").await;
+    let root = world.library.root.join("tv");
+    let season = root.join("The Office (2005)/Season 1");
+    std::fs::create_dir_all(&season).unwrap();
+    let video = season.join("Office.S01E01.720p.WEB-DL.mkv");
+    std::fs::write(&video, b"pilot").unwrap();
+    std::os::unix::fs::symlink(&season, root.join("Private link")).unwrap();
+    std::fs::create_dir_all(root.join(".fusenet")).unwrap();
+    let from = ("source", "series");
+    let scan = || world.form("/settings/library/preview", std::slice::from_ref(&from));
+    let count = || {
+        world
+            .db()
+            .query_row("SELECT count(*) FROM series", [], |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+    let page = world.get("/settings/import").await.text();
+    assert!(page.contains("/settings/library/preview"));
+    let preview = scan().await;
+    assert_eq!(preview.status, 200);
+    let html = preview.text();
+    assert!(
+        html.contains("The Office (2005)") && html.contains("value=\"526\""),
+        "{html}"
+    );
+    assert!(!html.contains("Private link") && !html.contains(">.fusenet<"));
+    assert_eq!(count(), 0);
+    let stamp = |html: &str| {
+        html.split_once("name=\"stamp\" value=\"")
+            .unwrap()
+            .1
+            .split('"')
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+    let apply = "/settings/library/apply";
+    std::fs::write(&video, b"new pilot").unwrap();
+    let stale = world
+        .form(
+            apply,
+            &[
+                from,
+                ("stamp", &stamp(&html)),
+                ("pick", "0"),
+                ("match-0", "526"),
+            ],
+        )
+        .await;
+    assert_eq!(stale.status, 409);
+    assert_eq!(count(), 0);
+    let current = stamp(&scan().await.text());
+    for _ in 0..2 {
+        let response = world
+            .form(
+                apply,
+                &[from, ("stamp", &current), ("pick", "0"), ("match-0", "526")],
+            )
+            .await;
+        assert!(matches!(response.status, 200 | 409), "{}", response.text());
+    }
+    assert_eq!(count(), 1);
+    let path: String = world
+        .db()
+        .query_row(
+            "SELECT file FROM episode WHERE season=1 AND number=1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(root.join(path), video);
+    assert_eq!(world.count_where("series", "monitored", "1"), 0);
+    assert_eq!(std::fs::read(video).unwrap(), b"new pilot");
+    assert!(world.searches().is_empty());
+}
+
+#[tokio::test]
+async fn a_rescan_preserves_manual_matches_and_can_correct_a_present_video() {
+    let w = World::start("rescan-corrected").await;
+    let folder = w.library.root.join("tv/The Office (2005)");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("Office.S01E01.mkv"), b"two").unwrap();
+    let from = ("source", "series");
+    for (assignment, expected) in [
+        ("S01E02", vec![2]),
+        ("", vec![2]),
+        ("S01E01", vec![1]),
+        ("S01E01-E02", vec![1, 2]),
+        ("", vec![1, 2]),
+    ] {
+        let preview = w.form("/settings/library/preview", &[from]).await.text();
+        let stamp = preview
+            .split_once("name=\"stamp\" value=\"")
+            .unwrap()
+            .1
+            .split('"')
+            .next()
+            .unwrap();
+        let response = w
+            .form(
+                "/settings/library/apply",
+                &[
+                    from,
+                    ("pick", "0"),
+                    ("match-0", "526"),
+                    ("stamp", stamp),
+                    ("episode-0-0", assignment),
+                ],
+            )
+            .await;
+        assert_eq!(response.status, 200, "{}", response.text());
+        let have = w
+            .db()
+            .prepare(
+                "SELECT number FROM episode WHERE season=1 AND file IS NOT NULL ORDER BY number",
+            )
+            .unwrap()
+            .query_map([], |row| row.get::<_, i64>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            have,
+            expected,
+            "assignment {assignment:?}: {}",
+            response.text()
+        );
+    }
+}
+
+#[tokio::test]
+async fn library_rescan_matches_an_unknown_file_and_only_forgets_a_missing_file_on_request() {
+    let w = World::start("library-rematch").await;
+    w.add(526, "any", "none").await;
+    let folder = w.library.root.join("tv/The Office (2005)");
+    std::fs::create_dir_all(&folder).unwrap();
+    let video = folder.join("wrong.name.mkv");
+    std::fs::write(&video, b"mine").unwrap();
+    let file = || {
+        w.db()
+            .query_row(
+                "SELECT file FROM episode WHERE season=1 AND number=2",
+                [],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .unwrap()
+    };
+    let from = ("source", "series");
+    let scan = || w.form("/settings/library/preview", std::slice::from_ref(&from));
+    let stamp = |html: &str| {
+        html.split_once("name=\"stamp\" value=\"")
+            .unwrap()
+            .1
+            .split('"')
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+    let html = scan().await.text();
+    assert!(html.contains("Rescan") && html.contains("wrong.name.mkv"));
+    assert_eq!(file(), None);
+    let apply = "/settings/library/apply";
+    let done = w
+        .form(
+            apply,
+            &[
+                from,
+                ("stamp", &stamp(&html)),
+                ("pick", "0"),
+                ("episode-0-0", "S01E02"),
+            ],
+        )
+        .await;
+    assert_eq!(done.status, 200, "{}", done.text());
+    assert_eq!(file().as_deref(), Some("The Office (2005)/wrong.name.mkv"));
+    let renamed = folder.join("The.Office.S01E02.1080p.mkv");
+    std::fs::rename(&video, &renamed).unwrap();
+    let html = scan().await.text();
+    let done = w
+        .form(apply, &[from, ("stamp", &stamp(&html)), ("pick", "0")])
+        .await;
+    assert_eq!(done.status, 200, "{}", done.text());
+    assert_eq!(
+        file().as_deref(),
+        Some("The Office (2005)/The.Office.S01E02.1080p.mkv")
+    );
+    std::fs::remove_file(renamed).unwrap();
+    let html = scan().await.text();
+    assert!(html.contains("Missing") && html.contains("The.Office.S01E02.1080p.mkv"));
+    let snap = stamp(&html);
+    w.form(apply, &[from, ("stamp", &snap), ("pick", "0")])
+        .await;
+    assert!(file().is_some());
+    let response = w
+        .form(
+            apply,
+            &[from, ("stamp", &snap), ("pick", "0"), ("forget-0", "yes")],
+        )
+        .await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    assert_eq!(file(), None);
+}
+
+#[tokio::test]
+async fn library_migration_reads_an_app_again_and_keeps_its_seasons_and_resolution() {
+    migrate_from_sonarr(false).await;
+}
+
+#[tokio::test]
+async fn library_migration_keeps_the_root_selected_at_preview() {
+    migrate_from_sonarr(true).await;
+}
+
+async fn migrate_from_sonarr(extra: bool) {
+    let other = World::start("migration-origin").await;
+    other.add(526, "1080p", "all").await;
+    let w = World::start("migration-local").await;
+    let root = if extra {
+        let root = w.library.root.join("archive");
+        std::fs::create_dir_all(&root).unwrap();
+        let response = w
+            .form(
+                "/settings/library/roots",
+                &[("source", "series"), ("path", root.to_str().unwrap())],
+            )
+            .await;
+        assert_eq!(response.status, 303);
+        root
+    } else {
+        w.library()
+    };
+    let file = root.join("The Office (2005)/The.Office.S01E01.mkv");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, b"video").unwrap();
+    let path = &w.stack.serve.config;
+    let original = std::fs::read_to_string(path).unwrap();
+    let key = other.stack.key();
+    std::fs::write(path,format!("{original}\n[[app]]\nname=\"My shows\"\nkind=\"sonarr\"\nurl=\"{}/sonarr\"\napi_key=\"{key}\"\nfusenet_url=\"http://fusenet:7272\"\ncategory=\"tv\"\nsync=\"off\"\n",other.origin())).unwrap();
+    let reload = w.form("/settings/reload/import", &[]).await;
+    assert_eq!(reload.status, 303, "{}", reload.text());
+    let app = ("app", "My shows");
+    let import = w.get("/settings/import").await.text();
+    assert!(import.contains("My shows"), "missing configured source");
+    let selection = ("root", if extra { "1" } else { "" });
+    let preview = w
+        .form("/settings/library/catalogue", &[app, selection])
+        .await;
+    assert_eq!(preview.status, 200, "{}", preview.text());
+    let html = preview.text();
+    assert!(
+        html.contains("The Office") && html.contains("1080p") && !html.contains(&key),
+        "{html}"
+    );
+    let stamp = html
+        .split_once("name=\"stamp\" value=\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    assert_eq!(
+        w.db()
+            .query_row("SELECT count(*) FROM series", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    if extra {
+        assert!(
+            html.contains("name=\"root\" value=\"1\"") && html.contains("1 video"),
+            "{html}"
+        );
+        let stale = w
+            .form(
+                "/settings/library/migrate",
+                &[app, ("stamp", stamp), ("pick", "0")],
+            )
+            .await;
+        assert_eq!(stale.status, 409);
+        assert_eq!(w.count("series"), 0);
+    }
+    let answer = w
+        .form(
+            "/settings/library/migrate",
+            &[
+                app,
+                selection,
+                ("stamp", stamp),
+                ("pick", "0"),
+                ("monitor", "yes"),
+            ],
+        )
+        .await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    let db = w.db();
+    let result:(String,i64,i64)=db.query_row("SELECT resolution,sum(e.monitored),count(e.file) FROM series s JOIN episode e ON s.id=e.series GROUP BY s.id",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+    assert_eq!(result, ("1080p".into(), 4, 1));
+    assert_eq!(
+        w.tvmaze
+            .requests()
+            .iter()
+            .filter(|path| path.contains("/episodes?"))
+            .count(),
+        1,
+        "adopt the very episodes checked against Sonarr"
+    );
+    assert_eq!(
+        db.query_row("SELECT root_id FROM series", [], |row| row
+            .get::<_, Option<i64>>(0))
+            .unwrap(),
+        extra.then_some(1)
+    );
+    assert_eq!(std::fs::read(file).unwrap(), b"video");
+    assert!(w.searches().is_empty());
+}
+
+#[tokio::test]
+async fn bulk_edit_applies_tags_profiles_and_latest_season_to_only_the_selection() {
+    let w = World::start("bulk-edit").await;
+    let a = w.add(526, "any", "none").await.to_string();
+    let b = w.add(4000, "any", "none").await.to_string();
+    let c = w.add(335, "any", "none").await.to_string();
+    let from = ("source", "series");
+    let address = "/settings/library/edit";
+    let response = w
+        .form(
+            address,
+            &[
+                from,
+                ("pick", &a),
+                ("pick", &b),
+                ("resolution", "balanced"),
+                ("monitor", "latest"),
+                ("add_tag", "Family"),
+            ],
+        )
+        .await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    let query = |id: &str| {
+        w.db().query_row("SELECT resolution, tags, (SELECT group_concat(DISTINCT season) FROM episode WHERE series=s.id AND monitored=1) FROM series s WHERE id=?1",[id],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,Option<String>>(2)?))).unwrap()
+    };
+    for id in [&a, &b] {
+        assert_eq!(
+            query(id),
+            (
+                "balanced".to_owned(),
+                "Family".to_owned(),
+                Some("2".to_owned())
+            )
+        );
+    }
+    assert_eq!(query(&c), ("any".to_owned(), String::new(), None));
+    let filter = w
+        .form("/settings/library/manage", &[from, ("tag", "Family")])
+        .await
+        .text();
+    assert!(
+        filter.contains("The Office")
+            && filter.contains("Severance")
+            && !filter.contains("Sherlock")
+    );
+    let bad = w
+        .form(
+            address,
+            &[
+                from,
+                ("pick", &a),
+                ("pick", "9999999"),
+                ("remove_tag", "Family"),
+            ],
+        )
+        .await;
+    assert_eq!(bad.status, 409);
+    assert_eq!(query(&a).1, "Family");
+}
+
+#[tokio::test]
+async fn cutoff_unmet_lists_only_monitored_files_below_the_target() {
+    let world = World::start("series-cutoff").await;
+    let id = world.add(526, "any", "all").await;
+    let first = world.episode(id, 1, 1);
+    world.give_file(first, "720p WEB-DL");
+    world.give_file(world.episode(id, 1, 2), "1080p WEB-DL");
+    let path = format!("/series/{id}/resolution");
+    let rules = [
+        ("resolution", "balanced"),
+        ("upgrade", "1"),
+        ("window", "30"),
+    ];
+    assert_eq!(world.htmx(&path, &rules).await.status, 204);
+    let page = world.get("/series/wanted?cutoff=1").await.text();
+    assert!(page.contains("1 below cutoff"), "{page}");
+    assert!(page.contains(&format!("/series/{id}#episode-{first}")));
+    assert!(page.contains("720p WEB-DL") && page.contains("1080p"));
+    world
+        .htmx(&format!("/series/{id}/episode/{first}/unmonitor"), &[])
+        .await;
+    assert!(
+        world
+            .get("/series/wanted?cutoff=1")
+            .await
+            .text()
+            .contains("0 below cutoff")
+    );
+}
+
+#[tokio::test]
+async fn a_season_can_compare_releases_without_grabbing_one() {
+    let world = World::with_releases("compare-season").await;
+    let id = world.add(526, "2160p", "all").await;
+    let page = world.get(&format!("/series/{id}")).await.text();
+    assert!(
+        support::markup::unescape(&page).contains("q=The+Office&cat=5000&season=1"),
+        "{page}"
+    );
+    let req = world
+        .visit
+        .get("/search?q=The+Office&cat=5000&season=1&compare=show-1")
+        .header("HX-Request", "true");
+    let page = world.stack.serve.send(&req).await.text();
+    assert!(page.contains("Outside profile"), "{page}");
+    assert!(page.contains("2160p"));
+    assert_eq!(
+        world
+            .db()
+            .query_row("SELECT COUNT(*) FROM series_grab", [], |row| row
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn the_series_gallery_shows_the_cast_and_exports_a_tvshow_nfo() {
+    let world = World::start("series-gallery").await;
+    world.tvmaze.set_shows(vec![
+        FakeShow::new(8, "Abroad", Some("2021-01-01"))
+            .actor("Miriam")
+            .tvdb(901)
+            .episode(1, 1, "Pilot", Some(now() - DAY)),
+    ]);
+    let id = world.add(8, "any", "none").await;
+    let before = world.tvmaze.requests();
+    let list = support::markup::unescape(&world.get("/series?sort=-missing").await.text());
+    assert!(list.contains("/series?view=posters&sort=-missing"));
+    let sorted =
+        support::markup::unescape(&world.get("/series?view=posters&sort=-missing").await.text());
+    assert!(sorted.contains("/series?sort=-missing"));
+    assert!(sorted.contains(&format!("?view=posters&sort=-missing&preview={id}")));
+    let grid = world.get("/series?view=posters").await.text();
+    assert!(grid.contains("id=\"media-preview\"") && grid.contains("Miriam"));
+    assert!(grid.contains(&format!("/series/{id}/poster")));
+    let detail = world.get(&format!("/series/{id}")).await.text();
+    assert!(detail.contains("Miriam") && detail.contains("/tvshow.nfo"));
+    let nfo = world.get(&format!("/series/{id}/tvshow.nfo")).await;
+    assert_eq!(nfo.status, 200);
+    assert!(nfo.text().contains("<tvshow>") && nfo.text().contains("<name>Miriam</name>"));
+    assert!(nfo.text().contains("901"));
+    assert_eq!(world.tvmaze.requests(), before);
+}
+
+#[tokio::test]
+async fn scene_rules_survive_reload_and_the_watcher_searches_the_mapped_episode() {
+    let world = World::with_releases("scene-numbers").await;
+    let id = world.add(526, "any", "none").await;
+    let path = format!("/series/{id}/scene");
+    let save = [("scene", "S01E01 = S01E02")];
+    assert_eq!(world.form(&path, &save).await.status, 303);
+    for invalid in ["S01E01 = S03E01", "S01E01 = XX"] {
+        assert_eq!(world.form(&path, &[("scene", invalid)]).await.status, 400);
+    }
+    let page = world.get(&format!("/series/{id}")).await.text();
+    assert!(page.contains(&format!("action=\"{path}\"")));
+    assert!(page.contains("S01E01 = S01E02</textarea>"));
+    let destination = world.episode(id, 1, 2);
+    let episode = format!("/series/{id}/episode/{destination}");
+    assert_eq!(
+        world.htmx(&format!("{episode}/monitor"), &[]).await.status,
+        200
+    );
+    world.htmx(&format!("{episode}/search"), &[]).await;
+    const PATIENCE: Duration = Duration::from_secs(60);
+    tokio::time::timeout(PATIENCE, async {
+        while world.count("series_grab_episode") == 0 {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let held: i64 = world
+        .db()
+        .query_row("SELECT episode FROM series_grab_episode", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(held, destination);
+}
+
+#[tokio::test]
+async fn a_scene_exception_cannot_reassign_a_download_in_progress() {
+    let world = World::with_news("scene-grab").await;
+    let id = world.add(526, "any", "none").await;
+    let path = format!("/series/{id}/scene");
+    let job = world.paused_job("Release").await;
+    world.grab(id, world.episode(id, 1, 1), &job);
+    assert_eq!(
+        world
+            .form(&path, &[("scene", "S01E01 = S01E02")])
+            .await
+            .status,
+        409
+    );
+}
+
+#[tokio::test]
+async fn a_partial_sonarr_copy_cannot_enable_monitoring_of_lost_files() {
+    use support::origin::{Origin, Page};
+    let source = Origin::start().await;
+    source.set("/api/v3/qualityprofile", Page::ok(b"[]".to_vec()));
+    let w = World::start("sonarr-partial").await;
+    let dir = w.library.root.join("tv/The Office (2005)");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("Office.S01E01.mkv"), b"one").unwrap();
+    let config = &w.stack.serve.config;
+    let original = std::fs::read_to_string(config).unwrap();
+    let new = format!(
+        r#"{original}
+[[app]]
+name="Old shows"
+kind="sonarr"
+url="{}"
+api_key="00112233445566778899aabbccddeeff"
+fusenet_url="http://fusenet:7272"
+category="tv"
+sync="off"
+"#,
+        source.url("")
+    );
+    std::fs::write(config, new).unwrap();
+    assert_eq!(w.form("/settings/reload/import", &[]).await.status, 303);
+    let app = ("app", "Old shows");
+    let catalog = serde_json::json!([{"tvdbId":73244,"path":"/remote/The Office (2005)","title":"The Office","monitored":true,"statistics":{"episodeFileCount":3},"seasons":[{"seasonNumber":1,"monitored":true}]}]);
+    source.set(
+        "/api/v3/series",
+        Page::ok(serde_json::to_vec(&catalog).unwrap()),
+    );
+    let preview = w.form("/settings/library/catalogue", &[app]).await;
+    assert_eq!(preview.status, 200, "{}", preview.text());
+    let html = preview.text();
+    let stamp = html
+        .split_once("name=\"stamp\" value=\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    let answer = w
+        .form(
+            "/settings/library/migrate",
+            &[app, ("pick", "0"), ("stamp", stamp), ("monitor", "yes")],
+        )
+        .await;
+    assert!(answer.text().contains("Files missing"), "{}", answer.text());
+    assert_eq!(
+        w.db()
+            .query_row("SELECT count(*) FROM series", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn episode_details_load_subtitles_in_place_on_first_open() {
+    let Some(browser) = crate::support::browser::Browser::start(390, 844, "light").await else {
+        return;
+    };
+    let world = World::with_news("series-media-panel").await;
+    let id = world.add(526, "any", "all").await;
+    let pilot = world.episode(id, 1, 1);
+    world.give_file(pilot, "1080p WEB-DL");
+    let dir = world.library().join("Season 01");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.mkv"), b"video").unwrap();
+    std::fs::write(dir.join("a.es.srt"), b"one").unwrap();
+    let url = format!("http://{}", world.stack.serve.addr);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser.goto(&format!("{url}/series/{id}")).await;
+    browser
+        .eval("document.getElementById('season-1').open = true; true")
+        .await;
+    browser.click(".episode-panel > summary").await;
+    browser
+        .wait_for(
+            "document.querySelector('.episode-panel .media-info')?.innerText.includes('a.es.srt')",
+            5,
+        )
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('.episode-panel .episode-detail dd').innerText")
+            .await,
+        "Season 01/a.mkv"
+    );
+    browser.assert_clean("episode media").await;
+}
+
+#[tokio::test]
+async fn episode_media_reads_the_recorded_file_and_refuses_a_linked_season() {
+    let world = World::with_news("series-media").await;
+    let id = world.add(526, "any", "all").await;
+    let pilot = world.episode(id, 1, 1);
+    world.give_file(pilot, "1080p WEB-DL");
+    let path = format!("/series/{id}/episode/{pilot}/media");
+    let page = world.get(&format!("/series/{id}")).await.text();
+    assert!(page.contains(&format!("hx-post=\"{path}\"")));
+    let dir = world.library().join("Season 01");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.mkv"), b"not a movie").unwrap();
+    std::fs::write(dir.join("a.de.srt"), b"one").unwrap();
+    std::fs::write(dir.join("another.srt"), b"two").unwrap();
+    std::fs::write(dir.join("a.<b>.vtt"), b"three").unwrap();
+    let info = world.htmx(&path, &[]).await.text();
+    assert!(info.contains("a.de.srt") && info.contains("vtt"), "{info}");
+    assert!(!info.contains("another.srt") && !info.contains("<b>"));
+    let moved = world.library().join("moved");
+    std::fs::rename(&dir, &moved).unwrap();
+    std::os::unix::fs::symlink(moved, &dir).unwrap();
+    assert!(!world.htmx(&path, &[]).await.text().contains("a.de.srt"));
+}
+
+#[tokio::test]
+async fn an_additional_series_root_is_the_only_destination_of_the_watched_episode() {
+    let indexer = IndexerServer::start(IndexerConfig::new(INDEXER_KEY, Vec::new()))
+        .await
+        .unwrap();
+    let world = World::build_with_file(
+        "extra-root-series",
+        true,
+        false,
+        Some(indexer),
+        "The.Office.S01E01.mkv",
+    )
+    .await;
+    world
+        .indexer
+        .as_ref()
+        .unwrap()
+        .set_releases(vec![Release::episode(
+            "The.Office",
+            73_244,
+            1,
+            1,
+            now() - DAY,
+            world.stack.nzb.clone().into_bytes(),
+        )]);
+    let extra = Scratch::new("extra-root-tv");
+    let path = extra.root.to_str().unwrap();
+    let add = world
+        .form(
+            "/settings/library/roots",
+            &[("source", "series"), ("path", path)],
+        )
+        .await;
+    assert_eq!(add.status, 303, "{}", add.text());
+    assert!(
+        world
+            .get("/series/add?q=Office")
+            .await
+            .text()
+            .contains(path)
+    );
+    let answer = world
+        .form("/series/add/526", &[("root", "1"), ("monitor", "all")])
+        .await;
+    assert_eq!(answer.status, 303, "{}", answer.text());
+    const PATIENCE: Duration = Duration::from_secs(90);
+    let file = tokio::time::timeout(PATIENCE, async {
+        loop {
+            let file: Option<String> = world
+                .db()
+                .query_row(
+                    "SELECT file FROM episode WHERE season=1 AND number=1",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            if let Some(file) = file {
+                break file;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(world.get("/series/1").await.text().contains(path));
+    assert!(extra.root.join(&file).is_file());
+    std::fs::write(extra.root.join(&file).with_extension("fr.srt"), b"Subtitle").unwrap();
+    let episode = world.episode(1, 1, 1);
+    let tracks = world
+        .htmx(&format!("/series/1/episode/{episode}/media"), &[])
+        .await;
+    assert!(tracks.text().contains(".fr.srt"), "{}", tracks.text());
+    assert!(!world.library.root.join("tv").join(&file).exists());
+}
+
+#[tokio::test]
+async fn an_additional_root_scan_cannot_update_the_default_folder_with_the_same_name() {
+    let world = World::start("extra-root-adopt").await;
+    let extra = Scratch::new("extra-root-archive");
+    let path = extra.root.to_str().unwrap();
+    let roots = "/settings/library/roots";
+    assert_eq!(
+        world
+            .form(roots, &[("source", "series"), ("path", path)])
+            .await
+            .status,
+        303
+    );
+    let name = "The Office (2005)";
+    for root in [world.library.root.join("tv"), extra.root.clone()] {
+        std::fs::create_dir_all(root.join(name)).unwrap();
+        std::fs::write(root.join(name).join("The.Office.S01E01.mkv"), b"episode").unwrap();
+    }
+    let fields = [("source", "series"), ("root", "1")];
+    let preview = "/settings/library/preview";
+    let html = world.form(preview, &fields).await.text();
+    assert!(
+        html.contains(path) && html.contains("value=\"526\""),
+        "{html}"
+    );
+    let stamp = html
+        .split_once("name=\"stamp\" value=\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    let apply = "/settings/library/apply";
+    let mut picks = vec![
+        ("source", "series"),
+        ("stamp", stamp),
+        ("pick", "0"),
+        ("match-0", "526"),
+    ];
+    assert_eq!(world.form(apply, &picks).await.status, 409);
+    picks.push(("root", "1"));
+    let imported = world.form(apply, &picks).await;
+    assert_eq!(imported.status, 200, "{}", imported.text());
+    let known = world.form(preview, &fields).await.text();
+    assert!(known.contains("Rescan · The Office"), "{known}");
+    assert!(
+        !world
+            .form(preview, &fields[..1])
+            .await
+            .text()
+            .contains("Rescan · The Office")
+    );
+    assert_eq!(
+        world
+            .db()
+            .query_row("SELECT root_id FROM series", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    assert!(world.searches().is_empty());
+}
+
+#[tokio::test]
+async fn library_adoption_checks_episode_numbers_and_rechecks_the_file_after_tvmaze_answers() {
+    let w = World::start("library-stale-assignment").await;
+    let folder = w.library.root.join("tv/The Office (2005)");
+    std::fs::create_dir_all(&folder).unwrap();
+    let video = folder.join("pilot.mkv");
+    std::fs::write(&video, b"old").unwrap();
+    let from = ("source", "series");
+    let preview = w.form("/settings/library/preview", &[from]).await.text();
+    let stamp = preview
+        .split_once("name=\"stamp\" value=\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    let apply = "/settings/library/apply";
+    let mut fields = [
+        from,
+        ("pick", "0"),
+        ("match-0", "526"),
+        ("stamp", stamp),
+        ("episode-0-0", "S99E02"),
+    ];
+    let invalid = w.form(apply, &fields).await;
+    assert!(!invalid.text().contains(">Imported<"), "{}", invalid.text());
+    assert_eq!(w.count("series"), 0, "TVmaze has no season 99");
+
+    fields[4].1 = "S01E01";
+    w.tvmaze.set_faults(HttpFaults {
+        hold: true,
+        only: "/shows/526",
+        ..HttpFaults::default()
+    });
+    let before = w.tvmaze.requests().len();
+    let replace = async {
+        const PATIENCE: Duration = Duration::from_secs(60);
+        tokio::time::timeout(PATIENCE, async {
+            while !w.tvmaze.requests()[before..]
+                .iter()
+                .any(|path| path.starts_with("/shows/526?"))
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let replacement = folder.join("new.mkv");
+        std::fs::write(&replacement, b"new").unwrap();
+        std::fs::rename(replacement, &video).unwrap();
+        w.tvmaze.set_faults(HttpFaults::default());
+    };
+    let (stale, ()) = tokio::join!(w.form(apply, &fields), replace);
+    assert!(!stale.text().contains(">Imported<"), "{}", stale.text());
+    assert_eq!(
+        w.count("series"),
+        0,
+        "the replacement has the same name and byte count"
+    );
+    assert_eq!(std::fs::read(&video).unwrap(), b"new");
+}
+
+#[tokio::test]
+async fn saved_release_profiles_copy_the_current_rules_between_shows_and_movies() {
+    let world = World::start("named-release-profiles").await;
+    let id = world.add(526, "any", "all").await;
+    let show = format!("/series/{id}/resolution");
+    let movie = "/movies/1/wish";
+    world.db().execute_batch("INSERT INTO movie (tmdb,title,year,status,folder,resolution,monitored,added,refreshed) VALUES (603,'Quiet Harbor',2019,'Released','Quiet Harbor','any',0,unixepoch(),unixepoch())").unwrap();
+    let rules = [
+        ("resolution", "balanced"),
+        ("upgrade", "1"),
+        ("window", "30"),
+        ("delay", "70"),
+        ("formats", "+10 HEVC|x265\nreject group:BAD"),
+        ("minimum", "5"),
+    ];
+    assert_eq!(world.htmx(&show, &rules).await.status, 204);
+    let save = [("profile_action", "save"), ("profile_name", "Home <4K>")];
+    let saved = world.form(&show, &save).await;
+    assert_eq!(saved.status, 303, "{}", saved.text());
+    assert_eq!(world.form(&show, &save).await.status, 409);
+    assert_eq!(
+        world
+            .form(&show, &[("profile_action", "save"), ("profile_name", "  ")])
+            .await
+            .status,
+        400
+    );
+    assert_eq!(
+        world
+            .form(
+                movie,
+                &[("profile_action", "save"), ("profile_name", "Default")]
+            )
+            .await
+            .status,
+        303
+    );
+    assert_eq!(
+        world.htmx(&show, &[("resolution", "480p")]).await.status,
+        204
+    );
+    let page = world.get("/movies/1").await.text();
+    assert!(
+        page.contains("Home &#60;4K&#62;") && page.contains("Apply profile"),
+        "{page}"
+    );
+    let apply = [("profile_action", "apply"), ("profile_id", "1")];
+    assert_eq!(world.form(movie, &apply).await.status, 303);
+    let page = world.get("/movies/1").await.text();
+    for expected in [
+        "<option value=\"balanced\" selected>",
+        "+10 HEVC|x265\nreject group:BAD",
+        "name=\"delay\" value=\"70\"",
+        "name=\"minimum\" value=\"5\"",
+    ] {
+        assert!(page.contains(expected), "{expected}");
+    }
+    let values = |table: &str| {
+        world
+            .db()
+            .query_row(
+                &format!("SELECT resolution,upgrade FROM {table}"),
+                [],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)),
+            )
+            .unwrap()
+    };
+    assert_eq!(
+        values("movie"),
+        (
+            "balanced|30|70|0|0|5|+10 HEVC|x265\nreject group:BAD".to_owned(),
+            true
+        )
+    );
+    let default = world
+        .db()
+        .query_row(
+            "SELECT id FROM release_profile WHERE name = 'Default'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap()
+        .to_string();
+    assert_eq!(
+        world
+            .form(
+                &show,
+                &[("profile_action", "apply"), ("profile_id", &default)]
+            )
+            .await
+            .status,
+        303
+    );
+    assert_eq!(values("series"), ("any".to_owned(), false));
+    assert_eq!(
+        world
+            .form(movie, &[("profile_action", "delete"), ("profile_id", "1")])
+            .await
+            .status,
+        303
+    );
+    assert_eq!(world.form(&show, &apply).await.status, 404);
+    assert_eq!(values("series"), ("any".to_owned(), false));
+    assert!(values("movie").1);
+    assert!(
+        !world
+            .get(&format!("/series/{id}"))
+            .await
+            .text()
+            .contains("Home &#60;4K&#62;")
+    );
+}
+
+#[tokio::test]
+async fn below_cutoff_includes_only_known_files_scored_below_the_target() {
+    let world = World::start("series-score-cutoff").await;
+    let id = world.add(526, "any", "all").await;
+    let first = world.episode(id, 1, 1);
+    let second = world.episode(id, 1, 2);
+    for episode in [first, second] {
+        world.give_file(episode, "1080p WEB-DL");
+    }
+    let url = format!("/series/{id}/resolution");
+    let rules = [
+        ("resolution", "balanced"),
+        ("upgrade", "1"),
+        ("score_cutoff", "10"),
+        ("formats", "+10 HEVC"),
+    ];
+    assert_eq!(world.htmx(&url, &rules).await.status, 204);
+    let page = world.get(&format!("/series/{id}")).await.text();
+    assert!(page.contains("name=\"score_cutoff\" value=\"10\""));
+    let below = "/series/wanted?cutoff=1";
+    world
+        .db()
+        .execute(
+            "UPDATE episode SET file_release = NULL WHERE id IN (?1, ?2)",
+            [first, second],
+        )
+        .unwrap();
+    assert!(
+        world.get(below).await.text().contains("0 below cutoff"),
+        "unknown release"
+    );
+    world
+        .db()
+        .execute(
+            "UPDATE episode SET file_release = 'The.Office.S01E01.1080p.WEB.x264-A' WHERE id = ?1",
+            [first],
+        )
+        .unwrap();
+    world
+        .db()
+        .execute(
+            "UPDATE episode SET file_release = 'The.Office.S01E02.1080p.WEB.HEVC-B' WHERE id = ?1",
+            [second],
+        )
+        .unwrap();
+    let page = world.get(below).await.text();
+    assert!(
+        page.contains("1 below cutoff")
+            && page.contains(&format!("#episode-{first}"))
+            && page.contains("Score 0")
+            && page.contains("Score 10"),
+        "{page}"
+    );
+    assert_eq!(
+        world
+            .htmx(
+                &url,
+                &[
+                    ("resolution", "balanced"),
+                    ("upgrade", "1"),
+                    ("formats", "+10 HEVC")
+                ]
+            )
+            .await
+            .status,
+        204
+    );
+    assert!(world.get(below).await.text().contains("0 below cutoff"));
 }

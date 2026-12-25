@@ -34,7 +34,7 @@ use std::sync::Arc;
 
 use fusenet_newznab::{Episode, Function, Request, Season};
 use fusenet_tv::Scheme;
-use fusenet_tv::choose::{self, Offer, Pick, ResolutionFilter, Show};
+use fusenet_tv::choose::{self, Offer, Pick, Show};
 
 use super::model::Named;
 use super::titles::{Names, OTHERS_ASKED};
@@ -236,7 +236,25 @@ fn requests(hunt: &Hunt, ask: Ask, wanted: &[(u16, u16)]) -> (Vec<Request>, bool
             }));
         }
     }
-    asked.push(by_season);
+    if numbers.scene().maps_seasons() {
+        // A single step must have enough asks for every page. As with daily shows, the
+        // individual episodes of a split season can be asked for next.
+        let room = (SEARCHES_PER_STEP / PAGES_PER_SEARCH).saturating_sub(asked.len());
+        let sources = wanted.iter().filter_map(|&key| numbers.scene().source(key));
+        let sources: BTreeSet<_> = sources
+            .map(|(season, number)| (season, matches!(ask, Ask::Episode(..)).then_some(number)))
+            .collect();
+        left_out |= sources.len() > room;
+        for (season, number) in sources.into_iter().take(room) {
+            let ask = number.map_or(Ask::Season(season), |n| Ask::Episode(season, n));
+            let mapped = request(&hunt.show, &hunt.title, ask);
+            if !asked.contains(&mapped) {
+                asked.push(mapped);
+            }
+        }
+    } else {
+        asked.push(by_season);
+    }
     (asked, left_out)
 }
 
@@ -323,6 +341,7 @@ enum Ran {
 
 /// One step's looking: what it has asked and what it has grabbed.
 pub(super) struct Hunter<'a> {
+    locations: crate::collect::Locations,
     app: &'a AppState,
     snap: Arc<Snapshot>,
     who: Who,
@@ -340,10 +359,16 @@ pub(super) struct Hunter<'a> {
 }
 
 impl<'a> Hunter<'a> {
-    pub(super) fn new(app: &'a AppState, gone: &'a mut Gone, searching: &'a mut Searching) -> Self {
+    pub(super) fn new(
+        app: &'a AppState,
+        gone: &'a mut Gone,
+        searching: &'a mut Searching,
+        locations: crate::collect::Locations,
+    ) -> Self {
         gone.forget(app.series().clock().now());
         Self {
             app,
+            locations,
             snap: app.snapshot(),
             who: Who::default(),
             taken: HashSet::new(),
@@ -382,7 +407,7 @@ impl<'a> Hunter<'a> {
         let limit = u32::try_from(SEARCHES_PER_STEP).unwrap_or(u32::MAX);
         self.app
             .store()
-            .queue_due_series_searches(now, limit)
+            .queue_due_series_searches_in(now, limit, Some(self.locations.online.clone()))
             .await
             .reached("queue the searches that are due")?;
         Ok(())
@@ -496,6 +521,9 @@ impl<'a> Hunter<'a> {
     /// step's asks run out, an indexer has more behind what it did not have, or no indexer answers. A
     /// search that waits keeps what it has done, and goes on from there in the next step.
     async fn run(&mut self, search: SeriesSearch, asked: &mut usize) -> Result<Ran, Stopped> {
+        if !self.locations.ready(search.series.get()) {
+            return self.over(&search, 0, Some(SearchNote::NoLibrary)).await;
+        }
         let named = named(&search);
         let key = (search.series, search.scope, search.asked);
         let mut begun = self.searching.remove(&key).unwrap_or_default();
@@ -582,7 +610,8 @@ impl<'a> Hunter<'a> {
                 deeper: false,
             });
         }
-        let (requests, mut cut) = requests(&hunt, ask, &wanted);
+        let (requests, omitted) = requests(&hunt, ask, &wanted);
+        let mut cut = omitted;
         let mut posts: Vec<Post> = Vec::new();
         let mut marked = false;
         let mut silent = false;
@@ -614,9 +643,10 @@ impl<'a> Hunter<'a> {
         }
         let numbers = &hunt.wants.numbers;
         let deeper = cut
-            && offers(&posts, |_| false)
-                .iter()
-                .any(|offer| choose::is_numbered_release(&hunt.show, numbers, offer));
+            && ((omitted && numbers.scene().maps_seasons())
+                || offers(&posts, |_| false)
+                    .iter()
+                    .any(|offer| choose::is_numbered_release(&hunt.show, numbers, offer)));
         let grabbed = self.grab_best(hunt, named, &posts).await?;
         Ok(Answer::Heard { grabbed, deeper })
     }
@@ -725,7 +755,7 @@ impl<'a> Hunter<'a> {
     /// be another grab later.
     fn picked(&self, hunt: &Hunt, named: Named, posts: &[Post], wanted: &[(u16, u16)]) -> bool {
         let offers = self.offers(hunt, named, posts, &HashSet::new());
-        let below = |resolution| matches!(hunt.show.wish.resolution, ResolutionFilter::Only(best) if resolution < best);
+        let below = |resolution| hunt.show.wish.resolution.below(resolution);
         let picked: HashSet<(u16, u16)> = self
             .choose(hunt, &offers)
             .into_iter()
@@ -753,7 +783,8 @@ impl<'a> Hunter<'a> {
         self.learn().await?;
         let mut wanting = Vec::new();
         for show in shows {
-            if let Looked::Watched(hunt) = self.look(show, Named::Wants).await?
+            if self.locations.ready(show.get())
+                && let Looked::Watched(hunt) = self.look(show, Named::Wants).await?
                 && !hunt.is_content()
             {
                 wanting.push(hunt);
@@ -816,6 +847,21 @@ impl<'a> Hunter<'a> {
         loop {
             let offers = self.offers(&hunt, named, posts, &failed);
             let picks = self.choose(&hunt, &offers);
+            if failed.is_empty() && hunt.show.wish.resolution.rules().delay() > 0 {
+                let now = self.app.series().clock().now().secs();
+                let later = choose::delayed(&hunt.show, &hunt.wants, &offers, now);
+                let times: Vec<_> = later
+                    .into_iter()
+                    .filter_map(|(key, at)| Some((*hunt.episodes.get(&key)?, at)))
+                    .collect();
+                if !times.is_empty() {
+                    self.app
+                        .store()
+                        .delay_episodes(times)
+                        .await
+                        .reached("schedule delayed episodes")?;
+                }
+            }
             if picks.is_empty() {
                 return Ok(grabbed);
             }
@@ -865,6 +911,7 @@ impl<'a> Hunter<'a> {
         }
         let category = self.snap.settings.series.category.as_str();
         let for_show = SeriesPick {
+            scene: hunt.wants.numbers.scene().clone().into(),
             series: hunt.id,
             quality: pick.quality,
             revision: pick.revision,
@@ -914,7 +961,7 @@ impl<'a> Hunter<'a> {
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
-    use fusenet_tv::choose::{SeasonFacts, Wants};
+    use fusenet_tv::choose::{ResolutionFilter, SeasonFacts, Wants};
     use fusenet_tv::upgrade::Wish;
     use fusenet_tv::{AirDate, Listed, Numbers};
 
@@ -1330,6 +1377,23 @@ mod tests {
         assert_eq!(
             (feed.query, feed.season, feed.episode, feed.limit),
             (None, None, None, None)
+        );
+    }
+
+    #[test]
+    fn each_part_of_a_split_season_is_asked_for_under_its_scene_number() {
+        let wanted = [(1, 1), (1, 2), (1, 3)];
+        let mut hunt = hunting(&wanted, &wanted, &[(1, 3, true)]);
+        hunt.wants.numbers =
+            Numbers::with_scene(Scheme::Seasons, [], "S02E01-02 = S01E02".parse().unwrap());
+        let mapped = |ask| request(&hunt.show, &hunt.title, ask);
+        assert_eq!(
+            requests(&hunt, Ask::Season(1), &wanted),
+            (vec![mapped(Ask::Season(1)), mapped(Ask::Season(2))], false)
+        );
+        assert_eq!(
+            requests(&hunt, Ask::Episode(1, 3), &[(1, 3)]),
+            (vec![mapped(Ask::Episode(2, 2))], false)
         );
     }
 }

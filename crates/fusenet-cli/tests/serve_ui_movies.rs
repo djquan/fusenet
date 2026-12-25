@@ -1111,3 +1111,719 @@ async fn a_list_that_is_looked_at_again_has_the_movie_that_came_meanwhile() {
     browser.wait_for(have, 15).await;
     browser.assert_clean("a list that is looked at again").await;
 }
+
+#[tokio::test]
+async fn library_preview_a_movie_can_be_matched_without_renaming_its_folder() {
+    let w = World::start("library-preview-movie", Some(TMDB_KEY)).await;
+    let folder = w.library.root.join("Quiet Harbor");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("unknown.mkv"), b"original").unwrap();
+    let from = ("source", "movies");
+    let preview = w.form("/settings/library/preview", &[from]).await;
+    assert_eq!(preview.status, 200);
+    let html = preview.text();
+    let stamp = html
+        .split_once("name=\"stamp\" value=\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    let apply = "/settings/library/apply";
+    let done = w
+        .form(
+            apply,
+            &[from, ("stamp", stamp), ("pick", "0"), ("match-0", "603")],
+        )
+        .await;
+    assert_eq!(done.status, 200, "{}", done.text());
+    assert_eq!(w.stored("file"), "Quiet Harbor/unknown.mkv");
+    assert_eq!(
+        std::fs::read(folder.join("unknown.mkv")).unwrap(),
+        b"original"
+    );
+    assert_eq!(
+        w.db()
+            .query_row("SELECT count(*) FROM movie_search", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn a_movies_rules_round_trip_and_choose_the_preferred_release() {
+    let world = World::start("movies-formats", Some(TMDB_KEY)).await;
+    world.list(&[
+        ("1080p.WEB-DL.x264-PLAIN", 0),
+        ("Directors.Cut.1080p.BluRay.x265-GOOD", 1),
+    ]);
+    let rules = [
+        ("resolution", "balanced"),
+        ("upgrade", "1"),
+        ("window", "30"),
+        ("delay", "60"),
+        (
+            "formats",
+            "+10 x265\nrequire edition:Directors Cut\nreject group:BAD",
+        ),
+        ("minimum", "5"),
+    ];
+    assert_eq!(world.htmx("/movies/add/603", &rules).await.status, 200);
+    let page = world.page("/movies/1").await;
+    for expected in [
+        "<option value=\"balanced\" selected>",
+        "name=\"window\" value=\"30\"",
+        "name=\"delay\" value=\"60\"",
+        "+10 x265\nrequire edition:Directors Cut\nreject group:BAD",
+    ] {
+        assert!(page.contains(expected), "{expected}");
+    }
+    let saved = world.stored("resolution");
+    let invalid = [("resolution", "any"), ("formats", "require ...")];
+    assert_eq!(world.htmx("/movies/1/wish", &invalid).await.status, 400);
+    assert_eq!(world.stored("resolution"), saved);
+    world
+        .until("/movies/1", |page| {
+            page.contains("<span class=\"state-quality\">1080p<")
+        })
+        .await;
+    assert!(
+        world
+            .stored("(SELECT title FROM movie_grab LIMIT 1)")
+            .ends_with("x265-GOOD")
+    );
+}
+
+#[tokio::test]
+async fn the_day_to_start_looking_changes_wanted_and_the_watchers_own_searches() {
+    let world = World::start("movie-availability", Some(TMDB_KEY)).await;
+    world.indexer.set_releases(Vec::new());
+    let at = world.add(604).await;
+    let path = format!("{at}/availability");
+    assert!(!world.page("/movies/wanted").await.contains("Low Tide"));
+    assert_eq!(
+        world.form(&path, &[("availability", "never")]).await.status,
+        400
+    );
+    assert_eq!(
+        world
+            .form(&path, &[("availability", "inCinemas")])
+            .await
+            .status,
+        303
+    );
+    assert!(
+        world
+            .page(&at)
+            .await
+            .contains(r#"value="inCinemas" selected"#)
+    );
+    assert!(world.page("/movies/wanted").await.contains("Low Tide"));
+    world
+        .until(&at, |_| !world.stored("searched").is_empty())
+        .await;
+    assert_eq!(
+        world
+            .form(&path, &[("availability", "released")])
+            .await
+            .status,
+        303
+    );
+    assert!(!world.page("/movies/wanted").await.contains("Low Tide"));
+
+    let answer = world
+        .form("/movies/add/605", &[("availability", "announced")])
+        .await;
+    assert_eq!(answer.status, 303);
+    assert!(world.page("/movies/wanted").await.contains("Night Train"));
+    assert!(
+        world
+            .page("/movies/add?q=Quiet")
+            .await
+            .contains(r#"name="availability""#)
+    );
+}
+
+#[tokio::test]
+async fn discovery_reads_only_the_selected_source_and_counts_the_files_in_a_collection() {
+    let world = World::start("movie-discovery", Some(TMDB_KEY)).await;
+    world.tmdb.set_movies(vec![
+        film(603, "Quiet Harbor", -200, Some(-100))
+            .collection(14, "Harbor films")
+            .actor(18, "Ada"),
+        film(604, "Low Tide", 20, None)
+            .collection(14, "Harbor films")
+            .list(9, "Friday night"),
+        film(605, "Far away", 60, None).actor(18, "Ada"),
+    ]);
+    let film = world.add(603).await;
+    world.until(&film, |page| state_of(page) == ["Have"]).await;
+    let asked = world.tmdb.requests();
+    let detail = world.page(&film).await;
+    let discover = world.page("/movies/discover").await;
+    assert!(detail.contains("/movies/discover/collection/14") && detail.contains("Harbor films"));
+    assert!(detail.contains("/movies/discover/recommendations/603"));
+    assert!(detail.contains("/movies/discover/person/18") && detail.contains("Ada"));
+    assert!(discover.contains("/movies/discover/popular"));
+    assert_eq!(world.tmdb.requests(), asked);
+
+    let collection = world.page("/movies/discover/collection/14").await;
+    assert!(collection.contains("1 of 2 on disk"));
+    assert!(collection.contains("Low Tide") && !collection.contains("Far away"));
+    assert!(collection.contains("/movies/add/604") && !collection.contains("/movies/add/603"));
+    let list = world.page("/movies/discover/list/9").await;
+    assert!(
+        list.contains("Friday night") && list.contains("Low Tide") && !list.contains("Far away")
+    );
+    let actor = world.page("/movies/discover/person/18").await;
+    assert!(actor.contains("Far away") && !actor.contains("Low Tide"));
+    let related = world.page("/movies/discover/recommendations/603").await;
+    assert!(related.contains("Far away") && related.contains("Low Tide"));
+    assert!(!related.contains(TMDB_KEY));
+    assert!(
+        world
+            .page("/movies/discover/popular")
+            .await
+            .contains("Far away")
+    );
+    let added = world.form("/movies/add/604", &[]).await;
+    assert_eq!(added.status, 303);
+    assert!(
+        !world
+            .page("/movies/discover/collection/14")
+            .await
+            .contains("/movies/add/604")
+    );
+}
+
+#[tokio::test]
+async fn following_an_actor_imports_the_cast_and_can_be_stopped_from_discover() {
+    let world = World::start("movie-follow", Some(TMDB_KEY)).await;
+    world.tmdb.set_movies(vec![
+        film(603, "North", 90, None).actor(8, "Ada"),
+        film(604, "South", 180, None).actor(8, "Ada"),
+        film(605, "East", 60, None),
+    ]);
+    let path = "/movies/discover/person/8/follow";
+    let fields = [("mode", "all"), ("resolution", "1080p")];
+    assert!(world.page("/movies/discover/person/8").await.contains(path));
+    let answer = world.form(path, &fields).await;
+    assert_eq!(answer.status, 303);
+    world
+        .until("/movies", |page| {
+            page.contains("North") && page.contains("South")
+        })
+        .await;
+    assert_eq!(world.stored("resolution"), "1080p");
+    assert!(!world.page("/movies").await.contains("East"));
+    let stop = "/movies/discover/person/8/unfollow";
+    assert!(world.page("/movies/discover").await.contains(stop));
+    assert_eq!(world.form(stop, &[]).await.status, 303);
+    assert!(!world.page("/movies/discover").await.contains(stop));
+    assert!(world.page("/movies").await.contains("South"));
+}
+
+#[tokio::test]
+async fn search_compares_each_release_with_the_movies_rules_without_a_grab() {
+    let world = World::start("compare-film", Some(TMDB_KEY)).await;
+    world.list(&[
+        ("1080p.WEB-DL.x264-PLAIN", 0),
+        ("1080p.BluRay.x265-GOOD", 1),
+    ]);
+    let rules = [
+        ("resolution", "balanced"),
+        ("minimum", "15"),
+        ("formats", "+10 x265\nreject group:PLAIN"),
+    ];
+    assert_eq!(world.htmx("/movies/add/603", &rules).await.status, 200);
+    let req = world
+        .visit
+        .get("/search?q=quiet&compare=movie-1")
+        .header("HX-Request", "true");
+    let page = world.stack.serve.send(&req).await.text();
+    assert!(page.contains("Rejected by rule 2"), "{page}");
+    assert!(page.contains("Score 10 below 15"), "{page}");
+    assert_eq!(world.stored("(SELECT COUNT(*) FROM movie_grab)"), "0");
+    assert!(
+        support::markup::unescape(&world.page("/movies/1").await)
+            .contains("q=Quiet+Harbor&cat=2000")
+    );
+    world.db().execute("UPDATE movie SET file='Film.mkv', file_quality='720p WEB-DL', file_size=100, upgrade=1", []).unwrap();
+    let page = world.page("/movies/wanted?cutoff=1").await;
+    assert!(
+        page.contains("1 below cutoff") && page.contains("720p WEB-DL"),
+        "{page}"
+    );
+}
+
+#[tokio::test]
+async fn poster_browsing_and_movie_nfo_use_only_the_saved_metadata_and_keyless_artwork() {
+    let world = World::start("movie-gallery", Some(TMDB_KEY)).await;
+    world.tmdb.set_movies(vec![
+        film(7, "Rain & Sun", 30, None)
+            .poster("/rain.jpg")
+            .actor(11, "Mo <Jo>"),
+        film(8, "Late", 60, None).poster("//elsewhere/evil.jpg"),
+    ]);
+    let at = world.add(7).await;
+    let other = world.add(8).await;
+    let requests = world.tmdb.requests().len();
+    let list = world.page("/movies").await;
+    assert!(list.contains("/movies?view=posters"));
+    assert!(!list.contains("/poster\""));
+    let list = support::markup::unescape(&world.page("/movies?sort=-title").await);
+    assert!(list.contains("/movies?view=posters&sort=-title"));
+    let sorted = support::markup::unescape(&world.page("/movies?view=posters&sort=-title").await);
+    assert!(sorted.contains("/movies?sort=-title"));
+    assert!(sorted.contains("?view=posters&sort=-title&preview=2"));
+    assert!(sorted.contains(r#"<h2>Rain & Sun"#));
+    let grid = world.page("/movies?view=posters&preview=1").await;
+    assert!(grid.contains(&format!("{at}/poster\"")) && grid.contains("loading=\"lazy\""));
+    assert!(!grid.contains("elsewhere") && !grid.contains(TMDB_KEY));
+    assert!(grid.contains("id=\"media-preview\"") && grid.contains("Mo &#60;Jo&#62;"));
+    assert!(world.page(&at).await.contains(&format!("{at}/movie.nfo")));
+    let nfo = world.get(&format!("{at}/movie.nfo")).await;
+    assert_eq!(nfo.status, 200);
+    assert_eq!(
+        nfo.header("content-disposition"),
+        Some("attachment; filename=\"movie.nfo\"")
+    );
+    let xml = nfo.text();
+    assert!(
+        xml.contains("<title>Rain &amp; Sun</title>") && xml.contains("<name>Mo &lt;Jo&gt;</name>"),
+        "{xml}"
+    );
+    assert!(!xml.contains(TMDB_KEY));
+    assert_eq!(world.get(&format!("{other}/poster")).await.status, 404);
+    assert_eq!(world.tmdb.requests().len(), requests);
+    let poster = world.get(&format!("{at}/poster")).await;
+    assert_eq!(poster.status, 200);
+    assert_eq!(poster.header("content-type"), Some("image/jpeg"));
+    assert_eq!(world.tmdb.requests()[requests..], ["/t/p/w342/rain.jpg"]);
+}
+
+#[tokio::test]
+async fn the_poster_preview_shares_a_wide_screen_and_stacks_on_a_phone() {
+    let Some(browser) = Browser::start(846, 820, "dark").await else {
+        return;
+    };
+    let world = World::start("poster-fold", Some(TMDB_KEY)).await;
+    world.add(604).await;
+    world.add(605).await;
+    let base = format!("http://{}", world.stack.serve.addr);
+    browser.sign_in(&base, &world.visit.session).await;
+    browser.goto(&format!("{base}/movies?view=posters")).await;
+    browser
+        .wait_for("document.querySelector('#media-preview') !== null", 10)
+        .await;
+    let panes = "(() => {const a = document.querySelector('.poster-grid').getBoundingClientRect(), b = document.querySelector('#media-preview').getBoundingClientRect(); return [a.right <= b.left, document.documentElement.scrollWidth <= innerWidth]})()";
+    assert_eq!(browser.eval(panes).await, json!([true, true]));
+    browser.click("a[href*='preview=1']").await;
+    browser
+        .wait_for(
+            "document.querySelector('#media-preview h2').textContent.includes('Low Tide')",
+            10,
+        )
+        .await;
+    browser
+        .call(json!({"cmd":"viewport","width":360,"height":780,"mobile":true}))
+        .await;
+    for face in support::browser::FACES {
+        browser.face(face).await;
+        assert_eq!(browser.eval(panes).await, json!([false, true]), "{face}");
+    }
+    browser.face("own").await;
+    photograph(&browser, "posters").await;
+    world.tmdb.set_movies(vec![
+        film(604, "Quiet Harbor: Low Tide", -3, Some(30)).collection(8, "Harbor"),
+        film(607, "Harbor Sunrise", 90, None).collection(8, "Harbor"),
+    ]);
+    browser
+        .goto(&format!("{base}/movies/discover/collection/8"))
+        .await;
+    photograph(&browser, "discover").await;
+    browser.click(".watchlist summary").await;
+    photograph(&browser, "watchlist").await;
+    browser
+        .call(json!({"cmd":"viewport","width":360,"height":780,"mobile":true}))
+        .await;
+    for face in support::browser::FACES {
+        browser.face(face).await;
+        assert_eq!(
+            browser
+                .eval("document.documentElement.scrollWidth <= innerWidth")
+                .await,
+            true,
+            "{face}"
+        );
+    }
+    browser.assert_clean("poster layout").await;
+}
+
+#[tokio::test]
+async fn a_director_follow_leaves_their_acting_roles_alone() {
+    let world = World::start("movie-director", Some(TMDB_KEY)).await;
+    world.tmdb.set_movies(vec![
+        film(603, "North", 90, None).director(8, "Ada"),
+        film(604, "South", 180, None).director(8, "Ada"),
+        film(605, "East", 60, None).actor(8, "Ada"),
+    ]);
+    let film = world.add(603).await;
+    let director = "/movies/discover/director/8";
+    assert!(world.page(&film).await.contains(director));
+    assert!(
+        world
+            .page(&format!("{film}/movie.nfo"))
+            .await
+            .contains("<director>Ada</director>")
+    );
+    let works = world.page(director).await;
+    assert!(works.contains("South") && !works.contains("East"));
+    let actor = world.page("/movies/discover/person/8").await;
+    assert!(actor.contains("East") && !actor.contains("South"));
+    let answer = world
+        .form(&format!("{director}/follow"), &[("mode", "all")])
+        .await;
+    assert_eq!(answer.status, 303);
+    world.until("/movies", |page| page.contains("South")).await;
+    assert!(!world.page("/movies").await.contains("East"));
+    assert!(
+        world
+            .page("/movies/discover")
+            .await
+            .contains(&format!("{director}/unfollow"))
+    );
+}
+
+#[tokio::test]
+async fn a_watchlist_import_resolves_imdb_and_trakt_movies_without_following_export_urls() {
+    let world = World::start("movie-watchlist", Some(TMDB_KEY)).await;
+    world.tmdb.set_movies(vec![
+        film(603, "Northern", 90, None).imdb("tt0000603"),
+        film(604, "Southern", 180, None).imdb("tt0000604"),
+        film(605, "Eastern", 60, None).imdb("tt0000605"),
+    ]);
+    let path = "/movies/discover/import";
+    assert!(world.page("/movies/discover").await.contains(path));
+    let invalid = "Const,Title\ntt0000603,Valid\nhttps://elsewhere/9,Invalid";
+    let asked = world.tmdb.requests();
+    assert_eq!(
+        world.form(path, &[("watchlist", invalid)]).await.status,
+        400
+    );
+    assert_eq!(world.tmdb.requests(), asked);
+
+    let csv = "\u{feff}Position,Const,Description,Title,Title Type,URL\r\n1,tt0000603,\"One,\nTwo\",Northern,Movie,https://elsewhere/ignored\r\n2,tt0000605,,Eastern,TV Series,\r\n3,tt0000603,,,Movie,";
+    let fields = [("watchlist", csv), ("resolution", "1080p")];
+    assert_eq!(world.form(path, &fields).await.status, 303);
+    world
+        .until("/movies", |page| page.contains("Northern"))
+        .await;
+    let json = r#"[{"type":"show","show":{"ids":{"tmdb":605}}},
+                   {"type":"movie","movie":{"ids":{"tmdb":603}}},
+                   {"type":"movie","movie":{"ids":{"tmdb":604}}},
+                   {"type":"movie","movie":{"ids":{"imdb":"tt0000999"}}}]"#;
+    assert_eq!(world.form(path, &[("watchlist", json)]).await.status, 303);
+    world
+        .until("/movies", |page| page.contains("Southern"))
+        .await;
+    world
+        .until("/movies/discover", |page| page.contains("1 unmatched"))
+        .await;
+    assert!(!world.page("/movies").await.contains("Eastern"));
+    assert_eq!(world.stored("resolution"), "1080p");
+    let asked = world.tmdb.requests();
+    assert_eq!(
+        asked
+            .iter()
+            .filter(|path| path.starts_with("/3/find/tt0000603?"))
+            .count(),
+        1
+    );
+    assert!(
+        !asked
+            .iter()
+            .any(|path| path.contains("elsewhere") || path.contains("tt0000605"))
+    );
+    assert_eq!(world.form("/movies/discover/clear", &[]).await.status, 303);
+    assert!(!world.page("/movies/discover").await.contains("1 unmatched"));
+    assert!(world.page("/movies").await.contains("Southern"));
+}
+
+#[tokio::test]
+async fn clearing_a_watchlist_stops_the_movie_that_tmdb_is_still_reading() {
+    let world = World::start("movie-cancel-import", Some(TMDB_KEY)).await;
+    world.tmdb.set_faults(HttpFaults {
+        hold: true,
+        only: "/movie/604",
+        ..HttpFaults::default()
+    });
+    let path = "/movies/discover/import";
+    let queue = r#"[{"movie":{"ids":{"tmdb":604}}}]"#;
+    assert_eq!(world.form(path, &[("watchlist", queue)]).await.status, 303);
+    world
+        .until("/movies/discover", |page| {
+            page.contains("1 pending")
+                && world
+                    .tmdb
+                    .requests()
+                    .iter()
+                    .any(|url| url.starts_with("/3/movie/604?"))
+        })
+        .await;
+    assert_eq!(world.form("/movies/discover/clear", &[]).await.status, 303);
+    let next = r#"[{"movie":{"ids":{"tmdb":605}}}]"#;
+    assert_eq!(world.form(path, &[("watchlist", next)]).await.status, 303);
+    world.tmdb.set_faults(HttpFaults::default());
+    let list = world
+        .until("/movies", |page| page.contains("Night Train"))
+        .await;
+    assert!(!list.contains("Low Tide"));
+}
+
+#[tokio::test]
+async fn radarr_migration_keeps_the_local_file_and_the_release_window() {
+    use support::origin::{Origin, Page};
+    let source = Origin::start().await;
+    source.set(
+        "/api/v3/qualityprofile",
+        Page::ok(
+            serde_json::to_vec(&json!([{"id":7,"name":"HD-1080p","upgradeAllowed":true}])).unwrap(),
+        ),
+    );
+    source.set("/api/v3/movie",Page::ok(serde_json::to_vec(&json!([{"tmdbId":603,"path":"/remote/Quiet Harbor","title":"Quiet Harbor","hasFile":true,"minimumAvailability":"inCinemas","qualityProfileId":7,"monitored":true}])).unwrap()));
+    let w = World::start("radarr-migration", Some(TMDB_KEY)).await;
+    let folder = w.library.root.join("Quiet Harbor");
+    std::fs::create_dir_all(&folder).unwrap();
+    let movie = folder.join("movie.mkv");
+    std::fs::write(&movie, b"local film").unwrap();
+    let config = &w.stack.serve.config;
+    let original = std::fs::read_to_string(config).unwrap();
+    let new = format!(
+        r#"{original}
+[[app]]
+name="Old library"
+kind="radarr"
+url="{}"
+api_key="{INDEXER_KEY}"
+fusenet_url="http://fusenet:7272"
+category="films"
+sync="off"
+"#,
+        source.url("")
+    );
+    std::fs::write(config, new).unwrap();
+    assert_eq!(w.form("/settings/reload/import", &[]).await.status, 303);
+    let app = ("app", "Old library");
+    let preview = w.form("/settings/library/catalogue", &[app]).await;
+    assert_eq!(preview.status, 200, "{}", preview.text());
+    let html = preview.text();
+    let stamp = html
+        .split_once("name=\"stamp\" value=\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    let migrated = w
+        .form(
+            "/settings/library/migrate",
+            &[app, ("stamp", stamp), ("pick", "0"), ("monitor", "yes")],
+        )
+        .await;
+    assert_eq!(migrated.status, 200, "{}", migrated.text());
+    let result: (i64, String, bool, bool, String, String) = w
+        .db()
+        .query_row(
+            "SELECT tmdb,resolution,upgrade,monitored,availability,file FROM movie",
+            [],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        (
+            603,
+            "1080p".into(),
+            true,
+            true,
+            "inCinemas".into(),
+            "Quiet Harbor/movie.mkv".into()
+        )
+    );
+    assert_eq!(std::fs::read(movie).unwrap(), b"local film");
+    assert!(
+        source
+            .requests()
+            .iter()
+            .all(|line| line.starts_with("GET "))
+    );
+}
+
+#[tokio::test]
+async fn media_information_lists_only_matching_subtitles_on_the_movie_in_the_library() {
+    let world = World::start("movies-media", Some(TMDB_KEY)).await;
+    let had = world.add(603).await;
+    let page = world.until(&had, |page| state_of(page) == ["Have"]).await;
+    let path = format!("{had}/media");
+    assert!(page.contains(&format!("hx-post=\"{path}\"")));
+    let name = format!("Quiet Harbor ({})", &day(-200)[..4]);
+    let file = world
+        .library
+        .root
+        .join(&name)
+        .join(format!("{name} [1080p WEB-DL].mkv"));
+    let fixture = include_bytes!("../../../fixtures/web/media-info/sample.mkv");
+    std::fs::write(&file, fixture).unwrap();
+    std::fs::write(file.with_extension("ita.forced.srt"), b"subtitle").unwrap();
+    std::fs::write(file.with_extension("txt"), b"notes").unwrap();
+    std::os::unix::fs::symlink(&file, file.with_extension("spa.ass")).unwrap();
+    let response = world.htmx(&path, &[("path", "/etc/passwd")]).await;
+    assert_eq!(response.status, 200);
+    let info = response.text();
+    assert!(info.contains("ita.forced.srt"), "{info}");
+    assert!(!info.contains("spa.ass") && !info.contains("txt") && !info.contains("passwd"));
+    if std::path::Path::new("/usr/bin/ffprobe").is_file()
+        && std::path::Path::new("/usr/bin/prlimit").is_file()
+    {
+        for detail in ["320 × 180", "HDR", "h264", "fra", "aac", "eng", "subrip"] {
+            assert!(info.contains(detail), "{info}");
+        }
+    }
+    std::fs::remove_file(&file).unwrap();
+    std::os::unix::fs::symlink(file.with_extension("txt"), &file).unwrap();
+    let info = world.htmx(&path, &[]).await.text();
+    assert!(!info.contains("ita.forced.srt") && !info.contains("h264"));
+}
+
+#[tokio::test]
+async fn the_movie_rule_editor_fits_a_phone_and_saves_the_edition_and_delay_together() {
+    let Some(browser) = Browser::start(320, 740, "dark").await else {
+        return;
+    };
+    let world = World::start("movie-editor", Some(TMDB_KEY)).await;
+    let film = world.add(603).await;
+    let url = format!("http://{}", world.stack.serve.addr);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser
+        .call(json!({"cmd":"viewport","width":320,"height":740,"mobile":true}))
+        .await;
+    browser.goto(&format!("{url}{film}")).await;
+    browser.click(".release-rules summary").await;
+    for face in support::browser::FACES {
+        browser.face(face).await;
+        assert_eq!(browser.eval("document.querySelector('.release-rules').scrollWidth <= document.querySelector('.release-rules').clientWidth + 1").await, true, "{face}");
+    }
+    browser.eval("document.querySelector('#formats').value = '+12 edition:Directors Cut'; document.querySelector('.release-rules [name=delay]').value = 73").await;
+    browser.click(".release-rules button").await;
+    world
+        .until(&film, |page| {
+            page.contains("+12 edition:Directors Cut")
+                && page.contains("name=\"delay\" value=\"73\"")
+        })
+        .await;
+    browser.assert_clean("movie rule editor").await;
+}
+
+#[tokio::test]
+async fn an_additional_movie_root_survives_restart_and_receives_the_download() {
+    let mut world = World::start("extra-root-movie", Some(TMDB_KEY)).await;
+    let extra = Scratch::new("extra-root-films");
+    let roots = "/settings/library/roots";
+    let path = extra.root.to_str().unwrap();
+    assert!(world.page("/settings/import").await.contains(roots));
+    for bad in ["relative", "/", "/does-not-exist-fusenet"] {
+        let answer = world
+            .form(roots, &[("source", "movies"), ("path", bad)])
+            .await;
+        assert_eq!(answer.status, 400, "{bad}");
+    }
+    let add = world
+        .form(roots, &[("source", "movies"), ("path", path)])
+        .await;
+    assert_eq!(add.status, 303, "{}", add.text());
+    assert_eq!(
+        world
+            .form("/movies/add/603", &[("root", "99")])
+            .await
+            .status,
+        400
+    );
+    assert_eq!(
+        world.form("/series/add/526", &[("root", "1")]).await.status,
+        400
+    );
+    assert!(world.page("/movies/add?q=Quiet").await.contains(path));
+    assert!(world.stack.serve.stop().await.success());
+    world.stack.serve.restart().await;
+    world.visit = Visit::of(&world.stack).await;
+    assert!(world.page("/movies/discover/popular").await.contains(path));
+    let answer = world.form("/movies/add/603", &[("root", "1")]).await;
+    assert_eq!(answer.status, 303, "{}", answer.text());
+    let page = world
+        .until("/movies/1", |page| state_of(page) == ["Have"])
+        .await;
+    assert!(page.contains(path));
+    let stored = world.stored("file");
+    assert_eq!(
+        std::fs::metadata(extra.root.join(&stored)).unwrap().len(),
+        300_000
+    );
+    assert!(!world.library.root.join(&stored).exists());
+    std::fs::write(
+        extra.root.join(&stored).with_extension("es.srt"),
+        b"Subtitle",
+    )
+    .unwrap();
+    let tracks = world.htmx("/movies/1/media", &[]).await;
+    assert!(tracks.text().contains(".es.srt"), "{}", tracks.text());
+    assert_eq!(world.stored("root_id"), "1");
+    let incoming: String = world
+        .db()
+        .query_row("SELECT output_dir FROM job", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(std::path::Path::new(&incoming), extra.root.join(".fusenet"));
+    let remove = world
+        .form("/settings/library/roots/remove", &[("root", "1")])
+        .await;
+    assert_eq!(remove.status, 409);
+    assert!(extra.root.join(stored).is_file());
+}
+
+#[tokio::test]
+async fn a_long_saved_profile_name_stays_inside_the_phone() {
+    let Some(browser) = Browser::start(320, 740, "dark").await else {
+        return;
+    };
+    let world = World::start("saved-profiles", Some(TMDB_KEY)).await;
+    let film = world.add(603).await;
+    let url = format!("http://{}", world.stack.serve.addr);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser
+        .call(json!({"cmd":"viewport","width":320,"height":740,"mobile":true}))
+        .await;
+    browser.goto(&format!("{url}{film}")).await;
+    browser.eval("document.querySelector('[name=profile_name]').closest('details').open = true; document.querySelector('[name=profile_name]').value = 'W'.repeat(64)").await;
+    browser
+        .click("button[value=save][name=profile_action]")
+        .await;
+    browser
+        .wait_for("document.querySelector('[name=profile_id]') !== null", 15)
+        .await;
+    browser.eval("document.querySelector('[name=profile_id]').closest('details').open = true; document.querySelector('[name=profile_id]').selectedIndex = 1").await;
+    for face in support::browser::FACES {
+        browser.face(face).await;
+        assert_eq!(browser.eval("(() => { const d = document.querySelector('[name=profile_id]').closest('details'); return d.scrollWidth <= d.clientWidth + 1; })()").await, true, "{face}");
+    }
+    browser.assert_clean("saved profiles").await;
+}

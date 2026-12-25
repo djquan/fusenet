@@ -407,6 +407,9 @@ fn machine_names() -> Vec<String> {
 /// abort jobs.
 #[derive(Debug, Clone)]
 pub struct EngineSlot {
+    policy: Arc<Mutex<crate::automation::Policy>>,
+    pub(crate) automation: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) schedule_changed: Arc<tokio::sync::Notify>,
     slot: Arc<watch::Sender<Option<Engine>>>,
     /// Counts the times the settings' servers were replaced.
     servers: Arc<watch::Sender<u64>>,
@@ -415,6 +418,9 @@ pub struct EngineSlot {
 impl Default for EngineSlot {
     fn default() -> Self {
         Self {
+            policy: Arc::default(),
+            automation: Arc::default(),
+            schedule_changed: Arc::default(),
             slot: Arc::new(watch::Sender::new(None)),
             servers: Arc::new(watch::Sender::new(0)),
         }
@@ -422,6 +428,13 @@ impl Default for EngineSlot {
 }
 
 impl EngineSlot {
+    pub(crate) fn policy(&self) -> crate::automation::Policy {
+        self.policy
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     /// The engine, if there is one.
     pub fn get(&self) -> Option<Engine> {
         self.slot.borrow().clone()
@@ -527,6 +540,30 @@ pub struct Live {
 }
 
 impl Live {
+    pub(crate) fn install_policy(&self, next: crate::automation::Policy) -> bool {
+        let mut policy = self
+            .engine
+            .policy
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if *policy == next {
+            return false;
+        }
+        let replace = policy.blocked != next.blocked;
+        *policy = next;
+        if let Some(engine) = self.engine.get() {
+            let limit = policy.limit(self.snapshot().settings.rate_limit);
+            if limit != engine.rate_limit() {
+                engine.set_rate_limit(limit);
+            }
+        }
+        drop(policy);
+        if replace {
+            self.engine.servers_changed();
+        }
+        true
+    }
+
     /// The live settings of `file`, with its engine built if it has an enabled server. The
     /// secrets go to `redactor` before this returns, so no line logged afterwards can show them.
     pub fn start(file: &ConfigFile, redactor: Redactor) -> Result<Self, ConfigError> {
@@ -683,6 +720,12 @@ impl Live {
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
                     .clear();
+                let policy = self
+                    .engine
+                    .policy
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                engine.set_rate_limit(policy.limit(file.settings().rate_limit));
                 self.engine.fill(engine)
             }
             Err(reason) => {
@@ -713,10 +756,16 @@ impl Live {
                 problem = Some(error.to_string());
             }
         }
-        let limit = file.settings().rate_limit;
+        let policy = self
+            .engine
+            .policy
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let limit = policy.limit(file.settings().rate_limit);
         if engine.rate_limit() != limit {
             engine.set_rate_limit(limit);
         }
+        drop(policy);
         match (file.engine_config(), servers_digest(file)) {
             (Ok(built), Ok(digest)) => {
                 let mut have = self

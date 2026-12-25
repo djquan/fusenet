@@ -90,6 +90,7 @@ struct Inner {
     failures: Mutex<FailureLog>,
     calendar_failures: Mutex<FailureLog>,
     calendar: Feed,
+    feeds: tokio::sync::Mutex<()>,
     /// The places of the tests of a news server that may run at once.
     server_tests: Semaphore,
     /// The news server's password the first-run page was sent and has not saved yet: the page
@@ -191,12 +192,17 @@ impl AppState {
                 failures: Mutex::default(),
                 calendar_failures: Mutex::new(FailureLog::of_calendar()),
                 calendar: Feed::default(),
+                feeds: tokio::sync::Mutex::new(()),
                 server_tests: Semaphore::new(AT_ONCE),
                 setup_news_password: Mutex::new(None),
                 scan_now: ScanNow::new(),
                 startup,
             }),
         })
+    }
+
+    pub(crate) fn feeds(&self) -> &tokio::sync::Mutex<()> {
+        &self.inner.feeds
     }
 
     pub fn live(&self) -> &Live {

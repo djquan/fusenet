@@ -1,0 +1,1 @@
+{% if facts.is_empty() %}<span class="muted">Media info unavailable</span>{% else %}<dl class="facts episode-detail media-info">{% for (label, value) in facts %}<div><dt>{{ label }}</dt><dd>{{ value }}</dd></div>{% endfor %}</dl>{% endif %}

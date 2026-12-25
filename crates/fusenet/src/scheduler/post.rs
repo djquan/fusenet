@@ -184,6 +184,7 @@ impl Scheduler {
             }
         }
         PostInput {
+            job_name: self.job.name.clone(),
             work: self.job.work.clone(),
             files,
             absent,
@@ -191,6 +192,7 @@ impl Scheduler {
             passwords: self.job.passwords.clone(),
             mode: self.job.post_process,
             keep_intermediates: self.job.keep_intermediates,
+            output_policy: self.job.output_policy.clone(),
             dictionary_cap: self.resources.dictionary_cap,
             total_segments: plan.segments_total,
             direct,

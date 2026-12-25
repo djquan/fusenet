@@ -29,6 +29,7 @@ struct MovieSent {
     quality_profile_id: Option<i64>,
     root_folder_path: Option<String>,
     monitored: Option<bool>,
+    minimum_availability: Option<crate::domain::Availability>,
 }
 
 pub(super) async fn answer(
@@ -62,10 +63,19 @@ async fn list(app: &AppState, params: &Params) -> Answer {
             None => Vec::new(),
         },
     };
+    let roots = app.store().title_roots(Arr::Radarr.kind()).await?;
     let (library, now) = (movies.library(), movies.clock().now());
     let found: Value = found
         .iter()
-        .map(|view| watched(view, library.root(), now))
+        .map(|view| {
+            watched(
+                view,
+                roots
+                    .get(&view.movie.id.get())
+                    .map_or(library.root(), |path| Path::new(&**path)),
+                now,
+            )
+        })
         .collect();
     Ok(reply::json(StatusCode::OK, &found))
 }
@@ -78,6 +88,7 @@ async fn view(app: &AppState, id: MovieId) -> Result<MovieView, Refusal> {
 async fn resource(app: &AppState, id: MovieId) -> Result<Value, Refusal> {
     let movies = app.movies();
     let (library, now) = (movies.library(), movies.clock().now());
+    let library = library.for_title(app.store(), id.get()).await?;
     Ok(watched(&view(app, id).await?, library.root(), now))
 }
 
@@ -103,14 +114,15 @@ async fn add(app: &AppState, sent: MovieSent) -> Answer {
     let tmdb = sent.tmdb_id.filter(|id| *id > 0);
     let tmdb = tmdb
         .ok_or_else(|| Refusal::Field("TmdbId", "A movie is added by its TMDB id.".to_owned()))?;
-    check_folder(app, Arr::Radarr, sent.root_folder_path.as_deref())?;
+    let root = check_folder(app, Arr::Radarr, sent.root_folder_path.as_deref(), None).await?;
     let wish = profile::wish(sent.quality_profile_id)
         .ok_or_else(|| unknown_profile(sent.quality_profile_id))?;
     let how = AddMovie {
+        availability: sent.minimum_availability.unwrap_or_default(),
         wish,
         monitored: sent.monitored.unwrap_or(true),
     };
-    let (id, is_new) = app.movies().request(tmdb, how).await?;
+    let (id, is_new) = app.movies().request_in(tmdb, how, root).await?;
     let status = if is_new {
         StatusCode::CREATED
     } else {
@@ -125,9 +137,17 @@ async fn update(app: &AppState, path: Option<i64>, sent: MovieSent) -> Answer {
     let id = MovieId::new(path.or(sent.id).unwrap_or_default());
     let movie = view(app, id).await?.movie;
     super::check_identity(path, sent.id, sent.tmdb_id, movie.tmdb)?;
-    check_folder(app, Arr::Radarr, sent.root_folder_path.as_deref())?;
-    if let Some(on) = sent.monitored.filter(|on| *on != movie.monitored) {
-        app.movies().set_monitored(id, on).await?;
+    check_folder(
+        app,
+        Arr::Radarr,
+        sent.root_folder_path.as_deref(),
+        Some(id.get()),
+    )
+    .await?;
+    if sent.minimum_availability.is_some() || sent.monitored.is_some() {
+        app.movies()
+            .set_policy(id, sent.minimum_availability, sent.monitored)
+            .await?;
     }
     one(app, id, StatusCode::ACCEPTED).await
 }
@@ -175,8 +195,8 @@ fn watched(view: &MovieView, library: &Path, now: Timestamp) -> Value {
         "rootFolderPath": library.display().to_string(),
         "folder": movie.folder,
         "monitored": movie.monitored,
-        "qualityProfileId": profile::of(movie.wish),
-        "profileId": profile::of(movie.wish),
+        "qualityProfileId": profile::of(&movie.wish),
+        "profileId": profile::of(&movie.wish),
         "hasFile": movie.file.is_some(),
         "added": iso8601(movie.added.secs()),
         "sizeOnDisk": movie.file.as_ref().map_or(0, |file| file.size),
@@ -228,6 +248,7 @@ fn unwatched(movie: &Movie, now: Timestamp) -> Value {
         tmdb: movie.id,
         imdb: movie.imdb.as_deref(),
         dates: ReleaseDates {
+            availability: Default::default(),
             cinemas: day(movie.cinemas),
             digital: day(movie.digital),
             physical: day(movie.physical),
@@ -251,10 +272,8 @@ struct Said<'a> {
 impl Said<'_> {
     fn write(&self, resource: &mut Value, now: Timestamp) {
         let is_past = |day: Option<Timestamp>| day.is_some_and(|day| day <= now);
-        // Seerr searches for a movie that was asked for again when this is on, so it is on from the day
-        // fusenet looks for it, whatever Seerr's Minimum Availability says.
         let available = is_past(self.dates.sought_from());
-        let status = if available {
+        let status = if is_past(self.dates.released()) {
             "released"
         } else if is_past(self.dates.cinemas) {
             "inCinemas"
@@ -270,7 +289,7 @@ impl Said<'_> {
             "overview": "",
             "images": [],
             "year": self.year.unwrap_or_default(),
-            "minimumAvailability": "released",
+            "minimumAvailability": self.dates.availability.name(),
             "isAvailable": available,
             "runtime": self.runtime.unwrap_or_default(),
             "imdbId": self.imdb.unwrap_or_default(),

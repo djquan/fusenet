@@ -24,6 +24,8 @@ use crate::store::{MovieEnd, MovieFile, Placing};
 
 /// What an import is asked to do.
 pub(super) struct Plan {
+    /// The custom file stem, if one was configured and rendered successfully.
+    pub stem: Option<String>,
     /// The library: the folder of the movies category.
     pub library: PathBuf,
     /// The movie's folder in the library.
@@ -110,6 +112,11 @@ pub(super) fn import(plan: &Plan, claim: &Claim<'_>) -> Result<Imported, ImportE
     let listing = list_videos(&plan.storage)
         .map_err(io_error("cannot read the finished folder", &plan.storage))?;
     let dir = plan.library.join(&folder);
+    // The original naming mode supports libraries split across disks with directory links.
+    if plan.stem.is_some() {
+        crate::collect::files::check_directory(&dir)
+            .map_err(io_error("cannot use the library folder", &dir))?;
+    }
     let found = || match plan.has {
         Some(_) => Ok(None),
         None => adopt(plan, &folder).map_err(io_error("cannot read the folder", &dir)),
@@ -250,6 +257,11 @@ fn largest_in(
 /// before the quality for the second `copy`. The folder's name is cut when the whole is too long for
 /// one.
 fn target(plan: &Plan, folder: &str, video: &Video, copy: u32) -> PathBuf {
+    if let Some(stem) = plan.stem.as_deref().and_then(fusenet::folder_name) {
+        let tail = format!("{}.{}", copy_mark(copy), video.extension);
+        return Path::new(folder)
+            .join(format!("{}{tail}", cut(&stem, MAX_NAME_BYTES - tail.len())));
+    }
     let tail = format!("{} [{}].{}", copy_mark(copy), plan.quality, video.extension);
     let name = format!("{}{tail}", cut(folder, MAX_NAME_BYTES - tail.len()));
     Path::new(folder).join(name)

@@ -488,10 +488,10 @@ async fn a_changed_resolution_is_that_of_later_grabs_and_searches_for_nothing_by
     let series = w.app.series().clone();
     let wanted = ResolutionFilter::Only(Resolution::R720);
     let wish = Wish {
-        resolution: wanted,
+        resolution: wanted.clone(),
         upgrade: false,
     };
-    series.set_wish(id, wish).await.unwrap();
+    series.set_wish(id, wish.clone()).await.unwrap();
 
     let detail = series.detail(id).await.unwrap().unwrap();
     assert_eq!(detail.show.resolution, wanted);
@@ -2079,4 +2079,40 @@ async fn a_cached_second_page_still_yields_the_wanted_episode() {
         2,
         "both pages were in the cache"
     );
+}
+
+#[tokio::test]
+async fn a_delayed_episode_is_searched_again_when_it_ages_in_even_in_the_first_hour() {
+    use fusenet_server::domain::Timestamp;
+    use fusenet_tv::formats::Rules;
+    let mut w = World::start(spec()).await;
+    let now = w.now();
+    let show = FakeShow::new(OFFICE, "The Office", Some("2005-03-24"))
+        .tvdb(TVDB)
+        .episode(1, 1, "Pilot", Some(now - 10));
+    w.tvmaze.set_shows(vec![show]);
+    let mut post = release(E1, Some(TVDB), 1, 1, w.nzb(0));
+    post.item.posted = Some(now);
+    w.indexer.set_releases(vec![post]);
+    let rules = Rules::read(14, 10, 0, 0, 0, "require 1080p").unwrap();
+    w.add(
+        OFFICE,
+        ResolutionFilter::Any.with_rules(rules),
+        Monitor::All,
+    )
+    .await;
+    w.step().await;
+    assert!(w.downloaded().is_empty());
+    for (after, count) in [(599, 0), (600, 1), (600, 0)] {
+        assert_eq!(
+            w.store
+                .queue_due_series_searches(Timestamp::from_secs(now + after), 1)
+                .await
+                .unwrap(),
+            count
+        );
+    }
+    w.advance(600);
+    w.step().await;
+    assert_eq!(w.downloaded(), [E1]);
 }

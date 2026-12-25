@@ -21,6 +21,7 @@
 //! searches, the feed and the grabs, `import.rs` the files.
 
 mod add;
+mod discovery;
 mod error;
 mod hunt;
 mod import;
@@ -36,6 +37,7 @@ use fusenet_tv::upgrade::{Held, Wish};
 use tokio::sync::Notify;
 
 pub use add::{AddMovie, REFRESH_EVERY_SECS, REFRESH_PER_CALL, RefreshReport};
+pub use discovery::Source;
 pub use error::MovieError;
 pub use request::Found;
 pub use tmdb::{Tmdb, TmdbError};
@@ -109,6 +111,10 @@ impl MovieOfJob {
 }
 
 impl MovieView {
+    pub(crate) fn wanted(&self) -> fusenet_tv::movie::Wanted {
+        hunt::wanted(&self.movie)
+    }
+
     /// Whether a person asked for another file in the place of the one it has.
     pub fn replacing(&self) -> bool {
         self.held.is_some_and(|held| held.replace)
@@ -235,6 +241,30 @@ impl Movies {
         found(self.inner.store.set_movie_monitored(id, on).await?)
     }
 
+    pub async fn set_availability(
+        &self,
+        id: MovieId,
+        when: crate::domain::Availability,
+    ) -> Result<(), MovieError> {
+        self.set_policy(id, Some(when), None).await
+    }
+
+    pub(crate) async fn set_policy(
+        &self,
+        id: MovieId,
+        when: Option<crate::domain::Availability>,
+        monitored: Option<bool>,
+    ) -> Result<(), MovieError> {
+        found(
+            self.inner
+                .store
+                .set_movie_policy(id, when, monitored)
+                .await?,
+        )?;
+        self.inner.wake.notify_one();
+        Ok(())
+    }
+
     /// Wants the movie in `wish` from now on, and says whether a better release replaces its file in the
     /// first days: that file stays until one is here, and nothing is searched for because of it.
     pub async fn set_wish(&self, id: MovieId, wish: Wish) -> Result<(), MovieError> {
@@ -268,7 +298,12 @@ impl Movies {
         let store = &self.inner.store;
         let file = store.movie(id).await?.and_then(|movie| movie.file);
         let path = file.ok_or(MovieError::NotFound)?.path;
-        let at = self.library().root().join(path);
+        let at = self
+            .library()
+            .for_title(store, id.get())
+            .await?
+            .root()
+            .join(path);
         let size = match tokio::task::spawn_blocking(move || look(&at)).await {
             Ok(Ok(Seen::File(size))) => Some(size),
             _ => None,

@@ -22,6 +22,24 @@ pub enum PostProcess {
     Unpack,
 }
 
+/// Rules applied to a job's files after a successful unpack, before publication.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct OutputPolicy {
+    /// A relative path and file stem for each payload. By default keep its existing path.
+    pub sort_format: Option<crate::NamePattern>,
+    /// The category to use for the sorting pattern. Missing categories use `default`.
+    pub category: Option<String>,
+    /// Use the system 7-Zip decoder for ZIP, 7z and encrypted single-volume RAR 4.
+    /// Also unpack nested archives, up to four levels including the outermost.
+    pub unpack_archives: bool,
+    /// Omit video files with a separate sample token in the name.
+    pub ignore_samples: bool,
+    /// Omit these file extensions, compared without case.
+    pub cleanup_list: Vec<String>,
+    /// Fail without publishing when any file has one of these extensions.
+    pub unwanted_extensions: Vec<String>,
+}
+
 /// What a caller asks of one job.
 #[derive(Debug, Clone)]
 pub struct JobOptions {
@@ -39,6 +57,8 @@ pub struct JobOptions {
     pub post_process: PostProcess,
     /// Keep the intermediate files (PAR2 data, archive volumes) in the output.
     pub keep_intermediates: bool,
+    /// How to handle the output of an unpack job. By default keep every payload file.
+    pub output_policy: OutputPolicy,
     /// Unpack the RAR sets of the post while they are still downloading, one at a time, when
     /// the NZB's names or its PAR2 data show which files are their volumes, and use the result
     /// of each set only if the download and PAR2 find nothing wrong with its volumes. Otherwise
@@ -57,6 +77,7 @@ impl JobOptions {
             passwords: Vec::new(),
             post_process: PostProcess::default(),
             keep_intermediates: false,
+            output_policy: OutputPolicy::default(),
             direct_unpack: true,
         }
     }

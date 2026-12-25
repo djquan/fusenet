@@ -139,7 +139,7 @@ async fn adding_a_show_stores_it_with_its_episodes_and_a_folder_of_its_name_and_
     assert_eq!(
         rig.tvmaze.requests(),
         [
-            format!("/shows/{OFFICE}"),
+            format!("/shows/{OFFICE}?embed=cast"),
             format!("/shows/{OFFICE}/episodes?specials=1"),
             format!("/shows/{OFFICE}/akas")
         ],
@@ -474,7 +474,7 @@ async fn an_answer_that_is_not_what_tvmaze_sends_is_malformed_and_a_new_url_is_u
             .iter()
             .map(|s| s.target.as_str())
             .collect::<Vec<_>>(),
-        ["/search/shows?q=office", "/shows/526"]
+        ["/search/shows?q=office", "/shows/526?embed=cast"]
     );
     assert!(
         rig.tvmaze.requests().is_empty(),

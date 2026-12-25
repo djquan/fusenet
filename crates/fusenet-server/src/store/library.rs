@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use fusenet_tv::Resolution;
+use fusenet_tv::{Resolution, choose::ResolutionFilter};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
@@ -13,6 +13,66 @@ use super::movies::{self, IMPORTED, MoviePick, NewMovieGrab};
 use super::series::{self, NewSeriesGrab, SeriesPick};
 use super::{Store, StoreError};
 use crate::domain::NzoId;
+
+/// A monitored file below its resolution or score target, even after the window closed.
+pub(crate) struct BelowCutoff {
+    pub title: String,
+    pub series_or_movie: i64,
+    pub episode: Option<(i64, u16, u16)>,
+    pub quality: String,
+    pub target: String,
+    pub open: bool,
+    pub count: u32,
+}
+
+impl Store {
+    pub(crate) async fn below_cutoff(
+        &self,
+        kind: LibraryKind,
+        now: i64,
+        limit: u32,
+        offset: u32,
+    ) -> Result<Vec<BelowCutoff>, StoreError> {
+        self.inner.readers.read(move |conn| {
+            let (table, item, numbers) = match kind {
+                LibraryKind::Series => (
+                    "series s JOIN episode e ON e.series = s.id AND e.monitored = 1 AND e.number IS NOT NULL",
+                    "e", "e.id, e.season, e.number",
+                ),
+                LibraryKind::Movies => ("movie s", "s", "NULL, NULL, NULL"),
+            };
+            let query = format!(
+                "SELECT s.title, s.id, {numbers}, {item}.file_quality, s.resolution, \
+                    coalesce({item}.file_first > ?1 - {window}, 0), count(*) OVER (), {item}.file_release \
+                 FROM {table} WHERE s.monitored AND s.upgrade AND {item}.file IS NOT NULL \
+                    AND {below} ORDER BY s.title COLLATE NOCASE, s.id, 4, 5 LIMIT ?2 OFFSET ?3",
+                below = below_sql(item, "s.resolution"), window = window_sql("s.resolution"),
+            );
+            let mut statement = conn.prepare(&query)?;
+            let results = statement.query_map(params![now, limit, offset], |row| {
+                let filter = row.get::<_, String>(6)?.parse::<fusenet_tv::choose::ResolutionFilter>()
+                    .map_err(|error| rusqlite::Error::FromSqlConversionFailure(6, rusqlite::types::Type::Text, Box::new(error)))?;
+                let episode = match row.get::<_, Option<i64>>(2)? {
+                    Some(id) => Some((id, row.get(3)?, row.get(4)?)),
+                    None => None,
+                };
+                let mut quality: String = row.get(5)?;
+                let mut target = filter.cutoff().unwrap_or_default().to_string();
+                if let Some(limit) = filter.rules().score_cutoff()
+                    && let Some(score) = held_score(row, 9, &filter)? {
+                    quality.push_str(&format!(" · Score {score}"));
+                    target.push_str(&format!(" · Score {limit}"));
+                }
+                Ok(BelowCutoff {
+                    title: row.get(0)?, series_or_movie: row.get(1)?, episode,
+                    quality, target,
+                    open: row.get(7)?, count: row.get(8)?,
+                })
+            })?;
+            Ok(results.collect::<Result<_, _>>()?)
+        }).await
+    }
+}
 
 /// Where an import is putting a video, as the grab's row says from before the file is there until the
 /// grab is settled. It is the one record by which an import that runs again knows a file for its own.
@@ -221,17 +281,18 @@ pub(super) fn rename_grab(
 pub(super) const SEARCH_AFTER_FILE: [i64; 2] = [86_400, 7 * 86_400];
 
 /// When something is next due for a search, in SQL: the first of the times `after` the SQL `since`
-/// that is after the SQL `searched`, its last one, then `every` after that search, or never again. A
+/// after the row's last search, then `every` after that search, or never again. A delayed
+/// release that has reached its minimum age also makes the item due. A
 /// search after the SQL `now` was written down by a clock that was ahead, and counts as none.
 pub(super) fn due_sql(
-    searched: &str,
+    item: &str,
     now: &str,
     since: &str,
     after: &[i64],
     every: Option<i64>,
 ) -> String {
-    let searched = format!("(CASE WHEN {searched} <= {now} THEN {searched} END)");
-    let mut sql = String::from("CASE");
+    let searched = format!("(CASE WHEN {item}.searched <= {now} THEN {item}.searched END)");
+    let mut sql = format!("CASE WHEN {item}.delay_until <= {now} THEN {item}.delay_until");
     for (index, after) in after.iter().enumerate() {
         let never = if index == 0 {
             format!("{searched} IS NULL OR ")
@@ -249,6 +310,65 @@ pub(super) fn due_sql(
     sql
 }
 
+/// A fixed upper bound keeps the recent-file index usable. The first field after the
+/// profile key is the configured window in days. Older rows have just the key.
+pub(super) const MAX_WINDOW: i64 = fusenet_tv::formats::MAX_DAYS as i64 * 86_400;
+
+pub(super) fn window_sql(column: &str) -> String {
+    let default = fusenet_tv::upgrade::WINDOW_SECS;
+    format!(
+        "(CASE WHEN instr({column}, '|') > 0 THEN CAST(substr({column}, instr({column}, '|') + 1) AS INTEGER) * 86400 ELSE {default} END)"
+    )
+}
+
+/// Fetch the original name only for an item whose rules ask for score upgrades.
+pub(super) fn held_score(
+    row: &rusqlite::Row<'_>,
+    index: usize,
+    filter: &ResolutionFilter,
+) -> rusqlite::Result<Option<i32>> {
+    if filter.rules().score_cutoff().is_none() {
+        return Ok(None);
+    }
+    let title: Option<String> = row.get(index)?;
+    Ok(title.and_then(|title| filter.rules().held_score(&title)))
+}
+
+/// SQL and the chooser use the same weights. A changed profile immediately changes
+/// the score of files already held, without a write or a stale cached score.
+pub(super) fn register_score(conn: &Connection) -> rusqlite::Result<()> {
+    use rusqlite::functions::FunctionFlags as Flags;
+    conn.create_scalar_function(
+        "below_score",
+        2,
+        Flags::SQLITE_UTF8 | Flags::SQLITE_DETERMINISTIC | Flags::SQLITE_DIRECTONLY,
+        |context| {
+            let text: String = context.get(0)?;
+            let Ok(filter) = text.parse::<ResolutionFilter>() else {
+                return Ok(false);
+            };
+            let rules = filter.rules();
+            let Some(target) = rules.score_cutoff() else {
+                return Ok(false);
+            };
+            let title: String = context.get(1)?;
+            Ok(rules.held_score(&title).is_some_and(|score| score < target))
+        },
+    )
+}
+
+/// Only a tagged profile at its resolution cutoff needs to enter Rust.
+/// SQLite evaluates CASE branches lazily, including on the scheduled searches.
+pub(super) fn below_sql(item: &str, filter: &str) -> String {
+    let have = resolution_sql(&format!("{item}.file_quality"));
+    let want = resolution_sql(filter);
+    format!(
+        "({have} < {want} OR CASE WHEN instr({filter}, '|@') > 0 \
+        AND {item}.file_release IS NOT NULL AND {have} = {want} \
+        THEN below_score({filter}, {item}.file_release) ELSE 0 END)"
+    )
+}
+
 /// The resolution that the text of a quality or of a filter in the SQL `column` begins with, as a
 /// number that is larger for a larger one, in SQL.
 pub(super) fn resolution_sql(column: &str) -> String {
@@ -263,7 +383,17 @@ pub(super) fn resolution_sql(column: &str) -> String {
         .iter()
         .map(|known| format!(" WHEN {column} LIKE '{known}%' THEN {}", *known as u8))
         .collect();
-    format!("CASE{cases} ELSE 0 END")
+    let profiles: String = fusenet_tv::profile::Profile::ALL
+        .iter()
+        .map(|p| {
+            format!(
+                " WHEN {column} LIKE '{}%' THEN {}",
+                p.key(),
+                p.cutoff() as u8
+            )
+        })
+        .collect();
+    format!("CASE{cases}{profiles} ELSE 0 END")
 }
 
 #[cfg(test)]

@@ -54,14 +54,19 @@ impl Has {
         size: u64,
         held: &Held,
         placed: bool,
-        wish: Wish,
-        offer: Picture,
+        wish: &Wish,
+        offer: (Picture, &str),
         grabbed: Timestamp,
     ) -> Self {
         Self {
             path,
             size,
-            beaten: wish.beats(offer, held, grabbed.secs()),
+            beaten: wish.beats_scored(
+                offer.0,
+                wish.resolution.rules().replacement_score(offer.1),
+                held,
+                grabbed.secs(),
+            ),
             replace: held.replace,
             placed,
         }

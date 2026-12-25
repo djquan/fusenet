@@ -70,6 +70,8 @@ impl ShowSummary {
 /// A show with its episodes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShowDetail {
+    /// The release numbering exceptions.
+    pub scene: fusenet_tv::Scene,
     /// The show as stored: its ids, status, folder, resolution, monitor flag and times.
     pub show: SeriesRow,
     /// Its episodes by season and number, each with what it is now.
@@ -89,6 +91,7 @@ impl ShowDetail {
             specials: special_views(&rows, now),
             search: rows.search,
             season_searches: rows.season_searches,
+            scene: rows.scene,
             show: rows.series,
         }
     }
@@ -299,6 +302,7 @@ pub(super) fn held_file(episode: &EpisodeRow) -> Option<Held> {
             quality: file.quality,
             revision: episode.age.revision,
         },
+        score: episode.age.score,
         first: episode.age.first.map(Timestamp::secs),
         replace: episode.age.replace_asked.is_some(),
     })
@@ -424,6 +428,14 @@ pub(super) fn wants(
 
 /// Which episodes of the show the numbers of its releases are, when they number them by `scheme`.
 pub(super) fn numbers(rows: &SeriesEpisodes, scheme: Scheme) -> Numbers {
+    mapped_numbers(rows, scheme, &rows.scene)
+}
+
+pub(super) fn mapped_numbers(
+    rows: &SeriesEpisodes,
+    scheme: Scheme,
+    scene: &fusenet_tv::Scene,
+) -> Numbers {
     let episodes = rows.episodes.iter().map(|episode| Listed {
         season: episode.season,
         number: Some(episode.number),
@@ -436,7 +448,7 @@ pub(super) fn numbers(rows: &SeriesEpisodes, scheme: Scheme) -> Numbers {
         airdate: special.airdate,
         aired: special.aired.map(Timestamp::secs),
     });
-    Numbers::new(scheme, episodes.chain(specials))
+    Numbers::with_scene(scheme, episodes.chain(specials), scene.clone())
 }
 
 /// What the choice of a release needs of the show, whose titles are `titles`.
@@ -455,7 +467,7 @@ pub(super) fn choose_show(series: &SeriesRow, titles: Titles) -> Show {
 /// What the show is wanted in.
 pub fn wish(series: &SeriesRow) -> Wish {
     Wish {
-        resolution: series.resolution,
+        resolution: series.resolution.clone(),
         upgrade: series.upgrade,
     }
 }
@@ -535,6 +547,7 @@ mod tests {
 
     fn snapshot(episodes: Vec<EpisodeRow>, grabs: &[(i64, &str)]) -> SeriesEpisodes {
         SeriesEpisodes {
+            scene: Default::default(),
             series: series(),
             titles: Vec::new(),
             episodes,

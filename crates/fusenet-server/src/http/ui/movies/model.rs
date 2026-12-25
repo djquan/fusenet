@@ -67,6 +67,7 @@ pub struct Movie {
     pub runtime: Option<u16>,
     pub state: State,
     pub monitored: bool,
+    pub availability: &'static str,
     pub resolution: ResolutionFilter,
     /// Whether a lower resolution is taken until that one is found.
     pub upgrade: bool,
@@ -91,6 +92,15 @@ pub struct Movie {
 }
 
 impl Movie {
+    pub fn compare(&self) -> String {
+        serde_urlencoded::to_string([
+            ("q", self.title.clone()),
+            ("cat", "2000".to_owned()),
+            ("compare", format!("movie-{}", self.id)),
+        ])
+        .unwrap_or_default()
+    }
+
     pub fn of(view: MovieView, now: Timestamp, jobs: &Jobs) -> Self {
         let state = state(&view, jobs);
         let fetched = matches!(view.state, MovieState::Grabbed(_));
@@ -113,6 +123,7 @@ impl Movie {
             runtime: row.runtime,
             state,
             monitored: row.monitored,
+            availability: row.dates.availability.name(),
             resolution: row.wish.resolution,
             upgrade: row.wish.upgrade,
             replacing: (has && (!coming || replacing)).then_some(replacing),
@@ -141,7 +152,10 @@ impl Movie {
     /// The choices of the resolution select, each with whether it is the movie's.
     pub fn resolutions(&self) -> impl Iterator<Item = (Choice<ResolutionFilter>, bool)> {
         RESOLUTIONS
-            .map(|choice| (choice, choice.means == self.resolution))
+            .map(|choice| {
+                let selected = &choice.means == self.resolution.base();
+                (choice, selected)
+            })
             .into_iter()
     }
 
@@ -407,16 +421,24 @@ impl Sort {
         )
     }
 
-    /// The header of `key` while the list is sorted this way: a second click turns the way.
-    pub fn header(self, base: &str, key: SortKey) -> Header {
+    pub(super) fn value(self) -> String {
         let name = Self::KEYS
             .into_iter()
-            .find(|(known, _)| *known == key)
+            .find(|(known, _)| *known == self.key)
             .map_or("title", |(_, name)| name);
+        let turn = if self.descending { "-" } else { "" };
+        format!("{turn}{name}")
+    }
+
+    /// The header of `key` while the list is sorted this way: a second click turns the way.
+    pub fn header(self, base: &str, key: SortKey) -> Header {
         let current = self.key == key;
-        let turn = if current && !self.descending { "-" } else { "" };
+        let next = Self {
+            key,
+            descending: current && !self.descending,
+        };
         Header {
-            href: format!("{base}/movies?sort={turn}{name}"),
+            href: format!("{base}/movies?sort={}", next.value()),
             aria: match (current, self.descending) {
                 (false, _) => "",
                 (true, true) => "descending",
@@ -552,6 +574,7 @@ mod tests {
                 status: "Released".to_owned(),
                 runtime: None,
                 dates: ReleaseDates {
+                    availability: Default::default(),
                     cinemas: cinemas.and_then(at),
                     digital: home.and_then(at),
                     physical: None,

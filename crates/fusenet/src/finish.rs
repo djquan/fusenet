@@ -4,11 +4,14 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
-use rustix::fs::{AtFlags, FileType, Mode, OFlags};
+use rustix::fs::{AtFlags, CWD, FileType, Mode};
 
-use crate::fsutil::{FOLDER, PASSAGE, is_empty, link_or_copy_unless, make_dir_at, same_bytes};
+use crate::fsutil::{
+    FOLDER, PASSAGE, is_empty, link_or_copy_unless, make_dir_at, open_regular, same_bytes,
+};
 use crate::messages::WriteFailure;
 use crate::postprocess::ResultFile;
 use crate::workdir::{Published, WorkDir};
@@ -39,11 +42,9 @@ pub(crate) enum PublishError {
 /// Once `target` is known to be this job's, made here or found empty, and before the first file
 /// is placed, the work directory is marked as publishing into `target`, and each file placed is
 /// recorded. A refused `target` is never marked. A run that dies half way leaves the marker, and
-/// the next run of the same job finds `target` part full and carries on. A result whose file is
-/// already there is taken as placed by an earlier run if the record lists it at the result's
-/// size, or if it holds the result's bytes: a run killed between placing a file and recording
-/// it leaves such a file, and the rerun may have made the result again, so only its bytes tell.
-/// Anything else in the way is refused.
+/// the next run of the same job finds `target` part full and carries on. An existing
+/// result must contain the same bytes. A changed cleanup rule can give the original
+/// name to another file of the same size, even when the name was recorded.
 ///
 /// With `whole`, the results are the post as it was posted, and once they are all in place the
 /// work directory records them before it goes, and the record stays: the next run of the job
@@ -112,6 +113,23 @@ pub(crate) fn publish_results(
         return Err(fail(&work.root)(error));
     }
     let recorded = work.placed();
+    if continuing && !recorded.is_empty() {
+        // A new sorting or cleanup rule must not silently leave the first run's files behind.
+        let planned: std::collections::HashSet<_> = results
+            .iter()
+            .map(|result| result.relative.as_os_str().as_encoded_bytes())
+            .collect();
+        if recorded
+            .iter()
+            .any(|path| !planned.contains(path.as_slice()))
+            && !is_empty(folder.as_fd()).map_err(fail(target))?
+        {
+            return Err(fail(target)(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the output names changed during publication. Restore the previous output rules and retry",
+            )));
+        }
+    }
     let mut placed: Vec<(PathBuf, u64)> = Vec::with_capacity(results.len());
     let mut ours: Vec<&Path> = Vec::with_capacity(results.len());
     for result in results {
@@ -121,9 +139,8 @@ pub(crate) fn publish_results(
         } else {
             let (dir, name) = make_dirs(folder.as_fd(), target, &result.relative)
                 .map_err(|(dir, error)| fail(&dir)(error))?;
-            let listed = recorded.contains(result.relative.as_os_str().as_encoded_bytes());
             let found = if continuing {
-                already_placed(&result.path, dir.as_fd(), name, listed, &cut)
+                already_placed(&result.path, dir.as_fd(), name, &cut)
             } else {
                 Ok(false)
             };
@@ -187,37 +204,32 @@ pub(crate) fn bytes_to_place(target: &Path, results: &[ResultFile]) -> u64 {
 /// The size of the file `name` in `dir`, which is not a link.
 fn size_of(dir: BorrowedFd<'_>, name: &OsStr) -> io::Result<u64> {
     let found = rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
+    if FileType::from_raw_mode(found.st_mode) != FileType::RegularFile {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
     u64::try_from(found.st_size).map_err(io::Error::other)
 }
 
 /// Whether an earlier run of the job put the result `from` in place as `name` in `dir`: a file of
-/// its size that the run `recorded` placing, or one that holds its bytes.
+/// the same size with identical contents.
 fn already_placed(
     from: &Path,
     dir: BorrowedFd<'_>,
     name: &OsStr,
-    recorded: bool,
     cancelled: &dyn Fn() -> bool,
 ) -> io::Result<bool> {
-    let placed = rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW);
-    match (fs::metadata(from), placed) {
-        (Ok(source), Ok(placed))
-            if FileType::from_raw_mode(placed.st_mode) == FileType::RegularFile
-                && u64::try_from(placed.st_size).ok() == Some(source.len()) =>
-        {
-            if recorded {
-                return Ok(true);
-            }
-            let to = rustix::fs::openat(
-                dir,
-                name,
-                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                Mode::empty(),
-            )?;
-            same_bytes(fs::File::open(from)?, fs::File::from(to), cancelled)
-        }
-        _ => Ok(false),
+    let Ok(size) = size_of(dir, name) else {
+        return Ok(false);
+    };
+    let (from, source) = open_regular(CWD, from)?;
+    if size != source.len() {
+        return Ok(false);
     }
+    let (to, placed) = open_regular(dir, Path::new(name))?;
+    if source.dev() == placed.dev() && source.ino() == placed.ino() {
+        return Ok(true);
+    }
+    same_bytes(from, to, cancelled)
 }
 
 /// The job's folder as a cancelled publish takes it back: `folder`, open, is `name` in `parent`,
@@ -338,6 +350,55 @@ mod tests {
             })
             .collect();
         (work, sources)
+    }
+
+    #[test]
+    fn resuming_a_sorted_job_checks_the_source_even_when_names_and_sizes_match() {
+        let base = scratch("sort-renumber");
+        let (work, sources, target) =
+            after_a_crash(&base, &[("sample.mkv", b"clip"), ("movie.mkv", b"film")]);
+        let first = target.join("01.mkv");
+        fs::hard_link(&sources[0], &first).unwrap();
+        work.record_placed(Path::new("01.mkv")).unwrap();
+        let sorted = |i: usize, name: &str| ResultFile {
+            file: None,
+            path: sources[i].clone(),
+            relative: name.into(),
+        };
+        // Ignoring samples on restart leaves only the movie, now numbered 01.
+        let changed = [sorted(1, "01.mkv")];
+        let resume = |files: &[ResultFile]| {
+            publish_results(&work, &target, files, true, &|| false, &|| false)
+        };
+        assert!(resume(&changed).is_err());
+        assert_eq!(fs::read(&first).unwrap(), b"clip");
+        assert_eq!(fs::read(&sources[1]).unwrap(), b"film");
+        resume(&[sorted(0, "01.mkv"), sorted(1, "02.mkv")]).unwrap();
+        assert_eq!(fs::read(target.join("02.mkv")).unwrap(), b"film");
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn a_changed_sort_rule_cannot_mix_two_layouts_after_a_crash() {
+        let base = scratch("sort-restart");
+        let (work, sources) = job(&base, &[("a", b"1"), ("b", b"2")]);
+        let target = base.join("out/release");
+        fs::create_dir_all(&target).unwrap();
+        work.mark_publishing(&target).unwrap();
+        fs::hard_link(&sources[0], target.join("a")).unwrap();
+        work.record_placed(Path::new("a")).unwrap();
+        let renamed = [ResultFile {
+            file: None,
+            path: sources[0].clone(),
+            relative: "other/a".into(),
+        }];
+        assert!(publish_results(&work, &target, &renamed, true, &|| false, &|| false).is_err());
+        assert!(!target.join("other").exists());
+        assert_eq!(
+            publish(&work, &target, &sources, &|| false).unwrap().len(),
+            2
+        );
+        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
@@ -710,6 +771,35 @@ mod tests {
         fs::create_dir_all(&target).unwrap();
         work.mark_publishing(&target).unwrap();
         (work, paths, target)
+    }
+
+    #[test]
+    fn a_fresh_publish_refuses_a_source_replaced_by_a_link() {
+        let base = scratch("source-link");
+        let (work, sources) = job(&base, &[("a", b"ours")]);
+        let target = base.join("out/release");
+        let other = base.join("other");
+        fs::write(&other, b"other").unwrap();
+        fs::remove_file(&sources[0]).unwrap();
+        std::os::unix::fs::symlink(&other, &sources[0]).unwrap();
+        assert!(publish(&work, &target, &sources, &|| false).is_err());
+        assert!(fs::symlink_metadata(target.join("a")).is_err());
+        assert_eq!(fs::read(other).unwrap(), b"other");
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_rerun_does_not_vouch_for_a_file_through_a_link_in_the_work_folder() {
+        let base = scratch("crashed-source-link");
+        let (work, sources, target) = after_a_crash(&base, &[("a", b"ours")]);
+        let other = target.join("a");
+        fs::write(&other, b"other").unwrap();
+        fs::remove_file(&sources[0]).unwrap();
+        std::os::unix::fs::symlink(&other, &sources[0]).unwrap();
+        assert!(publish(&work, &target, &sources, &|| false).is_err());
+        assert_eq!(fs::read(other).unwrap(), b"other");
+        assert!(work.root.is_dir());
+        fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
