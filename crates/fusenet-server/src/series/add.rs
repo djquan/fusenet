@@ -90,7 +90,7 @@ impl Series {
                 folder: folder.clone(),
                 show: show.clone(),
                 on_disk: Some(on_disk),
-                wish: how.wish,
+                wish: how.wish.clone(),
                 monitor: how.monitor.clone(),
                 now: self.inner.clock.now(),
             };

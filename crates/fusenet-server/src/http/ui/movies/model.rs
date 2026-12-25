@@ -141,7 +141,10 @@ impl Movie {
     /// The choices of the resolution select, each with whether it is the movie's.
     pub fn resolutions(&self) -> impl Iterator<Item = (Choice<ResolutionFilter>, bool)> {
         RESOLUTIONS
-            .map(|choice| (choice, choice.means == self.resolution))
+            .map(|choice| {
+                let selected = &choice.means == self.resolution.base();
+                (choice, selected)
+            })
             .into_iter()
     }
 

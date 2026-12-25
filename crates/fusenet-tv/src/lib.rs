@@ -8,8 +8,10 @@
 
 pub mod choose;
 mod date;
+pub mod formats;
 mod json;
 pub mod movie;
+pub mod profile;
 mod quality;
 pub mod release;
 mod scheme;

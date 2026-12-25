@@ -699,13 +699,28 @@ pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> 
     }
 }
 
-/// The resolution a form chose, with its tick. The tick is of a resolution, so with any it says
-/// nothing.
-fn wish_of(resolution: ResolutionFilter, fields: &[(String, String)]) -> Wish {
-    Wish {
-        resolution,
+/// Both detail pages and both add forms use the same release preferences.
+pub(super) fn wish_of(resolution: ResolutionFilter, fields: &[(String, String)]) -> Option<Wish> {
+    let read = |key, default| match field(fields, key) {
+        "" => Some(default),
+        value => value.parse::<u32>().ok(),
+    };
+    let minimum = match field(fields, "minimum") {
+        "" => 0,
+        value => value.parse().ok()?,
+    };
+    let rules = fusenet_tv::formats::Rules::read(
+        read("window", 14)?.try_into().ok()?,
+        read("delay", 0)?.try_into().ok()?,
+        read("min_size", 0)?,
+        read("max_size", 0)?,
+        minimum,
+        field(fields, "formats"),
+    )?;
+    Some(Wish {
         upgrade: resolution != ResolutionFilter::Any && !field(fields, "upgrade").is_empty(),
-    }
+        resolution: resolution.with_rules(rules),
+    })
 }
 
 /// What the resolution of a show's page and its tick ask. The page shows the choice already, so the
@@ -714,8 +729,10 @@ async fn resolution(visit: &Visit, id: SeriesId, fields: &[(String, String)]) ->
     let Some(resolution) = model::resolution(field(fields, "resolution")) else {
         return reply::text(StatusCode::BAD_REQUEST, "the form is not valid");
     };
-    let wish = wish_of(resolution, fields);
-    if let Err(error) = visit.app.series().set_wish(id, wish).await {
+    let Some(wish) = wish_of(resolution, fields) else {
+        return reply::text(StatusCode::BAD_REQUEST, "Invalid release rules");
+    };
+    if let Err(error) = visit.app.series().set_wish(id, wish.clone()).await {
         return refused(&error);
     }
     if !visit.htmx {
@@ -788,7 +805,9 @@ async fn add(visit: &Visit, tvmaze: u32, fields: &[(String, String)]) -> Respons
     ) else {
         return reply::text(StatusCode::BAD_REQUEST, "the form is not valid");
     };
-    let wish = wish_of(resolution, fields);
+    let Some(wish) = wish_of(resolution, fields) else {
+        return reply::text(StatusCode::BAD_REQUEST, "Invalid release rules");
+    };
     match visit
         .app
         .series()

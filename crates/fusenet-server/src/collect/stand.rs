@@ -54,7 +54,7 @@ impl Has {
         size: u64,
         held: &Held,
         placed: bool,
-        wish: Wish,
+        wish: &Wish,
         offer: Picture,
         grabbed: Timestamp,
     ) -> Self {

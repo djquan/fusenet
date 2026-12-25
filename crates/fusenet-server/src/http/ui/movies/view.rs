@@ -134,7 +134,7 @@ pub struct AddPage<'a> {
     pub hits: Option<(String, Vec<Hit>)>,
     /// Why TMDB gave none.
     pub error: Option<String>,
-    pub resolutions: [Choice<ResolutionFilter>; 6],
+    pub resolutions: [Choice<ResolutionFilter>; 11],
 }
 
 impl<'a> AddPage<'a> {

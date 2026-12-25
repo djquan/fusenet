@@ -11,12 +11,14 @@ use std::str::FromStr;
 
 use fusenet_tv::choose::ResolutionFilter;
 use fusenet_tv::tmdb::Movie;
-use fusenet_tv::upgrade::{Held, Picture, WINDOW_SECS, Wish};
+use fusenet_tv::upgrade::{Held, Picture, Wish};
 use fusenet_tv::{AirDate, Quality};
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-use super::library::{Placing, SEARCH_AFTER_FILE, due_sql, rename_grab, resolution_sql};
+use super::library::{
+    MAX_WINDOW, Placing, SEARCH_AFTER_FILE, due_sql, rename_grab, resolution_sql, window_sql,
+};
 use super::replaced::{GaveWay, gave_way};
 use super::{FileAge, LastSearch, SearchResult, SettledGrab, Store, StoreError, notices};
 use crate::domain::notice::Event;
@@ -922,6 +924,7 @@ fn refresh(
 }
 
 fn queue_due(conn: &Connection, now: Timestamp, limit: u32) -> Result<usize, StoreError> {
+    let window = window_sql("m.resolution");
     let due = |since: &str, after: &[i64], every| due_sql("m.searched", "?1", since, after, every);
     Ok(conn
         .prepare(&format!(
@@ -931,8 +934,8 @@ fn queue_due(conn: &Connection, now: Timestamp, limit: u32) -> Result<usize, Sto
                  WHERE m.monitored = 1 AND m.file IS NULL AND {from} <= ?1 AND {free} \
                UNION ALL SELECT m.id, {better} FROM movie m INDEXED BY movie_arrived \
                  WHERE m.monitored = 1 AND m.file IS NOT NULL AND m.upgrade = 1 \
-                   AND m.file_at > ?1 - {WINDOW_SECS} \
-                   AND m.file_first > ?1 - {WINDOW_SECS} AND m.replace_asked IS NULL \
+                   AND m.file_at > ?1 - {MAX_WINDOW} \
+                   AND m.file_first > ?1 - {window} AND m.replace_asked IS NULL \
                    AND {had} < {wish} AND {free} \
                UNION ALL SELECT m.id, {another} FROM movie m INDEXED BY movie_replace \
                  WHERE m.replace_asked IS NOT NULL AND {free}) \
@@ -949,13 +952,14 @@ fn queue_due(conn: &Connection, now: Timestamp, limit: u32) -> Result<usize, Sto
 }
 
 fn have_openings(conn: &Connection, now: Timestamp) -> Result<bool, StoreError> {
+    let window = window_sql("m.resolution");
     Ok(conn
         .prepare(&format!(
             "SELECT EXISTS (SELECT 1 FROM movie m INDEXED BY movie_missing \
                  WHERE m.monitored = 1 AND m.file IS NULL AND {from} <= ?1 AND {open}) \
                OR EXISTS (SELECT 1 FROM movie m INDEXED BY movie_arrived \
                  WHERE m.monitored = 1 AND m.file IS NOT NULL AND m.upgrade = 1 \
-                   AND m.file_at > ?1 - {WINDOW_SECS} AND m.file_first > ?1 - {WINDOW_SECS} \
+                   AND m.file_at > ?1 - {MAX_WINDOW} AND m.file_first > ?1 - {window} \
                    AND {open}) \
                OR EXISTS (SELECT 1 FROM movie m INDEXED BY movie_replace \
                  WHERE m.replace_asked IS NOT NULL AND {open})",
@@ -1426,6 +1430,22 @@ mod tests {
     use crate::store::testing::{LIBRARY_NOW, steps_of, with_library};
 
     const NOW: Timestamp = Timestamp::from_secs(LIBRARY_NOW);
+
+    #[test]
+    fn a_custom_window_applies_to_both_feed_and_scheduled_upgrades() {
+        let (conn, _dir) = with_library(1);
+        let first = LIBRARY_NOW - 20 * 86_400;
+        conn.execute_batch(&format!(
+            "UPDATE movie SET upgrade = 1, resolution = 'balanced|30|0|0|0|0|' WHERE id = 1;
+             UPDATE movie SET file_at = {first}, file_first = {first} WHERE id = 1;"
+        ))
+        .unwrap();
+        assert!(have_openings(&conn, NOW).unwrap());
+        assert_eq!(queue_due(&conn, NOW, 10).unwrap(), 1);
+        conn.execute_batch("UPDATE movie SET resolution = 'balanced|20|0|0|0|0|' WHERE id = 1; DELETE FROM movie_search;").unwrap();
+        assert!(!have_openings(&conn, NOW).unwrap());
+        assert_eq!(queue_due(&conn, NOW, 10).unwrap(), 0);
+    }
 
     /// The watcher asks both questions every minute, of a library of any size.
     #[test]

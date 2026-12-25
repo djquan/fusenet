@@ -3,6 +3,7 @@
 
 use fusenet_tv::Resolution;
 use fusenet_tv::choose::ResolutionFilter;
+use fusenet_tv::profile::Profile;
 use fusenet_tv::upgrade::Wish;
 use serde_json::{Value, json};
 
@@ -15,7 +16,14 @@ const fn only(resolution: Resolution, upgrade: bool) -> Wish {
     }
 }
 
-const PROFILES: [(i64, &str, Wish); 11] = [
+const fn profile(profile: Profile, upgrade: bool) -> Wish {
+    Wish {
+        resolution: ResolutionFilter::Profile(profile),
+        upgrade,
+    }
+}
+
+const PROFILES: [(i64, &str, Wish); 21] = [
     (
         ANY,
         "Any",
@@ -34,6 +42,16 @@ const PROFILES: [(i64, &str, Wish); 11] = [
     (9, "576p or lower", only(Resolution::R576, true)),
     (10, "480p", only(Resolution::R480, false)),
     (11, "480p or lower", only(Resolution::R480, true)),
+    (12, "Efficient", profile(Profile::Efficient, false)),
+    (13, "Efficient or lower", profile(Profile::Efficient, true)),
+    (14, "Balanced", profile(Profile::Balanced, false)),
+    (15, "Balanced or lower", profile(Profile::Balanced, true)),
+    (16, "High quality", profile(Profile::High, false)),
+    (17, "High quality or lower", profile(Profile::High, true)),
+    (18, "4K", profile(Profile::Uhd, false)),
+    (19, "4K or lower", profile(Profile::Uhd, true)),
+    (20, "Maximum", profile(Profile::Maximum, false)),
+    (21, "Maximum or lower", profile(Profile::Maximum, true)),
 ];
 
 pub fn list() -> Value {
@@ -48,14 +66,16 @@ pub fn wish(id: Option<i64>) -> Option<Wish> {
     PROFILES
         .iter()
         .find(|(known, ..)| Some(*known) == id)
-        .map(|(_, _, wish)| *wish)
+        .map(|(_, _, wish)| wish.clone())
 }
 
 /// The profile of a wish.
-pub fn of(wish: Wish) -> i64 {
+pub fn of(wish: &Wish) -> i64 {
     PROFILES
         .iter()
-        .find(|(_, _, known)| *known == wish)
+        .find(|(_, _, known)| {
+            known.resolution == *wish.resolution.base() && known.upgrade == wish.upgrade
+        })
         .map_or(ANY, |(id, ..)| *id)
 }
 
@@ -83,13 +103,23 @@ mod tests {
                 "9 576p or lower: 576p true",
                 "10 480p: 480p false",
                 "11 480p or lower: 480p true",
+                "12 Efficient: efficient false",
+                "13 Efficient or lower: efficient true",
+                "14 Balanced: balanced false",
+                "15 Balanced or lower: balanced true",
+                "16 High quality: high-quality false",
+                "17 High quality or lower: high-quality true",
+                "18 4K: uhd false",
+                "19 4K or lower: uhd true",
+                "20 Maximum: maximum false",
+                "21 Maximum or lower: maximum true",
             ]
         );
         for (id, _, wanted) in PROFILES {
-            assert_eq!((of(wanted), wish(Some(id))), (id, Some(wanted)));
+            assert_eq!((of(&wanted), wish(Some(id))), (id, Some(wanted)));
         }
         assert_eq!(
-            (wish(Some(12)), wish(Some(0)), wish(None)),
+            (wish(Some(22)), wish(Some(0)), wish(None)),
             (None, None, None)
         );
     }

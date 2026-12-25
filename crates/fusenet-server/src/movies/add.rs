@@ -23,7 +23,7 @@ pub const REFRESH_PER_CALL: usize = 10;
 const MAX_QUERY_BYTES: usize = 200;
 
 /// What a person chooses when adding a movie.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AddMovie {
     /// What it is wanted in.
     pub wish: Wish,
@@ -82,7 +82,7 @@ impl Movies {
         }
         let movie = self.inner.tmdb.movie(tmdb).await?;
         self.make_category().await?;
-        self.watch(movie, how).await
+        self.watch(movie, &how).await
     }
 
     /// Makes the category of the movies' downloads if the file has none.
@@ -100,7 +100,7 @@ impl Movies {
     }
 
     /// Stores the movie, with the file the library has of it.
-    pub(super) async fn watch(&self, movie: Movie, how: AddMovie) -> Result<MovieId, MovieError> {
+    pub(super) async fn watch(&self, movie: Movie, how: &AddMovie) -> Result<MovieId, MovieError> {
         let store = &self.inner.store;
         let folder = library_folder(&movie);
         let mut looked_in = folder.clone();
@@ -110,7 +110,7 @@ impl Movies {
                 movie: movie.clone(),
                 folder: folder.clone(),
                 on_disk: (looked_in, file),
-                wish: how.wish,
+                wish: how.wish.clone(),
                 monitored: how.monitored,
                 now: self.inner.clock.now(),
             };

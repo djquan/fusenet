@@ -158,7 +158,15 @@ pub fn choose_listed(
     let keys = movie.keys();
     listed
         .iter()
-        .filter(|listed| movie.foreign || !listed.release.dubbed)
+        .filter(|listed| {
+            movie.foreign
+                || !listed.release.dubbed
+                || movie
+                    .wish
+                    .resolution
+                    .rules()
+                    .permits_dub(&listed.offer.title)
+        })
         .filter(|listed| listed.is_of(movie, &keys) && !is_out(listed.index))
         .filter_map(|listed| {
             let picture = Picture {
@@ -169,17 +177,21 @@ pub fn choose_listed(
                 Some(held) => movie.wish.beats(picture, held, now),
                 None => movie.wish.takes(picture.quality.resolution),
             };
-            taken.then_some((listed, picture))
+            if !taken {
+                return None;
+            }
+            let format = movie.wish.format(listed.offer, now).ok()?;
+            Some((listed, picture, format))
         })
-        .min_by_key(|(listed, picture)| {
+        .min_by_key(|(listed, picture, format)| {
             (
-                movie.wish.rank(*picture),
+                movie.wish.offer_rank(*picture, *format),
                 listed.offer.priority,
                 listed.offer.posted.unwrap_or(i64::MAX),
                 listed.index,
             )
         })
-        .map(|(listed, picture)| Pick {
+        .map(|(listed, picture, _)| Pick {
             offer: listed.index,
             picture,
         })
@@ -208,9 +220,16 @@ pub enum Refused {
 /// no such offer.
 pub fn refused(movie: &Wanted, offers: &[Offer]) -> Option<Refused> {
     let keys = movie.keys();
-    let own = read_all(offers)
-        .into_iter()
-        .filter(|listed| (movie.foreign || !listed.release.dubbed) && listed.is_of(movie, &keys));
+    let own = read_all(offers).into_iter().filter(|listed| {
+        (movie.foreign
+            || !listed.release.dubbed
+            || movie
+                .wish
+                .resolution
+                .rules()
+                .permits_dub(&listed.offer.title))
+            && listed.is_of(movie, &keys)
+    });
     let mut reason = None;
     for listed in own {
         match listed.release.flaw {
@@ -864,56 +883,57 @@ impl Said<'_> {
     }
 }
 
+pub(crate) const LANGUAGES: [&str; 46] = [
+    "german",
+    "french",
+    "truefrench",
+    "vff",
+    "vfq",
+    "vostfr",
+    "subfrench",
+    "italian",
+    "ita",
+    "spanish",
+    "castellano",
+    "latino",
+    "hindi",
+    "tamil",
+    "telugu",
+    "malayalam",
+    "kannada",
+    "bengali",
+    "punjabi",
+    "russian",
+    "rus",
+    "ukrainian",
+    "polish",
+    "dutch",
+    "flemish",
+    "danish",
+    "swedish",
+    "norwegian",
+    "finnish",
+    "icelandic",
+    "czech",
+    "slovak",
+    "hungarian",
+    "romanian",
+    "bulgarian",
+    "turkish",
+    "greek",
+    "portuguese",
+    "dublado",
+    "korean",
+    "japanese",
+    "chinese",
+    "mandarin",
+    "cantonese",
+    "thai",
+    "dubbed",
+];
+
 /// Whether the words name a language, and neither English nor several beside it.
 fn is_dubbed(words: &[Word]) -> bool {
-    const LANGUAGES: [&str; 46] = [
-        "german",
-        "french",
-        "truefrench",
-        "vff",
-        "vfq",
-        "vostfr",
-        "subfrench",
-        "italian",
-        "ita",
-        "spanish",
-        "castellano",
-        "latino",
-        "hindi",
-        "tamil",
-        "telugu",
-        "malayalam",
-        "kannada",
-        "bengali",
-        "punjabi",
-        "russian",
-        "rus",
-        "ukrainian",
-        "polish",
-        "dutch",
-        "flemish",
-        "danish",
-        "swedish",
-        "norwegian",
-        "finnish",
-        "icelandic",
-        "czech",
-        "slovak",
-        "hungarian",
-        "romanian",
-        "bulgarian",
-        "turkish",
-        "greek",
-        "portuguese",
-        "dublado",
-        "korean",
-        "japanese",
-        "chinese",
-        "mandarin",
-        "cantonese",
-        "thai",
-        "dubbed",
-    ];
     let several = words.iter().enumerate().any(|(at, word)| {
         let before = at.checked_sub(1).map_or("", |at| words[at].text.as_str());
         let text = word.text.as_str();

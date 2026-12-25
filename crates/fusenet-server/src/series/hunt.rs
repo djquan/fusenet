@@ -34,7 +34,7 @@ use std::sync::Arc;
 
 use fusenet_newznab::{Episode, Function, Request, Season};
 use fusenet_tv::Scheme;
-use fusenet_tv::choose::{self, Offer, Pick, ResolutionFilter, Show};
+use fusenet_tv::choose::{self, Offer, Pick, Show};
 
 use super::model::Named;
 use super::titles::{Names, OTHERS_ASKED};
@@ -725,7 +725,7 @@ impl<'a> Hunter<'a> {
     /// be another grab later.
     fn picked(&self, hunt: &Hunt, named: Named, posts: &[Post], wanted: &[(u16, u16)]) -> bool {
         let offers = self.offers(hunt, named, posts, &HashSet::new());
-        let below = |resolution| matches!(hunt.show.wish.resolution, ResolutionFilter::Only(best) if resolution < best);
+        let below = |resolution| hunt.show.wish.resolution.below(resolution);
         let picked: HashSet<(u16, u16)> = self
             .choose(hunt, &offers)
             .into_iter()
@@ -914,7 +914,7 @@ impl<'a> Hunter<'a> {
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
-    use fusenet_tv::choose::{SeasonFacts, Wants};
+    use fusenet_tv::choose::{ResolutionFilter, SeasonFacts, Wants};
     use fusenet_tv::upgrade::Wish;
     use fusenet_tv::{AirDate, Listed, Numbers};
 

@@ -15,6 +15,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use fusenet_tv::choose::ResolutionFilter;
+use fusenet_tv::profile::Profile;
 use fusenet_tv::tvmaze::ShowHit;
 use fusenet_tv::upgrade::Wish;
 use fusenet_tv::{AirDate, Resolution, Scheme};
@@ -89,6 +90,8 @@ pub fn heading(title: &str, year: Option<u16>) -> String {
 pub fn resolution_label(filter: ResolutionFilter) -> String {
     match filter {
         ResolutionFilter::Any => "Any".to_owned(),
+        ResolutionFilter::Custom(_) => resolution_label(filter.base().clone()),
+        ResolutionFilter::Profile(profile) => profile.label().to_owned(),
         ResolutionFilter::Only(resolution) => resolution.to_string(),
     }
 }
@@ -332,10 +335,19 @@ const fn choice<T>(value: &'static str, label: &'static str, means: T) -> Choice
     }
 }
 
+const fn profile(p: Profile) -> Choice<ResolutionFilter> {
+    choice(p.key(), p.label(), ResolutionFilter::Profile(p))
+}
+
 /// The resolutions a show can be wanted in, in the order the select lists them. `Any` is first
 /// and the default.
-pub const RESOLUTIONS: [Choice<ResolutionFilter>; 6] = [
+pub const RESOLUTIONS: [Choice<ResolutionFilter>; 11] = [
     choice("any", "Any", ResolutionFilter::Any),
+    profile(Profile::Efficient),
+    profile(Profile::Balanced),
+    profile(Profile::High),
+    profile(Profile::Uhd),
+    profile(Profile::Maximum),
     choice("2160p", "2160p", ResolutionFilter::Only(Resolution::R2160)),
     choice("1080p", "1080p", ResolutionFilter::Only(Resolution::R1080)),
     choice("720p", "720p", ResolutionFilter::Only(Resolution::R720)),
@@ -1086,7 +1098,10 @@ impl Show {
     /// The choices of the resolution select, each with whether it is the show's.
     pub fn resolutions(&self) -> impl Iterator<Item = (Choice<ResolutionFilter>, bool)> {
         RESOLUTIONS
-            .map(|choice| (choice, choice.means == self.resolution))
+            .map(|choice| {
+                let selected = &choice.means == self.resolution.base();
+                (choice, selected)
+            })
             .into_iter()
     }
 
@@ -1491,7 +1506,7 @@ mod tests {
         for choice in RESOLUTIONS {
             assert_eq!(
                 choice.value.parse::<ResolutionFilter>().ok(),
-                Some(choice.means),
+                Some(choice.means.clone()),
                 "{} is the filter's own spelling",
                 choice.value
             );

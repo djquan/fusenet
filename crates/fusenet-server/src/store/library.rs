@@ -249,6 +249,17 @@ pub(super) fn due_sql(
     sql
 }
 
+/// A fixed upper bound keeps the recent-file index usable. The first field after the
+/// profile key is the configured window in days. Older rows have just the key.
+pub(super) const MAX_WINDOW: i64 = fusenet_tv::formats::MAX_DAYS as i64 * 86_400;
+
+pub(super) fn window_sql(column: &str) -> String {
+    let default = fusenet_tv::upgrade::WINDOW_SECS;
+    format!(
+        "(CASE WHEN instr({column}, '|') > 0 THEN CAST(substr({column}, instr({column}, '|') + 1) AS INTEGER) * 86400 ELSE {default} END)"
+    )
+}
+
 /// The resolution that the text of a quality or of a filter in the SQL `column` begins with, as a
 /// number that is larger for a larger one, in SQL.
 pub(super) fn resolution_sql(column: &str) -> String {
@@ -263,7 +274,17 @@ pub(super) fn resolution_sql(column: &str) -> String {
         .iter()
         .map(|known| format!(" WHEN {column} LIKE '{known}%' THEN {}", *known as u8))
         .collect();
-    format!("CASE{cases} ELSE 0 END")
+    let profiles: String = fusenet_tv::profile::Profile::ALL
+        .iter()
+        .map(|p| {
+            format!(
+                " WHEN {column} LIKE '{}%' THEN {}",
+                p.key(),
+                p.cutoff() as u8
+            )
+        })
+        .collect();
+    format!("CASE{cases}{profiles} ELSE 0 END")
 }
 
 #[cfg(test)]

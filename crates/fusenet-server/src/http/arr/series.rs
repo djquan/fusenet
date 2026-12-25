@@ -312,7 +312,7 @@ fn watched(
         "folder": series.folder,
         "monitored": series.monitored,
         "monitorNewItems": if series.monitor_new { "all" } else { "none" },
-        "qualityProfileId": profile::of(crate::series::wish(series)),
+        "qualityProfileId": profile::of(&crate::series::wish(series)),
         "seasons": listed,
         "added": iso8601(series.added.secs()),
         "statistics": {

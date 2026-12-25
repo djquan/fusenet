@@ -387,7 +387,7 @@ fn a_leak_is_never_taken_whatever_its_id_picture_or_wish_says() {
                 ResolutionFilter::Only(Resolution::Unknown),
             ] {
                 movie.wish = Wish {
-                    resolution,
+                    resolution: resolution.clone(),
                     upgrade: true,
                 };
                 let is = parse(name).unwrap();
@@ -527,4 +527,45 @@ fn a_blocked_match_rules_out_both_only_leaks_and_only_other_resolutions() {
         offers.reverse();
         assert_eq!(refused(&movie, &offers), None);
     }
+}
+
+#[test]
+fn a_movies_profile_selects_the_source_at_the_cutoff() {
+    let mut movie = wanted("Quiet Harbor", 2019);
+    let names = [
+        "Quiet.Harbor.2019.2160p.BluRay.x265-A",
+        "Quiet.Harbor.2019.2160p.WEB-DL.H265-B",
+        "Quiet.Harbor.2019.1080p.WEB-DL.H264-C",
+    ];
+    for (profile, which) in [("maximum", 0), ("uhd", 1), ("balanced", 2)] {
+        movie.wish.resolution = profile.parse().unwrap();
+        assert_eq!(best(&movie, &names), Some(names[which]));
+    }
+}
+
+#[test]
+fn efficient_prefers_hevc_and_4k_prefers_hdr() {
+    let mut movie = wanted("Quiet Harbor", 2019);
+    for (profile, size, preferred) in [("efficient", "720p", "HEVC"), ("uhd", "2160p", "HDR10")] {
+        movie.wish.resolution = profile.parse().unwrap();
+        let plain = format!("Quiet.Harbor.2019.{size}.WEB-DL.x264-A");
+        let better = format!("Quiet.Harbor.2019.{size}.WEB-DL.{preferred}-B");
+        assert_eq!(best(&movie, &[&plain, &better]), Some(better.as_str()));
+    }
+}
+
+#[test]
+fn a_preferred_edition_beats_a_better_source_and_an_explicit_language_permits_a_dub() {
+    let mut movie = wanted("Quiet Harbor", 2019);
+    movie.wish.resolution = "1080p|14|0|0|0|0|+10 Director's Cut\nrequire German"
+        .parse()
+        .unwrap();
+    let names = [
+        "Quiet.Harbor.2019.GERMAN.1080p.BluRay.x265-A",
+        "Quiet.Harbor.2019.Director.s.Cut.German.1080p.WEB-DL.x264-B",
+        "Quiet.Harbor.2019.Director.s.Cut.1080p.REMUX.x265-C",
+    ];
+    assert_eq!(best(&movie, &names), Some(names[1]));
+    movie.wish.resolution = "1080p|14|0|0|0|0|+10 x265".parse().unwrap();
+    assert_eq!(best(&movie, &names), Some(names[2]));
 }

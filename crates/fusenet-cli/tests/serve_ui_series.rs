@@ -2553,11 +2553,15 @@ async fn the_resolution_of_a_show_is_a_choice_on_its_page_whichever_way_it_is_se
     );
     assert_eq!(resolution(&show().await), "1080p");
 
+    let chosen = world.htmx(&path, &[("resolution", "balanced")]).await;
+    assert_eq!(chosen.status, 204);
+    assert_eq!(resolution(&show().await), "balanced");
+
     for wrong in ["", "4k", "unknown"] {
         let refused = world.htmx(&path, &[("resolution", wrong)]).await;
         assert_eq!(refused.status, 400, "{wrong:?}");
     }
-    assert_eq!(resolution(&show().await), "1080p");
+    assert_eq!(resolution(&show().await), "balanced");
     let nobody = world
         .htmx("/series/999/resolution", &[("resolution", "any")])
         .await;

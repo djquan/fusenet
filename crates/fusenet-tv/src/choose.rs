@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
 
+use crate::profile::Profile;
 use crate::quality::TextError;
 use crate::release::{Numbering, Release, parse_as};
 use crate::title::Name;
@@ -12,12 +13,32 @@ use crate::upgrade::{Held, Picture, Wish};
 use crate::{Numbers, Quality, Resolution, Scheme};
 
 /// What resolution a show is wanted in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResolutionFilter {
     /// Any resolution, the best one first.
     Any,
     /// Only this one. `Only(Resolution::Unknown)` takes only a release that states none.
     Only(Resolution),
+    /// A named resolution and format preference.
+    Profile(Profile),
+    /// A choice with additional release filters.
+    Custom(std::sync::Arc<crate::formats::Custom>),
+}
+
+impl ResolutionFilter {
+    /// The wanted resolution, if the choice sets one.
+    pub fn cutoff(&self) -> Option<Resolution> {
+        match self {
+            Self::Any => None,
+            Self::Only(resolution) => Some(*resolution),
+            Self::Custom(custom) => custom.base.cutoff(),
+            Self::Profile(profile) => Some(profile.cutoff()),
+        }
+    }
+    /// Whether a picture falls below the requested resolution.
+    pub fn below(&self, resolution: Resolution) -> bool {
+        self.cutoff().is_some_and(|wanted| resolution < wanted)
+    }
 }
 
 impl fmt::Display for ResolutionFilter {
@@ -25,6 +46,8 @@ impl fmt::Display for ResolutionFilter {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ResolutionFilter::Any => f.write_str("any"),
+            ResolutionFilter::Profile(profile) => f.write_str(profile.key()),
+            Self::Custom(custom) => write!(f, "{}|{}", custom.base, custom.rules),
             ResolutionFilter::Only(resolution) => write!(f, "{resolution}"),
         }
     }
@@ -35,8 +58,19 @@ impl FromStr for ResolutionFilter {
 
     /// What [`Display`](fmt::Display) writes, in any case.
     fn from_str(text: &str) -> Result<Self, TextError> {
+        if let Some((base, extra)) = text.split_once('|') {
+            let rules = crate::formats::Rules::parse(extra)
+                .ok_or_else(|| TextError::new("release rules", text))?;
+            return Ok(base.parse::<Self>()?.with_rules(rules));
+        }
         if text.eq_ignore_ascii_case("any") {
             return Ok(ResolutionFilter::Any);
+        }
+        if let Some(profile) = Profile::ALL
+            .into_iter()
+            .find(|p| p.key().eq_ignore_ascii_case(text))
+        {
+            return Ok(Self::Profile(profile));
         }
         text.parse()
             .map(ResolutionFilter::Only)
@@ -112,7 +146,7 @@ pub struct Wants {
 #[derive(Clone, Copy)]
 struct Gain<'a> {
     wants: &'a Wants,
-    wish: Wish,
+    wish: &'a Wish,
     picture: Picture,
     now: i64,
 }
@@ -227,7 +261,7 @@ pub fn choose(show: &Show, wants: &Wants, offers: &[Offer], now: i64) -> Vec<Pic
         .enumerate()
         .filter_map(|(index, offer)| Candidate::accept(index, offer, show, wants, now))
         .collect();
-    candidates.sort_by_key(|candidate| candidate.rank(show.wish));
+    candidates.sort_by_key(|candidate| candidate.rank(&show.wish));
     let mut taken = BTreeSet::new();
     let mut picks = Vec::new();
     for candidate in candidates {
@@ -277,6 +311,7 @@ struct Candidate {
     offer: usize,
     episodes: Vec<(u16, u16)>,
     picture: Picture,
+    format: (Reverse<i32>, bool, u64),
     priority: u8,
     posted: Option<i64>,
 }
@@ -299,7 +334,7 @@ impl Candidate {
         }
         let gain = Gain {
             wants,
-            wish: show.wish,
+            wish: &show.wish,
             picture,
             now,
         };
@@ -307,15 +342,16 @@ impl Candidate {
             offer: index,
             episodes: gain.episodes(&release, offer.posted)?,
             picture,
+            format: show.wish.format(offer, now).ok()?,
             priority: offer.priority,
             posted: offer.posted,
         })
     }
 
     /// Smaller is better.
-    fn rank(&self, wish: Wish) -> impl Ord + use<> {
+    fn rank(&self, wish: &Wish) -> impl Ord + use<> {
         (
-            wish.rank(self.picture),
+            wish.offer_rank(self.picture, self.format),
             Reverse(self.episodes.len()),
             self.priority,
             self.posted.unwrap_or(i64::MAX),

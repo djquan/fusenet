@@ -1,3 +1,4 @@
+{% import "release_rules.html" as rules %}
 {#- What more than one Series template prints. A show, a season and an episode's row are each
     what a button answers with, and the page prints the same three, so a page and a swap agree.
     A toggle posts the opposite of what it shows and carries an id, which htmx finds again in the
@@ -215,6 +216,7 @@
 <button class="btn btn--quiet btn--danger" type="button" hx-post="{{ base }}/series/{{ show.id }}/remove" hx-swap="none" hx-confirm="Remove {{ show.title }}? Its files stay.">Remove</button>
 </div></div>
 </header>
+{% call rules::edit(show.resolution.rules()) %}{% endcall %}
 {% call poller(base, show.poller(), false) %}{% endcall %}
 {% call seasons(base, show) %}{% endcall %}
 {% call show_titles(base, show.id, titles, csrf) %}{% endcall %}

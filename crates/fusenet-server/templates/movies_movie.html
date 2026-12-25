@@ -1,5 +1,6 @@
 {% extends "app.html" %}
 {% import "movies_macros.html" as v %}
+{% import "release_rules.html" as rules %}
 {% block title %}{{ movie.heading }} - Movies - fusenet{% endblock %}
 {% block content %}
 <div id="movie" class="show">
@@ -14,6 +15,7 @@
 <button class="btn btn--quiet btn--danger" type="button" hx-post="{{ chrome.base }}/movies/{{ movie.id }}/remove" hx-swap="none" hx-confirm="Remove {{ movie.title }}? Its files stay.">Remove</button>
 </div></div>
 </header>
+{% call rules::edit(movie.resolution.rules()) %}{% endcall %}
 {% call v::poll(chrome.base, poller) %}{% endcall %}
 <dl class="facts-line movie-facts" id="movie-facts">
 {% if let Some(original) = movie.original %}<div><dt>Original title</dt><dd>{{ original }}</dd></div>
