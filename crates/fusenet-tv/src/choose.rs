@@ -347,6 +347,31 @@ pub fn assess(
     Ok((candidate.picture, score, candidate.episodes.len()))
 }
 
+/// The earliest time a delayed release would satisfy each episode, checking all other
+/// rules including the upgrade window at that time.
+pub fn delayed(
+    show: &Show,
+    wants: &Wants,
+    offers: &[Offer],
+    now: i64,
+) -> BTreeMap<(u16, u16), i64> {
+    let rules = show.wish.resolution.rules();
+    let mut times = BTreeMap::new();
+    if rules.delay() > 0 {
+        for offer in offers {
+            if let Some(at) = rules.delayed_until(offer, now)
+                && let Ok(pick) = Candidate::accept(0, offer, show, wants, at)
+            {
+                for key in pick.episodes {
+                    let first = times.entry(key).or_insert(at);
+                    *first = (*first).min(at);
+                }
+            }
+        }
+    }
+    times
+}
+
 /// An offer that passed every rule.
 struct Candidate {
     offer: usize,

@@ -275,17 +275,18 @@ pub(super) fn rename_grab(
 pub(super) const SEARCH_AFTER_FILE: [i64; 2] = [86_400, 7 * 86_400];
 
 /// When something is next due for a search, in SQL: the first of the times `after` the SQL `since`
-/// that is after the SQL `searched`, its last one, then `every` after that search, or never again. A
+/// after the row's last search, then `every` after that search, or never again. A delayed
+/// release that has reached its minimum age also makes the item due. A
 /// search after the SQL `now` was written down by a clock that was ahead, and counts as none.
 pub(super) fn due_sql(
-    searched: &str,
+    item: &str,
     now: &str,
     since: &str,
     after: &[i64],
     every: Option<i64>,
 ) -> String {
-    let searched = format!("(CASE WHEN {searched} <= {now} THEN {searched} END)");
-    let mut sql = String::from("CASE");
+    let searched = format!("(CASE WHEN {item}.searched <= {now} THEN {item}.searched END)");
+    let mut sql = format!("CASE WHEN {item}.delay_until <= {now} THEN {item}.delay_until");
     for (index, after) in after.iter().enumerate() {
         let never = if index == 0 {
             format!("{searched} IS NULL OR ")

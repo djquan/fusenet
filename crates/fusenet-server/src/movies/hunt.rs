@@ -429,6 +429,22 @@ impl<'a> Hunter<'a> {
         Ok(Answer::Heard(posts))
     }
 
+    fn excluded(
+        &self,
+        hunt: &Hunt,
+        posts: &[Post],
+        index: usize,
+        blocked: &HashSet<String>,
+    ) -> bool {
+        posts.get(index).is_none_or(|post| {
+            self.misses.lack(self.gone, post)
+                || post.copies().any(|copy| {
+                    let title = &copy.item.title;
+                    hunt.out.contains(title) || blocked.contains(title)
+                })
+        })
+    }
+
     /// The release of `posts` the movie takes, without those that `failed`. `listed` is what the
     /// posts' names read as.
     fn pick(
@@ -440,14 +456,7 @@ impl<'a> Hunter<'a> {
     ) -> Option<Pick> {
         let without = |last_resort: &HashSet<String>| {
             let is_out = |index: usize| {
-                failed.contains(&index)
-                    || posts.get(index).is_none_or(|post| {
-                        self.misses.lack(self.gone, post)
-                            || post.copies().any(|copy| {
-                                let title = &copy.item.title;
-                                hunt.out.contains(title) || last_resort.contains(title)
-                            })
-                    })
+                failed.contains(&index) || self.excluded(hunt, posts, index, last_resort)
             };
             movie::choose_listed(
                 &hunt.wanted,
@@ -537,6 +546,20 @@ impl<'a> Hunter<'a> {
         listed: &[Listed<'_>],
         posts: &[Post],
     ) -> Result<bool, Stopped> {
+        let blocked = |index| self.excluded(hunt, posts, index, &hunt.last_resort);
+        if let Some(at) = movie::delayed(
+            &hunt.wanted,
+            hunt.held.as_ref(),
+            listed,
+            blocked,
+            self.now().secs(),
+        ) {
+            self.app
+                .store()
+                .delay_movie(hunt.id, at)
+                .await
+                .reached("schedule a delayed movie")?;
+        }
         let mut failed = HashSet::new();
         while let Some(pick) = self.pick(hunt, listed, posts, &failed) {
             if let Some(post) = posts.get(pick.offer)

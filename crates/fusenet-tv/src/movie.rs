@@ -177,6 +177,30 @@ pub fn choose_listed(
         })
 }
 
+/// The earliest time a delayed release would pass the movie's other rules, including
+/// its upgrade window. A later search must check eligibility afresh.
+pub fn delayed(
+    movie: &Wanted,
+    held: Option<&Held>,
+    listed: &[Listed<'_>],
+    is_out: impl Fn(usize) -> bool,
+    now: i64,
+) -> Option<i64> {
+    let rules = movie.wish.resolution.rules();
+    if rules.delay() == 0 {
+        return None;
+    }
+    let keys = movie.keys();
+    listed
+        .iter()
+        .filter_map(|listed| {
+            let at = rules.delayed_until(listed.offer, now)?;
+            listed.assess(movie, &keys, held, &is_out, at).ok()?;
+            Some(at)
+        })
+        .min()
+}
+
 /// The picture and format score the picker would rank, or the rule the release fails.
 pub fn assess(
     movie: &Wanted,
