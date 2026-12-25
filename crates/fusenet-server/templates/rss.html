@@ -27,7 +27,7 @@
 {% for name in categories %}<option{% if *name==filter.category.as_str() %} selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>
 <label>Check every (min)<input type="number" name="interval" min="15" max="1440" value="{{ filter.interval }}" required></label>
 </div>
-<label><input type="checkbox" name="current" value="yes"> Include current matches</label>
+<label><input type="checkbox" name="current" value="yes"{% if current %} checked{% endif %}> Include current matches</label>
 </fieldset>
 <div class="actions"><button class="btn" name="action" value="preview" data-busy="Reading…">Preview</button>
 <button class="btn btn--primary" name="action" value="add" data-busy="Saving…">Subscribe</button></div>

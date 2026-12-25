@@ -45,6 +45,7 @@ pub struct Library {
 pub(crate) struct Locations {
     primary: bool,
     other: HashMap<i64, bool>,
+    pub(crate) online: Vec<i64>,
 }
 
 impl Locations {
@@ -75,20 +76,26 @@ impl Library {
 
     pub(crate) async fn locations(&self, store: &Store) -> Result<Locations, StoreError> {
         let primary = self.is_there(store).await?;
-        let mut seen = HashMap::new();
-        let mut other = HashMap::new();
-        for (id, path) in store.title_roots(self.kind).await? {
-            let there = match seen.get(&path) {
-                Some(&there) => there,
-                None => {
-                    let exists = self.clone().at(Some(&path)).is_there(store).await?;
-                    seen.insert(path, exists);
-                    exists
-                }
-            };
-            other.insert(id, there);
+        let mut online = Vec::new();
+        if primary {
+            online.push(0);
         }
-        Ok(Locations { primary, other })
+        let mut other = HashMap::new();
+        for (root, titles) in store.titles_by_root(self.kind).await? {
+            if titles.is_empty() {
+                continue;
+            }
+            let there = self.clone().at(Some(&root.path)).is_there(store).await?;
+            if there {
+                online.push(root.id);
+            }
+            other.extend(titles.into_iter().map(|id| (id, there)));
+        }
+        Ok(Locations {
+            primary,
+            other,
+            online,
+        })
     }
 
     /// An operator may choose an existing, absolute folder. Recheck it before each use so

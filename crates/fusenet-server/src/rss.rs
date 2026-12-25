@@ -39,6 +39,8 @@ pub(crate) struct Feed {
     pub id: u64,
     pub filter: Filter,
     seen: VecDeque<String>,
+    #[serde(default)]
+    resume_after: Option<String>,
     pub next: i64,
     pub grabbed: u64,
     pub failed: bool,
@@ -101,9 +103,12 @@ impl Filter {
             && self.range().is_some()
             && (self.category.is_empty()
                 || settings.categories.iter().any(|c| c.name == self.category))
-            && self
-                .indexer
-                .is_none_or(|id| settings.indexers.iter().any(|s| s.id.get() == id))
+            && self.indexer.is_none_or(|id| {
+                settings
+                    .indexers
+                    .iter()
+                    .any(|s| s.enabled && s.id.get() == id)
+            })
     }
 
     pub async fn matches(&self, app: &AppState) -> Option<Vec<Post>> {
@@ -179,11 +184,23 @@ impl Feed {
         let marked = app.store().release_marks(&ids).await?;
         let mut budget = 10;
         self.failed = false;
-        for post in posts {
-            let id: String = Sha256::digest(post.title().as_bytes())
-                .iter()
-                .map(|n| format!("{n:02x}"))
-                .collect();
+        // Continue past failed links on a busy feed. A title survives indexer reordering.
+        let mut ordered: Vec<_> = posts
+            .iter()
+            .map(|post| {
+                let id: String = Sha256::digest(post.title().as_bytes())
+                    .iter()
+                    .map(|n| format!("{n:02x}"))
+                    .collect();
+                (id, post)
+            })
+            .collect();
+        if let Some(last) = self.resume_after.take()
+            && let Some(i) = ordered.iter().position(|(id, _)| *id == last)
+        {
+            ordered.rotate_left(i + 1);
+        }
+        for (id, post) in ordered {
             if self.seen.contains(&id) {
                 continue;
             }
@@ -192,6 +209,9 @@ impl Feed {
                     break;
                 }
                 budget -= 1;
+                if budget == 0 {
+                    self.resume_after = Some(id.clone());
+                }
                 let mut copies = Vec::new();
                 for copy in post.copies() {
                     if let Some(row) = app.store().release_by_id(copy.release).await? {

@@ -202,7 +202,7 @@ impl<'a> Hunter<'a> {
         let limit = u32::try_from(ASKS_PER_STEP).unwrap_or(u32::MAX);
         self.app
             .store()
-            .queue_due_movie_searches(self.now(), limit)
+            .queue_due_movie_searches_in(self.now(), limit, Some(self.locations.online.clone()))
             .await
             .reached("queue the searches that are due")?;
         Ok(())

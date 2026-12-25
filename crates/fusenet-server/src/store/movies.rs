@@ -794,7 +794,16 @@ impl Store {
         now: Timestamp,
         limit: u32,
     ) -> Result<usize, StoreError> {
-        self.sql(move |conn| queue_due(conn, now, limit, None))
+        self.queue_due_movie_searches_in(now, limit, None).await
+    }
+
+    pub(crate) async fn queue_due_movie_searches_in(
+        &self,
+        now: Timestamp,
+        limit: u32,
+        online: Option<Vec<i64>>,
+    ) -> Result<usize, StoreError> {
+        self.sql(move |conn| queue_due(conn, now, limit, online.as_deref()))
             .await
     }
 
@@ -1018,24 +1027,30 @@ fn queue_due(
     conn: &Connection,
     now: Timestamp,
     limit: u32,
-    _online: Option<&[i64]>,
+    online: Option<&[i64]>,
 ) -> Result<usize, StoreError> {
+    let roots = online
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|_| StoreError::Unrepresentable("library roots"))?;
     let window = window_sql("m.resolution");
     let due = |since: &str, after: &[i64], every| due_sql("m", "?1", since, after, every);
     Ok(conn
         .prepare(&format!(
             "INSERT OR IGNORE INTO movie_search (movie, asked) \
              SELECT id, ?1 FROM ( \
-               SELECT m.id, {wanted} AS at FROM movie m INDEXED BY movie_missing \
+               SELECT m.id, m.root_id, {wanted} AS at FROM movie m INDEXED BY movie_missing \
                  WHERE m.monitored = 1 AND m.file IS NULL AND {from} <= ?1 AND {free} \
-               UNION ALL SELECT m.id, {better} FROM movie m INDEXED BY movie_arrived \
+               UNION ALL SELECT m.id, m.root_id, {better} FROM movie m INDEXED BY movie_arrived \
                  WHERE m.monitored = 1 AND m.file IS NOT NULL AND m.upgrade = 1 \
                    AND m.file_at > ?1 - {MAX_WINDOW} \
                    AND m.file_first > ?1 - {window} AND m.replace_asked IS NULL \
                    AND {below} AND {free} \
-               UNION ALL SELECT m.id, {another} FROM movie m INDEXED BY movie_replace \
+               UNION ALL SELECT m.id, m.root_id, {another} FROM movie m INDEXED BY movie_replace \
                  WHERE m.replace_asked IS NOT NULL AND {free}) \
-             WHERE at <= ?1 ORDER BY at, id LIMIT ?2",
+             WHERE at <= ?1 \
+               AND (?3 IS NULL OR COALESCE(root_id,0) IN (SELECT value FROM json_each(?3))) \
+             ORDER BY at, id LIMIT ?2",
             from = sought_sql(),
             wanted = due(&sought_sql(), &SEARCH_AFTER_OUT, Some(SEARCH_EVERY)),
             better = due("m.file_first", &SEARCH_AFTER_FILE, None),
@@ -1043,7 +1058,7 @@ fn queue_due(
             below = below_sql("m", "m.resolution"),
             free = free_sql("?1"),
         ))?
-        .execute(params![now.secs(), limit])?)
+        .execute(params![now.secs(), limit, roots])?)
 }
 
 fn have_openings(conn: &Connection, now: Timestamp) -> Result<bool, StoreError> {

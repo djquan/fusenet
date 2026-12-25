@@ -22,6 +22,7 @@ struct Page<'a> {
     indexers: Vec<(u16, &'a str)>,
     categories: Vec<&'a str>,
     preview: bool,
+    current: bool,
     matches: Vec<String>,
 }
 
@@ -36,12 +37,7 @@ pub(super) async fn run(v: &Visit, chrome: &Chrome, fields: &[(String, String)])
         ..Filter::default()
     };
     let mut matches = vec![];
-    let _guard = app.feeds().lock().await;
-    let Ok(mut rules) = Rules::load(app).await else {
-        return busy();
-    };
-    match action {
-        "" => {}
+    let posts = match action {
         "preview" | "add" => {
             let value = |key: &str| field(fields, key).trim().to_owned();
             let indexer = match field(fields, "indexer") {
@@ -64,9 +60,36 @@ pub(super) async fn run(v: &Visit, chrome: &Chrome, fields: &[(String, String)])
             if !filter.valid(app) {
                 return bad();
             }
-            let Some(posts) = filter.matches(app).await else {
-                return failed();
+            filter.matches(app).await
+        }
+        "check" => {
+            let Ok(id) = field(fields, "id").parse::<u64>() else {
+                return bad();
             };
+            let Ok(rules) = Rules::load(app).await else {
+                return busy();
+            };
+            let Some(feed) = rules.feeds.iter().find(|feed| feed.id == id) else {
+                return reply::text(StatusCode::NOT_FOUND, "Unknown RSS rule");
+            };
+            feed.filter.matches(app).await
+        }
+        "" | "remove" => Some(Vec::new()),
+        _ => return bad(),
+    };
+    let Some(posts) = posts else { return failed() };
+    // Serialize changes after the network lookup. Re-read to honor concurrent removes.
+    let _guard = if matches!(action, "add" | "remove" | "check") {
+        Some(app.feeds().lock().await)
+    } else {
+        None
+    };
+    let Ok(mut rules) = Rules::load(app).await else {
+        return busy();
+    };
+    match action {
+        "" => {}
+        "preview" | "add" => {
             if action == "add" {
                 if rules.feeds.len() >= 32 {
                     return reply::text(StatusCode::CONFLICT, "RSS rule limit reached");
@@ -100,9 +123,6 @@ pub(super) async fn run(v: &Visit, chrome: &Chrome, fields: &[(String, String)])
                 return reply::text(StatusCode::NOT_FOUND, "Unknown RSS rule");
             };
             if action == "check" {
-                let Some(posts) = feed.filter.matches(app).await else {
-                    return failed();
-                };
                 if feed.check(app, &posts, false).await.is_err() {
                     return busy();
                 }
@@ -139,6 +159,7 @@ pub(super) async fn run(v: &Visit, chrome: &Chrome, fields: &[(String, String)])
             indexers,
             categories,
             preview: action == "preview",
+            current: action == "preview" && field(fields, "current") == "yes",
             matches,
         }),
     )

@@ -407,7 +407,7 @@ impl<'a> Hunter<'a> {
         let limit = u32::try_from(SEARCHES_PER_STEP).unwrap_or(u32::MAX);
         self.app
             .store()
-            .queue_due_series_searches(now, limit)
+            .queue_due_series_searches_in(now, limit, Some(self.locations.online.clone()))
             .await
             .reached("queue the searches that are due")?;
         Ok(())

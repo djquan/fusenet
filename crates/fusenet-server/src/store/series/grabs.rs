@@ -439,7 +439,16 @@ impl Store {
         now: Timestamp,
         limit: u32,
     ) -> Result<usize, StoreError> {
-        self.sql(move |conn| queue_due(conn, now, limit, None))
+        self.queue_due_series_searches_in(now, limit, None).await
+    }
+
+    pub(crate) async fn queue_due_series_searches_in(
+        &self,
+        now: Timestamp,
+        limit: u32,
+        online: Option<Vec<i64>>,
+    ) -> Result<usize, StoreError> {
+        self.sql(move |conn| queue_due(conn, now, limit, online.as_deref()))
             .await
     }
 
@@ -488,30 +497,36 @@ fn queue_due(
     conn: &Connection,
     now: Timestamp,
     limit: u32,
-    _online: Option<&[i64]>,
+    online: Option<&[i64]>,
 ) -> Result<usize, StoreError> {
+    let roots = online
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|_| StoreError::Unrepresentable("library roots"))?;
     let window = window_sql("s.resolution");
     let due = |since: &str, after: &[i64], every| due_sql("e", "?1", since, after, every);
     Ok(conn
         .prepare(&format!(
             "WITH due AS ( \
-               SELECT e.id, e.series, e.season, {wanted} AS at \
+               SELECT e.id, e.series, e.season, s.root_id, {wanted} AS at \
                  FROM episode e INDEXED BY episode_missing CROSS JOIN series s ON s.id = e.series \
                  WHERE s.monitored = 1 AND e.monitored = 1 AND e.number IS NOT NULL \
                    AND e.aired <= ?1 AND (e.aired <= ?1 - {first} OR e.delay_until <= ?1) \
                    AND e.file IS NULL AND {free} \
-               UNION ALL SELECT e.id, e.series, e.season, {better} \
+               UNION ALL SELECT e.id, e.series, e.season, s.root_id, {better} \
                  FROM episode e INDEXED BY episode_arrived CROSS JOIN series s ON s.id = e.series \
                  WHERE s.monitored = 1 AND e.monitored = 1 AND e.number IS NOT NULL \
                    AND s.upgrade = 1 AND e.file_at > ?1 - {MAX_WINDOW} \
                    AND e.file_first > ?1 - {window} AND e.replace_asked IS NULL \
                    AND {below} AND {free} \
-               UNION ALL SELECT e.id, e.series, e.season, {another} \
-                 FROM episode e INDEXED BY episode_replace \
+               UNION ALL SELECT e.id, e.series, e.season, s.root_id, {another} \
+                 FROM episode e INDEXED BY episode_replace CROSS JOIN series s ON s.id = e.series \
                  WHERE e.replace_asked IS NOT NULL AND e.number IS NOT NULL AND {free}), \
              seasons AS ( \
                SELECT series, season, MIN(at) AS first, COUNT(*) AS count, MIN(id) AS one \
-               FROM due WHERE at <= ?1 GROUP BY series, season \
+               FROM due WHERE at <= ?1 \
+               AND (?3 IS NULL OR COALESCE(root_id,0) IN (SELECT value FROM json_each(?3))) \
+             GROUP BY series, season \
                ORDER BY first, series, season LIMIT ?2) \
              INSERT OR IGNORE INTO series_search (series, season, episode, asked) \
              SELECT series, CASE WHEN count = 1 THEN NULL ELSE season END, \
@@ -524,7 +539,7 @@ fn queue_due(
             below = below_sql("e", "s.resolution"),
             free = free_sql("?1"),
         ))?
-        .execute(params![now.secs(), limit])?)
+        .execute(params![now.secs(), limit, roots])?)
 }
 
 fn with_openings(conn: &Connection, now: Timestamp) -> Result<Vec<SeriesId>, StoreError> {

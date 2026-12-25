@@ -121,22 +121,34 @@ impl Store {
         &self,
         kind: LibraryKind,
     ) -> Result<HashMap<i64, Arc<str>>, StoreError> {
+        let mut paths = HashMap::new();
+        for (root, titles) in self.titles_by_root(kind).await? {
+            let path = Arc::<str>::from(root.path);
+            paths.extend(titles.into_iter().map(|id| (id, Arc::clone(&path))));
+        }
+        Ok(paths)
+    }
+
+    pub(crate) async fn titles_by_root(
+        &self,
+        kind: LibraryKind,
+    ) -> Result<Vec<(Root, Vec<i64>)>, StoreError> {
         self.inner
             .readers
             .read(move |conn| {
-                let mut by_title = HashMap::new();
                 let sql = format!(
                     "SELECT id FROM {} WHERE COALESCE(root_id,0)=?1",
                     kind.table()
                 );
                 let mut query = conn.prepare(&sql)?;
+                let mut groups = Vec::new();
                 for root in roots(conn)?.into_iter().filter(|root| root.kind == kind) {
-                    let path = Arc::<str>::from(root.path);
-                    for id in query.query_map([root.id], |row| row.get(0))? {
-                        by_title.insert(id?, Arc::clone(&path));
-                    }
+                    let titles = query
+                        .query_map([root.id], |row| row.get(0))?
+                        .collect::<Result<_, _>>()?;
+                    groups.push((root, titles));
                 }
-                Ok(by_title)
+                Ok(groups)
             })
             .await
     }
