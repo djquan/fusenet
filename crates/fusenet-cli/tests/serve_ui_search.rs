@@ -2154,3 +2154,65 @@ async fn the_search_page_links_past_the_end_of_a_full_indexer_page() {
     assert!(!last.contains("class=\"page-next "));
     assert_eq!(fleet.offsets(1), [0, 100]);
 }
+
+#[tokio::test]
+async fn rss_rules_preview_without_grabs_and_remember_each_match_after_activation() {
+    let (fleet, visit) = start("rss-rules").await;
+    let send = |fields: &[(&str, &str)]| {
+        visit
+            .htmx(&fleet.stack, "/settings/downloads/rss")
+            .form(fields)
+    };
+    let mut rule = vec![
+        ("query", "Alpha"),
+        ("include", "s01e02, WEB"),
+        ("exclude", "cam"),
+        ("interval", "30"),
+        ("action", "preview"),
+    ];
+    let preview = fleet.stack.serve.send(&send(&rule)).await;
+    assert_eq!(preview.status, 200, "{}", preview.text());
+    assert!(preview.text().contains("Alpha.S01E02.1080p"));
+    assert!(!preview.text().contains("Alpha.S01E01.1080p"));
+    assert_eq!(fleet.jobs(), 0);
+    rule.pop();
+    rule.push(("action", "add"));
+    let save = fleet.stack.serve.send(&send(&rule)).await;
+    assert_eq!(save.status, 200, "{}", save.text());
+    assert_eq!(fleet.jobs(), 0);
+    let check = [("action", "check"), ("id", "1")];
+    assert_eq!(fleet.stack.serve.send(&send(&check)).await.status, 200);
+    assert_eq!(fleet.jobs(), 0);
+    rule.push(("current", "yes"));
+    rule[1] = ("include", "s01e03, 1080p");
+    let grab = fleet.stack.serve.send(&send(&rule)).await;
+    assert_eq!(grab.status, 200, "{}", grab.text());
+    assert_eq!(fleet.jobs(), 1);
+    for _ in 0..2 {
+        let checked = fleet
+            .stack
+            .serve
+            .send(&send(&[("action", "check"), ("id", "2")]))
+            .await;
+        assert_eq!(checked.status, 200, "{}", checked.text());
+    }
+    assert_eq!(fleet.jobs(), 1);
+    assert_eq!(
+        fleet
+            .stack
+            .serve
+            .send(&send(&[("action", "remove"), ("id", "2")]))
+            .await
+            .status,
+        200
+    );
+    assert_eq!(
+        fleet
+            .stack
+            .serve
+            .send(&send(&[("action", "check"), ("id", "2")]))
+            .await
+            .status,
+        404
+    );
+}
