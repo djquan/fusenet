@@ -32,7 +32,7 @@ gcr.io/distroless/cc-debian12:nonroot  +  archive tools  +  that binary  +  /con
 
 The image ships Debian Bookworm’s standalone `7zz` as `/usr/bin/7z`, plus `/usr/bin/prlimit`, libsmartcols and libstdc++. With `unpack_archives = true` in `[downloads]`, the image can unpack ZIP and 7z files, including nested and encrypted files. Debian leaves the RAR codec out of this build. For encrypted RAR 4 or a RAR inside another archive, run fusenet with a [RAR-capable decoder](../crates/fusenet-cli/README.md#extended-unpacking). The native reader still handles ordinary top-level RAR sets, including encrypted RAR 5.
 
-The build installs packages from Debian’s signed repositories. The image keeps their copyright notices in `/usr/share/doc/<package>/copyright`, the licence texts in `/usr/share/common-licenses` and source package names and versions in `/usr/share/doc/archive-sources`. Matching sources are available from [Debian’s snapshot archive](https://snapshot.debian.org/). Rebuild the archive stage without the Docker cache to pick up security updates.
+The build installs packages from Debian’s signed repositories. The image keeps their copyright notices in `/usr/share/doc/fusenet/archive/<package>/copyright`, the licence texts in `/usr/share/common-licenses` and source package names and versions in `/usr/share/doc/archive-sources`. Matching sources are available from [Debian’s snapshot archive](https://snapshot.debian.org/). Rebuild the archive stage without the Docker cache to pick up security updates.
 
 The image test runs the decoder as the image user with a read-only filesystem and no network. It feeds the password on standard input and checks the output against the encrypted fixture’s SHA-256.
 
@@ -44,7 +44,7 @@ The image carries the FFmpeg copyright notice, LGPL 2.1 licence and Debian sourc
 
 ### What `test-image.sh` shows
 
-`packaging/test-image.sh [--no-build] [--offline]` needs Docker, `cargo` (it builds `fusenet-testserver`'s `serve` and `serve-indexer` examples on the host), `curl`, `jq` and `tar`. On the Framework 13 it takes 3 to 5 minutes with a build (130 s on a quiet machine, 263 s while other builds ran, then about 100 s of checks) and about 100 s with `--no-build`. It prints one `PASS` or `FAIL` line for each of 35 checks and ends with `RESULT: pass`.
+`packaging/test-image.sh [--no-build] [--offline]` needs Docker, `cargo` (it builds `fusenet-testserver`'s `serve` and `serve-indexer` examples on the host), `curl`, `jq` and `tar`. On the Framework 13 it takes 3 to 5 minutes with a build (130 s on a quiet machine, 263 s while other builds ran, then about 100 s of checks) and about 100 s with `--no-build`. It prints one `PASS` or `FAIL` line for each check and ends with `RESULT: pass`.
 
 | Run | Set up | What it shows |
 | --- | --- | --- |

@@ -27,7 +27,7 @@ RUN apt-get update \
       install -D "$(ldconfig -p | awk -v lib="$lib" '$1 == lib {print $NF; exit}')" "/out/usr/lib/$lib" || exit 1; \
     done \
  && for pkg in 7zip util-linux libsmartcols1 libstdc++6; do \
-      install -Dm644 "/usr/share/doc/$pkg/copyright" "/out/usr/share/doc/$pkg/copyright" || exit 1; \
+      install -Dm644 "/usr/share/doc/$pkg/copyright" "/out/usr/share/doc/fusenet/archive/$pkg/copyright" || exit 1; \
     done \
  && cp -a /usr/share/common-licenses /out/usr/share/ \
  && dpkg-query -W -f='${source:Package} ${source:Version}\n' 7zip util-linux libsmartcols1 libstdc++6 \
