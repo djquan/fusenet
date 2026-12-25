@@ -16,11 +16,15 @@
 {% if !row.message.is_empty() %}<p role="status">{{ row.message }}</p>{% endif %}
 {% if !applied %}
 <div class="fields">
-<div class="field"><label for="match-{{ row.index }}">{% if movies %}TMDB{% else %}TVmaze{% endif %}</label>
+{% if let Some(known) = row.known %}<strong>Rescan · {{ known.name }}</strong>
+{% if !row.missing.is_empty() %}<details open><summary>Missing · {{ row.missing.len() }}</summary>
+{% for file in row.missing %}<div class="path">{{ file }}</div>{% endfor %}
+<label><input type="checkbox" name="forget-{{ row.index }}" value="yes"> Forget missing files</label></details>{% endif %}
+{% else %}<div class="field"><label for="match-{{ row.index }}">{% if movies %}TMDB{% else %}TVmaze{% endif %}</label>
 <select id="match-{{ row.index }}" name="match-{{ row.index }}">
 {% if row.hits.len() != 1 %}<option value="">Choose a title</option>{% endif %}
 {% for (id,title) in row.hits %}<option value="{{ id }}">{{ title }} · {{ id }}</option>{% endfor %}
-</select></div>
+</select></div>{% endif %}
 {% if movies %}
 <div class="field"><label for="video-{{ row.index }}">File</label>
 <select id="video-{{ row.index }}" name="video-{{ row.index }}">
@@ -29,20 +33,21 @@
 </select></div>
 {% else %}
 <details><summary>Episodes · {{ row.folder.episodes().len() }}</summary>
-{% for video in row.folder.videos %}<div>{{ video.path.display() }}</div>{% endfor %}
+{% for video in row.folder.videos %}<div class="field"><label for="episode-{{ row.index }}-{{ loop.index0 }}">{{ video.path.display() }}</label>
+<input id="episode-{{ row.index }}-{{ loop.index0 }}" name="episode-{{ row.index }}-{{ loop.index0 }}" placeholder="S01E02" maxlength="48"></div>{% endfor %}
 </details>
 {% endif %}
 </div>
-<div class="actions"><label><input type="checkbox" name="pick" value="{{ row.index }}"> Import</label>
+<div class="actions"><label><input type="checkbox" name="pick" value="{{ row.index }}"> {% if row.known.is_some() %}Rescan{% else %}Import{% endif %}</label>{% if row.known.is_none() %}
 <details><summary>Find another title</summary>
 <div class="field"><label for="query-{{ row.index }}">Title</label><input id="query-{{ row.index }}" name="query-{{ row.index }}" type="search" maxlength="200"></div>
-<button class="btn" type="submit">Find</button></details></div>
+<button class="btn" type="submit">Find</button></details>{% endif %}</div>
 {% endif %}
 </section>
 {% endfor %}
 <p class="actions">
 {% if applied %}<button class="btn" type="submit">Preview again</button>
-{% else if !rows.is_empty() %}<button class="btn btn--primary" type="submit" formaction="{{ chrome.base }}/settings/library/apply" data-busy="Importing…">Import selected</button><span class="hint">Files stay in place · Monitoring off</span>{% endif %}
+{% else if !rows.is_empty() %}<button class="btn btn--primary" type="submit" formaction="{{ chrome.base }}/settings/library/apply" data-busy="Importing…">Apply selected</button><span class="hint">Files stay in place · New titles unmonitored</span>{% endif %}
 <a class="btn" href="{{ chrome.base }}/settings/import">Back</a>
 </p>
 </form>

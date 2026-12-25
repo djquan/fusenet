@@ -37,6 +37,7 @@ mod nzb;
 mod pause;
 mod readers;
 mod replaced;
+pub(crate) mod rescan;
 mod series;
 mod session;
 mod stats;

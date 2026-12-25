@@ -10,13 +10,16 @@ use crate::http::{
     ui::{Chrome, Visit},
 };
 use crate::movies::AddMovie;
-use crate::store::OnDisk;
+use crate::store::{EpisodeFile, OnDisk, rescan::Title};
 use askama::Template;
 use axum::{
     body::Body,
     http::{Response, StatusCode},
 };
+use fusenet_tv::release::{Numbering, parse};
 use fusenet_tv::{choose::ResolutionFilter, upgrade::Wish};
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
 
 #[derive(Template)]
 #[template(path = "settings_scan.html")]
@@ -36,6 +39,8 @@ struct Preview<'a> {
 struct Row {
     index: usize,
     folder: Folder,
+    known: Option<Title>,
+    missing: Vec<String>,
     hits: Vec<(u32, String)>,
     message: String,
 }
@@ -89,6 +94,93 @@ async fn matches(v: &Visit, movies: bool, q: &str) -> Result<Vec<(u32, String)>,
     }
 }
 
+type Assignments = HashMap<(u16, u16), EpisodeFile>;
+
+impl Row {
+    fn assign(&self, fields: &[(String, String)]) -> Result<Assignments, String> {
+        let mut assignments = self.folder.episodes();
+        let mut manual = HashSet::new();
+        for (key, raw) in fields {
+            let Some(index) = key.strip_prefix(&format!("episode-{}-", self.index)) else {
+                continue;
+            };
+            let raw = raw.trim();
+            if raw.is_empty() {
+                continue;
+            }
+            let video = index
+                .parse::<usize>()
+                .ok()
+                .and_then(|n| self.folder.videos.get(n))
+                .ok_or("Unknown video")?;
+            assignments.retain(|_, v| v.path != video.path);
+            if raw == "-" {
+                continue;
+            }
+            let Some(Numbering::Episodes { season, episodes }) =
+                parse(&format!("Title.{raw}")).map(|v| v.numbering)
+            else {
+                return Err("Use S01E02".into());
+            };
+            for number in episodes {
+                if !manual.insert((season, number)) {
+                    return Err("Episode selected twice".into());
+                }
+                assignments.insert((season, number), video.clone());
+            }
+        }
+        Ok(assignments)
+    }
+
+    async fn rescan(
+        &self,
+        v: &Visit,
+        known: &Title,
+        fields: &[(String, String)],
+    ) -> Result<String, String> {
+        let forget = field(fields, &format!("forget-{}", self.index)) == "yes";
+        let assigned = self.assign(fields)?;
+        let mut edits = vec![];
+        let by_path: HashMap<_, _> = self
+            .folder
+            .videos
+            .iter()
+            .map(|v| (v.path.as_path(), v))
+            .collect();
+        let choice = field(fields, &format!("video-{}", self.index))
+            .parse::<usize>()
+            .ok();
+        for row in &known.files {
+            let current = row
+                .path
+                .as_deref()
+                .and_then(|p| by_path.get(std::path::Path::new(p)).copied());
+            let replacement = match row.number {
+                Some(key) => assigned.get(&key),
+                None => choice
+                    .or_else(|| (self.folder.videos.len() == 1).then_some(0))
+                    .and_then(|i| self.folder.videos.get(i)),
+            };
+            // A rescan never displaces a present file. Refresh its size if it changed outside fusenet.
+            let selected = current.or(replacement);
+            if current.is_some_and(|f| i64::try_from(f.size).ok() == row.size)
+                || (selected.is_none() && (!forget || row.path.is_none()))
+            {
+                continue;
+            }
+            edits.push((row.id, selected.cloned()));
+        }
+        let count = v
+            .app
+            .store()
+            .reconcile(self.folder.name.clone(), known.clone(), edits)
+            .await
+            .map_err(|_| "Could not update library")?
+            .ok_or("Library busy or changed")?;
+        Ok(format!("Updated · {count}"))
+    }
+}
+
 async fn adopt(
     v: &Visit,
     movies: bool,
@@ -123,7 +215,7 @@ async fn adopt(
             .await
             .map_err(|e| e.to_string())?;
     } else {
-        let files = folder.episodes();
+        let files = row.assign(fields)?;
         let disk = OnDisk {
             folder: folder.name.clone(),
             files,
@@ -171,14 +263,45 @@ pub(super) async fn run(
             "Library unavailable or scan incomplete",
         );
     };
-    if apply && field(fields, "stamp") != scan.stamp {
+    let mut digest = Sha256::new();
+    digest.update(scan.stamp.as_bytes());
+    let mut titles = vec![];
+    for folder in &scan.folders {
+        let Ok(known) = v.app.store().recorded(movies, folder.name.clone()).await else {
+            return reply::text(StatusCode::SERVICE_UNAVAILABLE, "Library busy");
+        };
+        digest.update(format!("{known:?}").as_bytes());
+        titles.push(known);
+    }
+    let stamp: String = digest
+        .finalize()
+        .iter()
+        .map(|n| format!("{n:02x}"))
+        .collect();
+    if apply && field(fields, "stamp") != stamp {
         return reply::text(StatusCode::CONFLICT, "Library changed. Preview again");
     }
     let mut rows = vec![];
-    for (index, folder) in scan.folders.into_iter().enumerate() {
+    for (index, (folder, known)) in scan.folders.into_iter().zip(titles).enumerate() {
+        let present: HashSet<_> = folder
+            .videos
+            .iter()
+            .filter_map(|f| f.path.to_str())
+            .collect();
+        let missing = known
+            .iter()
+            .flat_map(|t| &t.files)
+            .filter_map(|f| f.path.as_ref())
+            .filter(|p| !present.contains(p.as_str()))
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
         let mut row = Row {
             index,
             folder,
+            known,
+            missing,
             hits: Vec::new(),
             message: String::new(),
         };
@@ -189,6 +312,11 @@ pub(super) async fn run(
             {
                 continue;
             }
+            if let Some(known) = &row.known {
+                row.message = row.rescan(v, known, fields).await.unwrap_or_else(|e| e);
+                rows.push(row);
+                continue;
+            }
             let selected = field(fields, &format!("match-{index}")).parse::<u32>();
             row.message = match selected {
                 Ok(id) if id > 0 => match adopt(v, movies, &row, id, fields).await {
@@ -197,7 +325,7 @@ pub(super) async fn run(
                 },
                 _ => "Choose a title".into(),
             };
-        } else {
+        } else if row.known.is_none() {
             let typed = field(fields, &format!("query-{index}")).trim();
             let q = if typed.is_empty() {
                 query(&row.folder.name)
@@ -219,7 +347,7 @@ pub(super) async fn run(
             frame: Frame::of(v, "import").await,
             source,
             movies,
-            stamp: scan.stamp,
+            stamp,
             start,
             total: scan.total,
             previous: (start > 0).then_some(start.saturating_sub(PAGE)),
