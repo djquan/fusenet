@@ -213,6 +213,7 @@ mod tests {
                 "indexer_event",
                 "indexer_state",
                 "job",
+                "library_root",
                 "meta",
                 "movie",
                 "movie_block",

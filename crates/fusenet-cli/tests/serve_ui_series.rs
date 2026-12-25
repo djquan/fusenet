@@ -170,6 +170,16 @@ impl World {
         no_server: bool,
         indexer: Option<IndexerServer>,
     ) -> Self {
+        Self::build_with_file(name, library, no_server, indexer, "a.bin").await
+    }
+
+    async fn build_with_file(
+        name: &str,
+        library: bool,
+        no_server: bool,
+        indexer: Option<IndexerServer>,
+        video: &'static str,
+    ) -> Self {
         let indexer_lines = indexer.as_ref().map_or_else(String::new, |indexer| {
             format!(
                 "\n[[indexer]]\nid = 3\nname = \"Fake\"\nurl = \"{}\"\napi_key = \"{INDEXER_KEY}\"\n\
@@ -193,7 +203,7 @@ impl World {
         let stack = Stack::start(
             name,
             Make {
-                files: vec![("a.bin", 300_000)],
+                files: vec![(video, 300_000)],
                 part_size: 100_000,
                 no_server,
                 downloads: format!(
@@ -3577,4 +3587,135 @@ async fn a_scene_exception_cannot_reassign_a_download_in_progress() {
             .status,
         409
     );
+}
+
+#[tokio::test]
+async fn an_additional_series_root_is_the_only_destination_of_the_watched_episode() {
+    let indexer = IndexerServer::start(IndexerConfig::new(INDEXER_KEY, Vec::new()))
+        .await
+        .unwrap();
+    let world = World::build_with_file(
+        "extra-root-series",
+        true,
+        false,
+        Some(indexer),
+        "The.Office.S01E01.mkv",
+    )
+    .await;
+    world
+        .indexer
+        .as_ref()
+        .unwrap()
+        .set_releases(vec![Release::episode(
+            "The.Office",
+            73_244,
+            1,
+            1,
+            now() - DAY,
+            world.stack.nzb.clone().into_bytes(),
+        )]);
+    let extra = Scratch::new("extra-root-tv");
+    let path = extra.root.to_str().unwrap();
+    let add = world
+        .form(
+            "/settings/library/roots",
+            &[("source", "series"), ("path", path)],
+        )
+        .await;
+    assert_eq!(add.status, 303, "{}", add.text());
+    assert!(
+        world
+            .get("/series/add?q=Office")
+            .await
+            .text()
+            .contains(path)
+    );
+    let answer = world
+        .form("/series/add/526", &[("root", "1"), ("monitor", "all")])
+        .await;
+    assert_eq!(answer.status, 303, "{}", answer.text());
+    const PATIENCE: Duration = Duration::from_secs(90);
+    let file = tokio::time::timeout(PATIENCE, async {
+        loop {
+            let file: Option<String> = world
+                .db()
+                .query_row(
+                    "SELECT file FROM episode WHERE season=1 AND number=1",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            if let Some(file) = file {
+                break file;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(world.get("/series/1").await.text().contains(path));
+    assert!(extra.root.join(&file).is_file());
+    assert!(!world.library.root.join("tv").join(&file).exists());
+}
+
+#[tokio::test]
+async fn an_additional_root_scan_cannot_update_the_default_folder_with_the_same_name() {
+    let world = World::start("extra-root-adopt").await;
+    let extra = Scratch::new("extra-root-archive");
+    let path = extra.root.to_str().unwrap();
+    let roots = "/settings/library/roots";
+    assert_eq!(
+        world
+            .form(roots, &[("source", "series"), ("path", path)])
+            .await
+            .status,
+        303
+    );
+    let name = "The Office (2005)";
+    for root in [world.library.root.join("tv"), extra.root.clone()] {
+        std::fs::create_dir_all(root.join(name)).unwrap();
+        std::fs::write(root.join(name).join("The.Office.S01E01.mkv"), b"episode").unwrap();
+    }
+    let fields = [("source", "series"), ("root", "1")];
+    let preview = "/settings/library/preview";
+    let html = world.form(preview, &fields).await.text();
+    assert!(
+        html.contains(path) && html.contains("value=\"526\""),
+        "{html}"
+    );
+    let stamp = html
+        .split_once("name=\"stamp\" value=\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    let apply = "/settings/library/apply";
+    let mut picks = vec![
+        ("source", "series"),
+        ("stamp", stamp),
+        ("pick", "0"),
+        ("match-0", "526"),
+    ];
+    assert_eq!(world.form(apply, &picks).await.status, 409);
+    picks.push(("root", "1"));
+    let imported = world.form(apply, &picks).await;
+    assert_eq!(imported.status, 200, "{}", imported.text());
+    let known = world.form(preview, &fields).await.text();
+    assert!(known.contains("Rescan · The Office"), "{known}");
+    assert!(
+        !world
+            .form(preview, &fields[..1])
+            .await
+            .text()
+            .contains("Rescan · The Office")
+    );
+    assert_eq!(
+        world
+            .db()
+            .query_row("SELECT root_id FROM series", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    assert!(world.searches().is_empty());
 }
