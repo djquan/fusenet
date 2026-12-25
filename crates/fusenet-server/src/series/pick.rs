@@ -108,7 +108,7 @@ fn picked(
         }
     };
     (!episodes.is_empty()).then_some(SeriesPick {
-        scene: rows.scene.clone(),
+        scene: rows.scene.clone().into(),
         series: show.id,
         quality: release.quality,
         revision: release.revision,

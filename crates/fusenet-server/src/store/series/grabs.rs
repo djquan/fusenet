@@ -26,7 +26,7 @@ pub struct SeriesPick {
     /// The show.
     pub series: SeriesId,
     /// The release numbering in effect at selection time.
-    pub scene: Scene,
+    pub scene: std::sync::Arc<Scene>,
     /// What the release's name says of the picture.
     pub quality: Quality,
     /// Its revision: 2 for a `PROPER`.

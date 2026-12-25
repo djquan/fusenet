@@ -911,7 +911,7 @@ impl<'a> Hunter<'a> {
         }
         let category = self.snap.settings.series.category.as_str();
         let for_show = SeriesPick {
-            scene: hunt.wants.numbers.scene().clone(),
+            scene: hunt.wants.numbers.scene().clone().into(),
             series: hunt.id,
             quality: pick.quality,
             revision: pick.revision,
