@@ -3696,6 +3696,41 @@ sync="off"
 }
 
 #[tokio::test]
+async fn episode_details_load_subtitles_in_place_on_first_open() {
+    let Some(browser) = crate::support::browser::Browser::start(390, 844, "light").await else {
+        return;
+    };
+    let world = World::with_news("series-media-panel").await;
+    let id = world.add(526, "any", "all").await;
+    let pilot = world.episode(id, 1, 1);
+    world.give_file(pilot, "1080p WEB-DL");
+    let dir = world.library().join("Season 01");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("a.mkv"), b"video").unwrap();
+    std::fs::write(dir.join("a.es.srt"), b"one").unwrap();
+    let url = format!("http://{}", world.stack.serve.addr);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser.goto(&format!("{url}/series/{id}")).await;
+    browser
+        .eval("document.getElementById('season-1').open = true; true")
+        .await;
+    browser.click(".episode-panel > summary").await;
+    browser
+        .wait_for(
+            "document.querySelector('.episode-panel .media-info')?.innerText.includes('a.es.srt')",
+            5,
+        )
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('.episode-panel .episode-detail dd').innerText")
+            .await,
+        "Season 01/a.mkv"
+    );
+    browser.assert_clean("episode media").await;
+}
+
+#[tokio::test]
 async fn episode_media_reads_the_recorded_file_and_refuses_a_linked_season() {
     let world = World::with_news("series-media").await;
     let id = world.add(526, "any", "all").await;
