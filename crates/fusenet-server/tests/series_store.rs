@@ -997,6 +997,7 @@ fn no_video(episodes: &str) -> BlockReason {
 
 fn pick(series: SeriesId, episodes: &[EpisodeId]) -> SeriesPick {
     SeriesPick {
+        scene: Default::default(),
         series,
         quality: quality(),
         revision: 1,

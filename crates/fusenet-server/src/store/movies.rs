@@ -318,20 +318,22 @@ impl Store {
     /// monitored, has no file and is out. A movie that is stored already is left as it is and
     /// named, so two adds of one movie make one.
     pub async fn add_movie(&self, new: NewMovie) -> Result<MovieAdded, StoreError> {
-        self.add_movie_in(new, None).await
+        self.add_movie_in(new, None, false).await
     }
 
     pub(crate) async fn add_movie_in(
         &self,
         new: NewMovie,
         root_id: Option<i64>,
+        adopted: bool,
     ) -> Result<MovieAdded, StoreError> {
-        self.sql(move |conn| add(conn, &new, root_id, false)).await
+        self.sql(move |conn| add(conn, &new, root_id, adopted))
+            .await
     }
 
     /// Takes the movie `id` from what TMDB says now, in one commit. A year that moved is kept as
     /// `year_was`, and one that is gone stays. `folder` is the folder the movie would have, which
-    /// it gets while nothing was ever grabbed for it and it has no file. One that got a folder of its
+    /// it gets while it owns no adopted folder, grab or file. One that got a folder of its
     /// own (`[<tmdb id>]`) for that title keeps it when the other movie is removed, whose files are
     /// still in the first. `false` when no such movie is stored.
     pub async fn refresh_movie(
@@ -381,24 +383,20 @@ impl Store {
 
     /// Monitors the movie, or stops. `false` when no such movie is stored.
     pub async fn set_movie_monitored(&self, id: MovieId, on: bool) -> Result<bool, StoreError> {
-        self.sql(move |conn| {
-            Ok(conn
-                .prepare("UPDATE movie SET monitored = ?2 WHERE id = ?1")?
-                .execute(params![id.get(), on])?
-                > 0)
-        })
-        .await
+        self.set_movie_policy(id, None, Some(on)).await
     }
 
-    pub(crate) async fn set_movie_availability(
+    pub(crate) async fn set_movie_policy(
         &self,
         id: MovieId,
-        when: Availability,
+        when: Option<Availability>,
+        monitored: Option<bool>,
     ) -> Result<bool, StoreError> {
         self.sql(move |conn| {
             Ok(conn.execute(
-                "UPDATE movie SET availability = ?2 WHERE id = ?1",
-                params![id.get(), when.name()],
+                "UPDATE movie SET availability = COALESCE(?2,availability),
+                                  monitored = COALESCE(?3,monitored) WHERE id = ?1",
+                params![id.get(), when.map(Availability::name), monitored],
             )? > 0)
         })
         .await
@@ -878,7 +876,7 @@ fn add(
     conn: &Connection,
     new: &NewMovie,
     root_id: Option<i64>,
-    _adopted: bool,
+    adopted: bool,
 ) -> Result<MovieAdded, StoreError> {
     let movie = &new.movie;
     if let Some(origin) = new.origin
@@ -906,9 +904,9 @@ fn add(
         .prepare(
             "INSERT INTO movie (tmdb, imdb, title, original, year, status, runtime, cinemas, \
              digital, physical, folder, resolution, upgrade, monitored, added, refreshed, \
-             file, file_size, file_quality, availability, details, root_id) \
+             file, file_size, file_quality, availability, details, root_id, adopted) \
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?15, \
-             ?16, ?17, ?18, ?19, ?20, ?21) RETURNING id",
+             ?16, ?17, ?18, ?19, ?20, ?21, ?22) RETURNING id",
         )?
         .query_row(
             params![
@@ -933,6 +931,7 @@ fn add(
                 new.availability.name(),
                 details(movie)?,
                 root_id,
+                adopted,
             ],
             |row| row.get(0),
         )?;
@@ -1006,7 +1005,7 @@ fn refresh(
                year_was = CASE WHEN ?5 IS NOT NULL AND year IS NOT ?5 THEN year ELSE year_was END, \
                year = COALESCE(?5, year), status = ?6, runtime = ?7, cinemas = ?8, \
                digital = ?9, physical = ?10, refreshed = ?11, details = ?13, \
-               folder = CASE WHEN file IS NULL AND NOT EXISTS \
+               folder = CASE WHEN adopted = 0 AND file IS NULL AND NOT EXISTS \
                  (SELECT 1 FROM movie_grab g WHERE g.movie = movie.id) THEN ?12 ELSE folder END \
              WHERE id = ?1",
         )?

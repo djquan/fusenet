@@ -610,7 +610,8 @@ impl<'a> Hunter<'a> {
                 deeper: false,
             });
         }
-        let (requests, mut cut) = requests(&hunt, ask, &wanted);
+        let (requests, omitted) = requests(&hunt, ask, &wanted);
+        let mut cut = omitted;
         let mut posts: Vec<Post> = Vec::new();
         let mut marked = false;
         let mut silent = false;
@@ -642,9 +643,10 @@ impl<'a> Hunter<'a> {
         }
         let numbers = &hunt.wants.numbers;
         let deeper = cut
-            && offers(&posts, |_| false)
-                .iter()
-                .any(|offer| choose::is_numbered_release(&hunt.show, numbers, offer));
+            && ((omitted && numbers.scene().maps_seasons())
+                || offers(&posts, |_| false)
+                    .iter()
+                    .any(|offer| choose::is_numbered_release(&hunt.show, numbers, offer)));
         let grabbed = self.grab_best(hunt, named, &posts).await?;
         Ok(Answer::Heard { grabbed, deeper })
     }
@@ -909,6 +911,7 @@ impl<'a> Hunter<'a> {
         }
         let category = self.snap.settings.series.category.as_str();
         let for_show = SeriesPick {
+            scene: hunt.wants.numbers.scene().clone(),
             series: hunt.id,
             quality: pick.quality,
             revision: pick.revision,

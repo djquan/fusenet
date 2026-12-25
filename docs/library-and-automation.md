@@ -2,7 +2,7 @@
 
 ## Upgrade an existing server
 
-This version uses database schema 31. On the first start with an older, populated database, the server saves a copy of the database and its settings under `backups/` in the data directory before it migrates. The startup log gives the backup path. Protect these copies because they can contain credentials.
+This version uses database schema 32. On the first start with an older, populated database, the server saves a copy of the database and its settings under `backups/` in the data directory before it migrates. The startup log gives the backup path. Protect these copies because they can contain credentials.
 
 An older binary refuses a database from a newer schema. To roll back, stop the service, keep the upgraded data directory intact and restore the matching pre-upgrade database and settings in a separate directory. Changes made after that backup will be absent from the restored database. Check the library against disk before resuming downloads.
 
@@ -13,7 +13,7 @@ An older binary refuses a database from a newer schema. To roll back, stop the s
 3. For movies with several videos, choose the main file. For a show, open **Episodes** to correct a number with a value such as `S01E02`. Enter `-` to leave that video out.
 4. Apply the selection. Import records the existing paths and leaves the files in place. A new preview is required if the files changed. Review monitoring before turning it on.
 
-Preview the same root to reconcile a watched folder. Review the missing files before checking **Forget missing files**. Removing a file association can make the episode or movie wanted again. Wait for active downloads to settle before changing their file assignments.
+Preview the same root to reconcile a watched folder. Rescans keep manual episode matches unless you enter a correction. Imported movie folders keep their names when metadata changes, even while empty. Review the missing files before checking **Forget missing files**. Removing a file association can make the episode or movie wanted again. Wait for active downloads to settle before changing their file assignments.
 
 For an existing Sonarr or Radarr installation, configure its URL and API key in **Settings → Apps**. Use sync off if you only want to read the catalog. In **Settings → Import**, choose the source. The preview maps the source folder's final component into the local library. Check the proposed quality for each title. Profile names and resolution hints are used to approximate the old settings. External custom format definitions and scores are not imported. **Keep monitoring** can start searches for missing releases.
 
@@ -22,7 +22,7 @@ For an existing Sonarr or Radarr installation, configure its URL and API key in 
 - In **Series** or **Movies**, choose **Edit** to set monitoring, tags, quality or upgrades for selected titles. **Keep** preserves the existing value. A tag can narrow the selection.
 - Open **Posters** to browse cover art. Wider screens show the preview beside the gallery. Open a title for cast, metadata and an NFO download. Media information reads a bounded sample from the local file and lists matching subtitle files.
 - In **Movies → Discover**, follow a TMDB collection, public list, actor or director. Use the ID of the collection, list or person. For a one-time watchlist import, paste IMDb CSV or Trakt JSON in batches of up to 500 rows and 64 KiB. The queue resolves titles gradually. The original watchlist stays unchanged.
-- Set movie availability to announced, in cinemas or released. A show's scene exceptions map release numbers to its TVmaze episodes. For example, `S02E01-02 = S01E07` files two episodes as S01E07 and S01E08.
+- Set movie availability to announced, in cinemas or released. A show's scene exceptions map release numbers to its TVmaze episodes. For example, `S02E01-02 = S01E07` files two episodes as S01E07 and S01E08. Retrying a download from History uses the mapping saved when the release was selected. For downloads made before schema 32, the upgrade records the mapping available at upgrade time.
 
 ### Quality and upgrades
 

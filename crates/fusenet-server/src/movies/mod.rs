@@ -246,7 +246,21 @@ impl Movies {
         id: MovieId,
         when: crate::domain::Availability,
     ) -> Result<(), MovieError> {
-        found(self.inner.store.set_movie_availability(id, when).await?)?;
+        self.set_policy(id, Some(when), None).await
+    }
+
+    pub(crate) async fn set_policy(
+        &self,
+        id: MovieId,
+        when: Option<crate::domain::Availability>,
+        monitored: Option<bool>,
+    ) -> Result<(), MovieError> {
+        found(
+            self.inner
+                .store
+                .set_movie_policy(id, when, monitored)
+                .await?,
+        )?;
         self.inner.wake.notify_one();
         Ok(())
     }

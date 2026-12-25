@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use fusenet_tv::Quality;
+use fusenet_tv::{Quality, Scene};
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -25,6 +25,8 @@ use crate::domain::{
 pub struct SeriesPick {
     /// The show.
     pub series: SeriesId,
+    /// The release numbering in effect at selection time.
+    pub scene: Scene,
     /// What the release's name says of the picture.
     pub quality: Quality,
     /// Its revision: 2 for a `PROPER`.
@@ -56,6 +58,8 @@ pub struct SeriesGrab {
     pub nzo_id: NzoId,
     /// The show.
     pub series: SeriesId,
+    /// The release numbering in effect at selection time.
+    pub scene: Scene,
     /// The indexer the release came from.
     pub indexer: u16,
     /// The indexer's id for the release.
@@ -636,8 +640,8 @@ pub(in crate::store) fn record(
 ) -> Result<(), StoreError> {
     let pick = &grab.pick;
     conn.prepare(
-        "INSERT INTO series_grab (nzo_id, series, indexer, guid, title, quality, revision, grabbed) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        "INSERT INTO series_grab (nzo_id, series, indexer, guid, title, quality, revision, grabbed, scene) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
     )?
     .execute(params![
         nzo.as_str(),
@@ -648,6 +652,7 @@ pub(in crate::store) fn record(
         pick.quality.to_string(),
         pick.revision,
         pick.grabbed.secs(),
+        pick.scene.text(),
     ])?;
     let mut link = conn
         .prepare("INSERT OR IGNORE INTO series_grab_episode (nzo_id, episode) VALUES (?1, ?2)")?;
@@ -664,7 +669,7 @@ pub(in crate::store) fn follow_retry(
     new: &NzoId,
 ) -> Result<(), StoreError> {
     if old != new {
-        const COLUMNS: &str = "series, indexer, guid, title, quality, revision, grabbed";
+        const COLUMNS: &str = "series, indexer, guid, title, quality, revision, grabbed, scene";
         rename_grab(conn, "series_grab", COLUMNS, old, new)?;
         conn.prepare("UPDATE series_grab_episode SET nzo_id = ?2 WHERE nzo_id = ?1")?
             .execute(params![old.as_str(), new.as_str()])?;
@@ -946,7 +951,7 @@ fn grabs_where(
     let tx = conn.unchecked_transaction()?;
     let mut statement = tx.prepare(&format!(
         "SELECT nzo_id, series, indexer, guid, title, quality, grabbed, settled, outcome, \
-         tries, next_try, revision, placing FROM series_grab {condition} ORDER BY grabbed, nzo_id"
+         tries, next_try, revision, placing, scene FROM series_grab {condition} ORDER BY grabbed, nzo_id"
     ))?;
     let mut grabs: Vec<SeriesGrab> = statement
         .query_map(values, |row| {
@@ -963,6 +968,7 @@ fn grabs_where(
                 tries: row.get(9)?,
                 next_try: time_opt(row, 10)?,
                 revision: row.get(11)?,
+                scene: parsed(row, 13)?,
                 placing: match row.get::<_, Option<String>>(12)? {
                     Some(text) => serde_json::from_str(&text)
                         .map_err(|error| column_error(12, Type::Text, error))?,

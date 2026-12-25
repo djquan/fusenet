@@ -488,6 +488,7 @@ impl World {
                     guid: format!("had-{season}-{number}"),
                     title: format!("Had.S{season:02}E{number:02}.720p.HDTV-OLD"),
                     pick: SeriesPick {
+                        scene: Default::default(),
                         series,
                         quality,
                         revision: 1,

@@ -428,6 +428,14 @@ pub(super) fn wants(
 
 /// Which episodes of the show the numbers of its releases are, when they number them by `scheme`.
 pub(super) fn numbers(rows: &SeriesEpisodes, scheme: Scheme) -> Numbers {
+    mapped_numbers(rows, scheme, &rows.scene)
+}
+
+pub(super) fn mapped_numbers(
+    rows: &SeriesEpisodes,
+    scheme: Scheme,
+    scene: &fusenet_tv::Scene,
+) -> Numbers {
     let episodes = rows.episodes.iter().map(|episode| Listed {
         season: episode.season,
         number: Some(episode.number),
@@ -440,7 +448,7 @@ pub(super) fn numbers(rows: &SeriesEpisodes, scheme: Scheme) -> Numbers {
         airdate: special.airdate,
         aired: special.aired.map(Timestamp::secs),
     });
-    Numbers::with_scene(scheme, episodes.chain(specials), rows.scene.clone())
+    Numbers::with_scene(scheme, episodes.chain(specials), scene.clone())
 }
 
 /// What the choice of a release needs of the show, whose titles are `titles`.

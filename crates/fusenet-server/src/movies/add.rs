@@ -133,7 +133,10 @@ impl Movies {
                 monitored: how.monitored,
                 now: self.inner.clock.now(),
             };
-            match store.add_movie_in(new, root.as_ref().map(|r| r.id)).await? {
+            match store
+                .add_movie_in(new, root.as_ref().map(|r| r.id), false)
+                .await?
+            {
                 MovieAdded::Cancelled => return Err(MovieError::NotFound),
                 MovieAdded::Created(id) => {
                     self.inner.wake.notify_one();
@@ -320,7 +323,7 @@ impl Movies {
             monitored: how.monitored,
             now: self.inner.clock.now(),
         };
-        match self.inner.store.add_movie_in(new, root_id).await? {
+        match self.inner.store.add_movie_in(new, root_id, true).await? {
             MovieAdded::Created(id) => Ok(id),
             MovieAdded::Existing(id) => Err(MovieError::Already(id)),
             MovieAdded::Cancelled | MovieAdded::Elsewhere(_) => Err(MovieError::NotFound),

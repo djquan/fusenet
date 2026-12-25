@@ -29,7 +29,7 @@ use fusenet_tv::title::key;
 use fusenet_tv::upgrade::Picture;
 use fusenet_tv::{Numbers, Quality, Scheme};
 
-use super::model::{held_file, numbers, wish};
+use super::model::{held_file, mapped_numbers, wish};
 use super::titles;
 
 use crate::collect::files::{
@@ -107,14 +107,15 @@ pub(super) fn naming(rows: &SeriesEpisodes, grab: &SeriesGrab) -> Naming {
                 .is_some_and(|named| named.into_iter().collect::<BTreeSet<_>>() == held),
         })
     };
+    let numbers = |scheme| mapped_numbers(rows, scheme, &grab.scene);
     let own = rows.series.numbering;
     let others = Scheme::ALL.into_iter().filter(|scheme| *scheme != own);
     let numbers = [own]
         .into_iter()
         .chain(others)
-        .map(|scheme| numbers(rows, scheme))
+        .map(numbers)
         .find(of_grab)
-        .unwrap_or_else(|| numbers(rows, own));
+        .unwrap_or_else(|| numbers(own));
     Naming {
         titles: titles::of_files(&rows.series, &rows.titles),
         numbers,

@@ -144,14 +144,10 @@ async fn update(app: &AppState, path: Option<i64>, sent: MovieSent) -> Answer {
         Some(id.get()),
     )
     .await?;
-    if let Some(when) = sent
-        .minimum_availability
-        .filter(|when| *when != movie.dates.availability)
-    {
-        app.movies().set_availability(id, when).await?;
-    }
-    if let Some(on) = sent.monitored.filter(|on| *on != movie.monitored) {
-        app.movies().set_monitored(id, on).await?;
+    if sent.minimum_availability.is_some() || sent.monitored.is_some() {
+        app.movies()
+            .set_policy(id, sent.minimum_availability, sent.monitored)
+            .await?;
     }
     one(app, id, StatusCode::ACCEPTED).await
 }
