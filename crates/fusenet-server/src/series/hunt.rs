@@ -236,7 +236,25 @@ fn requests(hunt: &Hunt, ask: Ask, wanted: &[(u16, u16)]) -> (Vec<Request>, bool
             }));
         }
     }
-    asked.push(by_season);
+    if numbers.scene().maps_seasons() {
+        // A single step must have enough asks for every page. As with daily shows, the
+        // individual episodes of a split season can be asked for next.
+        let room = (SEARCHES_PER_STEP / PAGES_PER_SEARCH).saturating_sub(asked.len());
+        let sources = wanted.iter().filter_map(|&key| numbers.scene().source(key));
+        let sources: BTreeSet<_> = sources
+            .map(|(season, number)| (season, matches!(ask, Ask::Episode(..)).then_some(number)))
+            .collect();
+        left_out |= sources.len() > room;
+        for (season, number) in sources.into_iter().take(room) {
+            let ask = number.map_or(Ask::Season(season), |n| Ask::Episode(season, n));
+            let mapped = request(&hunt.show, &hunt.title, ask);
+            if !asked.contains(&mapped) {
+                asked.push(mapped);
+            }
+        }
+    } else {
+        asked.push(by_season);
+    }
     (asked, left_out)
 }
 

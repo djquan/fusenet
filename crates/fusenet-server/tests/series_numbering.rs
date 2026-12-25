@@ -491,3 +491,56 @@ async fn a_show_from_before_is_numbered_at_its_next_refresh() {
     w.step().await;
     assert_eq!(numbering(&w, id).await, Scheme::Daily);
 }
+
+#[tokio::test]
+async fn a_scene_pack_is_asked_for_and_its_videos_are_filed_by_tvmaze_number() {
+    use crate::series_watch_kit::pack;
+    use fusenet_server::store::SceneSaved;
+    let mut w = World::start(Spec::new(&[
+        ("Star.Kitchen.S03E02.mkv", 20_000),
+        ("Star.Kitchen.S03E01.mkv", 10_000),
+    ]))
+    .await;
+    w.tvmaze.set_shows(vec![star_kitchen(w.now())]);
+    let id = w.add(KITCHEN, ResolutionFilter::Any, Monitor::None).await;
+    w.app
+        .series()
+        .set_numbering(id, Scheme::Seasons)
+        .await
+        .unwrap();
+    let scene = "S03E01-02 = S02E01".parse().unwrap();
+    assert_eq!(
+        w.store.set_series_scene(id, scene).await.unwrap(),
+        SceneSaved::Saved
+    );
+    let title = "Star.Kitchen.S03.1080p.WEB-DL-FUSE";
+    w.indexer
+        .set_releases(vec![pack(title, Some(KITCHEN_TVDB), 3, w.nzb_all())]);
+    let picked = w.app.series().pick(id, title, None).await.unwrap().unwrap();
+    assert_eq!(
+        picked.episodes,
+        [w.episode(id, 2, 1).await.id, w.episode(id, 2, 2).await.id,]
+    );
+    w.app
+        .series()
+        .ask_search(SeriesTarget::Season(id, 2))
+        .await
+        .unwrap();
+    w.step().await;
+    assert_eq!(
+        asked(&w),
+        [format!("tvsearch cat=5000 tvdbid={KITCHEN_TVDB} season=3")]
+    );
+    assert_eq!(w.live_titles().await, [title]);
+    import(&mut w).await;
+    assert_eq!(
+        w.library_files(),
+        [
+            "Star Kitchen (2023)/Season 02/Star Kitchen (2023) - S02E01 - Fish [1080p WEB-DL].mkv",
+            "Star Kitchen (2023)/Season 02/Star Kitchen (2023) - S02E02 - Tea [1080p WEB-DL].mkv",
+        ]
+    );
+    for (path, index) in w.library_files().iter().zip([1, 0]) {
+        assert_eq!(std::fs::read(w.library.join(path)).unwrap(), w.video(index));
+    }
+}

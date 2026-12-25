@@ -79,7 +79,11 @@ fn picked(
     let episodes: Vec<EpisodeId> = match release.numbering {
         Numbering::Season { season } => {
             let out: Vec<_> = (rows.episodes.iter())
-                .filter(|episode| episode.season == season)
+                .filter(|episode| {
+                    rows.scene
+                        .source((episode.season, episode.number))
+                        .is_some_and(|(of, _)| of == season)
+                })
                 .filter(|episode| episode.file.is_some() || has_aired(episode.aired, now))
                 .collect();
             let missing = out.iter().filter(|episode| episode.file.is_none());

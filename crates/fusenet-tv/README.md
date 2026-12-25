@@ -193,6 +193,14 @@ fn main() {
 
 These examples run as doctests (`cargo test -p fusenet-tv --doc`).
 
+## Scene numbering
+
+On a show's page, **Scene numbering** maps release numbers on the left to TVmaze numbers on the right. For example, if the second half of season one starts at episode 9 and is released as season two, enter `S02E01-08 = S01E09`. The watcher searches for S02E01 and saves it under S01E09. With absolute numbering, `#13-24 = S02E01` maps releases 13 through 24 to season two, episodes 1 through 12.
+
+Each line maps one episode or a contiguous range within one season. Enter every range that changes. A reassigned number no longer names its former episode. In each numbering system, each source and each destination can appear only once. The destination episodes must exist. Clear the field to restore the listing. The form accepts up to 64 lines, 4096 bytes and 1024 mapped episodes. A live download prevents a change until it finishes.
+
+**Compare releases** on a season or movie opens Search with that title's rules. The best choices are relative to the visible page. A rejected release shows the first rule it failed. **Below cutoff** on Wanted includes monitored files below the selected resolution with upgrades enabled, even after their upgrade window closes.
+
 ## What replaces a file
 
 The default `Any` keeps the order above. Both pickers also take the following profiles. A profile aims for one resolution. The option to accept lower resolutions works as it does for an exact resolution.

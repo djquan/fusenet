@@ -4,9 +4,9 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
-use crate::AirDate;
 use crate::quality::TextError;
 use crate::release::{Numbering, Release};
+use crate::{AirDate, Scene};
 
 /// How long before its episode airs a release may be posted, in seconds: 7 days, which a premiere
 /// that is streamed early needs. One posted before that is of another show or another count.
@@ -79,6 +79,9 @@ type Key = (u16, u16);
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Numbers {
     scheme: Scheme,
+    scene: Scene,
+    /// Only the seasons touched by an exception. A pack covers exactly its listed episodes.
+    packs: BTreeMap<u16, Vec<Key>>,
     /// The episodes of each day, a special with no number as `None`.
     days: BTreeMap<AirDate, Vec<Option<Key>>>,
     /// The episodes that have an absolute number: the first is number 1.
@@ -97,16 +100,39 @@ impl Numbers {
     /// no season may be missing between two others. The count stops at the first that does not,
     /// since every number after it could be off by one.
     pub fn new(scheme: Scheme, listed: impl IntoIterator<Item = Listed>) -> Numbers {
+        Self::with_scene(scheme, listed, Scene::default())
+    }
+
+    /// As [`Self::new`], with explicit release numbering exceptions.
+    pub fn with_scene(
+        scheme: Scheme,
+        listed: impl IntoIterator<Item = Listed>,
+        scene: Scene,
+    ) -> Numbers {
         let mut numbers = Numbers {
             scheme,
+            packs: scene
+                .affected()
+                .map(|season| (season, Vec::new()))
+                .collect(),
+            scene,
             ..Numbers::default()
         };
-        if scheme == Scheme::Seasons {
+        if scheme == Scheme::Seasons && numbers.packs.is_empty() {
             return numbers;
         }
         let mut seasons: BTreeMap<u16, Vec<u16>> = BTreeMap::new();
         for episode in listed {
             let key = episode.number.map(|number| (episode.season, number));
+            if let Some(key) = key
+                && let Some((season, _)) = numbers.scene.source(key)
+                && let Some(pack) = numbers.packs.get_mut(&season)
+            {
+                pack.push(key);
+            }
+            if scheme == Scheme::Seasons {
+                continue;
+            }
             if let Some(day) = episode.airdate {
                 numbers.days.entry(day).or_default().push(key);
             }
@@ -115,10 +141,23 @@ impl Numbers {
                 numbers.listed.insert((season, number), episode.aired);
             }
         }
+        for pack in numbers.packs.values_mut() {
+            pack.sort_unstable();
+        }
         if scheme == Scheme::Absolute {
             numbers.counted = counted(seasons);
         }
         numbers
+    }
+
+    /// The show's scene exceptions.
+    pub fn scene(&self) -> &Scene {
+        &self.scene
+    }
+
+    /// The listed episodes of a pack whose season has been split or renumbered.
+    pub fn mapped_pack(&self, season: u16) -> Option<&[Key]> {
+        self.packs.get(&season).map(Vec::as_slice)
     }
 
     /// How the show is numbered.
@@ -129,8 +168,15 @@ impl Numbers {
     /// The absolute number of an episode. `None` for a special, and for every episode of a show
     /// that has none.
     pub fn absolute_of(&self, episode: Key) -> Option<u16> {
+        if self.scheme != Scheme::Absolute {
+            return None;
+        }
+        if let Some(&n) = self.scene.counts.get(&episode) {
+            return Some(n);
+        }
         let at = self.counted.binary_search(&episode).ok()?;
-        u16::try_from(at + 1).ok()
+        let n = u16::try_from(at + 1).ok()?;
+        (!self.scene.absolute.contains_key(&n)).then_some(n)
     }
 
     /// The day an episode of a daily show airs.
@@ -154,7 +200,7 @@ impl Numbers {
     /// - a number of a release that was posted before its episode aired, or in the days in which
     ///   an episode of a later season with the same number did, whose group may count from 1 again.
     ///
-    /// The numbers of `S01E02` are said as they are, whether the show has the episode or not.
+    /// Explicit exceptions take precedence over the usual SxxEyy and absolute numbers.
     pub fn episodes(&self, release: &Release, posted: Option<i64>) -> Option<Vec<Key>> {
         let named = self.named(&release.numbering, posted)?;
         if let Some(also) = &release.also {
@@ -171,9 +217,10 @@ impl Numbers {
 
     fn named(&self, numbering: &Numbering, posted: Option<i64>) -> Option<Vec<Key>> {
         match numbering {
-            Numbering::Episodes { season, episodes } => {
-                Some(episodes.iter().map(|&number| (*season, number)).collect())
-            }
+            Numbering::Episodes { season, episodes } => episodes
+                .iter()
+                .map(|&number| self.scene.target((*season, number)))
+                .collect(),
             Numbering::Season { .. } => None,
             Numbering::Daily(day) => match self.days.get(day)?.as_slice() {
                 [Some(only)] => Some(vec![*only]),
@@ -212,9 +259,13 @@ impl Numbers {
 
     fn by_count(&self, numbers: &[u16]) -> Option<Vec<Key>> {
         let at = |&number: &u16| {
+            if let Some(&key) = self.scene.absolute.get(&number) {
+                return Some(key);
+            }
             self.counted
                 .get(usize::from(number).checked_sub(1)?)
                 .copied()
+                .filter(|key| !self.scene.counts.contains_key(key))
         };
         numbers.iter().map(at).collect()
     }

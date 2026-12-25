@@ -20,7 +20,7 @@ use std::str::FromStr;
 use fusenet_tv::choose::ResolutionFilter;
 use fusenet_tv::tvmaze::Show;
 use fusenet_tv::upgrade::Wish;
-use fusenet_tv::{AirDate, Quality, Scheme};
+use fusenet_tv::{AirDate, Quality, Scene, Scheme};
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -278,10 +278,25 @@ pub struct SeriesCounts {
     pub next_day: Option<AirDate>,
 }
 
+/// Whether new release numbers could safely take effect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SceneSaved {
+    /// The mapping was saved or cleared.
+    Saved,
+    /// The show is gone.
+    NoShow,
+    /// A destination is missing.
+    NoEpisode(u16, u16),
+    /// Changing the meaning of names during a download could file the wrong video.
+    Fetching,
+}
+
 /// A show, its episodes in order, and the live grab that holds each episode it holds: what the
 /// state of every episode is worked out from, read as one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeriesEpisodes {
+    /// How a release's numbers differ from the listing.
+    pub scene: Scene,
     /// The show.
     pub series: SeriesRow,
     /// Its other titles, in the order they came.
@@ -441,6 +456,46 @@ impl Store {
         .await
     }
 
+    /// Saves explicit release numbers. Validate against the same snapshot the writer updates.
+    pub async fn set_series_scene(
+        &self,
+        id: SeriesId,
+        scene: Scene,
+    ) -> Result<SceneSaved, StoreError> {
+        self.sql(move |conn| {
+            if series_by_id(conn, id)?.is_none() {
+                return Ok(SceneSaved::NoShow);
+            }
+            let live: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM series_grab WHERE series = ?1 AND settled IS NULL)",
+                [id.get()],
+                |row| row.get(0),
+            )?;
+            if live {
+                return Ok(SceneSaved::Fetching);
+            }
+            let mut episode = conn.prepare(
+                "SELECT 1 FROM episode WHERE series = ?1 AND season = ?2 AND number = ?3",
+            )?;
+            for (season, number) in scene.targets() {
+                if !episode.exists(params![id.get(), season, number])? {
+                    return Ok(SceneSaved::NoEpisode(season, number));
+                }
+            }
+            if scene.text().is_empty() {
+                conn.execute("DELETE FROM series_scene WHERE series = ?1", [id.get()])?;
+            } else {
+                conn.execute(
+                    "INSERT INTO series_scene (series, mapping) VALUES (?1, ?2) \
+                              ON CONFLICT (series) DO UPDATE SET mapping = excluded.mapping",
+                    params![id.get(), scene.text()],
+                )?;
+            }
+            Ok(SceneSaved::Saved)
+        })
+        .await
+    }
+
     /// Removes a show with its episodes, grabs, blocks and queued searches. The files it had
     /// stay where they are. `false` when no such show is stored.
     pub async fn remove_series(&self, id: SeriesId) -> Result<bool, StoreError> {
@@ -567,6 +622,7 @@ impl Store {
                 let Some(series) = series_by_id(&tx, id)? else {
                     return Ok(None);
                 };
+                let scene: Scene = tx.query_row("SELECT mapping FROM series_scene WHERE series = ?1", [id.get()], |row| parsed(row, 0)).optional()?.unwrap_or_default();
                 let missing = missing.filter(|_| series.numbering != Scheme::Absolute);
                 let of = params![id.get(), missing.map(Timestamp::secs)];
                 let mut statement = tx.prepare(&format!(
@@ -625,6 +681,7 @@ impl Store {
                     .collect::<Result<_, _>>()?;
                 let (search, season_searches) = searches::of_show(&tx, id)?;
                 Ok(Some(SeriesEpisodes {
+                    scene,
                     titles: titles::of_show(&tx, id)?,
                     search,
                     season_searches,
