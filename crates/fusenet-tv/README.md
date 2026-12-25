@@ -12,7 +12,7 @@ The hostile input here is a release name from an indexer and a JSON answer from 
 | `release::Numbering` | `Episodes { season, episodes }` for `S01E02`, `S01E02E03`, `S01E02-E04`, `S01E02-04`, `S01E01-S01E03`, `1x02`, `S01.E02`, `S01.EP02` and `Season 1 Episode 2`; `Season { season }` for `S01`, `S01.COMPLETE` and `Season 1`, never for a part of a season (`S01.Vol.1`, `S01.Part.1`, `S01.Disc.1`, `S01.Extras`); `Daily(AirDate)` for `2024.01.15` and `2024-01-15` |
 | `release::parse_as`, `Scheme` | The same for a show whose releases number its episodes by `Seasons` (what `parse` does), by `Daily` air date or by `Absolute` number. It also reads `Numbering::Absolute` (`Show - 05`, `Show - 01-12`), `Numbering::InSeason` (`Show S2 - 05`), more forms of a date (`15.01.2024`, `20240115`, `15 Jan 2024`) and a second numbering beside the first (`Release::also`) |
 | `Numbers` | Which episodes of a show those are, from the episodes TVmaze lists: `episodes(release, posted)` is one answer or `None`, never a guess between two |
-| `Quality`, `Resolution`, `Source` | `480p`, `576p`, `720p`, `1080p` (and `1080i`), `2160p` (`4K`, `UHD`); `HDTV` (and `PDTV`, `SDTV`) as `Tv`, `WEBRip`, `WEB-DL` (and `WEB`), `BluRay` (and `BDRip`, `BRRip`) and `REMUX`. Read from the words after the numbering, the first of each. Each has one text (`1080p`, `WEB-DL`, `1080p WEB-DL`, `unknown`, and `any` or a resolution for `choose::ResolutionFilter`) that `Display` writes and `FromStr` reads in any case, which is how a store keeps them |
+| `Quality`, `Resolution`, `Source` | `480p`, `576p`, `720p`, `1080p` (and `1080i`), `2160p` (`4K`, `UHD`); `HDTV` (and `PDTV`, `SDTV`) as `Tv`, `WEBRip`, `WEB-DL` (and `WEB`), `BluRay` (and `BDRip`, `BRRip`) and `REMUX`. Read from the words after the numbering, the first of each. Each has one text (`1080p`, `WEB-DL`, `1080p WEB-DL`, `unknown`, and `any`, a profile key or a resolution for `choose::ResolutionFilter`) that `Display` writes and `FromStr` reads in any case, which is how a store keeps them |
 | `title::key` | The key two spellings of a title share: lowercase, `&` read as `and`, a Latin letter with a mark (Latin-1 Supplement and Latin Extended-A) read as the letter without it, every run of other characters dropped, a last word that is a year (1900 to 2099) dropped when a word comes before it |
 | `title::Name::new` | A title or a release's show part read for comparing: its `key`, the `year` that ended it, which the key leaves out, and the key `without_country` when its last word is `us`, `uk`, `au`, `nz` or `ca` and a word comes before it |
 | `title::worth` -> `Worth` | What another title of a show is good for: a release that has it is the show, or is it only when an id agrees (too short, or of common words), or never (a season's or a part's title, or one of another year) |
@@ -194,6 +194,16 @@ fn main() {
 These examples run as doctests (`cargo test -p fusenet-tv --doc`).
 
 ## What replaces a file
+
+The default `Any` keeps the order above. Both pickers also take the following profiles. A profile aims for one resolution. The option to accept lower resolutions works as it does for an exact resolution.
+
+| Profile | Key | Cutoff | Preference at the same resolution |
+| --- | --- | --- | --- |
+| Efficient | `efficient` | 720p | HEVC, then smaller known size |
+| Balanced | `balanced` | 1080p | WEB-DL |
+| High quality | `high-quality` | 1080p | Blu-ray encode |
+| 4K | `uhd` | 2160p | HDR or Dolby Vision, then WEB-DL |
+| Maximum | `maximum` | 2160p | Remux |
 
 `upgrade::Wish` is the resolution wanted and whether a lower one is taken until it is found. `takes(resolution)` says what may be taken, `rank(picture)` in which order, and `beats(offer, held, now)` whether an offer replaces the file that is here: within 14 days of the first file a higher resolution up to the wanted one or a `PROPER` of the same quality, and at any time any release of at least the file's resolution once a person asked for another. `may_give_way(held, now)` says whether anything could replace the file, and `seeks(held, now)` whether a better one is searched for and not only taken from a feed: it is below the wanted resolution, or a person asked. Series and movies both ask it.
 

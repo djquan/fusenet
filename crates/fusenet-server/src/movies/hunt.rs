@@ -15,7 +15,6 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use fusenet_newznab::{Function, Request};
-use fusenet_tv::choose::ResolutionFilter;
 use fusenet_tv::movie::{self, Listed, Pick, Wanted};
 use fusenet_tv::tmdb::imdb_number;
 use fusenet_tv::upgrade::Held;
@@ -422,7 +421,7 @@ impl<'a> Hunter<'a> {
             let listed = offers(&posts, |_| false);
             let pick = self.pick(hunt, &movie::read(&listed), &posts, &HashSet::new());
             let wanted = hunt.wanted.wish.resolution;
-            let as_wanted = |pick: Pick| !matches!(wanted, ResolutionFilter::Only(best) if pick.picture.quality.resolution < best);
+            let as_wanted = |pick: Pick| !wanted.below(pick.picture.quality.resolution);
             if !more || pick.is_some_and(as_wanted) {
                 break;
             }

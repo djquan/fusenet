@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
 
+use crate::profile::Profile;
 use crate::quality::TextError;
 use crate::release::{Numbering, Release, parse_as};
 use crate::title::Name;
@@ -18,6 +19,23 @@ pub enum ResolutionFilter {
     Any,
     /// Only this one. `Only(Resolution::Unknown)` takes only a release that states none.
     Only(Resolution),
+    /// A named resolution and format preference.
+    Profile(Profile),
+}
+
+impl ResolutionFilter {
+    /// The wanted resolution, if the choice sets one.
+    pub fn cutoff(self) -> Option<Resolution> {
+        match self {
+            Self::Any => None,
+            Self::Only(resolution) => Some(resolution),
+            Self::Profile(profile) => Some(profile.cutoff()),
+        }
+    }
+    /// Whether a picture falls below the requested resolution.
+    pub fn below(self, resolution: Resolution) -> bool {
+        self.cutoff().is_some_and(|wanted| resolution < wanted)
+    }
 }
 
 impl fmt::Display for ResolutionFilter {
@@ -25,6 +43,7 @@ impl fmt::Display for ResolutionFilter {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ResolutionFilter::Any => f.write_str("any"),
+            ResolutionFilter::Profile(profile) => f.write_str(profile.key()),
             ResolutionFilter::Only(resolution) => write!(f, "{resolution}"),
         }
     }
@@ -37,6 +56,12 @@ impl FromStr for ResolutionFilter {
     fn from_str(text: &str) -> Result<Self, TextError> {
         if text.eq_ignore_ascii_case("any") {
             return Ok(ResolutionFilter::Any);
+        }
+        if let Some(profile) = Profile::ALL
+            .into_iter()
+            .find(|p| p.key().eq_ignore_ascii_case(text))
+        {
+            return Ok(Self::Profile(profile));
         }
         text.parse()
             .map(ResolutionFilter::Only)
@@ -277,6 +302,7 @@ struct Candidate {
     offer: usize,
     episodes: Vec<(u16, u16)>,
     picture: Picture,
+    format: (bool, u64),
     priority: u8,
     posted: Option<i64>,
 }
@@ -307,6 +333,7 @@ impl Candidate {
             offer: index,
             episodes: gain.episodes(&release, offer.posted)?,
             picture,
+            format: show.wish.format(offer),
             priority: offer.priority,
             posted: offer.posted,
         })
@@ -315,7 +342,7 @@ impl Candidate {
     /// Smaller is better.
     fn rank(&self, wish: Wish) -> impl Ord + use<> {
         (
-            wish.rank(self.picture),
+            wish.offer_rank(self.picture, self.format),
             Reverse(self.episodes.len()),
             self.priority,
             self.posted.unwrap_or(i64::MAX),

@@ -173,7 +173,9 @@ pub fn choose_listed(
         })
         .min_by_key(|(listed, picture)| {
             (
-                movie.wish.rank(*picture),
+                movie
+                    .wish
+                    .offer_rank(*picture, movie.wish.format(listed.offer)),
                 listed.offer.priority,
                 listed.offer.posted.unwrap_or(i64::MAX),
                 listed.index,

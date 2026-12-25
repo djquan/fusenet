@@ -2,7 +2,7 @@
 
 use std::cmp::Reverse;
 
-use crate::choose::ResolutionFilter;
+use crate::choose::{Offer, ResolutionFilter};
 use crate::{Quality, Resolution, Source};
 
 /// How long after its first file an episode or a movie is upgraded, in seconds: 14 days.
@@ -43,9 +43,9 @@ impl Wish {
     /// Whether a release of `resolution` may be taken: the wanted one, and with upgrades every
     /// lower one too. A release that states none may be of any, so it is not a lower one.
     pub fn takes(self, resolution: Resolution) -> bool {
-        match self.resolution {
-            ResolutionFilter::Any => true,
-            ResolutionFilter::Only(wanted) => {
+        match self.resolution.cutoff() {
+            None => true,
+            Some(wanted) => {
                 resolution == wanted
                     || (self.upgrade && resolution != Resolution::Unknown && resolution < wanted)
             }
@@ -68,12 +68,12 @@ impl Wish {
             return false;
         }
         if held.replace {
-            return new >= old || self.resolution == ResolutionFilter::Only(new);
+            return new >= old || self.resolution.cutoff() == Some(new);
         }
         if !self.may_give_way(held, now) {
             return false;
         }
-        let larger = matches!(self.resolution, ResolutionFilter::Only(_)) && new > old;
+        let larger = self.resolution.cutoff().is_some() && new > old;
         let fixed = offer.quality == held.picture.quality && offer.revision > held.picture.revision;
         larger || fixed
     }
@@ -91,8 +91,7 @@ impl Wish {
     /// a person asked for another, or the file [may give way](Self::may_give_way) and is below the
     /// wanted resolution.
     pub fn seeks(self, held: &Held, now: i64) -> bool {
-        let below = matches!(self.resolution, ResolutionFilter::Only(wanted)
-            if held.picture.quality.resolution < wanted);
+        let below = self.resolution.below(held.picture.quality.resolution);
         self.may_give_way(held, now) && (held.replace || below)
     }
 
@@ -100,12 +99,30 @@ impl Wish {
     /// down, or for any 1080p, 720p, 2160p, 576p, 480p, none stated), then source (remux,
     /// Blu-ray, WEB-DL, WEBRip, TV, none stated), then revision.
     pub fn rank(self, picture: Picture) -> impl Ord + use<> {
+        self.offer_rank(picture, (false, 0))
+    }
+
+    pub(crate) fn format(self, offer: &Offer) -> (bool, u64) {
+        match self.resolution {
+            ResolutionFilter::Profile(profile) => profile.format(offer),
+            _ => (false, 0),
+        }
+    }
+
+    pub(crate) fn offer_rank(self, picture: Picture, format: (bool, u64)) -> impl Ord + use<> {
         let Picture { quality, revision } = picture;
         let resolution = match self.resolution {
             ResolutionFilter::Any => liked(quality.resolution),
-            ResolutionFilter::Only(_) => Reverse(quality.resolution as u8),
+            _ => Reverse(quality.resolution as u8),
         };
-        (resolution, source_rank(quality.source), Reverse(revision))
+        let fallback = matches!(self.resolution, ResolutionFilter::Profile(profile) if !profile.prefers(quality.source));
+        (
+            resolution,
+            format,
+            fallback,
+            source_rank(quality.source),
+            Reverse(revision),
+        )
     }
 }
 

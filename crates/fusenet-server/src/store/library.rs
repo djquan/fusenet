@@ -263,7 +263,11 @@ pub(super) fn resolution_sql(column: &str) -> String {
         .iter()
         .map(|known| format!(" WHEN {column} LIKE '{known}%' THEN {}", *known as u8))
         .collect();
-    format!("CASE{cases} ELSE 0 END")
+    let profiles: String = fusenet_tv::profile::Profile::ALL
+        .iter()
+        .map(|p| format!(" WHEN {column} = '{}' THEN {}", p.key(), p.cutoff() as u8))
+        .collect();
+    format!("CASE{cases}{profiles} ELSE 0 END")
 }
 
 #[cfg(test)]

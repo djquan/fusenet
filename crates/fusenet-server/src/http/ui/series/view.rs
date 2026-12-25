@@ -107,7 +107,7 @@ pub struct AddPage<'a> {
     pub hits: Option<Vec<Hit>>,
     /// Why TVmaze gave none.
     pub error: Option<String>,
-    pub resolutions: [Choice<ResolutionFilter>; 6],
+    pub resolutions: [Choice<ResolutionFilter>; 11],
     pub monitors: [Choice<Monitor>; 3],
     /// TVmaze's own address, which the credit its data asks for links to.
     pub credit: &'static str,
