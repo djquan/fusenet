@@ -134,6 +134,15 @@ impl Plan {
         }
     }
 
+    fn period_start<'a>(&self, calendar: &'a Calendar) -> Option<&'a str> {
+        match self.period.as_str() {
+            "day" => Some(&calendar.today),
+            "week" => Some(&calendar.week_start),
+            "month" => Some(&calendar.month_start),
+            _ => None,
+        }
+    }
+
     pub fn policy(&self, now: Timestamp, days: &[DayCount]) -> Option<Policy> {
         let mut state = Policy::default();
         if self.windows.len() > WINDOWS {
@@ -192,7 +201,11 @@ impl Plan {
     ) -> Result<bool, StoreError> {
         let limited = !self.quota.is_empty() || !self.providers.is_empty();
         let days = if limited {
-            store.server_days().await?
+            let calendar = Calendar::of(now);
+            let from = self
+                .period_start(&calendar)
+                .ok_or(StoreError::Unrepresentable("download schedule"))?;
+            store.quota_days(from.to_owned(), calendar.today).await?
         } else {
             vec![]
         };

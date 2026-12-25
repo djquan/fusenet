@@ -437,6 +437,17 @@ impl Store {
         self.inner.readers.read(stats::days).await
     }
 
+    pub(crate) async fn quota_days(
+        &self,
+        from: String,
+        through: String,
+    ) -> Result<Vec<DayCount>, StoreError> {
+        self.inner
+            .readers
+            .read(move |conn| stats::quota_days(conn, &from, &through))
+            .await
+    }
+
     /// Deletes the finished jobs that `retention` lets go, archived or not, oldest first, and gives
     /// back what it deleted so the caller can clean what the engine left. `Days(n)` lets go of
     /// those that finished more than `n` days before `now`, and `Number(n)` of all but the `n` that

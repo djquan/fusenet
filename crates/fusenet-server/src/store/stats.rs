@@ -77,3 +77,39 @@ pub(super) fn sums(conn: &Connection, calendar: &Calendar) -> Result<Sums, Store
         },
     )?)
 }
+
+/// Usage in the active quota period, including both calendar boundaries.
+pub(super) fn quota_days(
+    conn: &Connection,
+    from: &str,
+    through: &str,
+) -> Result<Vec<DayCount>, StoreError> {
+    Ok(days(conn)?
+        .into_iter()
+        .filter(|row| (from..=through).contains(&row.day.as_str()))
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::testing::{steps_of, with_history};
+
+    #[test]
+    fn quota_checks_only_read_the_current_period() {
+        let (mut conn, _dir) = with_history(1);
+        conn.execute_batch(
+            "WITH RECURSIVE days(d) AS (
+               SELECT '2010-01-01' UNION ALL SELECT date(d,'+1 day') FROM days WHERE d < '2030-01-01'
+             )
+             INSERT INTO server_day SELECT 'news', d, 1000, 1, 1 FROM days;"
+        ).unwrap();
+        let steps = steps_of(&mut conn, |conn| {
+            let rows = quota_days(conn, "2026-11-30", "2026-12-06").unwrap();
+            assert_eq!(rows.len(), 7);
+            assert_eq!(rows[0].day, "2026-11-30");
+            assert_eq!(rows[6].day, "2026-12-06");
+        });
+        assert!(steps < 400, "{steps} SQLite steps for a single week");
+    }
+}
