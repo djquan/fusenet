@@ -38,6 +38,9 @@ fn read(v: &Visit, fields: &[(String, String)]) -> Option<Plan> {
         return None;
     }
     for i in 0..WINDOWS {
+        if field(fields, &format!("remove{i}")) == "yes" {
+            continue;
+        }
         let win = Window {
             days: value(&format!("days{i}")),
             start: value(&format!("start{i}")),
@@ -106,10 +109,12 @@ pub(super) async fn run(
             )
         })
         .collect();
-    plan.windows.resize_with(WINDOWS, || Window {
-        days: "daily".into(),
-        ..Window::default()
-    });
+    let visible = plan.windows.len().max(1);
+    plan.windows
+        .resize_with((visible + 1).min(WINDOWS), || Window {
+            days: "daily".into(),
+            ..Window::default()
+        });
     reply::html(
         StatusCode::OK,
         render(&Page {

@@ -34,7 +34,7 @@
 {% else %}
 <details><summary>Episodes · {{ row.folder.episodes().len() }}</summary>
 {% for video in row.folder.videos %}<div class="field"><label for="episode-{{ row.index }}-{{ loop.index0 }}">{{ video.path.display() }}</label>
-<input id="episode-{{ row.index }}-{{ loop.index0 }}" name="episode-{{ row.index }}-{{ loop.index0 }}" placeholder="S01E02" maxlength="48"></div>{% endfor %}
+<input type="text" id="episode-{{ row.index }}-{{ loop.index0 }}" name="episode-{{ row.index }}-{{ loop.index0 }}" placeholder="S01E02" maxlength="48"></div>{% endfor %}
 </details>
 {% endif %}
 </div>

@@ -392,6 +392,7 @@ button[data-busy]:disabled {
 }
 
 input[type="text"],
+input[type="time"],
 input[type="password"],
 input[type="url"],
 input[type="search"],
@@ -3695,6 +3696,33 @@ h2.count {
   align-items: start;
   gap: var(--space-4) var(--space-5);
   margin-bottom: var(--space-4);
+}
+
+.fields > label:not(.check) {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--text-small);
+  font-weight: 600;
+}
+
+.fields > label > :is(input, select) {
+  min-width: 0;
+  font-weight: 400;
+  font-size: 1rem;
+}
+
+.schedule-more > summary {
+  color: var(--signal);
+  padding-block: var(--space-2);
+  min-height: var(--control);
+  cursor: pointer;
+}
+
+.window {
+  grid-template-columns: repeat(auto-fit, minmax(min(11rem, 100%), 1fr));
+  align-items: end;
 }
 
 .fields .field,

@@ -15,14 +15,14 @@
 <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
 <fieldset class="group"><legend>New rule</legend>
 <div class="fields">
-<label>Search<input name="query" maxlength="200" value="{{ filter.query }}"></label>
+<label>Search<input type="text" name="query" maxlength="200" value="{{ filter.query }}"></label>
 <label>Indexer<select name="indexer"><option value="">All</option>
 {% for (id,name) in indexers %}<option value="{{ id }}"{% if filter.indexer.as_ref()==Some(id) %} selected{% endif %}>{{ name }}</option>{% endfor %}
 </select></label>
-<label>Include all<input name="include" value="{{ filter.include }}" placeholder="1080p, WEB"></label>
-<label>Exclude any<input name="exclude" value="{{ filter.exclude }}" placeholder="CAM, sample"></label>
-<label>Minimum<input name="min" value="{{ filter.min }}" placeholder="100MB"></label>
-<label>Maximum<input name="max" value="{{ filter.max }}" placeholder="8GB"></label>
+<label>Include all<input type="text" name="include" value="{{ filter.include }}" placeholder="1080p, WEB"></label>
+<label>Exclude any<input type="text" name="exclude" value="{{ filter.exclude }}" placeholder="CAM, sample"></label>
+<label>Minimum<input type="text" name="min" value="{{ filter.min }}" placeholder="100MB"></label>
+<label>Maximum<input type="text" name="max" value="{{ filter.max }}" placeholder="8GB"></label>
 <label>Category<select name="category"><option value="">Automatic</option>
 {% for name in categories %}<option{% if *name==filter.category.as_str() %} selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>
 <label>Check every (min)<input type="number" name="interval" min="15" max="1440" value="{{ filter.interval }}" required></label>

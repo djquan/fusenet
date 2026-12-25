@@ -21,7 +21,7 @@
 <div class="field"><label for="resolution">Quality</label><select id="resolution" name="resolution"><option value="">Keep</option>
 {% for option in profiles %}<option value="{{ option.value }}">{{ option.label }}</option>{% endfor %}</select></div>
 <div class="field"><label for="upgrade">Upgrades</label><select id="upgrade" name="upgrade"><option value="">Keep</option><option value="yes">On</option><option value="no">Off</option></select></div>
-<div class="field"><label for="add-tag">Add tag</label><input id="add-tag" name="add_tag" maxlength="64"></div>
+<div class="field"><label for="add-tag">Add tag</label><input type="text" id="add-tag" name="add_tag" maxlength="64"></div>
 {% if !tags.is_empty() %}<div class="field"><label for="remove-tag">Remove tag</label><select id="remove-tag" name="remove_tag"><option value="">None</option>
 {% for tag in tags %}<option>{{ tag }}</option>{% endfor %}</select></div>{% endif %}
 </div>

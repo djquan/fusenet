@@ -9,14 +9,16 @@
 <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
 <fieldset class="group"><legend>Bandwidth · UTC</legend>
 {% for w in plan.windows %}
-<details{% if loop.first || !w.rate.is_empty() %} open{% endif %}>
-<summary>Window {{ loop.index }}{% if !w.rate.is_empty() %} · {{ w.start }}–{{ w.end }} · {{ w.rate }}{% endif %}</summary>
-<div class="fields">
+{% let extra = !loop.first && w.rate.is_empty() %}
+{% if extra %}<details class="schedule-more"><summary>Add window</summary>{% endif %}
+<div class="fields window">
 <label>Repeat<select name="days{{ loop.index0 }}">{% let selected=w.days.as_str() %}{% for d in days %}<option value="{{ d }}"{% if selected == *d %} selected{% endif %}>{{ d|capitalize }}</option>{% endfor %}</select></label>
 <label>Start<input type="time" name="start{{ loop.index0 }}" value="{{ w.start }}"></label>
 <label>End<input type="time" name="end{{ loop.index0 }}" value="{{ w.end }}"></label>
-<label>Limit or pause<input name="rate{{ loop.index0 }}" value="{{ w.rate }}" placeholder="5MB/s or pause"></label>
-</div></details>
+<label>Limit or pause<input type="text" name="rate{{ loop.index0 }}" value="{{ w.rate }}" placeholder="5MB/s or pause"></label>
+{% if !w.rate.is_empty() %}<label class="check"><input type="checkbox" name="remove{{ loop.index0 }}" value="yes"> Remove window</label>{% endif %}
+</div>
+{% if extra %}</details>{% endif %}
 {% endfor %}
 </fieldset>
 <fieldset class="group"><legend>Data quotas</legend>
@@ -26,10 +28,10 @@
 <option value="week"{% if plan.period=="week" %} selected{% endif %}>Monday</option>
 <option value="month"{% if plan.period=="month" %} selected{% endif %}>Monthly</option>
 </select></label>
-<label>All servers<input name="quota" value="{{ plan.quota }}" placeholder="1TB"></label>
+<label>All servers<input type="text" name="quota" value="{{ plan.quota }}" placeholder="800GB"></label>
 {% for (name,quota) in providers %}
 <input type="hidden" name="name{{ loop.index0 }}" value="{{ name }}">
-<label>{{ name }}<input name="provider{{ loop.index0 }}" value="{{ quota }}" placeholder="500GB"></label>
+<label>{{ name }}<input type="text" name="provider{{ loop.index0 }}" value="{{ quota }}" placeholder="500GB"></label>
 {% endfor %}
 </div></fieldset>
 <fieldset class="group"><legend>Daily backup</legend>
