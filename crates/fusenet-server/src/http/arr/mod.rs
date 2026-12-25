@@ -149,6 +149,7 @@ impl From<SeriesError> for Refusal {
             | SeriesError::NotATitle
             | SeriesError::NoCategory
             | SeriesError::NoIndexer
+            | SeriesError::LibraryChanged
             | SeriesError::Fetching => Self::Failed(StatusCode::CONFLICT, error.to_string()),
             SeriesError::Config(_) | SeriesError::Store(_) => Self::of_store(&error),
         }
@@ -176,9 +177,10 @@ impl From<MovieError> for Refusal {
             MovieError::LibraryAway(_) => {
                 Self::Failed(StatusCode::SERVICE_UNAVAILABLE, error.to_string())
             }
-            MovieError::Already(_) | MovieError::NoIndexer | MovieError::Fetching => {
-                Self::Failed(StatusCode::CONFLICT, error.to_string())
-            }
+            MovieError::Already(_)
+            | MovieError::NoIndexer
+            | MovieError::LibraryChanged
+            | MovieError::Fetching => Self::Failed(StatusCode::CONFLICT, error.to_string()),
             MovieError::Config(_) | MovieError::Store(_) => Self::of_store(&error),
         }
     }

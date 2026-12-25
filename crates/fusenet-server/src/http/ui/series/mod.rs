@@ -219,6 +219,7 @@ pub(in crate::http::ui) fn refused(error: &SeriesError) -> Response<Body> {
         SeriesError::Already(_)
         | SeriesError::TwoShows(..)
         | SeriesError::NoIndexer
+        | SeriesError::LibraryChanged
         | SeriesError::Fetching => StatusCode::CONFLICT,
         SeriesError::NotATitle => {
             return reply::text(StatusCode::BAD_REQUEST, "the form is not valid");

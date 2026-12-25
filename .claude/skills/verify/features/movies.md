@@ -5,6 +5,7 @@
 ## Sub-features
 
 - `mov-key` TMDB needs the operator's own key, which is entered on Settings, Movies (`/settings/movies`) and nowhere else. With none, Add on Movies goes there (`?then=add`), and a save that leaves a key goes on to `/movies/add`. Test asks TMDB; Save refuses a key TMDB refuses. The page shows a mask.
+- `mov-roots` Settings → Import registers additional movie libraries. The journey imports a second copy from another folder, compares the two files and checks that a root in use cannot be removed. The CLI tests restart the server and check the job and final file under the selected root.
 - `mov-add` `/movies/add?q=` lists what TMDB finds, and Add posts the resolution. The movie is stored in the folder `Title (Year)`, and the category is made if there is none. Adding one that is watched goes to its page. Accept lower until it is found is beside the resolution, off, and hidden for any resolution.
 - `mov-when` By default the watcher waits for the first digital or physical release in the region, or 90 days after cinemas when neither date is known. Search from also offers In cinemas and Announced. A person's Search always asks.
 - `mov-details` Posters opens a preview. The movie page downloads `movie.nfo` and links to recommendations and the collection, directors and cast that TMDB listed.

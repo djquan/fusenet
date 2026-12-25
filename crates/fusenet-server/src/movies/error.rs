@@ -24,6 +24,9 @@ pub enum MovieError {
     /// Another file was asked for while a release of the movie is being fetched.
     #[error("The movie is being fetched.")]
     Fetching,
+    /// The selected videos changed while a folder was being imported.
+    #[error("Library changed. Preview again")]
+    LibraryChanged,
     /// The library is not there: its disk is not mounted.
     #[error("The library {} is not there.", .0.display())]
     LibraryAway(PathBuf),

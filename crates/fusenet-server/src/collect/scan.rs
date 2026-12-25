@@ -17,9 +17,51 @@ pub(crate) const PAGE: usize = 8;
 pub(crate) struct Folder {
     pub name: String,
     pub videos: Vec<EpisodeFile>,
+    root: PathBuf,
+    movies: bool,
+    stamp: [u8; 32],
+}
+
+/// A folder may change while the catalogue answers, or while earlier rows are imported.
+pub(crate) struct Review {
+    pub root_id: Option<i64>,
+    root: PathBuf,
+    name: String,
+    movies: bool,
+    stamp: [u8; 32],
+}
+
+impl Review {
+    pub async fn unchanged(self, default: &Path) -> bool {
+        if self.root_id.is_none() && default != self.root {
+            return false;
+        }
+        tokio::task::spawn_blocking(move || {
+            let ready = if self.root_id.is_some() {
+                super::Library::valid_root(&self.root)
+            } else {
+                is_folder(&self.root)
+            };
+            ready
+                && read(&self.root, self.name, self.movies)
+                    .is_ok_and(|folder| folder.stamp == self.stamp)
+        })
+        .await
+        .unwrap_or(false)
+    }
 }
 
 impl Folder {
+    pub fn reviewed(&self, root_id: Option<i64>) -> Review {
+        Review {
+            root_id,
+            root: self.root.clone(),
+            name: self.name.clone(),
+            movies: self.movies,
+            stamp: self.stamp,
+        }
+    }
+
     pub fn episodes(&self) -> HashMap<(u16, u16), EpisodeFile> {
         let mut files = HashMap::new();
         let mut ambiguous = std::collections::HashSet::new();
@@ -117,7 +159,29 @@ pub(crate) fn read(root: &Path, name: String, movies: bool) -> io::Result<Folder
             quality,
         });
     }
-    Ok(Folder { name, videos })
+    let mut digest = Sha256::new();
+    digest.update(name.as_bytes());
+    digest.update([0]);
+    for file in &videos {
+        digest.update(file.path.as_os_str().as_encoded_bytes());
+        digest.update([0]);
+        digest.update(file.size.to_le_bytes());
+        let meta = std::fs::symlink_metadata(root.join(&file.path))?;
+        if !meta.is_file() || meta.len() != file.size {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        use std::os::unix::fs::MetadataExt;
+        for n in [meta.ino(), meta.mtime() as u64, meta.mtime_nsec() as u64] {
+            digest.update(n.to_le_bytes())
+        }
+    }
+    Ok(Folder {
+        name,
+        videos,
+        root: root.to_owned(),
+        movies,
+        stamp: digest.finalize().into(),
+    })
 }
 
 pub(crate) fn page(root: PathBuf, movies: bool, start: usize) -> io::Result<Scan> {
@@ -141,21 +205,7 @@ pub(crate) fn selected(
     let mut folders = Vec::new();
     for name in names.into_iter().skip(start).take(PAGE) {
         let folder = read(&root, name, movies)?;
-        digest.update(folder.name.as_bytes());
-        digest.update([0]);
-        for file in &folder.videos {
-            digest.update(file.path.as_os_str().as_encoded_bytes());
-            digest.update([0]);
-            digest.update(file.size.to_le_bytes());
-            let meta = std::fs::symlink_metadata(root.join(&file.path))?;
-            if !meta.is_file() || meta.len() != file.size {
-                return Err(io::ErrorKind::InvalidData.into());
-            }
-            use std::os::unix::fs::MetadataExt;
-            for n in [meta.ino(), meta.mtime() as u64, meta.mtime_nsec() as u64] {
-                digest.update(n.to_le_bytes())
-            }
-        }
+        digest.update(folder.stamp);
         folders.push(folder);
     }
     Ok(Scan {

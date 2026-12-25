@@ -3806,3 +3806,65 @@ async fn an_additional_root_scan_cannot_update_the_default_folder_with_the_same_
     );
     assert!(world.searches().is_empty());
 }
+
+#[tokio::test]
+async fn library_adoption_checks_episode_numbers_and_rechecks_the_file_after_tvmaze_answers() {
+    let w = World::start("library-stale-assignment").await;
+    let folder = w.library.root.join("tv/The Office (2005)");
+    std::fs::create_dir_all(&folder).unwrap();
+    let video = folder.join("pilot.mkv");
+    std::fs::write(&video, b"old").unwrap();
+    let from = ("source", "series");
+    let preview = w.form("/settings/library/preview", &[from]).await.text();
+    let stamp = preview
+        .split_once("name=\"stamp\" value=\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    let apply = "/settings/library/apply";
+    let mut fields = [
+        from,
+        ("pick", "0"),
+        ("match-0", "526"),
+        ("stamp", stamp),
+        ("episode-0-0", "S99E02"),
+    ];
+    let invalid = w.form(apply, &fields).await;
+    assert!(!invalid.text().contains(">Imported<"), "{}", invalid.text());
+    assert_eq!(w.count("series"), 0, "TVmaze has no season 99");
+
+    fields[4].1 = "S01E01";
+    w.tvmaze.set_faults(HttpFaults {
+        hold: true,
+        only: "/shows/526",
+        ..HttpFaults::default()
+    });
+    let before = w.tvmaze.requests().len();
+    let replace = async {
+        const PATIENCE: Duration = Duration::from_secs(60);
+        tokio::time::timeout(PATIENCE, async {
+            while !w.tvmaze.requests()[before..]
+                .iter()
+                .any(|path| path.starts_with("/shows/526?"))
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let replacement = folder.join("new.mkv");
+        std::fs::write(&replacement, b"new").unwrap();
+        std::fs::rename(replacement, &video).unwrap();
+        w.tvmaze.set_faults(HttpFaults::default());
+    };
+    let (stale, ()) = tokio::join!(w.form(apply, &fields), replace);
+    assert!(!stale.text().contains(">Imported<"), "{}", stale.text());
+    assert_eq!(
+        w.count("series"),
+        0,
+        "the replacement has the same name and byte count"
+    );
+    assert_eq!(std::fs::read(&video).unwrap(), b"new");
+}

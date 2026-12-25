@@ -49,6 +49,7 @@ async fn take(
     folder: Folder,
     monitor: bool,
 ) -> Result<(), String> {
+    let review = folder.reviewed(None);
     let monitored = monitor && entry.monitored;
     let wish = entry.wish.clone();
     if movies {
@@ -60,7 +61,7 @@ async fn take(
         };
         v.app
             .movies()
-            .adopt(None, entry.id, folder.name, file, how)
+            .adopt(review, entry.id, folder.name, file, how)
             .await
             .map_err(|e| e.to_string())?;
     } else {
@@ -105,7 +106,7 @@ async fn take(
         };
         v.app
             .series()
-            .adopt(None, show.id, disk, AddHow { wish, monitor })
+            .adopt(review, show.id, disk, AddHow { wish, monitor })
             .await
             .map_err(|e| e.to_string())?;
     }

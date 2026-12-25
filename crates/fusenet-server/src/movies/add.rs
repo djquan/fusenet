@@ -298,7 +298,7 @@ fn library_folder(movie: &Movie) -> String {
 impl Movies {
     pub(crate) async fn adopt(
         &self,
-        root_id: Option<i64>,
+        review: crate::collect::scan::Review,
         tmdb: u32,
         folder: String,
         file: Option<MovieFile>,
@@ -306,6 +306,10 @@ impl Movies {
     ) -> Result<MovieId, MovieError> {
         let movie = self.inner.tmdb.movie(tmdb).await?;
         self.make_category().await?;
+        let root_id = review.root_id;
+        if !review.unchanged(self.library().root()).await {
+            return Err(MovieError::LibraryChanged);
+        }
         let new = NewMovie {
             origin: None,
             availability: how.availability,

@@ -168,6 +168,24 @@ expect "and is had at once, from the file in its folder" \
 requests "$d/indexer-requests-after-readd.txt"
 expect "with no other download" test "$(grep -c '^download ' "$d/indexer-requests-after-readd.txt")" = 1
 
+# --- an extra library keeps a separate copy of the same title
+extra=$RUN/extra-films
+mkdir -p "$extra/Film (2020)"
+cp "$filed" "$extra/Film (2020)/copy.mkv"
+expect "Settings accepts a separate movie library" \
+  test "$(post /settings/library/roots source=movies "path=$extra")" = "303 $WEB_URL/settings/import"
+expect "the default copy stays in place on removal" \
+  test "$(post /movies/3/remove)" = "303 $WEB_URL/movies"
+send /settings/library/preview source=movies root=1 > "$d/extra-preview.html"
+stamp=$(sed -n 's/.*name="stamp" value="\([0-9a-f]*\)".*/\1/p' "$d/extra-preview.html" | head -1)
+expect "the second library offers its copy for import" grep -q 'copy.mkv' "$d/extra-preview.html"
+send /settings/library/apply source=movies root=1 "stamp=$stamp" pick=0 match-0=603 video-0=0 > "$d/extra-imported.html"
+expect "the second copy is stored against its own root" \
+  test "$(db 'SELECT root_id, file FROM movie WHERE tmdb = 603')" = '1|Film (2020)/copy.mkv'
+expect "a root with a movie cannot be removed" \
+  test "$(post /settings/library/roots/remove root=1 | cut -d' ' -f1)" = 409
+expect "both copies are unchanged" cmp "$filed" "$extra/Film (2020)/copy.mkv"
+
 expect "no key of TMDB or the indexer, the refused one included, is in a log, an output or the database" \
   sh -c "! grep -rqE '$TMDB_KEY|$wrong_key|$indexer_key' '$WEB_DIR/fusenet.db'* '$WEB_DIR/logs' '$RUN/web.out' '$RUN/web.err'"
 finish
