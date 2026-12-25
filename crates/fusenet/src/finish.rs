@@ -7,9 +7,11 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
-use rustix::fs::{AtFlags, FileType, Mode, OFlags};
+use rustix::fs::{AtFlags, CWD, FileType, Mode};
 
-use crate::fsutil::{FOLDER, PASSAGE, is_empty, link_or_copy_unless, make_dir_at, same_bytes};
+use crate::fsutil::{
+    FOLDER, PASSAGE, is_empty, link_or_copy_unless, make_dir_at, open_regular, same_bytes,
+};
 use crate::messages::WriteFailure;
 use crate::postprocess::ResultFile;
 use crate::workdir::{Published, WorkDir};
@@ -202,6 +204,9 @@ pub(crate) fn bytes_to_place(target: &Path, results: &[ResultFile]) -> u64 {
 /// The size of the file `name` in `dir`, which is not a link.
 fn size_of(dir: BorrowedFd<'_>, name: &OsStr) -> io::Result<u64> {
     let found = rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
+    if FileType::from_raw_mode(found.st_mode) != FileType::RegularFile {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
     u64::try_from(found.st_size).map_err(io::Error::other)
 }
 
@@ -213,27 +218,18 @@ fn already_placed(
     name: &OsStr,
     cancelled: &dyn Fn() -> bool,
 ) -> io::Result<bool> {
-    let placed = rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW);
-    match (fs::metadata(from), placed) {
-        (Ok(source), Ok(placed))
-            if FileType::from_raw_mode(placed.st_mode) == FileType::RegularFile
-                && u64::try_from(placed.st_size).ok() == Some(source.len()) =>
-        {
-            let to = rustix::fs::openat(
-                dir,
-                name,
-                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-                Mode::empty(),
-            )?;
-            let to = fs::File::from(to);
-            let placed = to.metadata()?;
-            if placed.is_file() && source.dev() == placed.dev() && source.ino() == placed.ino() {
-                return Ok(true);
-            }
-            same_bytes(fs::File::open(from)?, to, cancelled)
-        }
-        _ => Ok(false),
+    let Ok(size) = size_of(dir, name) else {
+        return Ok(false);
+    };
+    let (from, source) = open_regular(CWD, from)?;
+    if size != source.len() {
+        return Ok(false);
     }
+    let (to, placed) = open_regular(dir, Path::new(name))?;
+    if source.dev() == placed.dev() && source.ino() == placed.ino() {
+        return Ok(true);
+    }
+    same_bytes(from, to, cancelled)
 }
 
 /// The job's folder as a cancelled publish takes it back: `folder`, open, is `name` in `parent`,

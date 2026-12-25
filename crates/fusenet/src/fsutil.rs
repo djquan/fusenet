@@ -100,6 +100,22 @@ pub(crate) fn is_empty(dir: BorrowedFd<'_>) -> io::Result<bool> {
     Ok(true)
 }
 
+/// Open the file itself before checking its type. A pipe substituted for it must not
+/// block the job while it waits for a writer.
+pub(crate) fn open_regular(dir: BorrowedFd<'_>, path: &Path) -> io::Result<(File, fs::Metadata)> {
+    let file = File::from(rustix::fs::openat(
+        dir,
+        path,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?);
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok((file, metadata))
+}
+
 /// Puts the bytes of a file under a name nobody has and leaves the source where it is. Fails
 /// with `AlreadyExists` instead of replacing a file that is taken.
 ///
@@ -116,6 +132,9 @@ pub(crate) fn link_or_copy_unless(
     name: &OsStr,
     cancelled: &dyn Fn() -> bool,
 ) -> io::Result<()> {
+    if !fs::symlink_metadata(from)?.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
     match rustix::fs::linkat(CWD, from, dir, name, AtFlags::empty()) {
         Ok(()) => Ok(()),
         Err(Errno::EXIST) => Err(Errno::EXIST.into()),
@@ -160,7 +179,7 @@ pub(crate) fn copy_into_place(
             Mode::from_raw_mode(0o666),
         )
     };
-    let mut source = fs::File::open(from)?;
+    let (mut source, _) = open_regular(CWD, from)?;
     let target = match create() {
         Err(Errno::EXIST) => {
             rustix::fs::unlinkat(dir, &temp, AtFlags::empty())?;
