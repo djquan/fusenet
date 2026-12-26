@@ -8,18 +8,22 @@ This version uses database schema 33. It adds an index on the daily usage record
 
 For a rollback, choose the snapshot taken immediately before the upgrade. A backup made by the newer version can already contain a schema the older version cannot read.
 
+Fusenet needs the configured settings file to make a backup. If `secrets.toml` is a symbolic link, its target must also be readable. Restore access to these files before retrying a failed backup or upgrade.
+
 | Backup | How to recognize a complete set in `backups/` |
 | --- | --- |
 | Before a database upgrade | Files with the same prefix, such as `fusenet-v32-1798175419.config.toml`, optional `.secrets.toml` and `.db`. The number after `v` is the old schema version. Fusenet writes the database last. |
 | Scheduled or requested through the API | A directory named for the Fusenet version and UTC time. It contains `fusenet.db`, optional `secrets.toml` and `config.toml`. Fusenet writes the configuration last. |
 
-If two backups share a timestamp, a numeric suffix distinguishes them. Keep each set together. Check that its files are readable and complete before restoring.
+If two backups share a timestamp, a numeric suffix distinguishes them. Keep each set together. Skip any backup directory that contains `unfinished` or lacks `config.toml`. Check that the settings are complete before restoring, especially for older backups where a crash could leave a partial `config.toml`.
 
 1. Stop the service. Keep the current configuration and the entire data directory together, including `fusenet.db-wal` and `fusenet.db-shm` if present. Leave that copy untouched.
 2. Prepare an empty data directory for the restored server. Copy the snapshot database there as `fusenet.db`. Leave out SQLite side files from other databases.
 3. Restore the matching configuration at the path passed to `--config`. Check that `[web] data_dir` points to the restored directory. If unset, Fusenet uses the directory containing the configuration. Copy the matching `secrets.toml` into the restored data directory only if the backup includes one.
 4. Give the service account ownership of the restored files and set their mode to `0600`. Restore any referenced environment variables or external secret files separately.
-5. Check the work, download and library paths before starting the matching version. For queued jobs, restore the corresponding `nzb/` and work files from a separate backup if available. Check the queue and library against the files on disk after startup.
+5. Check the work, download and library paths before starting the matching version. For queued jobs, restore the corresponding `nzb/` and work files from a separate backup if available. Use a real directory for `nzb/`. Startup refuses a symbolic link because it cleans out `nzb/tmp/`. Check the queue and library against the files on disk after startup.
+
+If a job reports **NZB file lost**, check for a missing file or a copy whose contents no longer match its name. Restore the original NZB or upload it again. Renaming a different NZB to match the old filename will not recover the job.
 
 **The built-in backup covers the database and local settings.** Back up stored NZBs, unfinished downloads and media separately. A rollback loses database changes made after the snapshot and leaves newer media files on disk. Never run the two versions against the same folders at once.
 

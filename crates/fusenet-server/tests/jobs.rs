@@ -235,6 +235,21 @@ async fn adding_a_job_with_a_taken_id_is_refused_and_leaves_the_rest_of_its_batc
 }
 
 #[tokio::test]
+async fn a_fresh_upload_replaces_a_damaged_copy_of_the_same_nzb() {
+    let dir = TempDir::new("jobs-repair");
+    let store = open(&dir);
+    add(&store, 1, |_| {}).await;
+    let bytes = nzb_bytes(1);
+    let path = store.nzb_path(&JobId::from_nzb_bytes(&bytes));
+    std::fs::write(&path, b"damaged").unwrap();
+    let staged = store.stage(bytes.clone()).await.unwrap();
+    store.add_job(new_job(nzo(2), staged)).await.unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    assert_eq!(store.queue(0, 10).await.unwrap().len(), 2);
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn identical_nzbs_share_one_file_whether_added_apart_or_in_one_batch() {
     let dir = TempDir::new("jobs-same-content");
     let store = open(&dir);
@@ -300,6 +315,26 @@ async fn each_staging_makes_its_own_file_and_dropping_a_staged_nzb_removes_it() 
         "a request cancelled after staging leaves nothing"
     );
     store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn opening_a_restored_store_never_sweeps_another_directory_through_an_nzb_link() {
+    let dir = TempDir::new("jobs-linked-nzb");
+    let other = TempDir::new("jobs-unrelated");
+    std::fs::create_dir(other.path().join("tmp")).unwrap();
+    std::fs::write(other.path().join("tmp/keep"), b"keep").unwrap();
+    let before = mode(other.path());
+    std::os::unix::fs::symlink(other.path(), dir.path().join("nzb")).unwrap();
+    let result = Store::open(common::lock(dir.path()));
+    if let Ok(store) = &result {
+        store.shutdown().await.unwrap();
+    }
+    assert!(
+        other.path().join("tmp/keep").is_file(),
+        "startup swept an unrelated tmp directory"
+    );
+    assert_eq!(mode(other.path()), before);
+    assert!(matches!(result, Err(StoreError::Io(_))));
 }
 
 #[tokio::test]

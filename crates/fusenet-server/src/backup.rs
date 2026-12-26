@@ -9,7 +9,7 @@
 //!     fusenet-0.1.0-2027.01.15_08.00.00/      0700, made by mkdir, so a name taken is a name taken
 //!       fusenet.db                 0600, VACUUM INTO a file made empty (`Store::copy_database`)
 //!       secrets.toml               0600, if the data directory has one
-//!       config.toml                0600, written last: a directory without it did not finish
+//!       config.toml                0600, renamed from unfinished last, once all files are synced
 //! ```
 //!
 //! A backup that fails leaves nothing behind. There is no restore: copy `fusenet.db` into an empty
@@ -22,7 +22,9 @@ use std::path::{Path, PathBuf};
 use fusenet_newznab::civil_from_days;
 
 use crate::domain::Timestamp;
-use crate::store::files::{create_new_private, prepare_backups, restrict, sync_dir};
+use crate::store::files::{
+    backup_secrets, create_new_private, prepare_private_dir, restrict, sync_dir,
+};
 use crate::store::{Store, StoreError};
 
 /// How many backups of one second there may be. A server that makes this many in a second is not
@@ -104,13 +106,17 @@ async fn fill(
     let (dir, data_dir, config) = (dir.to_owned(), data_dir.to_owned(), config.to_owned());
     blocking(move || {
         let secrets = data_dir.join("secrets.toml");
-        match fs::read(&secrets) {
-            Ok(bytes) => write_private(&dir.join("secrets.toml"), &bytes)?,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(io_error("read", &secrets)(error)),
+        if let Some(bytes) = backup_secrets(&secrets).map_err(io_error("read", &secrets))? {
+            write_private(&dir.join("secrets.toml"), &bytes)?;
         }
         let bytes = fs::read(&config).map_err(io_error("read", &config))?;
-        write_private(&dir.join("config.toml"), &bytes)?;
+        // The name config.toml marks the set complete. Persist the other entries before
+        // publishing it so a crash cannot leave a partial file under that name.
+        let unfinished = dir.join("unfinished");
+        write_private(&unfinished, &bytes)?;
+        sync_dir(&dir).map_err(io_error("sync", &dir))?;
+        let settings = dir.join("config.toml");
+        fs::rename(&unfinished, &settings).map_err(io_error("rename", &settings))?;
         sync_dir(&dir).map_err(io_error("sync", &dir))?;
         if let Some(backups) = dir.parent() {
             sync_dir(backups).map_err(io_error("sync", backups))?;
@@ -125,7 +131,8 @@ async fn fill(
 fn make_directory(data_dir: &Path, now: Timestamp) -> Result<PathBuf, BackupError> {
     let data_dir = std::path::absolute(data_dir).map_err(io_error("find", data_dir))?;
     let backups = data_dir.join("backups");
-    prepare_backups(&backups).map_err(io_error("make the directory", &backups))?;
+    prepare_private_dir(&backups).map_err(io_error("make the directory", &backups))?;
+    sync_dir(&data_dir).map_err(io_error("sync", &data_dir))?;
     let stem = format!("fusenet-{}-{}", env!("CARGO_PKG_VERSION"), stamp(now));
     for n in 0..SAME_SECOND {
         let name = if n == 0 {

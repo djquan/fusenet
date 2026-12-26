@@ -52,7 +52,7 @@ pub(super) const MIGRATIONS: &[&str] = &[
 /// transaction with the version bump.
 ///
 /// A database that already holds data (version 1 or more) gets a copy first, `VACUUM INTO` a
-/// 0600 file in `backups`, and beside it one of each of the `settings` files that is there: this
+/// 0600 file in `backups`, and beside it the configured settings and any local secrets: this
 /// version may write to those what an older one refuses. A database from a newer fusenet is refused and left as it is.
 pub(super) fn migrate_keeping(
     conn: &mut Connection,
@@ -123,7 +123,10 @@ fn back_up(
     settings: &[(&str, PathBuf)],
     now: Timestamp,
 ) -> Result<PathBuf, StoreError> {
-    files::prepare_backups(dir)?;
+    files::prepare_private_dir(dir)?;
+    if let Some(parent) = dir.parent().filter(|path| !path.as_os_str().is_empty()) {
+        files::sync_dir(parent)?;
+    }
     let stem = unused_stem(dir, version, now)?;
     let unfinished = dir.join(UNFINISHED);
     match fs::remove_file(&unfinished) {
@@ -131,9 +134,12 @@ fn back_up(
         _ => {}
     }
     for (name, file) in settings {
-        let text = match fs::read(file) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            read => read?,
+        let text = match *name {
+            "secrets.toml" => match files::backup_secrets(file)? {
+                Some(bytes) => bytes,
+                None => continue,
+            },
+            _ => fs::read(file)?,
         };
         let mut copy = files::create_new_private(&unfinished)?;
         copy.write_all(&text)?;
@@ -142,6 +148,8 @@ fn back_up(
     }
     let path = dir.join(format!("{stem}.db"));
     copy_into(conn, &unfinished)?;
+    // Persist the settings names before the database name can mark this set complete.
+    files::sync_dir(dir)?;
     fs::rename(&unfinished, &path)?;
     files::sync_dir(dir)?;
     Ok(path)
@@ -1091,6 +1099,26 @@ mod tests {
 
     const V1: &str = "CREATE TABLE t (a INTEGER); INSERT INTO t VALUES (1);";
     const V2: &str = "ALTER TABLE t ADD COLUMN b INTEGER; UPDATE t SET b = a + 1;";
+
+    #[test]
+    fn an_upgrade_stops_if_the_servers_settings_disappear_before_the_copy() {
+        let dir = TempDir::new("migrate-missing-settings");
+        let mut conn = Connection::open(dir.path().join("db")).unwrap();
+        let backups = dir.path().join("backups");
+        migrate(&mut conn, &[V1], &backups).unwrap();
+        let config = dir.path().join("custom.toml");
+        let settings = [("config.toml", config.clone())];
+        let attempt = migrate_keeping(&mut conn, &[V1, V2], &backups, &settings);
+        assert_eq!(
+            version(&conn),
+            1,
+            "the schema changed without a settings backup"
+        );
+        assert!(matches!(attempt, Err(StoreError::Io(_))));
+        fs::write(&config, b"[web]\n").unwrap();
+        migrate_keeping(&mut conn, &[V1, V2], &backups, &settings).unwrap();
+        assert_eq!(version(&conn), 2);
+    }
 
     #[test]
     fn an_upgrade_refuses_a_link_before_touching_any_previous_files() {
