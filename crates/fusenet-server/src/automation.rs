@@ -291,6 +291,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_failed_backup_is_not_repeated_on_quota_ticks_and_a_new_day_can_still_run() {
+        let at = Timestamp::from_secs;
+        let failed = DailyBackup::Failed(at(600));
+        assert!(!failed.ready(at(605)));
+        assert!(!failed.ready(at(1499)));
+        assert!(failed.ready(at(1500)));
+        assert!(
+            failed.ready(at(500)),
+            "a clock correction must not stall backups"
+        );
+        let done = DailyBackup::Saved {
+            day: 0,
+            cleanup_failed: true,
+        };
+        assert!(!done.ready(at(86399)));
+        assert!(done.ready(at(86400)));
+    }
+
+    #[test]
     fn an_overnight_window_belongs_to_the_day_it_started_and_respects_a_lower_manual_limit() {
         let rule = Window {
             days: "fri".into(),

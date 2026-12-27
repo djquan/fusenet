@@ -4207,6 +4207,32 @@ async fn schedules_validate_before_saving_and_back_up_only_once_a_day() {
 }
 
 #[tokio::test]
+async fn a_failed_backup_stays_visible_until_a_save_retries_it() {
+    let (stack, visit) = signed_in("backup-retry", false, "").await;
+    let save = "/settings/downloads/schedule";
+    let view = "/settings/downloads/automation";
+    let fields = [("period", "day"), ("backup", "00:00"), ("quota", "100GB")];
+    let root = stack.serve.data_dir().join("backups");
+    std::fs::write(&root, b"occupied").unwrap();
+    for (path, form) in [(save, fields.as_slice()), (view, &[][..])] {
+        let response = post(&stack, &visit, path, form).await;
+        assert_eq!(response.status, 200);
+        let html = response.text();
+        assert!(html.contains("Backup failed"), "{path}");
+        assert!(!html.contains("Last backup"));
+        assert!(html.contains("100GB"));
+    }
+    assert_eq!(std::fs::read(&root).unwrap(), b"occupied");
+    std::fs::remove_file(&root).unwrap();
+    for (path, form) in [(save, fields.as_slice()), (view, &[][..])] {
+        let html = post(&stack, &visit, path, form).await.text();
+        assert!(!html.contains("Backup failed"));
+        assert!(html.contains("Last backup"));
+    }
+    assert_eq!(std::fs::read_dir(root).unwrap().count(), 1);
+}
+
+#[tokio::test]
 async fn a_scheduled_pause_survives_resume_and_clearing_it_preserves_manual_pause() {
     let (stack, visit) = signed_in("schedule-pause", false, "").await;
     let save = "/settings/downloads/schedule";
