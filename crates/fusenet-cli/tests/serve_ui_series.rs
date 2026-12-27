@@ -3699,6 +3699,56 @@ async fn bulk_selection_survives_folding_and_applies_only_visible_titles() {
 }
 
 #[tokio::test]
+async fn editing_the_last_title_is_in_reach_after_scrolling_and_unfolding() {
+    use crate::support::browser::{Browser, FACES};
+    let Some(browser) = Browser::start(344, 830, "dark").await else {
+        return;
+    };
+    let w = World::start("bulk-scroll").await;
+    w.db().execute_batch(
+        "WITH RECURSIVE numbers(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM numbers WHERE n<100)
+         INSERT INTO series(tvmaze,title,status,folder,resolution,monitored,added)
+         SELECT n,printf('Evening show %03d',n),'Ended',printf('Show %03d',n),'any',1,1 FROM numbers",
+    ).unwrap();
+    let url = format!("http://{}", w.stack.serve.addr);
+    browser.sign_in(&url, &w.visit.session).await;
+    browser.goto(&format!("{url}/series")).await;
+    browser
+        .click("form[action$='/library/manage'] button")
+        .await;
+    browser
+        .wait_for("document.querySelectorAll('.bulk-pick').length === 100", 10)
+        .await;
+    browser.click(".bulk-pick:last-child input").await;
+    for face in FACES {
+        browser.face(face).await;
+        for (width, height) in [(344, 830), (854, 740), (740, 344), (320, 704)] {
+            browser.call(serde_json::json!({"cmd":"viewport","width":width,"height":height,"mobile":true})).await;
+            browser
+                .eval("window.scrollTo(0, document.body.scrollHeight); true")
+                .await;
+            let reachable = browser.eval(r#"(() => {
+                const summary = document.querySelector('#library-changes summary');
+                const box = summary.getBoundingClientRect();
+                const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+                const last = document.querySelector('.bulk-pick:last-child input');
+                return last.checked && box.top >= 0 && box.height <= 4 * rem
+                    && box.bottom <= last.getBoundingClientRect().top
+                    && summary.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+            })()"#).await;
+            assert_eq!(reachable, true, "selection at {width} with {face}");
+            browser.click("#library-changes summary").await;
+            browser.wait_for("document.querySelector('#monitor').getBoundingClientRect().top >= 0 && document.querySelector('#monitor').getBoundingClientRect().bottom <= innerHeight",10).await;
+            browser.assert_on_screen("open editor").await;
+            browser.click("#library-changes summary").await;
+        }
+    }
+    browser
+        .assert_clean("select the last of a hundred titles")
+        .await;
+}
+
+#[tokio::test]
 async fn cutoff_unmet_lists_only_monitored_files_below_the_target() {
     let world = World::start("series-cutoff").await;
     let id = world.add(526, "any", "all").await;
