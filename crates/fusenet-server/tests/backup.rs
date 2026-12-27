@@ -371,6 +371,22 @@ mod two_in_one_second {
 mod when_it_cannot_be_made {
     use super::*;
 
+    #[tokio::test]
+    async fn a_backup_rejects_settings_or_local_secrets_the_server_cannot_open() {
+        let rig = rig(true).await;
+        std::fs::write(rig.config(), "[web]\nlisten = 'invalid'").unwrap();
+        assert!(rig.back_up(NOW).await.is_err());
+        std::fs::write(rig.config(), CONFIG).unwrap();
+        std::fs::write(
+            rig.data().join("secrets.toml"),
+            "[web]\nunknown = 'sensitive'",
+        )
+        .unwrap();
+        let failure = rig.back_up(NOW).await.unwrap_err();
+        assert!(!failure.to_string().contains("sensitive"));
+        assert!(names(&rig.data().join("backups")).is_empty());
+    }
+
     const CHILD_DIR: &str = "FUSENET_TEST_INTERRUPTED_BACKUP";
 
     #[test]

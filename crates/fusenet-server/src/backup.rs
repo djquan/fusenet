@@ -208,6 +208,41 @@ fn stamp(now: Timestamp) -> String {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn rotation_counts_only_complete_untouched_daily_copies_and_keeps_the_newest() {
+        use crate::store::{DataDirLock, testing::TempDir};
+        let temp = TempDir::new("daily-rotation");
+        let root = temp.path();
+        let config = root.join("config.toml");
+        fs::write(&config, "[web]\n").unwrap();
+        let store = Store::open(DataDirLock::acquire(root).unwrap()).unwrap();
+        let at = |day| Timestamp::from_secs(day * 86_400);
+        let manual = create(&store, root, &config, at(0)).await.unwrap();
+        let mut days = Vec::new();
+        for day in 1..=6 {
+            days.push(scheduled(&store, root, &config, at(day)).await.unwrap());
+        }
+        let backups = root.join("backups");
+        let upgrade = backups.join("fusenet-v32-123.db");
+        fs::write(&upgrade, b"previous").unwrap();
+        fs::remove_file(days[0].join("config.toml")).unwrap();
+        fs::write(days[1].join("notes"), b"mine").unwrap();
+        let moved = root.join("moved");
+        fs::rename(&days[2], &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &days[2]).unwrap();
+        prune(&days[5], 2).await.unwrap();
+        assert!(manual.is_dir() && upgrade.is_file());
+        assert!(days[0].is_dir() && days[1].join("notes").is_file());
+        assert!(days[2].is_symlink() && moved.join("config.toml").is_file());
+        assert!(!days[3].exists());
+        assert!(days[4].is_dir() && days[5].is_dir());
+        // Protect the freshly verified snapshot even after a clock correction.
+        let fresh = scheduled(&store, root, &config, at(1)).await.unwrap();
+        prune(&fresh, 1).await.unwrap();
+        assert!(fresh.is_dir() && !days[4].exists() && !days[5].exists());
+        store.shutdown().await.unwrap();
+    }
+
     #[test]
     fn the_stamp_is_the_second_in_utc_with_every_field_padded() {
         for (secs, want) in [
