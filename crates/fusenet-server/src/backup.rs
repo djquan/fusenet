@@ -246,6 +246,57 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn rotation_leaves_the_last_good_copy_when_the_new_copy_is_missing() {
+        use crate::store::{DataDirLock, testing::TempDir};
+        let temp = TempDir::new("daily-missing");
+        let root = temp.path();
+        let config = root.join("config.toml");
+        fs::write(&config, "[web]\n").unwrap();
+        let store = Store::open(DataDirLock::acquire(root).unwrap()).unwrap();
+        let old = scheduled(&store, root, &config, Timestamp::from_secs(0))
+            .await
+            .unwrap();
+        let fresh = scheduled(&store, root, &config, Timestamp::from_secs(86_400))
+            .await
+            .unwrap();
+        fs::rename(&fresh, root.join("moved")).unwrap();
+        let result = prune(&fresh, 1).await;
+        assert!(old.join("config.toml").is_file());
+        assert!(result.is_err());
+        store.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn rotation_spares_edited_settings_and_files_with_the_names_of_backup_files() {
+        use crate::store::{DataDirLock, testing::TempDir};
+        let temp = TempDir::new("daily-edits");
+        let root = temp.path();
+        let config = root.join("config.toml");
+        fs::write(&config, "[web]\n").unwrap();
+        let store = Store::open(DataDirLock::acquire(root).unwrap()).unwrap();
+        let mut days = Vec::new();
+        for day in 1..=5 {
+            days.push(
+                scheduled(&store, root, &config, Timestamp::from_secs(day * 86_400))
+                    .await
+                    .unwrap(),
+            );
+        }
+        fs::write(days[0].join("config.toml"), "[web]\n# kept for migration\n").unwrap();
+        fs::write(days[1].join("secrets.toml"), "# added later\n").unwrap();
+        let extra = days[2].join("nzb");
+        fs::create_dir(&extra).unwrap();
+        fs::write(extra.join(format!("{}.nzb", "a".repeat(64))), b"retained").unwrap();
+        prune(&days[4], 1).await.unwrap();
+        assert!(days[0].join("config.toml").is_file());
+        assert!(days[1].join("secrets.toml").is_file());
+        assert!(extra.is_dir());
+        assert!(!days[3].exists());
+        assert!(days[4].join("config.toml").is_file());
+        store.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn rotation_counts_only_complete_untouched_daily_copies_and_keeps_the_newest() {
         use crate::store::{DataDirLock, testing::TempDir};
         let temp = TempDir::new("daily-rotation");
