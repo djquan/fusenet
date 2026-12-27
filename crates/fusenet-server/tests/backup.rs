@@ -130,6 +130,20 @@ mod what_a_backup_holds {
     }
 
     #[tokio::test]
+    async fn the_queue_directory_cannot_be_replaced_by_a_link_during_uptime() {
+        let rig = rig(false).await;
+        let nzb = rig.data().join("nzb");
+        let moved = rig.data().join("moved");
+        std::fs::rename(&nzb, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &nzb).unwrap();
+        assert!(rig.back_up(NOW).await.is_err());
+        assert!(names(&rig.data().join("backups")).is_empty());
+        std::fs::remove_file(&nzb).unwrap();
+        std::fs::rename(&moved, &nzb).unwrap();
+        assert!(rig.back_up(NOW).await.unwrap().join("nzb").is_dir());
+    }
+
+    #[tokio::test]
     async fn missing_corrupt_or_linked_queue_files_cannot_publish_a_backup() {
         let rig = rig(false).await;
         let live = rig.data().join("nzb");
@@ -437,6 +451,19 @@ mod when_it_cannot_be_made {
         )
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn devices_cannot_stand_in_for_the_settings_or_local_secrets() {
+        let rig = rig(false).await;
+        let secrets = rig.data().join("secrets.toml");
+        std::os::unix::fs::symlink("/dev/null", &secrets).unwrap();
+        assert!(rig.back_up(NOW).await.is_err(), "device as secrets");
+        std::fs::remove_file(secrets).unwrap();
+        std::fs::remove_file(rig.config()).unwrap();
+        std::os::unix::fs::symlink("/dev/null", rig.config()).unwrap();
+        assert!(rig.back_up(NOW).await.is_err(), "device as settings");
+        assert!(names(&rig.data().join("backups")).is_empty());
     }
 
     #[tokio::test]
