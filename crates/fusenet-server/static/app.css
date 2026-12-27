@@ -5920,6 +5920,18 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
 .release-comparison {
   color: var(--ink-soft);
   white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.release-comparison summary {
+  cursor: pointer;
+  color: var(--ink);
+  padding-block: var(--space-2);
+}
+
+.release-comparison ul {
+  margin: 0 0 var(--space-2);
+  padding-inline-start: 1.25rem;
 }
 
 .library-roots,

@@ -8,6 +8,76 @@ use crate::{Quality, Resolution, Source};
 /// How long after its first file an episode or a movie is upgraded, in seconds: 14 days.
 pub const WINDOW_SECS: i64 = 14 * 86_400;
 
+/// The first preference that separates two eligible releases.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Preference {
+    Resolution,
+    Score,
+    Format,
+    Size,
+    Source,
+    Revision,
+    Coverage,
+    Indexer,
+    Posted,
+    Order,
+}
+
+/// The sort key shared by the watcher and the release comparison. Smaller wins.
+/// Equal keys keep the original order of the offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Rank {
+    resolution: Reverse<u8>,
+    score: Reverse<i32>,
+    format_fallback: bool,
+    size: u64,
+    source_fallback: bool,
+    source: u8,
+    revision: Reverse<u8>,
+    coverage: Reverse<usize>,
+    priority: u8,
+    posted: i64,
+}
+
+impl Rank {
+    /// The sum of the matching custom format weights.
+    pub fn score(self) -> i32 {
+        self.score.0
+    }
+
+    /// The first field that differs, in sort order.
+    pub fn decider(self, other: Self) -> Preference {
+        if self.resolution != other.resolution {
+            Preference::Resolution
+        } else if self.score != other.score {
+            Preference::Score
+        } else if self.format_fallback != other.format_fallback {
+            Preference::Format
+        } else if self.size != other.size {
+            Preference::Size
+        } else if (self.source_fallback, self.source) != (other.source_fallback, other.source) {
+            Preference::Source
+        } else if self.revision != other.revision {
+            Preference::Revision
+        } else if self.coverage != other.coverage {
+            Preference::Coverage
+        } else if self.priority != other.priority {
+            Preference::Indexer
+        } else if self.posted != other.posted {
+            Preference::Posted
+        } else {
+            Preference::Order
+        }
+    }
+
+    pub(crate) fn for_offer(mut self, offer: &Offer, coverage: usize) -> Self {
+        self.coverage = Reverse(coverage);
+        self.priority = offer.priority;
+        self.posted = offer.posted.unwrap_or(i64::MAX);
+        self
+    }
+}
+
 /// What a show or a movie is wanted in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Wish {
@@ -139,21 +209,26 @@ impl Wish {
     pub(crate) fn offer_rank(
         &self,
         picture: Picture,
-        format: (Reverse<i32>, bool, u64),
-    ) -> impl Ord + use<> {
+        (score, format_fallback, size): (Reverse<i32>, bool, u64),
+    ) -> Rank {
         let Picture { quality, revision } = picture;
         let resolution = match self.resolution.base() {
             ResolutionFilter::Any => liked(quality.resolution),
             _ => Reverse(quality.resolution as u8),
         };
         let fallback = matches!(self.resolution.base(), ResolutionFilter::Profile(profile) if !profile.prefers(quality.source));
-        (
+        Rank {
             resolution,
-            format,
-            fallback,
-            source_rank(quality.source),
-            Reverse(revision),
-        )
+            score,
+            format_fallback,
+            size,
+            source_fallback: fallback,
+            source: source_rank(quality.source),
+            revision: Reverse(revision),
+            coverage: Reverse(0),
+            priority: 0,
+            posted: 0,
+        }
     }
 }
 
