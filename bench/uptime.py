@@ -70,9 +70,10 @@ def finish(app, job, name, payload):
     while True:
         slots = app.api(mode="history", limit=10)["history"]["slots"]
         found = next((slot for slot in slots if slot["nzo_id"] == job), None)
-        if found:
-            if found["status"] != "Completed":
-                raise RuntimeError(f"{app.label} ended with {found['status']}")
+        # History includes jobs still moving files or running a script.
+        if found and found["status"] == "Failed":
+            raise RuntimeError(f"{app.label} failed {name}")
+        if found and found["status"] == "Completed":
             break
         if app.process.poll() is not None or time.monotonic() >= deadline:
             raise RuntimeError(f"{app.label} did not finish {name}")
