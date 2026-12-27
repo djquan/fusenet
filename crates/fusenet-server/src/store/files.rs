@@ -28,13 +28,34 @@ pub(crate) fn prepare_private_dir(path: &Path) -> io::Result<()> {
     directory.set_permissions(fs::Permissions::from_mode(0o700))
 }
 
+/// A settings link may point to a regular file. A pipe or device must neither
+/// stall a backup nor silently produce an empty configuration.
+pub(crate) fn backup_settings(path: &Path) -> io::Result<Vec<u8>> {
+    use rustix::fs::{Mode, OFlags, open};
+    use std::io::Read;
+
+    let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK;
+    let file = File::from(open(path, flags, Mode::empty())?);
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let mut bytes = Vec::new();
+    file.take(meta.len().saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 != meta.len() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(bytes)
+}
+
 /// Only an absent secrets file is optional. A dangling link means its target
 /// could not be backed up, even though reading it also returns NotFound.
 pub(crate) fn backup_secrets(path: &Path) -> io::Result<Option<Vec<u8>>> {
     match fs::symlink_metadata(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error),
-        Ok(_) => fs::read(path).map(Some),
+        Ok(_) => backup_settings(path).map(Some),
     }
 }
 

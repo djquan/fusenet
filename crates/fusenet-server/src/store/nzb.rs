@@ -90,10 +90,15 @@ pub(super) fn stage(layout: &Layout, bytes: &[u8]) -> io::Result<StagedNzb> {
 /// Blocking. Only the bytes that produced the job's id may reach the engine.
 pub(crate) fn read_nzb(path: &Path, content: JobId) -> io::Result<Vec<u8>> {
     use crate::add::NZB_CAP;
-    use rustix::fs::{Mode, OFlags, open};
+    use rustix::fs::{Mode, OFlags, open, openat};
 
     let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
-    let file = fs::File::from(open(path, flags, Mode::empty())?);
+    // Checking the directory only on startup would follow a link swapped in
+    // later. Open the leaf relative to the directory we actually checked.
+    let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    let dir = open(parent, flags | OFlags::DIRECTORY, Mode::empty())?;
+    let file = fs::File::from(openat(dir, name, flags, Mode::empty())?);
     let meta = file.metadata()?;
     if !meta.is_file() || meta.len() > NZB_CAP as u64 {
         return Err(io::ErrorKind::InvalidData.into());

@@ -23,7 +23,7 @@ use fusenet_newznab::civil_from_days;
 
 use crate::domain::Timestamp;
 use crate::store::files::{
-    backup_secrets, create_new_private, prepare_private_dir, restrict, sync_dir,
+    backup_secrets, backup_settings, create_new_private, prepare_private_dir, restrict, sync_dir,
 };
 use crate::store::{Store, StoreError, backup_queue, read_nzb};
 
@@ -158,7 +158,7 @@ async fn fill(
                 fs::read_to_string(&path).map_err(io_error("read", &path))
             })
             .transpose()?;
-        let bytes = fs::read(&config).map_err(io_error("read", &config))?;
+        let bytes = backup_settings(&config).map_err(io_error("read", &config))?;
         // The name config.toml marks the set complete. Persist the other entries before
         // publishing it so a crash cannot leave a partial file under that name.
         let unfinished = dir.join("unfinished");

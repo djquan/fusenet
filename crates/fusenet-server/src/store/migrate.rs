@@ -139,7 +139,7 @@ fn back_up(
                 Some(bytes) => bytes,
                 None => continue,
             },
-            _ => fs::read(file)?,
+            _ => files::backup_settings(file)?,
         };
         let mut copy = files::create_new_private(&unfinished)?;
         copy.write_all(&text)?;
