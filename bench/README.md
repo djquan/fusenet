@@ -27,3 +27,29 @@ Use a dedicated scratch directory for both tools. `pages.py` replaces the `base`
 python3 -I bench/busy.py --build OLD=OLD/fusenet --build NEW=target/release/fusenet \
   --examples target/release/examples --scratch ~/fusenet-bench/busy --other /a/folder/on/another/disk
 ```
+
+## Sustained uptime and restore drills
+
+Build the release CLI and the test server's `serve` example as above. For a smoke test,
+run `python3 -I bench/uptime.py --scratch ~/fusenet-bench/uptime`. For 96 downloads
+five minutes apart, including a restore every half hour, run
+
+```sh
+python3 -I bench/uptime.py --scratch ~/fusenet-bench/uptime \
+  --cycles 96 --interval 300 --restore-every 6 > uptime.jsonl
+```
+
+The primary server stays up. Each cycle checks its health and queue, adds a fresh NZB,
+downloads from a local news server and compares the resulting file with the generated
+source. A drill takes a backup while the queue is paused, copies it to a fresh home
+and starts a second server with its own port, work directory and output. The drill
+relocates the test job's saved output path in the disposable database. The second
+server must accept the original key and finish that exact job with the right bytes.
+No live configuration, indexer or external news server is needed.
+
+Each JSON line records the primary PID, resident memory (MiB), CPU time (cumulative
+milliseconds), threads, file descriptors, sockets, read calls, bytes written and
+database and WAL sizes. Compare like phases, allow for SQLite checkpoints, and use
+the interval from one completion to the next cycle's start to inspect idle CPU.
+An exit code of zero and a final `finish` record mean every check passed. The run
+uses a new private temporary directory under the scratch path and removes it on exit.
