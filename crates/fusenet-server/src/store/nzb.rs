@@ -9,6 +9,35 @@ use fusenet::JobId;
 
 use super::files::{self, Layout};
 
+/// Read the queue from the independent snapshot. The live queue can already have
+/// moved on by the time VACUUM finishes. Visit one content id at a time.
+pub(crate) fn backup_queue(
+    database: &Path,
+    mut visit: impl FnMut(JobId) -> io::Result<()>,
+) -> Result<(), super::StoreError> {
+    use rusqlite::{Connection, OpenFlags};
+    let db = Connection::open_with_flags(
+        database,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    let check: String = db.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+    if check != "ok" || db.prepare("PRAGMA foreign_key_check")?.exists([])? {
+        return Err(
+            io::Error::new(io::ErrorKind::InvalidData, "backup integrity check failed").into(),
+        );
+    }
+    let mut query = db.prepare(
+        "SELECT DISTINCT lower(hex(content)) FROM job WHERE phase != 'finished' AND content IS NOT NULL",
+    )?;
+    let mut rows = query.query([])?;
+    while let Some(row) = rows.next()? {
+        let id = JobId::from_hex(&row.get::<_, String>(0)?)
+            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
+        visit(id)?;
+    }
+    Ok(())
+}
+
 /// An NZB written to `nzb/tmp/` and synced: the only thing [`Store::add_job`] takes as the job's
 /// file. Its name is the hash of its bytes, so the file and its content id cannot disagree.
 ///

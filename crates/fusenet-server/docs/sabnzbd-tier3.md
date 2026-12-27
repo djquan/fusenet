@@ -329,6 +329,7 @@ Where this differs from 4.5.4:
 backups/                        0700
   fusenet-0.1.0-2027.01.15_08.00.00/   0700
     fusenet.db                  0600  VACUUM INTO a file made empty, through a reader
+    nzb/<content>.nzb           0600  one per distinct queued input in a private directory
     secrets.toml                0600  when the data directory has one
     config.toml                 0600  written last
 ```
@@ -338,7 +339,7 @@ backups/                        0700
 - **The settings and the secrets are read and written again, not copied**, so a `config.toml` of mode 0644 gives a backup of 0600, and a symlinked one gives a file.
 - **`config.toml` is last**, so a directory that has it finished. A backup that fails, on any file, removes its directory and answers `{"value":{"result":false,"message":false}}`, with the warning `the backup could not be made` in the log. A `backups/` that someone else made open is closed to 0700, and one that is unwritable for its owner is written by its owner after the chmod; a data directory that cannot be written, or a file where `backups/` goes, fails.
 - **The message is the absolute path of the directory.** A request cannot choose where a backup goes: 4.5.4 uses `backup_dir` or the complete folder, and no parameter of this one is read.
-- **There is no restore.** Copy `fusenet.db` into an empty data directory and the settings beside it.
+- **Queued inputs follow the snapshot.** Fusenet checks the saved database and verifies each queued NZB against the content ID in that copy. See [Restore a backup](../../../docs/library-and-automation.md#restore-a-backup).
 - **A backup holds every secret there is**, the keys, the password hash and the news server passwords. The modes are the protection, and neither the answer nor the log holds any of them (the answer is a path).
 
 ### Decisions of this part

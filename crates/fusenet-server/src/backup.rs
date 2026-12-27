@@ -1,6 +1,6 @@
 //! A backup of the data (`config&name=create_backup`, HP21 of `docs/web-server/plan.md`): one
 //! directory under `<data_dir>/backups/` named `fusenet-<version>-<YYYY.MM.DD_HH.MM.SS>` (UTC),
-//! holding a consistent copy of the database, `secrets.toml` when there is one, and the settings
+//! holding a consistent copy of the database, queued NZBs, optional `secrets.toml`, and the settings
 //! file. It holds every secret there is, so the `backups/` directory and each backup are 0700 and
 //! each file 0600, whatever the mode of the file it copies.
 //!
@@ -8,12 +8,12 @@
 //!   backups/                       0700
 //!     fusenet-0.1.0-2027.01.15_08.00.00/      0700, made by mkdir, so a name taken is a name taken
 //!       fusenet.db                 0600, VACUUM INTO a file made empty (`Store::copy_database`)
+//!       nzb/<content>.nzb          0600, once per queued NZB, in a 0700 directory if needed
 //!       secrets.toml               0600, if the data directory has one
 //!       config.toml                0600, renamed from unfinished last, once all files are synced
 //! ```
 //!
-//! A backup that fails leaves nothing behind. There is no restore: copy `fusenet.db` into an empty
-//! data directory and the settings beside it by hand.
+//! To restore, see `docs/library-and-automation.md`.
 
 use std::fs;
 use std::io::{self, Write};
@@ -25,7 +25,7 @@ use crate::domain::Timestamp;
 use crate::store::files::{
     backup_secrets, create_new_private, prepare_private_dir, restrict, sync_dir,
 };
-use crate::store::{Store, StoreError};
+use crate::store::{Store, StoreError, backup_queue, read_nzb};
 
 /// How many backups of one second there may be. A server that makes this many in a second is not
 /// one a person asked.
@@ -44,8 +44,8 @@ pub enum BackupError {
         /// What the OS said.
         source: io::Error,
     },
-    /// The database could not be copied.
-    #[error("the database could not be copied: {0}")]
+    /// The database or one of its queued inputs could not be copied or verified.
+    #[error("cannot back up the database and queue: {0}")]
     Store(#[from] StoreError),
     /// The task that makes the directory stopped.
     #[error("the backup task stopped")]
@@ -105,6 +105,24 @@ async fn fill(
     store.copy_database(&dir.join("fusenet.db")).await?;
     let (dir, data_dir, config) = (dir.to_owned(), data_dir.to_owned(), config.to_owned());
     blocking(move || {
+        let nzb = dir.join("nzb");
+        let mut created = false;
+        backup_queue(&dir.join("fusenet.db"), |content| {
+            if !created {
+                make_private_directory(&nzb)?;
+                created = true;
+            }
+            let name = format!("{content}.nzb");
+            let target = nzb.join(&name);
+            let bytes = read_nzb(&data_dir.join("nzb").join(name), content)?;
+            write_synced(&target, &bytes)?;
+            drop(bytes);
+            read_nzb(&target, content)?;
+            Ok(())
+        })?;
+        if created {
+            sync_dir(&nzb).map_err(io_error("sync", &nzb))?;
+        }
         let secrets = data_dir.join("secrets.toml");
         if let Some(bytes) = backup_secrets(&secrets).map_err(io_error("read", &secrets))? {
             write_private(&dir.join("secrets.toml"), &bytes)?;
@@ -164,9 +182,13 @@ fn make_private_directory(dir: &Path) -> io::Result<()> {
 
 /// A new file of mode 0600 with these bytes in it, synced.
 fn write_private(path: &Path, bytes: &[u8]) -> Result<(), BackupError> {
-    let mut file = create_new_private(path).map_err(io_error("create", path))?;
-    file.write_all(bytes).map_err(io_error("write", path))?;
-    file.sync_all().map_err(io_error("sync", path))
+    write_synced(path, bytes).map_err(io_error("write", path))
+}
+
+fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = create_new_private(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
 }
 
 /// `YYYY.MM.DD_HH.MM.SS`, in UTC.
