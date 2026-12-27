@@ -2725,6 +2725,15 @@ async fn a_search_makes_its_button_busy_and_its_end_draws_all_it_touched_and_say
 
     // Several that end at once are one notice, and one that could not be made is an error.
     let (url, _) = poller(&html).unwrap();
+    // A whole-show search only asks the held indexer for monitored episodes.
+    // Without one it can finish before we even ask for The Dundies.
+    world
+        .db()
+        .execute(
+            "UPDATE episode SET monitored = 1 WHERE id = ?1",
+            [diversity],
+        )
+        .unwrap();
     world.htmx(&format!("/series/{id}/search"), &[]).await;
     world
         .htmx(&format!("/series/{id}/episode/{dundies}/search"), &[])
