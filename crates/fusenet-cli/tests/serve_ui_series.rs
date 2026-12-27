@@ -3727,16 +3727,18 @@ async fn editing_the_last_title_is_in_reach_after_scrolling_and_unfolding() {
             browser
                 .eval("window.scrollTo(0, document.body.scrollHeight); true")
                 .await;
-            let reachable = browser.eval(r#"(() => {
+            let control = browser.eval(r#"(() => {
                 const summary = document.querySelector('#library-changes summary');
                 const box = summary.getBoundingClientRect();
                 const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
                 const last = document.querySelector('.bulk-pick:last-child input');
-                return last.checked && box.top >= 0 && box.height <= 4 * rem
+                const reachable = last.checked && box.top >= 0 && box.height <= 4 * rem
                     && box.bottom <= last.getBoundingClientRect().top
                     && summary.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+                return {reachable, height:box.height/rem, label:summary.innerText.trim()};
             })()"#).await;
-            assert_eq!(reachable, true, "selection at {width} with {face}");
+            assert_eq!(control["reachable"], true, "{width} {face}: {control}");
+            assert_eq!(control["label"], "Edit 1 selected");
             browser.click("#library-changes summary").await;
             browser.wait_for("document.querySelector('#monitor').getBoundingClientRect().top >= 0 && document.querySelector('#monitor').getBoundingClientRect().bottom <= innerHeight",10).await;
             browser.assert_on_screen("open editor").await;
