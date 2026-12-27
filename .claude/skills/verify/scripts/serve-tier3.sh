@@ -227,8 +227,15 @@ backup=$(jq -r '.value.message' <<< "$answer")
 expect "t3-backup: create_backup answers {\"value\":{\"result\":true,\"message\":<a directory under backups/>}}" \
   test "$(jq -r '.value.result' <<< "$answer")" = true -a -d "$backup" -a "$(dirname "$backup")" = "$backups" \
     -a "$(basename "$backup" | grep -cE '^fusenet-[0-9.]+-[0-9]{4}\.[0-9]{2}\.[0-9]{2}_[0-9]{2}\.[0-9]{2}\.[0-9]{2}$')" = 1
-expect "t3-backup: backups/ and the backup are mode 700, the database and the settings are 600, and there is nothing else" \
-  test "$(stat -c %a "$backups" "$backup")" = "$(printf '700\n700')" -a "$(stat -c '%a %n' "$backup"/* | sed "s|$backup/||" | tr '\n' ' ')" = '600 config.toml 600 fusenet.db '
+expect "t3-backup: the directories are private and the database and settings are 600" \
+  test "$(stat -c %a "$backups" "$backup")" = "$(printf '700\n700')" -a "$(stat -c '%a %n' "$backup"/* | sed "s|$backup/||" | tr '\n' ' ')" = '600 config.toml 600 fusenet.db 700 nzb '
+queued=$(db_at "$backup/fusenet.db" "SELECT DISTINCT lower(hex(content)) || '.nzb' FROM job WHERE phase != 'finished' AND content IS NOT NULL ORDER BY 1")
+expect "t3-backup: the snapshot includes exactly the NZBs its queue references" \
+  test -n "$queued" -a "$(ls "$backup/nzb")" = "$queued"
+for nzb in "$backup"/nzb/*.nzb; do
+  expect "t3-backup: each NZB is private and matches its id" \
+    test "$(stat -c %a "$nzb")" = 600 -a "$(sha256sum "$nzb" | cut -d' ' -f1)" = "$(basename "$nzb" .nzb)"
+done
 expect "t3-backup: the copy of the database lists the same $(wc -l <<< "$db_before") jobs, ids and names, as the server's" \
   test "$(wc -l <<< "$db_before")" -ge 2 -a "$(db_at "$backup/fusenet.db" 'SELECT nzo_id, name FROM job ORDER BY nzo_id')" = "$db_before"
 expect "t3-backup: the copy of the settings holds the full key (a backup holds every secret, and nothing says so but its mode)" \
