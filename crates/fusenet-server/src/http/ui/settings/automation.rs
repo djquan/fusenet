@@ -7,6 +7,7 @@ use crate::{
         reply,
         ui::{Chrome, Visit},
     },
+    store::MetaKey,
 };
 use askama::Template;
 use axum::{
@@ -24,6 +25,7 @@ struct Page<'a> {
     saved: bool,
     warning: bool,
     status: String,
+    last_backup: Option<String>,
 }
 
 fn read(v: &Visit, fields: &[(String, String)]) -> Option<Plan> {
@@ -32,6 +34,10 @@ fn read(v: &Visit, fields: &[(String, String)]) -> Option<Plan> {
         period: value("period"),
         quota: value("quota"),
         backup: value("backup"),
+        keep: match field(fields, "keep").trim() {
+            "" => None,
+            text => Some(text.parse().ok()?),
+        },
         ..Plan::default()
     };
     if !matches!(plan.period.as_str(), "day" | "week" | "month") {
@@ -77,7 +83,7 @@ pub(super) async fn run(
     let mut warning = false;
     let mut plan = if save {
         let Some(plan) = read(v, fields) else {
-            return reply::text(StatusCode::BAD_REQUEST, "Invalid time, speed or quota");
+            return reply::text(StatusCode::BAD_REQUEST, "Invalid schedule");
         };
         let now = Timestamp::now();
         match plan.apply(app.store(), app.live(), now, true).await {
@@ -96,6 +102,9 @@ pub(super) async fn run(
             return busy();
         };
         plan
+    };
+    let Ok(last_backup) = app.store().meta(MetaKey::LastBackup).await else {
+        return busy();
     };
     let providers = v
         .snap
@@ -125,6 +134,7 @@ pub(super) async fn run(
             saved: save,
             warning,
             status: engine.policy().summary(),
+            last_backup: last_backup.and_then(|bytes| String::from_utf8(bytes).ok()),
         }),
     )
 }

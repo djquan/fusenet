@@ -35,7 +35,11 @@
 {% endfor %}
 </div></fieldset>
 <fieldset class="group"><legend>Daily backup</legend>
-<div class="fields"><label>Time · UTC<input type="time" name="backup" value="{{ plan.backup }}"></label></div>
+<div class="fields">
+<label>Time · UTC<input type="time" name="backup" value="{{ plan.backup }}"></label>
+<label>Copies to keep<input type="number" id="keep" name="keep" min="1" max="365" required value="{{ plan.copies() }}"></label>
+</div>
+{% if let Some(day) = last_backup %}<p class="hint">Last backup · {{ day }} UTC</p>{% endif %}
 </fieldset>
 <p class="actions"><button type="submit" class="btn btn--primary" data-busy="Saving…">Save</button></p>
 </form>

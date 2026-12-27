@@ -15,7 +15,7 @@ Fusenet needs the configured settings file to make a backup. If `secrets.toml` i
 | Before a database upgrade | Files with the same prefix, such as `fusenet-v32-1798175419.config.toml`, optional `.secrets.toml` and `.db`. The number after `v` is the old schema version. Fusenet writes the database last. |
 | Scheduled or requested through the API | A directory named for the Fusenet version and UTC time. It contains `fusenet.db`, `nzb/` when queued jobs have NZBs, optional `secrets.toml` and `config.toml`. Fusenet writes the configuration last. |
 
-If two backups share a timestamp, a numeric suffix distinguishes them. Keep each set together. Skip any backup directory that contains `unfinished` or lacks `config.toml`. Check that the settings are complete before restoring, especially for older backups where a crash could leave a partial `config.toml`.
+If two backups share a timestamp, a numeric suffix distinguishes them. Keep each set together. Scheduled copies have a hidden `.daily` marker for rotation. To keep one indefinitely, copy the entire directory outside `backups/`. Skip any backup directory that contains `unfinished` or lacks `config.toml`. Check that the settings are complete before restoring, especially for older backups where a crash could leave a partial `config.toml`.
 
 1. Stop the service. Keep the current configuration and the entire data directory together, including `fusenet.db-wal` and `fusenet.db-shm` if present. Leave that copy untouched.
 2. Prepare an empty data directory for the restored server. Copy the snapshot database there as `fusenet.db`. Leave out SQLite side files from other databases.
@@ -25,7 +25,7 @@ If two backups share a timestamp, a numeric suffix distinguishes them. Keep each
 
 If a job reports **NZB file lost**, check for a missing file or a copy whose contents no longer match its name. Restore the original NZB or upload it again. Renaming a different NZB to match the old filename will not recover the job.
 
-Fusenet opens the copied database read-only, checks SQLite integrity and foreign keys and verifies every queued NZB against its content ID before publishing the backup. Jobs still fetching their NZB have only their database record. Back up unfinished downloads, media, history NZBs and external secrets separately. Keep a copy on a different disk in case this one fails. A rollback loses database changes made after the snapshot and leaves newer media files on disk. Never run the two versions against the same folders at once.
+Before publishing each backup, Fusenet parses the saved settings and local secrets, opens the copied database read-only, checks SQLite integrity and foreign keys and verifies every queued NZB against its content ID. The checks run locally without resolving external credentials or contacting providers. Jobs still fetching their NZB have only their database record. Back up unfinished downloads, media, history NZBs and external secrets separately. Keep a copy on a different disk in case this one fails. A rollback loses database changes made after the snapshot and leaves newer media files on disk. Never run the two versions against the same folders at once.
 
 ## Bring in existing files
 
@@ -69,7 +69,7 @@ Open **Settings → Downloads → Schedules, quotas and backups**. Times and res
 
 - Save up to eight bandwidth windows. For example, set weekdays from `17:00` to `22:00` to `5MB/s`, or enter `pause`. A window crossing midnight belongs to the day it starts. Equal times cover 24 hours. The lowest active speed limit wins, including the manual limit.
 - Set one reset period for all quotas. Daily resets happen at midnight, weekly resets on Monday and monthly resets on the first. Blank limits are disabled. For example, `800GB` under **All servers** limits total traffic and `50GB` next to one provider limits that provider. A provider at its limit drops out of rotation. Quotas use periodically recorded wire bytes, so a transfer can exceed its allowance between checks.
-- Set a daily backup time. A server started after that time catches up once for the day. Copies under `backups/` in the data directory include the database, queued NZBs, configuration and local secrets file if present. Protect them like the live configuration. Media and external secret files need separate backups. Copies accumulate until you move or remove them. Clear the time to stop automatic backups.
+- Set a daily backup time. A server started after that time catches up once for the day. Copies under `backups/` in the data directory include the database, queued NZBs, configuration and local secrets file if present. Protect them like the live configuration. Media and external secret files need separate backups. Choose how many daily copies to keep (1–365, default 7). After a new backup passes verification, Fusenet removes older daily copies above that limit. Manual backups, snapshots taken before upgrades and older unmarked copies stay in place. Clear the time to stop automatic backups and rotation.
 
 ## Process files and notify other services
 

@@ -27,6 +27,9 @@ use crate::store::files::{
 };
 use crate::store::{Store, StoreError, backup_queue, read_nzb};
 
+mod retention;
+pub(crate) use retention::prune;
+
 /// How many backups of one second there may be. A server that makes this many in a second is not
 /// one a person asked.
 const SAME_SECOND: u32 = 1000;
@@ -47,6 +50,9 @@ pub enum BackupError {
     /// The database or one of its queued inputs could not be copied or verified.
     #[error("cannot back up the database and queue: {0}")]
     Store(#[from] StoreError),
+    /// The saved settings or secrets cannot be parsed. Never log their contents.
+    #[error("the saved settings or secrets are invalid")]
+    InvalidSettings,
     /// The task that makes the directory stopped.
     #[error("the backup task stopped")]
     Stopped,
@@ -70,11 +76,30 @@ pub async fn create(
     config: &Path,
     now: Timestamp,
 ) -> Result<PathBuf, BackupError> {
+    snapshot(store, data_dir, config, now, false).await
+}
+
+pub(crate) async fn scheduled(
+    store: &Store,
+    data_dir: &Path,
+    config: &Path,
+    now: Timestamp,
+) -> Result<PathBuf, BackupError> {
+    snapshot(store, data_dir, config, now, true).await
+}
+
+async fn snapshot(
+    store: &Store,
+    data_dir: &Path,
+    config: &Path,
+    now: Timestamp,
+    daily: bool,
+) -> Result<PathBuf, BackupError> {
     let made = {
         let data_dir = data_dir.to_owned();
         blocking(move || make_directory(&data_dir, now)).await?
     };
-    match fill(store, &made, data_dir, config).await {
+    match fill(store, &made, data_dir, config, daily.then_some(now)).await {
         Ok(()) => Ok(made),
         Err(error) => {
             let unfinished = made.clone();
@@ -101,6 +126,7 @@ async fn fill(
     dir: &Path,
     data_dir: &Path,
     config: &Path,
+    daily: Option<Timestamp>,
 ) -> Result<(), BackupError> {
     store.copy_database(&dir.join("fusenet.db")).await?;
     let (dir, data_dir, config) = (dir.to_owned(), data_dir.to_owned(), config.to_owned());
@@ -124,14 +150,25 @@ async fn fill(
             sync_dir(&nzb).map_err(io_error("sync", &nzb))?;
         }
         let secrets = data_dir.join("secrets.toml");
-        if let Some(bytes) = backup_secrets(&secrets).map_err(io_error("read", &secrets))? {
-            write_private(&dir.join("secrets.toml"), &bytes)?;
-        }
+        let local = backup_secrets(&secrets).map_err(io_error("read", &secrets))?;
+        let saved_secrets = local
+            .map(|bytes| {
+                let path = dir.join("secrets.toml");
+                write_private(&path, &bytes)?;
+                fs::read_to_string(&path).map_err(io_error("read", &path))
+            })
+            .transpose()?;
         let bytes = fs::read(&config).map_err(io_error("read", &config))?;
         // The name config.toml marks the set complete. Persist the other entries before
         // publishing it so a crash cannot leave a partial file under that name.
         let unfinished = dir.join("unfinished");
         write_private(&unfinished, &bytes)?;
+        let saved = fs::read_to_string(&unfinished).map_err(io_error("read", &unfinished))?;
+        fusenet_config::ConfigFile::check_backup(&saved, saved_secrets.as_deref())
+            .map_err(|_| BackupError::InvalidSettings)?;
+        if let Some(now) = daily {
+            retention::mark(&dir, now)?;
+        }
         sync_dir(&dir).map_err(io_error("sync", &dir))?;
         let settings = dir.join("config.toml");
         fs::rename(&unfinished, &settings).map_err(io_error("rename", &settings))?;
@@ -216,7 +253,7 @@ mod tests {
         let config = root.join("config.toml");
         fs::write(&config, "[web]\n").unwrap();
         let store = Store::open(DataDirLock::acquire(root).unwrap()).unwrap();
-        let at = |day| Timestamp::from_secs(day * 86_400);
+        let at = |day: i64| Timestamp::from_secs(day * 86_400);
         let manual = create(&store, root, &config, at(0)).await.unwrap();
         let mut days = Vec::new();
         for day in 1..=6 {

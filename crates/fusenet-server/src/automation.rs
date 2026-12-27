@@ -35,6 +35,8 @@ pub(crate) struct Plan {
     pub quota: String,
     pub providers: BTreeMap<String, String>,
     pub backup: String,
+    #[serde(default)]
+    pub keep: Option<u16>,
 }
 
 fn minute(text: &str) -> Option<i64> {
@@ -123,6 +125,10 @@ impl Policy {
 }
 
 impl Plan {
+    pub fn copies(&self) -> u16 {
+        self.keep.unwrap_or(7)
+    }
+
     pub async fn load(store: &Store) -> Result<Self, StoreError> {
         match store.meta(MetaKey::Automation).await? {
             None => Ok(Self {
@@ -145,7 +151,7 @@ impl Plan {
 
     pub fn policy(&self, now: Timestamp, days: &[DayCount]) -> Option<Policy> {
         let mut state = Policy::default();
-        if self.windows.len() > WINDOWS {
+        if self.windows.len() > WINDOWS || !(1..=365).contains(&self.copies()) {
             return None;
         }
         for w in &self.windows {
@@ -242,9 +248,11 @@ impl Plan {
             return Ok(());
         }
         let startup = app.startup();
-        crate::backup::create(store, &startup.data_dir, &startup.config_path, now).await?;
+        let copy =
+            crate::backup::scheduled(store, &startup.data_dir, &startup.config_path, now).await?;
+        // A cleanup error must not cause a new snapshot on every quota tick.
         store.set_meta(MetaKey::LastBackup, day).await?;
-        Ok(())
+        crate::backup::prune(&copy, self.copies()).await
     }
 }
 

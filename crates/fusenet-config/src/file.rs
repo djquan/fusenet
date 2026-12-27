@@ -72,6 +72,16 @@ pub struct ConfigFile {
 }
 
 impl ConfigFile {
+    /// Check a saved settings file and its local secrets without following paths
+    /// back into the live data directory or resolving external credentials.
+    pub fn check_backup(settings: &str, secrets: Option<&str>) -> Result<(), ConfigError> {
+        Settings::parse(settings)?;
+        if let Some(text) = secrets {
+            parse_secrets(text)?;
+        }
+        Ok(())
+    }
+
     /// Reads and checks the settings file at `path`, and `<data_dir>/secrets.toml` if there
     /// is one.
     pub fn open(path: impl Into<PathBuf>, env: Env) -> Result<Self, ConfigError> {
