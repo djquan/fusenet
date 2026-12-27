@@ -284,6 +284,15 @@ fn sought_sql() -> String {
     )
 }
 
+/// Monitored movies available now, without a file or a live grab.
+pub(super) fn missing_ids() -> String {
+    format!(
+        "SELECT m.id FROM movie m WHERE m.monitored = 1 AND m.file IS NULL \
+         AND {} <= ?1 AND NOT {FETCHED}",
+        sought_sql()
+    )
+}
+
 /// Whether the movie whose id is the SQL `movie` is held at the time `now`, in SQL.
 fn held_sql(movie: &str, now: &str) -> String {
     format!(

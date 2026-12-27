@@ -25,6 +25,21 @@ pub(crate) struct BelowCutoff {
     pub count: u32,
 }
 
+/// The same file eligibility on Wanted and in the library editor.
+pub(super) fn cutoff_files(kind: LibraryKind) -> String {
+    let (table, item) = match kind {
+        LibraryKind::Series => (
+            "series s JOIN episode e ON e.series = s.id AND e.monitored = 1 AND e.number IS NOT NULL",
+            "e",
+        ),
+        LibraryKind::Movies => ("movie s", "s"),
+    };
+    format!(
+        "FROM {table} WHERE s.monitored AND s.upgrade AND {item}.file IS NOT NULL AND {}",
+        below_sql(item, "s.resolution")
+    )
+}
+
 impl Store {
     pub(crate) async fn below_cutoff(
         &self,
@@ -34,19 +49,15 @@ impl Store {
         offset: u32,
     ) -> Result<Vec<BelowCutoff>, StoreError> {
         self.inner.readers.read(move |conn| {
-            let (table, item, numbers) = match kind {
-                LibraryKind::Series => (
-                    "series s JOIN episode e ON e.series = s.id AND e.monitored = 1 AND e.number IS NOT NULL",
-                    "e", "e.id, e.season, e.number",
-                ),
-                LibraryKind::Movies => ("movie s", "s", "NULL, NULL, NULL"),
+            let (item, numbers) = match kind {
+                LibraryKind::Series => ("e", "e.id, e.season, e.number"),
+                LibraryKind::Movies => ("s", "NULL, NULL, NULL"),
             };
             let query = format!(
                 "SELECT s.title, s.id, {numbers}, {item}.file_quality, s.resolution, \
                     coalesce({item}.file_first > ?1 - {window}, 0), count(*) OVER (), {item}.file_release \
-                 FROM {table} WHERE s.monitored AND s.upgrade AND {item}.file IS NOT NULL \
-                    AND {below} ORDER BY s.title COLLATE NOCASE, s.id, 4, 5 LIMIT ?2 OFFSET ?3",
-                below = below_sql(item, "s.resolution"), window = window_sql("s.resolution"),
+                 {files} ORDER BY s.title COLLATE NOCASE, s.id, 4, 5 LIMIT ?2 OFFSET ?3",
+                files = cutoff_files(kind), window = window_sql("s.resolution"),
             );
             let mut statement = conn.prepare(&query)?;
             let results = statement.query_map(params![now, limit, offset], |row| {

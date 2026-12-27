@@ -5877,6 +5877,46 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   }
 }
 
+#library-filter {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin-block: var(--space-4);
+}
+
+#library-filter label {
+  flex: 1 1 10rem;
+  min-inline-size: 0;
+}
+
+#library-filter :is(input, select) {
+  display: block;
+  width: 100%;
+  margin-block-start: var(--space-1);
+}
+
+#library-changes {
+  background: var(--panel);
+  margin-bottom: var(--space-2);
+  border-radius: .5rem;
+}
+
+#library-changes summary {
+  padding: var(--space-3);
+  cursor: pointer;
+  font-weight: 600;
+}
+
+#library-selection {
+  margin-inline-start: var(--space-2);
+  font-weight: normal;
+}
+
+#library-changes .actions {
+  padding: 0 var(--space-3) var(--space-3);
+}
+
 .bulk-pick {
   display: flex;
   align-items: center;

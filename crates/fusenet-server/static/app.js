@@ -915,6 +915,34 @@
     });
   }
 
+  // A library edit posts only the checkboxes on this page. Navigation and
+  // filtering use a separate form, so they cannot submit pending edits.
+  const libraryEdit = document.getElementById('library-edit');
+  if (libraryEdit) {
+    const page = document.getElementById('pick-page');
+    const count = document.getElementById('library-selection');
+    const boxes = [...libraryEdit.querySelectorAll('input[name="pick"]')];
+    const changes = document.getElementById('library-changes');
+    const apply = changes.querySelector('button[type="submit"]');
+    const fields = [...changes.querySelectorAll('select, input')];
+    const update = () => {
+      const selected = boxes.filter((box) => box.checked).length;
+      page.checked = selected === boxes.length;
+      page.indeterminate = selected > 0 && !page.checked;
+      count.textContent = selected + ' selected';
+      apply.disabled = !selected || !fields.some((field) => field.value.trim());
+    };
+    page.parentElement.hidden = false;
+    page.addEventListener('change', () => {
+      for (const box of boxes) box.checked = page.checked;
+      update();
+    });
+    libraryEdit.addEventListener('input', (event) => { if (event.target !== page) update(); });
+    libraryEdit.addEventListener('change', update);
+    window.addEventListener('pageshow', update);
+    update();
+  }
+
   // The Queue's toolbar and selection. The count, the search box and the category filter work on
   // the rows the page has, and the rows that arrive by the stream are filtered the same way. The
   // filters live in the address, with History's names (search=, category=). The selection is a
