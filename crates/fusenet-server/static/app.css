@@ -1511,6 +1511,13 @@ a[data-f="category"]:hover,
   display: none;
 }
 
+/* The name and comparison share one grid cell when the table becomes a list. */
+@media (width > 76rem) {
+  .release-title {
+    display: contents;
+  }
+}
+
 /* That a release is a cam stands beside its name, and on a phone first of its facts. */
 .release-cam {
   margin-left: var(--space-2);
@@ -1878,8 +1885,13 @@ a.chip {
     display: contents;
   }
 
-  .release .row-name {
+  .release-title {
     grid-column: 1 / -1;
+    min-width: 0;
+  }
+
+  .release-title .row-name {
+    display: block;
   }
 
   .result-sources {
@@ -2033,7 +2045,7 @@ a.chip {
     padding-block: var(--space-3);
   }
 
-  .release .row-name {
+  .release-title {
     grid-column: facts / act;
   }
 
@@ -5146,6 +5158,7 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
 
   .season-head {
     gap: var(--space-2);
+    min-height: var(--control);
   }
 
   .season-actions {
