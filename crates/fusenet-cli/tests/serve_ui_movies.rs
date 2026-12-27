@@ -1495,12 +1495,65 @@ async fn a_comparison_names_the_rule_that_beats_a_preferred_source_without_grabb
         page.contains("Best on page") && page.contains("Score 7"),
         "{page}"
     );
-    assert!(page.contains("Higher format score"), "{page}");
+    assert!(page.contains("Higher format score · 7 vs 0"), "{page}");
+    let winner = page
+        .split_once("href=\"#release-")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    let row = page
+        .split_once(&format!("id=\"release-{winner}\""))
+        .unwrap()
+        .1
+        .split("</tr>")
+        .next()
+        .unwrap();
+    assert!(
+        row.contains("Best on page") && row.contains("x265"),
+        "{row}"
+    );
     assert!(
         page.contains("+10 x265") && page.contains("-3 group:GOOD"),
         "{page}"
     );
     assert!(!page.contains("group:ABSENT"));
+    assert_eq!(world.stored("(SELECT COUNT(*) FROM movie_grab)"), "0");
+}
+
+#[tokio::test]
+async fn the_comparison_shows_why_an_equal_resolution_file_would_change() {
+    let world = World::start("compare-scored-upgrade", Some(TMDB_KEY)).await;
+    world.list(&[]);
+    let rules = [
+        ("resolution", "balanced"),
+        ("upgrade", "1"),
+        ("formats", "+6 HEVC"),
+        ("score_cutoff", "10"),
+    ];
+    let added = world.htmx("/movies/add/603", &rules).await;
+    assert_eq!(added.status, 200, "{}", added.text());
+    world
+        .until("/movies/1", |page| page.contains("Not found"))
+        .await;
+    world.db().execute(
+        "UPDATE movie SET file='Film.mkv', file_quality='1080p WEB-DL', file_size=100, \
+         file_release='Quiet.Harbor.1080p.WEB-DL.x264-OLD', file_first=unixepoch(), file_at=unixepoch() WHERE tmdb=603",
+        [],
+    ).unwrap();
+    world.list(&[
+        ("1080p.WEB-DL.HEVC-NEW", 0),
+        ("1080p.WEB-DL.x264.PROPER-FIX", 1),
+    ]);
+    let req = world
+        .visit
+        .get("/search?q=quiet&compare=movie-1")
+        .header("HX-Request", "true");
+    let html = support::markup::unescape(&world.stack.serve.send(&req).await.text());
+    assert!(html.contains("Upgrade · Score 0 → 6"), "{html}");
+    assert!(html.contains("Upgrade · Revision 1 → 2"), "{html}");
+    assert!(!html.contains("1080p WEB-DL → 1080p WEB-DL"));
     assert_eq!(world.stored("(SELECT COUNT(*) FROM movie_grab)"), "0");
 }
 
