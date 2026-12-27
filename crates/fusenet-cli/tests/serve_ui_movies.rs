@@ -1344,6 +1344,8 @@ async fn search_compares_each_release_with_the_movies_rules_without_a_grab() {
     let page = world.stack.serve.send(&req).await.text();
     assert!(page.contains("Rejected by rule 2"), "{page}");
     assert!(page.contains("Score 10 below 15"), "{page}");
+    assert!(page.contains("reject group:PLAIN"), "{page}");
+    assert!(page.contains("+10 x265"), "{page}");
     assert_eq!(world.stored("(SELECT COUNT(*) FROM movie_grab)"), "0");
     assert!(
         support::markup::unescape(&world.page("/movies/1").await)
@@ -1355,6 +1357,41 @@ async fn search_compares_each_release_with_the_movies_rules_without_a_grab() {
         page.contains("1 below cutoff") && page.contains("720p WEB-DL"),
         "{page}"
     );
+}
+
+#[tokio::test]
+async fn a_comparison_names_the_rule_that_beats_a_preferred_source_without_grabbing() {
+    let world = World::start("compare-order", Some(TMDB_KEY)).await;
+    world.list(&[]);
+    let rules = [
+        ("resolution", "balanced"),
+        ("formats", "+10 x265\n-3 group:GOOD\n+20 group:ABSENT"),
+    ];
+    let added = world.htmx("/movies/add/603", &rules).await;
+    assert_eq!(added.status, 200, "{}", added.text());
+    world
+        .until("/movies/1", |page| page.contains("Not found"))
+        .await;
+    world.list(&[
+        ("1080p.WEB-DL.x264-PLAIN", 0),
+        ("1080p.BluRay.x265-GOOD", 1),
+    ]);
+    let req = world
+        .visit
+        .get("/search?q=quiet&compare=movie-1")
+        .header("HX-Request", "true");
+    let page = support::markup::unescape(&world.stack.serve.send(&req).await.text());
+    assert!(
+        page.contains("Best on page") && page.contains("Score 7"),
+        "{page}"
+    );
+    assert!(page.contains("Higher format score"), "{page}");
+    assert!(
+        page.contains("+10 x265") && page.contains("-3 group:GOOD"),
+        "{page}"
+    );
+    assert!(!page.contains("group:ABSENT"));
+    assert_eq!(world.stored("(SELECT COUNT(*) FROM movie_grab)"), "0");
 }
 
 #[tokio::test]
