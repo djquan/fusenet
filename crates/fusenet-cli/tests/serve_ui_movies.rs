@@ -1523,6 +1523,67 @@ async fn a_comparison_names_the_rule_that_beats_a_preferred_source_without_grabb
 }
 
 #[tokio::test]
+async fn a_fold_keeps_the_comparison_open_and_the_winner_in_reach() {
+    let Some(browser) = Browser::start(344, 830, "dark").await else {
+        return;
+    };
+    let world = World::start("compare-fold", Some(TMDB_KEY)).await;
+    world.list(&[]);
+    let rules = [("resolution", "balanced"), ("formats", "+10 x265")];
+    assert_eq!(world.htmx("/movies/add/603", &rules).await.status, 200);
+    world
+        .until("/movies/1", |page| page.contains("Not found"))
+        .await;
+    world.list(&[
+        ("1080p.WEB-DL.x264-PLAIN", 0),
+        ("1080p.WEB-DL.x265-BEST", 1),
+    ]);
+    let base = format!("http://{}", world.stack.serve.addr);
+    browser.sign_in(&base, &world.visit.session).await;
+    browser.goto(&format!("{base}/movies/1")).await;
+    browser.click(".compare-link").await;
+    browser
+        .wait_for("document.querySelector('details.release-comparison a')", 10)
+        .await;
+    browser
+        .click("details.release-comparison:has(a) summary")
+        .await;
+    for face in support::browser::FACES {
+        browser.face(face).await;
+        for width in [344, 854, 740, 320] {
+            browser
+                .call(json!({"cmd":"viewport","width":width,"height":756,"mobile":true}))
+                .await;
+            browser.assert_on_screen("release reasons").await;
+            let boxes = browser
+                .eval(
+                    r#"(() => {
+                const why = document.querySelector('details.release-comparison[open]');
+                const row = why.closest('tr');
+                const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+                const box = el => el.getBoundingClientRect();
+                const title = box(row.querySelector('.row-name'));
+                const facts = box(row.querySelector('.release-facts'));
+                return [box(why).width >= title.width - 1, box(why).bottom <= facts.top + 1,
+                    box(why.querySelector('a')).height >= 2 * rem];
+            })()"#,
+                )
+                .await;
+            assert_eq!(boxes, json!([true, true, true]), "width {width}, {face}");
+        }
+    }
+    browser.click("details.release-comparison[open] a").await;
+    browser
+        .wait_for(
+            "document.querySelector('tr.release:target')?.innerText.includes('Best on page')",
+            10,
+        )
+        .await;
+    assert_eq!(world.stored("(SELECT COUNT(*) FROM movie_grab)"), "0");
+    browser.assert_clean("jump to winning release").await;
+}
+
+#[tokio::test]
 async fn the_comparison_shows_why_an_equal_resolution_file_would_change() {
     let world = World::start("compare-scored-upgrade", Some(TMDB_KEY)).await;
     world.list(&[]);
