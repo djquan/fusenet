@@ -925,6 +925,10 @@
     const changes = document.getElementById('library-changes');
     const apply = changes.querySelector('button[type="submit"]');
     const fields = [...changes.querySelectorAll('select, input')];
+    changes.addEventListener('toggle', () => {
+      // Opening unpins the summary. Bring its fields back from above the list.
+      if (changes.open && changes.getBoundingClientRect().top < 0) changes.scrollIntoView();
+    });
     const update = () => {
       const selected = boxes.filter((box) => box.checked).length;
       page.checked = selected === boxes.length;

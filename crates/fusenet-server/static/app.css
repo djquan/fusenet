@@ -5896,16 +5896,43 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   margin-block-start: var(--space-1);
 }
 
+#library-edit > .list-head {
+  align-items: center;
+  justify-content: space-between;
+  padding-block-end: var(--space-1);
+  border: 0;
+}
+
+#library-edit > .list-head .count {
+  margin: 0;
+}
+
 #library-changes {
   background: var(--panel);
   margin-bottom: var(--space-2);
   border-radius: .5rem;
 }
 
+/* Only pin the closed control. On a short screen the full form needs
+   the page's scroll, especially with the keyboard up. */
+#library-edit:has(.bulk-pick :checked) #library-changes:not([open]) {
+  position: sticky;
+  top: env(safe-area-inset-top, 0px);
+  z-index: 1;
+  box-shadow: 0 1px 0 var(--edge);
+}
+
+#library-changes .fields {
+  padding-inline: var(--space-3);
+  gap: var(--space-3);
+  grid-template-columns: repeat(auto-fit, minmax(min(12rem, 100%), 1fr));
+}
+
 #library-changes summary {
   padding: var(--space-3);
   cursor: pointer;
   font-weight: 600;
+  min-height: var(--control);
 }
 
 #library-selection {
@@ -5919,6 +5946,7 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
 
 .bulk-pick {
   display: flex;
+  scroll-margin-top: 4rem;
   align-items: center;
   gap: .85rem;
   min-block-size: 3.5rem;
