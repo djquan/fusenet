@@ -23,7 +23,7 @@ struct Page<'a> {
     days: &'static [&'static str],
     providers: Vec<(String, String)>,
     saved: bool,
-    warning: bool,
+    warning: Option<&'static str>,
     status: String,
     last_backup: Option<String>,
 }
@@ -78,9 +78,8 @@ pub(super) async fn run(
 ) -> Response<Body> {
     let app = &v.app;
     let engine = app.live().engine();
-    let _guard = engine.automation.lock().await;
+    let mut daily = engine.automation.lock().await;
     let busy = || reply::text(StatusCode::SERVICE_UNAVAILABLE, "Schedule unavailable");
-    let mut warning = false;
     let mut plan = if save {
         let Some(plan) = read(v, fields) else {
             return reply::text(StatusCode::BAD_REQUEST, "Invalid schedule");
@@ -91,10 +90,7 @@ pub(super) async fn run(
             Ok(false) => {}
             Err(_) => return busy(),
         }
-        if let Err(error) = plan.backup_if_due(app, now).await {
-            tracing::warn!(%error,"scheduled backup failed");
-            warning = true;
-        }
+        daily.check(&plan, app, now, true).await;
         engine.schedule_changed.notify_one();
         plan
     } else {
@@ -132,7 +128,7 @@ pub(super) async fn run(
             days: &DAYS,
             providers,
             saved: save,
-            warning,
+            warning: daily.warning(),
             status: engine.policy().summary(),
             last_backup: last_backup.and_then(|bytes| String::from_utf8(bytes).ok()),
         }),

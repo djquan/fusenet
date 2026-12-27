@@ -408,7 +408,7 @@ fn machine_names() -> Vec<String> {
 #[derive(Debug, Clone)]
 pub struct EngineSlot {
     policy: Arc<Mutex<crate::automation::Policy>>,
-    pub(crate) automation: Arc<tokio::sync::Mutex<()>>,
+    pub(crate) automation: Arc<tokio::sync::Mutex<crate::automation::DailyBackup>>,
     pub(crate) schedule_changed: Arc<tokio::sync::Notify>,
     slot: Arc<watch::Sender<Option<Engine>>>,
     /// Counts the times the settings' servers were replaced.

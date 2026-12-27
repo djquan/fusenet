@@ -225,18 +225,86 @@ impl Plan {
         }
         Ok(live.install_policy(policy))
     }
+}
 
-    pub async fn backup_if_due(
-        &self,
+/// Serialized with schedule edits so a save and the scheduler never publish
+/// two copies for one day. The store retains the last success across restarts.
+#[derive(Debug, Default)]
+pub(crate) enum DailyBackup {
+    #[default]
+    Waiting,
+    Failed(Timestamp),
+    Saved {
+        day: i64,
+        cleanup_failed: bool,
+    },
+}
+
+impl DailyBackup {
+    fn ready(&self, now: Timestamp) -> bool {
+        match self {
+            Self::Waiting => true,
+            Self::Saved { day, .. } => now.secs().div_euclid(86_400) > *day,
+            Self::Failed(at) => !(0..900).contains(&now.secs().saturating_sub(at.secs())),
+        }
+    }
+
+    pub(crate) fn warning(&self) -> Option<&'static str> {
+        match self {
+            Self::Failed(_) => Some("Backup failed"),
+            Self::Saved {
+                cleanup_failed: true,
+                ..
+            } => Some("Backup saved · Cleanup failed"),
+            _ => None,
+        }
+    }
+
+    pub(crate) async fn check(
+        &mut self,
+        plan: &Plan,
         app: &AppState,
         now: Timestamp,
-    ) -> Result<(), crate::backup::BackupError> {
-        let Some(at) = minute(&self.backup) else {
-            return Ok(());
+        saving: bool,
+    ) {
+        let Some(at) = minute(&plan.backup) else {
+            *self = Self::Waiting;
+            return;
         };
-        if now.secs().rem_euclid(86400) / 60 < at {
-            return Ok(());
+        let retry = saving && matches!(self, Self::Failed(_));
+        if now.secs().rem_euclid(86_400) / 60 < at || (!retry && !self.ready(now)) {
+            return;
         }
+        let day = now.secs().div_euclid(86_400);
+        let copy = match Self::snapshot(app, now).await {
+            Ok(Some(path)) => path,
+            Ok(None) => {
+                *self = Self::Saved {
+                    day,
+                    cleanup_failed: false,
+                };
+                return;
+            }
+            Err(error) => {
+                tracing::warn!(%error, "scheduled backup failed");
+                *self = Self::Failed(now);
+                return;
+            }
+        };
+        let result = crate::backup::prune(&copy, plan.copies()).await;
+        if let Err(error) = &result {
+            tracing::warn!(%error, "scheduled backup saved but cleanup failed");
+        }
+        *self = Self::Saved {
+            day,
+            cleanup_failed: result.is_err(),
+        };
+    }
+
+    async fn snapshot(
+        app: &AppState,
+        now: Timestamp,
+    ) -> Result<Option<std::path::PathBuf>, crate::backup::BackupError> {
         let day = Calendar::of(now).today;
         let store = app.store();
         if store
@@ -245,14 +313,13 @@ impl Plan {
             .as_deref()
             .is_some_and(|d| d >= day.as_bytes())
         {
-            return Ok(());
+            return Ok(None);
         }
         let startup = app.startup();
         let copy =
             crate::backup::scheduled(store, &startup.data_dir, &startup.config_path, now).await?;
-        // A cleanup error must not cause a new snapshot on every quota tick.
         store.set_meta(MetaKey::LastBackup, day).await?;
-        crate::backup::prune(&copy, self.copies()).await
+        Ok(Some(copy))
     }
 }
 
@@ -274,15 +341,13 @@ pub(crate) async fn run(app: AppState) {
 }
 
 async fn tick(app: &AppState) -> Result<bool, StoreError> {
-    let _guard = app.live().engine().automation.lock().await;
+    let mut daily = app.live().engine().automation.lock().await;
     let now = Timestamp::now();
     let plan = Plan::load(app.store()).await?;
     if plan.apply(app.store(), app.live(), now, false).await? {
         app.dispatcher().wake();
     }
-    if let Err(error) = plan.backup_if_due(app, now).await {
-        tracing::warn!(%error,"scheduled backup failed");
-    }
+    daily.check(&plan, app, now, false).await;
     Ok(!plan.providers.is_empty() || !plan.quota.is_empty())
 }
 
