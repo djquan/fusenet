@@ -5936,7 +5936,6 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
 }
 
 #library-selection {
-  margin-inline-start: var(--space-2);
   font-weight: normal;
 }
 
