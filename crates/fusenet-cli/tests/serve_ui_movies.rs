@@ -1325,6 +1325,94 @@ async fn following_an_actor_imports_the_cast_and_can_be_stopped_from_discover() 
 }
 
 #[tokio::test]
+async fn a_stale_cutoff_page_shows_the_last_files_and_keeps_the_real_total() {
+    let world = World::start("cutoff-pages", Some(TMDB_KEY)).await;
+    world.db().execute_batch(
+        "WITH RECURSIVE titles(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM titles WHERE n<101)
+         INSERT INTO movie(tmdb,title,status,folder,resolution,upgrade,monitored,added,file,file_size,file_quality)
+         SELECT n,printf('Evening %03d',n),'Released',printf('Film %03d',n),'balanced',1,1,1,
+           'Film.mkv',100,'720p WEB-DL' FROM titles",
+    ).unwrap();
+    let path = "/movies/wanted?cutoff=1&page=4294967295";
+    let html = world.page(path).await;
+    assert!(html.contains("101 below cutoff") && html.contains("Page 2 of 2"));
+    assert!(html.contains("Evening 101") && !html.contains("Evening 100"));
+    world
+        .db()
+        .execute("UPDATE movie SET monitored=0 WHERE tmdb=101", [])
+        .unwrap();
+    let html = world.page("/movies/wanted?cutoff=1&page=2").await;
+    assert!(html.contains("100 below cutoff") && html.contains("Evening 100"));
+    assert!(!html.contains("Evening 101") && !html.contains("Page 2 of"));
+}
+
+#[tokio::test]
+async fn wanted_opens_the_matching_editor_and_the_cutoff_fits_a_cover_screen() {
+    let Some(browser) = Browser::start(344, 800, "dark").await else {
+        return;
+    };
+    let world = World::start("cutoff-phone", Some(TMDB_KEY)).await;
+    world.list(&[]);
+    world.add(603).await;
+    world.add(604).await;
+    let url = format!("http://{}", world.stack.serve.addr);
+    browser.sign_in(&url, &world.visit.session).await;
+    for (query, scope) in [("", "missing"), ("?cutoff=1", "cutoff")] {
+        if scope == "cutoff" {
+            world.db().execute("UPDATE movie SET file='Film.mkv', file_quality='720p WEB-DL', file_size=100, upgrade=1, resolution='balanced' WHERE tmdb=603", []).unwrap();
+        }
+        browser.goto(&format!("{url}/movies/wanted{query}")).await;
+        assert_eq!(
+            browser
+                .eval("!!document.querySelector('form[action$=\"/library/manage\"] button')")
+                .await,
+            true,
+            "{scope}"
+        );
+        for face in support::browser::FACES {
+            browser.face(face).await;
+            for width in [344, 854, 740, 320] {
+                browser
+                    .call(json!({"cmd":"viewport","width":width,"height":770,"mobile":true}))
+                    .await;
+                browser
+                    .assert_on_screen(&format!("wanted {scope} {face} {width}"))
+                    .await;
+                if scope == "cutoff" {
+                    let readable = browser.eval(r#"(() => {
+                        const row = document.querySelector('.cutoff-table tbody tr');
+                        const [name, held, target] = [...row.cells].map(cell => cell.getBoundingClientRect());
+                        const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+                        return held.width > 7 * rem && target.width > 7 * rem &&
+                            (innerWidth > 25 * rem || name.bottom <= held.top + 1);
+                    })()"#).await;
+                    assert_eq!(readable, true, "{face}, width {width}");
+                }
+            }
+        }
+        browser
+            .click("form[action$='/library/manage'] button")
+            .await;
+        browser
+            .wait_for("document.querySelectorAll('.bulk-pick').length===1", 10)
+            .await;
+        assert_eq!(
+            browser
+                .eval("document.querySelector('#library-filter [name=scope]').value")
+                .await,
+            scope
+        );
+        assert_eq!(
+            browser
+                .eval("document.querySelector('.bulk-pick strong').innerText")
+                .await,
+            "Quiet Harbor"
+        );
+    }
+    browser.assert_clean("edit from Wanted").await;
+}
+
+#[tokio::test]
 async fn editing_missing_movies_omits_future_releases_and_present_files() {
     let world = World::start("edit-missing", Some(TMDB_KEY)).await;
     world.list(&[]);

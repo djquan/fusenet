@@ -3752,6 +3752,8 @@ async fn editing_the_last_title_is_in_reach_after_scrolling_and_unfolding() {
 async fn cutoff_unmet_lists_only_monitored_files_below_the_target() {
     let world = World::start("series-cutoff").await;
     let id = world.add(526, "any", "all").await;
+    let missing = world.get("/series/wanted").await.text();
+    assert!(missing.contains("name=\"scope\" value=\"missing\""));
     let first = world.episode(id, 1, 1);
     world.give_file(first, "720p WEB-DL");
     world.give_file(world.episode(id, 1, 2), "1080p WEB-DL");
@@ -3764,6 +3766,7 @@ async fn cutoff_unmet_lists_only_monitored_files_below_the_target() {
     assert_eq!(world.htmx(&path, &rules).await.status, 204);
     let page = world.get("/series/wanted?cutoff=1").await.text();
     assert!(page.contains("1 below cutoff"), "{page}");
+    assert!(page.contains("name=\"scope\" value=\"cutoff\""));
     let filtered = world
         .form(
             "/settings/library/manage",
