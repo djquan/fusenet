@@ -5,7 +5,8 @@
 {% block content %}
 {% call s::series_head(chrome.base) %}{% endcall %}
 {% call m::tabs(tabs, "Series") %}{% endcall %}
-<div class="list-head" data-list>{% call s::wanted_total(count, false) %}{% endcall %}<a class="btn btn--quiet" href="{{ chrome.base }}/series/wanted?cutoff=1">Cutoff unmet</a></div>
+<div class="list-head" data-list>{% call s::wanted_total(count, false) %}{% endcall %}<a class="btn btn--quiet" href="{{ chrome.base }}/series/wanted?cutoff=1">Cutoff unmet</a>
+{% if !groups.is_empty() %}{% call s::edit_library(chrome, "series", "missing") %}{% endcall %}{% endif %}</div>
 {% call s::poller(chrome.base, poller, false) %}{% endcall %}
 {% if !groups.is_empty() %}<div id="wanted" class="seasons" hx-include="#series-asked">
 {% for group in groups %}{% call s::wanted_group(chrome.base, group) %}{% endcall %}

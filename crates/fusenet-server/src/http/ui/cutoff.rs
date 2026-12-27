@@ -14,7 +14,7 @@ struct Page<'a> {
     chrome: &'a Chrome,
     section: &'static str,
     tabs: Vec<Tab>,
-    path: &'static str,
+    source: &'static str,
     rows: Vec<BelowCutoff>,
     count: u32,
     page: u32,
@@ -23,17 +23,17 @@ struct Page<'a> {
 
 pub(super) async fn page(visit: &Visit, chrome: &Chrome, kind: LibraryKind) -> Response<Body> {
     const LIMIT: u32 = 100;
-    let (section, tabs, path, now) = match kind {
+    let (section, tabs, source, now) = match kind {
         LibraryKind::Series => (
             "Series",
             series::view::tabs(&visit.base, "Wanted"),
-            "/series",
+            "series",
             visit.app.series().clock().now(),
         ),
         LibraryKind::Movies => (
             "Movies",
             movies::view::tabs(&visit.base, "Wanted"),
-            "/movies",
+            "movies",
             visit.app.movies().clock().now(),
         ),
     };
@@ -60,17 +60,18 @@ pub(super) async fn page(visit: &Visit, chrome: &Chrome, kind: LibraryKind) -> R
         }
     };
     let count = rows.first().map_or(0, |row| row.count);
+    let pages = count.div_ceil(LIMIT);
     reply::html(
         StatusCode::OK,
         render(&Page {
             chrome,
             section,
             tabs,
-            path,
+            source,
             rows,
             count,
-            page,
-            pages: count.div_ceil(LIMIT),
+            page: page.min(pages.max(1)),
+            pages,
         }),
     )
 }

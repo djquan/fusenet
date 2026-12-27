@@ -5961,20 +5961,63 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
 }
 
 .cutoff-table {
+  width: 100%;
+  border-collapse: collapse;
   table-layout: fixed;
   overflow-wrap: anywhere;
+}
+
+.cutoff-table :is(th, td) {
+  padding: var(--space-3) var(--space-2) var(--space-3) 0;
+  text-align: left;
+  vertical-align: baseline;
+  border-bottom: 1px solid var(--rule);
+}
+
+.cutoff-table th,
+.cutoff-table td::before {
+  color: var(--ink-soft);
+  font-size: var(--text-small);
+  font-weight: 400;
 }
 
 .cutoff-table th:first-child {
   width: 40%;
 }
 
-@media (max-width: 40rem) {
-  .cutoff-table {
-    font-size: var(--text-small);
+.cutoff-table a {
+  font-weight: 600;
+}
+
+@media (max-width: 60rem) {
+  .cutoff-table,
+  .cutoff-table tbody {
+    display: block;
   }
-  .cutoff-table :is(th, td) {
-    padding-inline: var(--space-1);
+  .cutoff-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .cutoff-table tbody tr {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(9rem, 100%), 1fr));
+    gap: var(--space-2);
+    padding-block: var(--space-3);
+    border-bottom: 1px solid var(--rule);
+  }
+  .cutoff-table td {
+    padding: 0;
+    border: 0;
+  }
+  .cutoff-table td:first-child {
+    grid-column: 1 / -1;
+  }
+  .cutoff-table td[data-label]::before {
+    content: attr(data-label);
+    display: block;
   }
 }
 

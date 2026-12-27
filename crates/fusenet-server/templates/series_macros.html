@@ -262,6 +262,14 @@
 <span class="season-count" id="wanted-{{ group.show }}-count"{% if oob %} hx-swap-oob="true"{% endif %}>{{ group.count }}</span>
 {%- endmacro -%}
 
+{%- macro edit_library(chrome, source, scope) -%}
+<form method="post" action="{{ chrome.base }}/settings/library/manage">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+<input type="hidden" name="scope" value="{{ scope }}">
+<button class="btn" name="source" value="{{ source }}">Edit</button>
+</form>
+{%- endmacro -%}
+
 {%- macro wanted_total(count, oob) -%}
 <p class="count" id="wanted-total" data-f="total"{% if oob %} hx-swap-oob="true"{% endif %}>{{ count }}</p>
 {%- endmacro -%}

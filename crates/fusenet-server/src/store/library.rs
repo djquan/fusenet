@@ -25,6 +25,42 @@ pub(crate) struct BelowCutoff {
     pub count: u32,
 }
 
+impl BelowCutoff {
+    fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        let filter = row
+            .get::<_, String>(6)?
+            .parse::<ResolutionFilter>()
+            .map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    6,
+                    rusqlite::types::Type::Text,
+                    Box::new(error),
+                )
+            })?;
+        let episode = match row.get::<_, Option<i64>>(2)? {
+            Some(id) => Some((id, row.get(3)?, row.get(4)?)),
+            None => None,
+        };
+        let mut quality: String = row.get(5)?;
+        let mut target = filter.cutoff().unwrap_or_default().to_string();
+        if let Some(limit) = filter.rules().score_cutoff()
+            && let Some(score) = held_score(row, 9, &filter)?
+        {
+            quality.push_str(&format!(" · Score {score}"));
+            target.push_str(&format!(" · Score {limit}"));
+        }
+        Ok(Self {
+            title: row.get(0)?,
+            series_or_movie: row.get(1)?,
+            episode,
+            quality,
+            target,
+            open: row.get(7)?,
+            count: row.get(8)?,
+        })
+    }
+}
+
 /// The same file eligibility on Wanted and in the library editor.
 pub(super) fn cutoff_files(kind: LibraryKind) -> String {
     let (table, item) = match kind {
@@ -59,28 +95,23 @@ impl Store {
                  {files} ORDER BY s.title COLLATE NOCASE, s.id, 4, 5 LIMIT ?2 OFFSET ?3",
                 files = cutoff_files(kind), window = window_sql("s.resolution"),
             );
-            let mut statement = conn.prepare(&query)?;
-            let results = statement.query_map(params![now, limit, offset], |row| {
-                let filter = row.get::<_, String>(6)?.parse::<fusenet_tv::choose::ResolutionFilter>()
-                    .map_err(|error| rusqlite::Error::FromSqlConversionFailure(6, rusqlite::types::Type::Text, Box::new(error)))?;
-                let episode = match row.get::<_, Option<i64>>(2)? {
-                    Some(id) => Some((id, row.get(3)?, row.get(4)?)),
-                    None => None,
-                };
-                let mut quality: String = row.get(5)?;
-                let mut target = filter.cutoff().unwrap_or_default().to_string();
-                if let Some(limit) = filter.rules().score_cutoff()
-                    && let Some(score) = held_score(row, 9, &filter)? {
-                    quality.push_str(&format!(" · Score {score}"));
-                    target.push_str(&format!(" · Score {limit}"));
+            let tx = conn.unchecked_transaction()?;
+            let mut statement = tx.prepare(&query)?;
+            let mut read = |offset| {
+                statement.query_map(params![now, limit, offset], BelowCutoff::from_row)?.collect::<rusqlite::Result<Vec<_>>>()
+            };
+            let mut rows = read(offset)?;
+            // Only a stale link needs a second count. Keep the count and the
+            // replacement page in the same snapshot as the original read.
+            if rows.is_empty() && offset > 0 && limit > 0 {
+                let count: u32 = tx.query_row(&format!("SELECT count(*) {}", cutoff_files(kind)), [], |r| r.get(0))?;
+                if count > 0 {
+                    rows = read((count - 1) / limit * limit)?;
                 }
-                Ok(BelowCutoff {
-                    title: row.get(0)?, series_or_movie: row.get(1)?, episode,
-                    quality, target,
-                    open: row.get(7)?, count: row.get(8)?,
-                })
-            })?;
-            Ok(results.collect::<Result<_, _>>()?)
+            }
+            drop(statement);
+            tx.commit()?;
+            Ok(rows)
         }).await
     }
 }
