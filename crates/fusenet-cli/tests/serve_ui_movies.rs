@@ -1325,6 +1325,28 @@ async fn following_an_actor_imports_the_cast_and_can_be_stopped_from_discover() 
 }
 
 #[tokio::test]
+async fn editing_missing_movies_omits_future_releases_and_present_files() {
+    let world = World::start("edit-missing", Some(TMDB_KEY)).await;
+    world.list(&[]);
+    world.add(603).await;
+    world.add(604).await;
+    let edit = "/settings/library/manage";
+    let fields = [("source", "movies"), ("scope", "missing")];
+    let html = world.form(edit, &fields).await.text();
+    assert!(html.contains("Quiet Harbor") && !html.contains("Low Tide"));
+    assert_eq!(html.matches("name=\"pick\"").count(), 1);
+    world.db().execute("UPDATE movie SET file='Film.mkv', file_quality='720p WEB-DL', file_size=100, upgrade=1, resolution='balanced' WHERE tmdb=603", []).unwrap();
+    let present = world.form(edit, &fields).await.text();
+    assert_eq!(present.matches("name=\"pick\"").count(), 0);
+    let cutoff = world
+        .form(edit, &[("source", "movies"), ("scope", "cutoff")])
+        .await
+        .text();
+    assert!(cutoff.contains("Quiet Harbor") && !cutoff.contains("Low Tide"));
+    assert_eq!(cutoff.matches("name=\"pick\"").count(), 1);
+}
+
+#[tokio::test]
 async fn search_compares_each_release_with_the_movies_rules_without_a_grab() {
     let world = World::start("compare-film", Some(TMDB_KEY)).await;
     world.list(&[
