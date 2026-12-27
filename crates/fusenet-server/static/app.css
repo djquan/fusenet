@@ -6034,10 +6034,24 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   overflow-wrap: anywhere;
 }
 
+.release:target {
+  outline: 2px solid var(--signal);
+  outline-offset: -2px;
+  scroll-margin-block: var(--space-4);
+}
+
+.release-comparison :is(summary, a) {
+  min-height: var(--row-control);
+  padding-block: var(--space-2);
+}
+
+.release-comparison a {
+  display: inline-block;
+}
+
 .release-comparison summary {
   cursor: pointer;
   color: var(--ink);
-  padding-block: var(--space-2);
 }
 
 .release-comparison ul {

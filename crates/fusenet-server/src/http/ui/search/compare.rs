@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use fusenet_tv::choose::{self, Offer, Rejection};
 use fusenet_tv::formats::Refusal;
 use fusenet_tv::movie::{self, Flaw};
-use fusenet_tv::upgrade::{Picture, Preference, Rank, Wish};
+use fusenet_tv::upgrade::{Held, Picture, Preference, Rank, Wish};
 
 use super::sources::Whose;
 use super::view::ResultRow;
@@ -56,7 +56,12 @@ pub(super) async fn annotate(
                             .iter()
                             .filter(|ep| hunt.wants.held.contains_key(ep))
                             .count();
-                        if upgrades > 0 {
+                        if let [episode] = episodes.as_slice()
+                            && let Some(file) = hunt.wants.held.get(episode)
+                        {
+                            row.reasons
+                                .push(change(file, candidate.picture, candidate.rank));
+                        } else if upgrades > 0 {
                             row.reasons
                                 .push(format!("Upgrades · {upgrades} of {count}"));
                         }
@@ -110,15 +115,7 @@ pub(super) async fn annotate(
                     }
                     Ok((picture, rank)) => {
                         if let Some(file) = held {
-                            let action = if file.replace {
-                                "Replacement"
-                            } else {
-                                "Upgrade"
-                            };
-                            row.reasons.push(format!(
-                                "{action} · {} → {}",
-                                file.picture.quality, picture.quality
-                            ));
+                            row.reasons.push(change(file, picture, rank));
                         }
                         scores(row, &wanted.wish, offer);
                         groups.record(best, index, rank);
@@ -130,6 +127,24 @@ pub(super) async fn annotate(
             Some(heading(&view.movie.title, &wanted.wish))
         }
     }
+}
+
+// Eligibility has already been decided by Wish. Show the change that
+// distinguishes the pictures even when both quality labels are identical.
+fn change(file: &Held, picture: Picture, rank: Rank) -> String {
+    let old = file.picture;
+    if file.replace {
+        return format!("Replacement · {} → {}", old.quality, picture.quality);
+    }
+    if old.quality == picture.quality && picture.revision > old.revision {
+        return format!("Upgrade · Revision {} → {}", old.revision, picture.revision);
+    }
+    if old.quality.resolution == picture.quality.resolution
+        && let Some(previous) = file.score
+    {
+        return format!("Upgrade · Score {previous} → {}", rank.score());
+    }
+    format!("Upgrade · {} → {}", old.quality, picture.quality)
 }
 
 fn heading(title: &str, wish: &Wish) -> String {
@@ -171,7 +186,11 @@ impl Contenders {
             for (position, &(other, loser)) in group.iter().enumerate().skip(1) {
                 let reason = match first.decider(other) {
                     Preference::Resolution => "Preferred resolution",
-                    Preference::Score => "Higher format score",
+                    Preference::Score => &format!(
+                        "Higher format score · {} vs {}",
+                        first.score(),
+                        other.score()
+                    ),
                     Preference::Format => "Preferred format",
                     Preference::Size => "Smaller known size",
                     Preference::Source => "Preferred source",
@@ -184,9 +203,8 @@ impl Contenders {
                 if position == 1 {
                     rows[winner].reasons.insert(0, reason.to_owned());
                 }
-                rows[loser]
-                    .reasons
-                    .insert(0, format!("Winning release · {reason}"));
+                rows[loser].winner = Some(rows[winner].id);
+                rows[loser].reasons.insert(0, reason.to_owned());
             }
         }
     }

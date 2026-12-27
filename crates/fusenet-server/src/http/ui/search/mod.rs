@@ -786,6 +786,7 @@ fn row_of(
         id: sources.best,
         comparison: String::new(),
         reasons: Vec::new(),
+        winner: None,
         query: sources.query(),
         title: item.title.clone(),
         indexer: indexer_name(settings, best.indexer),
