@@ -41,7 +41,7 @@ use super::titles::{Names, OTHERS_ASKED};
 use super::{ANIME_NEWZNAB_CATEGORY, Hunt, SeriesError, TV_NEWZNAB_CATEGORY};
 use crate::app::AppState;
 use crate::collect::offers::{Gone, Misses, has_indexer, offers, taken_since};
-use crate::collect::step::{Reach, Stopped};
+use crate::collect::step::{Picks, Reach, Stopped};
 use crate::domain::{Asker, GrabOrigin, SearchNote, SeriesId, Timestamp};
 use crate::indexers::Who;
 use crate::indexers::aggregate::{Post, Scope, Search};
@@ -100,8 +100,7 @@ pub(super) struct Begun {
     seasons: HashMap<u16, bool>,
     /// The episodes asked for by themselves.
     episodes: HashSet<(u16, u16)>,
-    /// The episodes that the releases it grabbed hold.
-    grabbed: u32,
+    picks: Picks,
     /// What it asked for in vain.
     misses: Misses,
 }
@@ -291,7 +290,7 @@ enum Answer {
     /// ended before every episode was on them (the search read [`PAGES_PER_SEARCH`], or a later
     /// page had no answer), and they held releases of the show numbered by episode or season,
     /// which [`choose`] can take.
-    Heard { grabbed: u32, deeper: bool },
+    Heard { picks: Picks, deeper: bool },
     /// The step's asks ran out before the search had read what it needs. Nothing was grabbed.
     Postponed,
     /// No indexer answered the first page, and none refused the request, which is an answer.
@@ -538,8 +537,10 @@ impl<'a> Hunter<'a> {
                 }
             };
             let Some(ask) = next(search.scope, &hunt, &begun) else {
-                break if begun.grabbed > 0 {
+                break if begun.picks.grabbed > 0 {
                     None
+                } else if begun.picks.delayed {
+                    Some(SearchNote::MinimumAge)
                 } else if begun.seasons.is_empty() {
                     Some(SearchNote::NothingWanted)
                 } else {
@@ -547,8 +548,9 @@ impl<'a> Hunter<'a> {
                 };
             };
             match self.ask(hunt, named, ask, asked).await? {
-                Answer::Heard { grabbed, deeper } => {
-                    begun.grabbed += grabbed;
+                Answer::Heard { picks, deeper } => {
+                    begun.picks.grabbed += picks.grabbed;
+                    begun.picks.delayed |= picks.delayed;
                     if self.misses.goes_on() {
                         self.wait(key, begun);
                         return Ok(Ran::Later);
@@ -564,7 +566,7 @@ impl<'a> Hunter<'a> {
                 }
             }
         };
-        self.over(&search, begun.grabbed, note).await
+        self.over(&search, begun.picks.grabbed, note).await
     }
 
     /// Keeps the search as it stands for the next step.
@@ -606,7 +608,7 @@ impl<'a> Hunter<'a> {
         let wanted = ask.sought(&hunt);
         if wanted.is_empty() {
             return Ok(Answer::Heard {
-                grabbed: 0,
+                picks: Picks::default(),
                 deeper: false,
             });
         }
@@ -647,8 +649,8 @@ impl<'a> Hunter<'a> {
                 || offers(&posts, |_| false)
                     .iter()
                     .any(|offer| choose::is_numbered_release(&hunt.show, numbers, offer)));
-        let grabbed = self.grab_best(hunt, named, &posts).await?;
-        Ok(Answer::Heard { grabbed, deeper })
+        let picks = self.grab_best(hunt, named, &posts).await?;
+        Ok(Answer::Heard { picks, deeper })
     }
 
     /// Reads the answer to `request` onto `posts`, a page at a time. A page is read while an episode
@@ -841,9 +843,9 @@ impl<'a> Hunter<'a> {
         mut hunt: Box<Hunt>,
         named: Named,
         posts: &[Post],
-    ) -> Result<u32, Stopped> {
+    ) -> Result<Picks, Stopped> {
         let mut failed: HashSet<String> = HashSet::new();
-        let mut grabbed = 0;
+        let mut outcome = Picks::default();
         loop {
             let offers = self.offers(&hunt, named, posts, &failed);
             let picks = self.choose(&hunt, &offers);
@@ -855,15 +857,17 @@ impl<'a> Hunter<'a> {
                     .filter_map(|(key, at)| Some((*hunt.episodes.get(&key)?, at)))
                     .collect();
                 if !times.is_empty() {
-                    self.app
+                    outcome.delayed |= self
+                        .app
                         .store()
                         .delay_episodes(times)
                         .await
-                        .reached("schedule delayed episodes")?;
+                        .reached("schedule delayed episodes")?
+                        .is_some();
                 }
             }
             if picks.is_empty() {
-                return Ok(grabbed);
+                return Ok(outcome);
             }
             let mut unhad = 0;
             for pick in &picks {
@@ -871,17 +875,17 @@ impl<'a> Hunter<'a> {
                     continue;
                 };
                 if self.grab(&hunt, post, pick).await? {
-                    grabbed += u32::try_from(pick.episodes.len()).unwrap_or(u32::MAX);
+                    outcome.grabbed += u32::try_from(pick.episodes.len()).unwrap_or(u32::MAX);
                 } else {
                     failed.extend(post.copies().map(|copy| copy.item.title.clone()));
                     unhad += 1;
                 }
             }
             if unhad == 0 {
-                return Ok(grabbed);
+                return Ok(outcome);
             }
             let Looked::Watched(again) = self.look(hunt.id, named).await? else {
-                return Ok(grabbed);
+                return Ok(outcome);
             };
             hunt = again;
         }

@@ -22,7 +22,7 @@ use fusenet_tv::upgrade::Held;
 use super::{MovieError, MovieView};
 use crate::app::AppState;
 use crate::collect::offers::{Gone, Misses, has_indexer, offers, taken_since};
-use crate::collect::step::{Reach, Stopped};
+use crate::collect::step::{Picks, Reach, Stopped};
 use crate::domain::{Asker, GrabOrigin, MovieId, MovieState, SearchNote, Timestamp};
 use crate::indexers::Who;
 use crate::indexers::aggregate::{Post, Scope, Search};
@@ -339,6 +339,7 @@ impl<'a> Hunter<'a> {
         };
         let mut heard = false;
         let mut found = Vec::new();
+        let mut delayed = false;
         for request in requests(&view.movie) {
             let posts = match self.ask(&hunt, request, asked).await? {
                 Answer::Heard(posts) => posts,
@@ -353,10 +354,11 @@ impl<'a> Hunter<'a> {
                     .reached("mark a movie searched")?;
             }
             let offered = offers(&posts, |_| false);
-            if self
+            let picks = self
                 .grab_listed(&hunt, &movie::read(&offered), &posts)
-                .await?
-            {
+                .await?;
+            delayed |= picks.delayed;
+            if picks.grabbed > 0 {
                 return self.over(search, None).await;
             }
             // A reason that says "only" must hold across both id and title searches.
@@ -366,6 +368,7 @@ impl<'a> Hunter<'a> {
         }
         match (heard, search.asker) {
             (true, _) if self.misses.goes_on() => Ok(Ran::Later),
+            (true, _) if delayed => self.over(search, Some(SearchNote::MinimumAge)).await,
             (true, _) => {
                 let note = match movie::refused(&hunt.wanted, &found) {
                     Some(movie::Refused::Resolution) => SearchNote::OtherResolutions,
@@ -556,7 +559,8 @@ impl<'a> Hunter<'a> {
         hunt: &Hunt,
         listed: &[Listed<'_>],
         posts: &[Post],
-    ) -> Result<bool, Stopped> {
+    ) -> Result<Picks, Stopped> {
+        let mut outcome = Picks::default();
         let blocked = |index| self.excluded(hunt, posts, index, &hunt.last_resort);
         if let Some(at) = movie::delayed(
             &hunt.wanted,
@@ -565,22 +569,25 @@ impl<'a> Hunter<'a> {
             blocked,
             self.now().secs(),
         ) {
-            self.app
+            outcome.delayed = self
+                .app
                 .store()
                 .delay_movie(hunt.id, at)
                 .await
-                .reached("schedule a delayed movie")?;
+                .reached("schedule a delayed movie")?
+                .is_some();
         }
         let mut failed = HashSet::new();
         while let Some(pick) = self.pick(hunt, listed, posts, &failed) {
             if let Some(post) = posts.get(pick.offer)
                 && self.grab(hunt, post, pick).await?
             {
-                return Ok(true);
+                outcome.grabbed = 1;
+                return Ok(outcome);
             }
             failed.insert(pick.offer);
         }
-        Ok(false)
+        Ok(outcome)
     }
 
     /// Grabs the pick, from the first copy of its post that can be had, as a job and the grab that

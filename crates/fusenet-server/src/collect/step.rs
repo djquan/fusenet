@@ -104,3 +104,11 @@ mod tests {
         assert_eq!(secs(Duration::MAX), i64::MAX);
     }
 }
+
+/// What an indexer answer gave the watcher. A release that passed every
+/// other rule can have a scheduled search even when nothing was grabbed.
+#[derive(Default, Debug)]
+pub(crate) struct Picks {
+    pub grabbed: u32,
+    pub delayed: bool,
+}

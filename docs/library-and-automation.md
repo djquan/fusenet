@@ -57,7 +57,7 @@ For an existing Sonarr or Radarr installation, configure its URL and API key in 
 | 4K | 2160p | HDR or Dolby Vision, then WEB-DL |
 | Maximum | 2160p | Remux |
 
-On a series page, **Options** jumps to the release settings. Open **Release rules** for size, score, age and upgrade limits. A minimum age schedules another search when an eligible release reaches that age. Size limits apply to the entire release, including season packs. **Cutoff unmet** shows files below the requested quality.
+On a series page, **Options** jumps to the release settings. Open **Release rules** for size, score, age and upgrade limits. A minimum age schedules another search when an eligible release reaches that age. The last search shows **Waiting for minimum age** if it scheduled a retry and grabbed nothing. Size limits apply to the entire release, including season packs. **Cutoff unmet** shows files below the requested quality.
 
 Use **Compare releases** on a movie or season to check the results on that page without starting a download. Expand a comparison to see matching score rules, the rule that rejected a release or the preference that decided between eligible copies. For example, a format score can outweigh the preferred source at the same resolution. Two episodes can have different winners. A season pack competes with the first chosen release that covers one of its episodes. The comparison uses current settings and the releases on the page, so an earlier automatic search can have a different outcome.
 

@@ -125,6 +125,8 @@ pub enum SearchNote {
     NothingWanted,
     /// The indexers answered, and nothing they listed was grabbed.
     NothingFound,
+    /// A release passes the other rules and has a follow-up search scheduled.
+    MinimumAge,
     /// The same, and each release of the movie that they listed is a cam or another leak.
     OnlyLeaks,
     /// The same, and they listed the movie in resolutions that are not wanted.
@@ -136,9 +138,10 @@ pub enum SearchNote {
 }
 
 impl SearchNote {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::NothingWanted,
         Self::NothingFound,
+        Self::MinimumAge,
         Self::OnlyLeaks,
         Self::OtherResolutions,
         Self::NoIndexerAnswered,
@@ -150,6 +153,7 @@ impl SearchNote {
         match self {
             Self::NothingWanted => "nothing wanted",
             Self::NothingFound => "nothing found",
+            Self::MinimumAge => "waiting for minimum age",
             Self::OnlyLeaks => "only a cam found",
             Self::OtherResolutions => "found only in other resolutions",
             Self::NoIndexerAnswered => "no indexer answered",
@@ -162,6 +166,7 @@ impl SearchNote {
         match self {
             Self::NothingWanted => None,
             Self::NothingFound => Some("Not found"),
+            Self::MinimumAge => Some("Waiting for minimum age"),
             Self::OnlyLeaks => Some("Only a cam"),
             Self::OtherResolutions => Some("Only other resolutions"),
             Self::NoIndexerAnswered => Some("No indexer answered"),
