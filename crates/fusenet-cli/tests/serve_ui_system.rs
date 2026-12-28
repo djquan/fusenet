@@ -1009,10 +1009,9 @@ fn failed_rows(stack: &Stack, tag: char, count: u32, finished: i64, archived: bo
     .unwrap();
 }
 
-/// The notice counts every job that failed in the last day, past a page of history: one that
-/// failed earlier, or was archived, is not among them.
+/// Old failures still need attention. The archive stays out of the list.
 #[tokio::test(flavor = "multi_thread")]
-async fn every_job_that_failed_in_the_last_day_is_counted_however_many_there_are() {
+async fn attention_pages_old_failures_without_listing_archived_ones() {
     let stack = stack("system-many-failed", true, "").await;
     let visit = Visit::another(&stack, "/system/status").await;
     let now = std::time::SystemTime::now()
@@ -1026,10 +1025,20 @@ async fn every_job_that_failed_in_the_last_day_is_counted_however_many_there_are
 
     let html = system(&stack, &visit).await;
     let health = section(&html, "health");
-    assert!(
-        health.contains("150 jobs failed in the last 24 hours."),
-        "{health}"
-    );
+    assert!(health.contains(">190</span>"), "{health}");
+    assert_eq!(health.matches("/dismiss").count(), 20);
+    assert!(health.contains("?failures=2"));
+    let last = stack
+        .serve
+        .send(&visit.get("/system/status?failures=10"))
+        .await
+        .text();
+    let last = section(&last, "health");
+    assert_eq!(last.matches("/dismiss").count(), 10);
+    assert!(last.contains("Failed.b") && !last.contains("Failed.c"));
+    let home = stack.serve.send(&visit.get("/")).await.text();
+    assert_eq!(home.matches("/dismiss").count(), 5);
+    assert!(home.contains("/system/status#health"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1078,11 +1087,9 @@ async fn a_failing_app_a_failed_job_and_a_server_are_listed_and_the_rail_counts_
         "{health}"
     );
     assert!(
-        health.contains("1 job failed in the last 24 hours")
-            && health.contains("href=\"/history?failed=1\""),
+        health.contains("Never.There") && health.contains(&format!("/history/{id}/dismiss")),
         "{health}"
     );
-    // Opening History marks its failed jobs seen, so it comes last, and its rail counts two.
     for (path, count) in [
         ("/queue", 3),
         ("/search", 3),
@@ -1097,7 +1104,7 @@ async fn a_failing_app_a_failed_job_and_a_server_are_listed_and_the_rail_counts_
         ("/system/log", 3),
         ("/system/orphans", 3),
         ("/no-such-page", 3),
-        ("/history", 2),
+        ("/history", 3),
     ] {
         let page = stack
             .serve

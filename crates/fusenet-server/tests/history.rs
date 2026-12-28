@@ -354,17 +354,22 @@ async fn words_are_found_in_any_order_and_case_and_search_keeps_the_meaning_the_
 /// The writer may have a long commit before it, as when a download fills the disk, and a page that is
 /// only read has nothing to write.
 #[tokio::test]
-async fn history_with_no_new_failure_does_not_wait_for_the_writer() {
-    let dir = TempDir::new("history-seen");
+async fn reading_failures_is_read_only_and_dismissal_survives_restart() {
+    let dir = TempDir::new("history-dismiss");
     let store = open(&dir);
-    finish(&store, 1, 100, false).await;
-    let since = at(0);
-    assert!(store.see_failed(since).await.unwrap(), "a new failure");
+    let first = finish(&store, 1, 100, false).await;
     let before = store.stats();
-    assert!(!store.see_failed(since).await.unwrap());
+    assert_eq!(store.pending_failures(1, 5).await.unwrap().total, 1);
     assert_eq!(store.stats(), before);
+    assert!(!store.dismiss_failure(&first, 99).await.unwrap());
+    assert!(store.dismiss_failure(&first, 100).await.unwrap());
+    assert!(!store.dismiss_failure(&first, 100).await.unwrap());
+    store.shutdown().await.unwrap();
+    let store = open(&dir);
+    assert_eq!(store.pending_failures(1, 5).await.unwrap().total, 0);
+    assert!(store.job(&first).await.unwrap().is_some());
     finish(&store, 2, 200, false).await;
-    assert!(store.see_failed(since).await.unwrap(), "another one");
+    assert_eq!(store.pending_failures(1, 5).await.unwrap().total, 1);
     store.shutdown().await.unwrap();
 }
 

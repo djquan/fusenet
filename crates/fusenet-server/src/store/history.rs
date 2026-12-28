@@ -524,7 +524,7 @@ mod tests {
     }
 
     #[test]
-    fn the_bulk_acts_and_the_failures_of_a_day_are_counted_past_any_page_from_an_index() {
+    fn the_bulk_acts_and_pending_failures_are_counted_past_any_page_from_an_index() {
         let (mut conn, _dir) = with_history(10_000);
         let scans = job_scans(&mut conn, |conn| {
             let kept = Mutex::default();
@@ -537,87 +537,64 @@ mod tests {
             assert_eq!(count(Taking::Failed), 800);
             assert_eq!(count(Taking::Retryable), 800);
             assert_eq!(archived(conn).unwrap(), 200);
-            let since = |seconds_after_the_first: i64| {
-                failed_since(
-                    conn,
-                    Timestamp::from_secs(1_700_000_000 + seconds_after_the_first),
-                )
-                .unwrap()
-            };
-            let all = |total| Failed {
-                total,
-                unseen: total,
-            };
-            assert_eq!(since(0), all(800), "every failure outside the archive");
-            assert_eq!(since(9_000), all(80), "those of the last 1,000 seconds");
-            assert_eq!(since(9_991), all(0), "the last failure was archived");
+            assert_eq!(pending(conn, 0, 0).unwrap().total, 800);
+            let page = pending(conn, 1, 20).unwrap();
+            assert_eq!(page.jobs.len(), 20);
+            assert_eq!(page.jobs[0].name, "Show.9990");
+            assert_eq!(pending(conn, 999, 20).unwrap().page, 40);
         });
         assert!(scans.is_empty(), "{scans:#?}");
     }
 
     #[test]
-    fn a_failure_history_has_shown_is_counted_but_not_as_unseen_and_the_next_one_is() {
-        let (conn, _dir) = with_history(10_000);
-        let day = Timestamp::from_secs(1_700_000_000 + 9_000);
-        assert_eq!(
-            failed_since(&conn, day).unwrap(),
-            Failed {
-                total: 80,
-                unseen: 80
-            }
-        );
-        assert!(see_failed(&conn, day).unwrap(), "80 failures were new");
-        assert_eq!(
-            failed_since(&conn, day).unwrap(),
-            Failed {
-                total: 80,
-                unseen: 0
-            }
-        );
-        assert!(
-            !see_failed(&conn, day).unwrap(),
-            "a second look finds nothing new"
-        );
-        let stored = meta::get(&conn, MetaKey::FailedSeen).unwrap().unwrap();
-        assert_eq!(String::from_utf8(stored).unwrap().lines().count(), 80);
+    fn only_a_later_import_of_the_same_movie_or_every_episode_resolves_a_failure() {
+        let (conn, _dir) = with_history(40);
+        let count = || pending(&conn, 0, 0).unwrap().total;
+        conn.execute_batch("
+            INSERT INTO series (id,tvmaze,title,status,folder,resolution,monitored,added)
+              VALUES (1,1,'Series','Running','Series','any',1,1);
+            INSERT INTO episode (id,series,tvmaze,season,number,title,monitored)
+              VALUES (1,1,1,1,1,'First',1),(2,1,2,1,2,'Next',1);
+            INSERT INTO series_grab (nzo_id,series,indexer,guid,title,quality,grabbed,settled,outcome)
+              VALUES ('SABnzbd_nzo_00000010',1,1,'a','Series','720p',1,2,'failed');
+            INSERT INTO series_grab_episode VALUES ('SABnzbd_nzo_00000010',1),('SABnzbd_nzo_00000010',2);
+            INSERT INTO movie (id,tmdb,title,status,folder,resolution,monitored,added)
+              VALUES (1,1,'Film','Released','Film','any',1,1),(2,2,'Other','Released','Other','any',1,1);
+            INSERT INTO movie_grab (nzo_id,movie,indexer,guid,title,quality,grabbed,settled,outcome)
+              VALUES ('SABnzbd_nzo_00000020',1,1,'b','Film','720p',1,2,'failed');
+        ").unwrap();
+        assert_eq!(count(), 4);
+        conn.execute_batch(
+            "
+            UPDATE episode SET file='first',file_at=1700000100,file_placed=1 WHERE id=1;
+            UPDATE movie SET file='other',file_at=1700000100,file_placed=1 WHERE id=2;
+            UPDATE movie SET file='old',file_at=1700000001,file_placed=1 WHERE id=1;
+        ",
+        )
+        .unwrap();
+        assert_eq!(count(), 4);
+        conn.execute_batch("UPDATE movie SET file='new',file_at=1700000100 WHERE id=1;")
+            .unwrap();
+        assert_eq!(count(), 3);
+        conn.execute_batch(
+            "UPDATE episode SET file='second',file_at=1700000200,file_placed=1 WHERE id=2;",
+        )
+        .unwrap();
+        assert_eq!(count(), 2);
+        conn.execute_batch("UPDATE episode SET file=NULL; UPDATE movie SET file=NULL;")
+            .unwrap();
+        assert_eq!(count(), 2, "a resolved alert stays cleared");
+        assert_eq!(count_history_failures(&conn), 4);
+    }
 
-        conn.execute(
-            "UPDATE job SET outcome = 'failed', fail_kind = 'incomplete', fail_message = 'x' \
-             WHERE nzo_id = (SELECT nzo_id FROM job WHERE phase = 'finished' AND archived = 0 \
-             AND outcome = 'completed' ORDER BY finished DESC LIMIT 1)",
-            [],
+    fn count_history_failures(conn: &Connection) -> u64 {
+        count(
+            conn,
+            &HistoryQuery::default(),
+            Taking::Failed,
+            &Mutex::default(),
         )
-        .unwrap();
-        assert_eq!(
-            failed_since(&conn, day).unwrap(),
-            Failed {
-                total: 81,
-                unseen: 1
-            },
-            "a job that fails after the look counts"
-        );
-        assert!(see_failed(&conn, day).unwrap());
-        conn.execute(
-            "UPDATE job SET finished = finished + 1 WHERE id = (SELECT id FROM job \
-             WHERE phase = 'finished' AND archived = 0 AND outcome = 'failed' \
-             ORDER BY finished DESC LIMIT 1)",
-            [],
-        )
-        .unwrap();
-        assert_eq!(
-            failed_since(&conn, day).unwrap(),
-            Failed {
-                total: 81,
-                unseen: 1
-            },
-            "a job whose script failed again, in the same row, counts again"
-        );
-        let later = Timestamp::from_secs(1_700_000_000 + 9_990);
-        assert!(see_failed(&conn, later).unwrap());
-        let stored = meta::get(&conn, MetaKey::FailedSeen).unwrap().unwrap();
-        assert!(
-            String::from_utf8(stored).unwrap().lines().count() < 80,
-            "the mark keeps only the failures of the day it is asked about"
-        );
+        .unwrap()
+        .jobs
     }
 }
