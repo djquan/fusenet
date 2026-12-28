@@ -1039,6 +1039,32 @@ async fn attention_pages_old_failures_without_listing_archived_ones() {
     let home = stack.serve.send(&visit.get("/")).await.text();
     assert_eq!(home.matches("/dismiss").count(), 5);
     assert!(home.contains("/system/status#health"));
+    assert!(last.contains(r#"name="failures" value="10""#));
+    let response = stack
+        .serve
+        .send(
+            &Req::post("/history/SABnzbd_nzo_b0000001/dismiss")
+                .cookie(&visit.session)
+                .header("Origin", &format!("http://{}", stack.serve.addr))
+                .form(&[
+                    ("csrf", &visit.token),
+                    ("finished", &(now - 2 * 86_400).to_string()),
+                    ("from", "system"),
+                    ("failures", "10"),
+                ]),
+        )
+        .await;
+    assert_eq!(response.status, 303);
+    assert_eq!(
+        response.header("location"),
+        Some("/system/status?failures=10#health")
+    );
+    let last = stack
+        .serve
+        .send(&visit.get("/system/status?failures=10"))
+        .await
+        .text();
+    assert_eq!(section(&last, "health").matches("/dismiss").count(), 9);
 }
 
 #[tokio::test(flavor = "multi_thread")]

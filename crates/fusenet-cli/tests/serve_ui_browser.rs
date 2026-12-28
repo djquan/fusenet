@@ -2896,6 +2896,71 @@ async fn the_queue_counts_its_jobs_filters_them_and_acts_on_a_selection() {
 }
 
 #[tokio::test]
+async fn a_failed_download_can_be_searched_dismissed_or_retried_from_home_on_a_phone() {
+    let Some(browser) = Browser::start(344, 800, "dark").await else {
+        return;
+    };
+    let stack = stack("browser-failure", false, "").await;
+    let name = "Night.Harbor.S02E03.1080p.WEB-GROUP";
+    let first = failed_from(&stack, name, "harbor").await;
+    let second = failed_from(&stack, "Other.Film.2023.720p", "film").await;
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+    for path in ["/system/status", "/"] {
+        browser.goto(&format!("{url}{path}")).await;
+        for face in FACES {
+            browser.face(face).await;
+            browser.assert_on_screen(&format!("{path}: {face}")).await;
+            let fit = browser
+                .eval(
+                    r"(() => {
+              const buttons = [...document.querySelectorAll('.failure-actions .btn')];
+              return buttons.length === 6 && buttons.every(b => {
+                const box = b.getBoundingClientRect();
+                return box.height >= 44 && box.left >= 0 && box.right <= innerWidth;
+              });
+            })()",
+                )
+                .await;
+            assert_eq!(fit, true, "{path}: {face}");
+        }
+        browser.face("own").await;
+    }
+    browser
+        .click(&format!("form[action$='/{first}/retry'] + a"))
+        .await;
+    browser.wait_for("location.pathname === '/search' && new URLSearchParams(location.search).get('q') === 'Night Harbor'", 15).await;
+    browser.goto(&format!("{url}/")).await;
+    browser
+        .click(&format!("form[action$='/{first}/dismiss'] button"))
+        .await;
+    browser
+        .wait_for(
+            "document.querySelectorAll('.failure-notice').length === 1",
+            15,
+        )
+        .await;
+    stack.call("mode=pause").await;
+    browser
+        .click(&format!("form[action$='/{second}/retry'] button"))
+        .await;
+    browser.wait_for("location.pathname === '/' && document.querySelector('#home-attention .count')?.textContent === '0'", 15).await;
+    browser.goto(&format!("{url}/history")).await;
+    browser
+        .wait_for(
+            &format!(
+                "document.querySelector('#job-{first}') && !document.querySelector('#job-{second}')"
+            ),
+            15,
+        )
+        .await;
+    browser
+        .assert_clean("recovering failed downloads on a phone")
+        .await;
+}
+
+#[tokio::test]
 async fn retrying_a_failed_job_says_so_in_a_line_with_a_link() {
     let Some(browser) = Browser::start(1280, 800, "light").await else {
         return;

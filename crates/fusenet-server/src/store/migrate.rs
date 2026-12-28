@@ -330,6 +330,45 @@ mod tests {
     }
 
     #[test]
+    fn upgrading_resolves_replacements_but_reading_history_was_never_a_dismissal() {
+        let dir = TempDir::new("migrate-failures");
+        let mut conn = Connection::open(dir.path().join("db")).unwrap();
+        let backups = dir.path().join("backups");
+        migrate(&mut conn, &MIGRATIONS[..33], &backups).unwrap();
+        let job = job_row("phase, outcome, finished", "'finished', 'failed', 10");
+        conn.execute(&job, []).unwrap();
+        conn.execute(&job.replace("aaaaaaaa", "bbbbbbbb"), [])
+            .unwrap();
+        conn.execute_batch(
+            "INSERT INTO meta VALUES ('failed_seen', CAST('1:10' AS BLOB));
+             INSERT INTO movie (id,tmdb,title,status,folder,resolution,monitored,added,file,file_at,file_placed)
+               VALUES (1,1,'Film','Released','Film','any',1,1,'replacement',11,1);
+             INSERT INTO movie_grab (nzo_id,movie,indexer,guid,title,quality,grabbed,settled,outcome)
+               VALUES ('SABnzbd_nzo_bbbbbbbb',1,1,'b','Film','720p',1,10,'failed');",
+        ).unwrap();
+        migrate(&mut conn, MIGRATIONS, &backups).unwrap();
+        let dismissed = || {
+            conn.prepare("SELECT dismissed_failure FROM job ORDER BY id")
+                .unwrap()
+                .query_map([], |r| r.get::<_, Option<i64>>(0))
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap()
+        };
+        assert_eq!(dismissed(), [None, Some(10)]);
+        conn.execute_batch(
+            "UPDATE job SET phase='grabbing', outcome=NULL, finished=NULL WHERE id=2;
+             UPDATE job SET phase='finished', outcome='failed', finished=10 WHERE id=2;",
+        )
+        .unwrap();
+        assert_eq!(
+            dismissed(),
+            [None, None],
+            "a new failure in the same second"
+        );
+    }
+
+    #[test]
     fn the_job_table_refuses_the_states_the_plan_rules_out() {
         let mut conn = Connection::open_in_memory().unwrap();
         conn.pragma_update(None, "foreign_keys", "ON").unwrap();
