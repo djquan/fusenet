@@ -4195,7 +4195,17 @@ async fn a_list_that_is_looked_at_again_is_as_a_new_load_of_it_and_where_it_was_
         }
         assert_eq!(browser.eval(AS_LOADED).await, false, "{path}: it changed");
         let place = if path == "/movies" {
-            browser.eval("scrollTo({ top: 900, behavior: 'instant' }); window.read = [...document.querySelectorAll('#movies tr[id]')].find((row) => row.getBoundingClientRect().top >= 0).id; true").await;
+            // The page tracks its position on scroll. Let it receive that event before
+            // simulating a return to the tab, even when the list request is already cached.
+            browser
+                .eval(
+                    "new Promise(resolve => { \
+                window.addEventListener('scroll', () => resolve(true), { once: true }); \
+                scrollTo({ top: 900, behavior: 'instant' }); \
+            })",
+                )
+                .await;
+            browser.eval("window.read = [...document.querySelectorAll('#movies tr[id]')].find((row) => row.getBoundingClientRect().top >= 0).id; true").await;
             "document.getElementById(window.read).getBoundingClientRect().top"
         } else {
             "0"
