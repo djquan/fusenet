@@ -9,6 +9,35 @@ use fusenet::JobId;
 
 use super::files::{self, Layout};
 
+/// Read the queue from the independent snapshot. The live queue can already have
+/// moved on by the time VACUUM finishes. Visit one content id at a time.
+pub(crate) fn backup_queue(
+    database: &Path,
+    mut visit: impl FnMut(JobId) -> io::Result<()>,
+) -> Result<(), super::StoreError> {
+    use rusqlite::{Connection, OpenFlags};
+    let db = Connection::open_with_flags(
+        database,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )?;
+    let check: String = db.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+    if check != "ok" || db.prepare("PRAGMA foreign_key_check")?.exists([])? {
+        return Err(
+            io::Error::new(io::ErrorKind::InvalidData, "backup integrity check failed").into(),
+        );
+    }
+    let mut query = db.prepare(
+        "SELECT DISTINCT lower(hex(content)) FROM job WHERE phase != 'finished' AND content IS NOT NULL",
+    )?;
+    let mut rows = query.query([])?;
+    while let Some(row) = rows.next()? {
+        let id = JobId::from_hex(&row.get::<_, String>(0)?)
+            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
+        visit(id)?;
+    }
+    Ok(())
+}
+
 /// An NZB written to `nzb/tmp/` and synced: the only thing [`Store::add_job`] takes as the job's
 /// file. Its name is the hash of its bytes, so the file and its content id cannot disagree.
 ///
@@ -61,10 +90,15 @@ pub(super) fn stage(layout: &Layout, bytes: &[u8]) -> io::Result<StagedNzb> {
 /// Blocking. Only the bytes that produced the job's id may reach the engine.
 pub(crate) fn read_nzb(path: &Path, content: JobId) -> io::Result<Vec<u8>> {
     use crate::add::NZB_CAP;
-    use rustix::fs::{Mode, OFlags, open};
+    use rustix::fs::{Mode, OFlags, open, openat};
 
     let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
-    let file = fs::File::from(open(path, flags, Mode::empty())?);
+    // Checking the directory only on startup would follow a link swapped in
+    // later. Open the leaf relative to the directory we actually checked.
+    let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    let dir = open(parent, flags | OFlags::DIRECTORY, Mode::empty())?;
+    let file = fs::File::from(openat(dir, name, flags, Mode::empty())?);
     let meta = file.metadata()?;
     if !meta.is_file() || meta.len() > NZB_CAP as u64 {
         return Err(io::ErrorKind::InvalidData.into());

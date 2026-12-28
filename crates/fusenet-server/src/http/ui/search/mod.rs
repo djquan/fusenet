@@ -785,6 +785,8 @@ fn row_of(
     let mut row = ResultRow {
         id: sources.best,
         comparison: String::new(),
+        reasons: Vec::new(),
+        winner: None,
         query: sources.query(),
         title: item.title.clone(),
         indexer: indexer_name(settings, best.indexer),

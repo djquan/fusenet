@@ -4575,6 +4575,11 @@ async fn on_a_phone_the_list_is_the_page_and_a_row_is_dense_with_targets_a_finge
         .await;
     for face in FACES {
         browser.face(face).await;
+        assert_eq!(
+            browser.eval("document.querySelector('#show-titles summary').getBoundingClientRect().height >= 2.75 * parseFloat(getComputedStyle(document.documentElement).fontSize)").await,
+            true,
+            "Other titles needs a touch target at {face}"
+        );
         let readable = browser.eval(
             r"(() => {
               const episode = document.querySelector('.episode .state-quality').closest('tr');

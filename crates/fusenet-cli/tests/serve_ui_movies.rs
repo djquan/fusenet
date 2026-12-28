@@ -1325,6 +1325,116 @@ async fn following_an_actor_imports_the_cast_and_can_be_stopped_from_discover() 
 }
 
 #[tokio::test]
+async fn a_stale_cutoff_page_shows_the_last_files_and_keeps_the_real_total() {
+    let world = World::start("cutoff-pages", Some(TMDB_KEY)).await;
+    world.db().execute_batch(
+        "WITH RECURSIVE titles(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM titles WHERE n<101)
+         INSERT INTO movie(tmdb,title,status,folder,resolution,upgrade,monitored,added,file,file_size,file_quality)
+         SELECT n,printf('Evening %03d',n),'Released',printf('Film %03d',n),'balanced',1,1,1,
+           'Film.mkv',100,'720p WEB-DL' FROM titles",
+    ).unwrap();
+    let path = "/movies/wanted?cutoff=1&page=4294967295";
+    let html = world.page(path).await;
+    assert!(html.contains("101 below cutoff") && html.contains("Page 2 of 2"));
+    assert!(html.contains("Evening 101") && !html.contains("Evening 100"));
+    world
+        .db()
+        .execute("UPDATE movie SET monitored=0 WHERE tmdb=101", [])
+        .unwrap();
+    let html = world.page("/movies/wanted?cutoff=1&page=2").await;
+    assert!(html.contains("100 below cutoff") && html.contains("Evening 100"));
+    assert!(!html.contains("Evening 101") && !html.contains("Page 2 of"));
+}
+
+#[tokio::test]
+async fn wanted_opens_the_matching_editor_and_the_cutoff_fits_a_cover_screen() {
+    let Some(browser) = Browser::start(344, 800, "dark").await else {
+        return;
+    };
+    let world = World::start("cutoff-phone", Some(TMDB_KEY)).await;
+    world.list(&[]);
+    world.add(603).await;
+    world.add(604).await;
+    let url = format!("http://{}", world.stack.serve.addr);
+    browser.sign_in(&url, &world.visit.session).await;
+    for (query, scope) in [("", "missing"), ("?cutoff=1", "cutoff")] {
+        if scope == "cutoff" {
+            world.db().execute("UPDATE movie SET file='Film.mkv', file_quality='720p WEB-DL', file_size=100, upgrade=1, resolution='balanced' WHERE tmdb=603", []).unwrap();
+        }
+        browser.goto(&format!("{url}/movies/wanted{query}")).await;
+        assert_eq!(
+            browser
+                .eval("!!document.querySelector('form[action$=\"/library/manage\"] button')")
+                .await,
+            true,
+            "{scope}"
+        );
+        for face in support::browser::FACES {
+            browser.face(face).await;
+            for width in [344, 854, 740, 320] {
+                browser
+                    .call(json!({"cmd":"viewport","width":width,"height":770,"mobile":true}))
+                    .await;
+                browser
+                    .assert_on_screen(&format!("wanted {scope} {face} {width}"))
+                    .await;
+                if scope == "cutoff" {
+                    let readable = browser.eval(r#"(() => {
+                        const row = document.querySelector('.cutoff-table tbody tr');
+                        const [name, held, target] = [...row.cells].map(cell => cell.getBoundingClientRect());
+                        const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+                        return held.width > 7 * rem && target.width > 7 * rem &&
+                            (innerWidth > 25 * rem || name.bottom <= held.top + 1);
+                    })()"#).await;
+                    assert_eq!(readable, true, "{face}, width {width}");
+                }
+            }
+        }
+        browser
+            .click("form[action$='/library/manage'] button")
+            .await;
+        browser
+            .wait_for("document.querySelectorAll('.bulk-pick').length===1", 10)
+            .await;
+        assert_eq!(
+            browser
+                .eval("document.querySelector('#library-filter [name=scope]').value")
+                .await,
+            scope
+        );
+        assert_eq!(
+            browser
+                .eval("document.querySelector('.bulk-pick strong').innerText")
+                .await,
+            "Quiet Harbor"
+        );
+    }
+    browser.assert_clean("edit from Wanted").await;
+}
+
+#[tokio::test]
+async fn editing_missing_movies_omits_future_releases_and_present_files() {
+    let world = World::start("edit-missing", Some(TMDB_KEY)).await;
+    world.list(&[]);
+    world.add(603).await;
+    world.add(604).await;
+    let edit = "/settings/library/manage";
+    let fields = [("source", "movies"), ("scope", "missing")];
+    let html = world.form(edit, &fields).await.text();
+    assert!(html.contains("Quiet Harbor") && !html.contains("Low Tide"));
+    assert_eq!(html.matches("name=\"pick\"").count(), 1);
+    world.db().execute("UPDATE movie SET file='Film.mkv', file_quality='720p WEB-DL', file_size=100, upgrade=1, resolution='balanced' WHERE tmdb=603", []).unwrap();
+    let present = world.form(edit, &fields).await.text();
+    assert_eq!(present.matches("name=\"pick\"").count(), 0);
+    let cutoff = world
+        .form(edit, &[("source", "movies"), ("scope", "cutoff")])
+        .await
+        .text();
+    assert!(cutoff.contains("Quiet Harbor") && !cutoff.contains("Low Tide"));
+    assert_eq!(cutoff.matches("name=\"pick\"").count(), 1);
+}
+
+#[tokio::test]
 async fn search_compares_each_release_with_the_movies_rules_without_a_grab() {
     let world = World::start("compare-film", Some(TMDB_KEY)).await;
     world.list(&[
@@ -1344,6 +1454,8 @@ async fn search_compares_each_release_with_the_movies_rules_without_a_grab() {
     let page = world.stack.serve.send(&req).await.text();
     assert!(page.contains("Rejected by rule 2"), "{page}");
     assert!(page.contains("Score 10 below 15"), "{page}");
+    assert!(page.contains("reject group:PLAIN"), "{page}");
+    assert!(page.contains("+10 x265"), "{page}");
     assert_eq!(world.stored("(SELECT COUNT(*) FROM movie_grab)"), "0");
     assert!(
         support::markup::unescape(&world.page("/movies/1").await)
@@ -1355,6 +1467,155 @@ async fn search_compares_each_release_with_the_movies_rules_without_a_grab() {
         page.contains("1 below cutoff") && page.contains("720p WEB-DL"),
         "{page}"
     );
+}
+
+#[tokio::test]
+async fn a_comparison_names_the_rule_that_beats_a_preferred_source_without_grabbing() {
+    let world = World::start("compare-order", Some(TMDB_KEY)).await;
+    world.list(&[]);
+    let rules = [
+        ("resolution", "balanced"),
+        ("formats", "+10 x265\n-3 group:GOOD\n+20 group:ABSENT"),
+    ];
+    let added = world.htmx("/movies/add/603", &rules).await;
+    assert_eq!(added.status, 200, "{}", added.text());
+    world
+        .until("/movies/1", |page| page.contains("Not found"))
+        .await;
+    world.list(&[
+        ("1080p.WEB-DL.x264-PLAIN", 0),
+        ("1080p.BluRay.x265-GOOD", 1),
+    ]);
+    let req = world
+        .visit
+        .get("/search?q=quiet&compare=movie-1")
+        .header("HX-Request", "true");
+    let page = support::markup::unescape(&world.stack.serve.send(&req).await.text());
+    assert!(
+        page.contains("Best on page") && page.contains("Score 7"),
+        "{page}"
+    );
+    assert!(page.contains("Higher format score · 7 vs 0"), "{page}");
+    let winner = page
+        .split_once("href=\"#release-")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    let row = page
+        .split_once(&format!("id=\"release-{winner}\""))
+        .unwrap()
+        .1
+        .split("</tr>")
+        .next()
+        .unwrap();
+    assert!(
+        row.contains("Best on page") && row.contains("x265"),
+        "{row}"
+    );
+    assert!(
+        page.contains("+10 x265") && page.contains("-3 group:GOOD"),
+        "{page}"
+    );
+    assert!(!page.contains("group:ABSENT"));
+    assert_eq!(world.stored("(SELECT COUNT(*) FROM movie_grab)"), "0");
+}
+
+#[tokio::test]
+async fn a_fold_keeps_the_comparison_open_and_the_winner_in_reach() {
+    let Some(browser) = Browser::start(344, 830, "dark").await else {
+        return;
+    };
+    let world = World::start("compare-fold", Some(TMDB_KEY)).await;
+    world.list(&[]);
+    let rules = [("resolution", "balanced"), ("formats", "+10 x265")];
+    assert_eq!(world.htmx("/movies/add/603", &rules).await.status, 200);
+    world
+        .until("/movies/1", |page| page.contains("Not found"))
+        .await;
+    world.list(&[
+        ("1080p.WEB-DL.x264-PLAIN", 0),
+        ("1080p.WEB-DL.x265-BEST", 1),
+    ]);
+    let base = format!("http://{}", world.stack.serve.addr);
+    browser.sign_in(&base, &world.visit.session).await;
+    browser.goto(&format!("{base}/movies/1")).await;
+    browser.click(".compare-link").await;
+    browser
+        .wait_for("document.querySelector('details.release-comparison a')", 10)
+        .await;
+    browser
+        .click("details.release-comparison:has(a) summary")
+        .await;
+    for face in support::browser::FACES {
+        browser.face(face).await;
+        for width in [344, 854, 740, 320] {
+            browser
+                .call(json!({"cmd":"viewport","width":width,"height":756,"mobile":true}))
+                .await;
+            browser.assert_on_screen("release reasons").await;
+            let boxes = browser
+                .eval(
+                    r#"(() => {
+                const why = document.querySelector('details.release-comparison[open]');
+                const row = why.closest('tr');
+                const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+                const box = el => el.getBoundingClientRect();
+                const title = box(row.querySelector('.row-name'));
+                const facts = box(row.querySelector('.release-facts'));
+                return [box(why).width >= title.width - 1, box(why).bottom <= facts.top + 1,
+                    box(why.querySelector('a')).height >= 2 * rem];
+            })()"#,
+                )
+                .await;
+            assert_eq!(boxes, json!([true, true, true]), "width {width}, {face}");
+        }
+    }
+    browser.click("details.release-comparison[open] a").await;
+    browser
+        .wait_for(
+            "document.querySelector('tr.release:target')?.innerText.includes('Best on page')",
+            10,
+        )
+        .await;
+    assert_eq!(world.stored("(SELECT COUNT(*) FROM movie_grab)"), "0");
+    browser.assert_clean("jump to winning release").await;
+}
+
+#[tokio::test]
+async fn the_comparison_shows_why_an_equal_resolution_file_would_change() {
+    let world = World::start("compare-scored-upgrade", Some(TMDB_KEY)).await;
+    world.list(&[]);
+    let rules = [
+        ("resolution", "balanced"),
+        ("upgrade", "1"),
+        ("formats", "+6 HEVC"),
+        ("score_cutoff", "10"),
+    ];
+    let added = world.htmx("/movies/add/603", &rules).await;
+    assert_eq!(added.status, 200, "{}", added.text());
+    world
+        .until("/movies/1", |page| page.contains("Not found"))
+        .await;
+    world.db().execute(
+        "UPDATE movie SET file='Film.mkv', file_quality='1080p WEB-DL', file_size=100, \
+         file_release='Quiet.Harbor.1080p.WEB-DL.x264-OLD', file_first=unixepoch(), file_at=unixepoch() WHERE tmdb=603",
+        [],
+    ).unwrap();
+    world.list(&[
+        ("1080p.WEB-DL.HEVC-NEW", 0),
+        ("1080p.WEB-DL.x264.PROPER-FIX", 1),
+    ]);
+    let req = world
+        .visit
+        .get("/search?q=quiet&compare=movie-1")
+        .header("HX-Request", "true");
+    let html = support::markup::unescape(&world.stack.serve.send(&req).await.text());
+    assert!(html.contains("Upgrade · Score 0 → 6"), "{html}");
+    assert!(html.contains("Upgrade · Revision 1 → 2"), "{html}");
+    assert!(!html.contains("1080p WEB-DL → 1080p WEB-DL"));
+    assert_eq!(world.stored("(SELECT COUNT(*) FROM movie_grab)"), "0");
 }
 
 #[tokio::test]

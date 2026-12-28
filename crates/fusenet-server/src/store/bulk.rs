@@ -1,5 +1,5 @@
 //! A change to a selection is one writer command. IDs are never reused.
-use super::{Store, StoreError};
+use super::{LibraryKind, Store, StoreError, library, movies, series};
 use fusenet_tv::choose::ResolutionFilter;
 use rusqlite::{Connection, params};
 use std::collections::BTreeSet;
@@ -9,6 +9,7 @@ pub(crate) struct Item {
     pub title: String,
     pub profile: ResolutionFilter,
     pub monitored: bool,
+    pub upgrade: bool,
     pub tags: String,
 }
 
@@ -20,6 +21,31 @@ pub(crate) enum Monitoring {
     Latest,
     Missing,
     Future,
+}
+
+pub(crate) const PAGE_SIZE: usize = 100;
+
+#[derive(Clone, Copy)]
+pub(crate) enum Scope {
+    All,
+    Monitored(bool),
+    Upgrades(bool),
+    Missing,
+    Cutoff,
+}
+
+pub(crate) struct Filter {
+    pub scope: Scope,
+    pub title: String,
+    pub tag: String,
+    pub page: usize,
+}
+
+pub(crate) struct Matches {
+    pub tags: BTreeSet<String>,
+    pub rows: Vec<Item>,
+    pub total: usize,
+    pub page: usize,
 }
 
 pub(crate) struct Edit {
@@ -35,24 +61,15 @@ fn table(movies: bool) -> &'static str {
     if movies { "movie" } else { "series" }
 }
 
-fn items(
-    conn: &Connection,
-    movies: bool,
-    only: Option<&BTreeSet<i64>>,
-) -> Result<Vec<Item>, StoreError> {
-    let (filter, ids) = match only {
-        Some(ids) => (
-            "WHERE id IN (SELECT value FROM json_each(?1))",
-            Some(serde_json::to_string(ids).map_err(|_| StoreError::Unrepresentable("selection"))?),
-        ),
-        None => ("ORDER BY title COLLATE NOCASE, id", None),
-    };
+fn items(conn: &Connection, movies: bool, only: &BTreeSet<i64>) -> Result<Vec<Item>, StoreError> {
+    let ids = serde_json::to_string(only).map_err(|_| StoreError::Unrepresentable("selection"))?;
     let sql = format!(
-        "SELECT id, title, resolution, monitored, tags FROM {} {filter}",
+        "SELECT id, title, resolution, monitored, tags, upgrade FROM {} \
+         WHERE id IN (SELECT value FROM json_each(?1)) ORDER BY title COLLATE NOCASE, id",
         table(movies)
     );
     let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map(rusqlite::params_from_iter(ids), |r| {
+    let rows = stmt.query_map([ids], |r| {
         let text: String = r.get(2)?;
         let profile = text.parse::<ResolutionFilter>().map_err(|e| {
             rusqlite::Error::FromSqlConversionFailure(2, rusqlite::types::Type::Text, Box::new(e))
@@ -62,6 +79,7 @@ fn items(
             title: r.get(1)?,
             profile,
             monitored: r.get(3)?,
+            upgrade: r.get(5)?,
             tags: r.get(4)?,
         })
     })?;
@@ -102,11 +120,91 @@ fn episodes(conn: &Connection, id: i64, mode: Monitoring, now: i64) -> Result<()
     Ok(())
 }
 
+// Only parse full profiles for the visible page. The short scan supplies all
+// tag choices and keeps Unicode matching independent of SQLite's ASCII lower().
+fn matching(
+    conn: &Connection,
+    movies: bool,
+    filter: Filter,
+    now: i64,
+) -> Result<Matches, StoreError> {
+    let (condition, at) = match filter.scope {
+        Scope::All => ("1".to_owned(), None),
+        Scope::Monitored(on) => (format!("monitored = {}", u8::from(on)), None),
+        Scope::Upgrades(on) => (format!("upgrade = {}", u8::from(on)), None),
+        Scope::Missing => {
+            let ids = if movies {
+                movies::missing_ids()
+            } else {
+                series::MISSING_IDS.to_owned()
+            };
+            (format!("id IN ({ids})"), Some(now))
+        }
+        Scope::Cutoff => {
+            let kind = if movies {
+                LibraryKind::Movies
+            } else {
+                LibraryKind::Series
+            };
+            (
+                format!("id IN (SELECT s.id {})", library::cutoff_files(kind)),
+                None,
+            )
+        }
+    };
+    let mut stmt = conn.prepare(&format!(
+        "SELECT id,title,tags,({condition}) FROM {} ORDER BY title COLLATE NOCASE, id",
+        table(movies)
+    ))?;
+    let mut rows = stmt.query(rusqlite::params_from_iter(at))?;
+    let mut tags = BTreeSet::new();
+    let mut ids = Vec::new();
+    let query = filter.title.to_lowercase();
+    while let Some(row) = rows.next()? {
+        let text: String = row.get(2)?;
+        let mut tagged = filter.tag.is_empty();
+        for tag in text.split(", ").filter(|s| !s.is_empty()) {
+            tagged |= tag.eq_ignore_ascii_case(&filter.tag);
+            tags.insert(tag.to_owned());
+        }
+        if tagged
+            && row.get::<_, bool>(3)?
+            && (query.is_empty() || row.get::<_, String>(1)?.to_lowercase().contains(&query))
+        {
+            ids.push(row.get::<_, i64>(0)?);
+        }
+    }
+    let total = ids.len();
+    let page = filter.page.clamp(1, total.div_ceil(PAGE_SIZE).max(1));
+    let selection = ids
+        .into_iter()
+        .skip((page - 1) * PAGE_SIZE)
+        .take(PAGE_SIZE)
+        .collect();
+    let rows = items(conn, movies, &selection)?;
+    Ok(Matches {
+        rows,
+        tags,
+        total,
+        page,
+    })
+}
+
 impl Store {
-    pub(crate) async fn manage(&self, movies: bool) -> Result<Vec<Item>, StoreError> {
+    pub(crate) async fn manage(
+        &self,
+        movies: bool,
+        filter: Filter,
+        now: i64,
+    ) -> Result<Matches, StoreError> {
         self.inner
             .readers
-            .read(move |c| items(c, movies, None))
+            .read(move |c| {
+                let tx = c.unchecked_transaction()?;
+                let result = matching(&tx, movies, filter, now)?;
+                tx.commit()?;
+                Ok(result)
+            })
             .await
     }
 
@@ -117,7 +215,7 @@ impl Store {
         now: i64,
     ) -> Result<bool, StoreError> {
         self.sql(move |conn| {
-            let selected = items(conn, movies, Some(&edit.selection))?;
+            let selected = items(conn, movies, &edit.selection)?;
             if selected.len() != edit.selection.len() {
                 return Ok(false);
             }

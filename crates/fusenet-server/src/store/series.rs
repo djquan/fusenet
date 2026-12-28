@@ -356,6 +356,12 @@ macro_rules! wanted {
     };
 }
 
+pub(super) const MISSING_IDS: &str = concat!(
+    "SELECT e.series ",
+    monitored_episodes!("episode_missing"),
+    wanted!()
+);
+
 /// The shows that want an episode, by the air date of the newest: `?2` of them from `?3`.
 const WANTED_SHOWS: &str = concat!(
     "SELECT e.series ",

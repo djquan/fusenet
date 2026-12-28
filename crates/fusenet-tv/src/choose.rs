@@ -9,7 +9,7 @@ use crate::profile::Profile;
 use crate::quality::TextError;
 use crate::release::{Numbering, Release, parse_as};
 use crate::title::Name;
-use crate::upgrade::{Held, Picture, Wish};
+use crate::upgrade::{Held, Picture, Rank, Wish};
 use crate::{Numbers, Quality, Resolution, Scheme};
 
 /// What resolution a show is wanted in.
@@ -270,7 +270,7 @@ pub fn choose(show: &Show, wants: &Wants, offers: &[Offer], now: i64) -> Vec<Pic
         .enumerate()
         .filter_map(|(index, offer)| Candidate::accept(index, offer, show, wants, now).ok())
         .collect();
-    candidates.sort_by_key(|candidate| candidate.rank(&show.wish));
+    candidates.sort_by_key(|candidate| (candidate.rank, candidate.offer));
     let mut taken = BTreeSet::new();
     let mut picks = Vec::new();
     for candidate in candidates {
@@ -345,9 +345,22 @@ pub fn assess(
     offer: &Offer,
     now: i64,
 ) -> Result<(Picture, i32, usize), Rejection> {
-    let candidate = Candidate::accept(0, offer, show, wants, now)?;
-    let (Reverse(score), _, _) = candidate.format;
-    Ok((candidate.picture, score, candidate.episodes.len()))
+    let candidate = evaluate(show, wants, offer, now)?;
+    Ok((
+        candidate.picture,
+        candidate.rank.score(),
+        candidate.episodes.len(),
+    ))
+}
+
+/// Evaluate an offer with the same rules and coverage used when choosing a set of releases.
+pub fn evaluate(
+    show: &Show,
+    wants: &Wants,
+    offer: &Offer,
+    now: i64,
+) -> Result<Candidate, Rejection> {
+    Candidate::accept(0, offer, show, wants, now)
 }
 
 /// The earliest time a delayed release would satisfy each episode, checking all other
@@ -376,13 +389,15 @@ pub fn delayed(
 }
 
 /// An offer that passed every rule.
-struct Candidate {
+#[derive(Debug)]
+pub struct Candidate {
     offer: usize,
-    episodes: Vec<(u16, u16)>,
-    picture: Picture,
-    format: (Reverse<i32>, bool, u64),
-    priority: u8,
-    posted: Option<i64>,
+    /// All episodes that would gain from the release.
+    pub episodes: Vec<(u16, u16)>,
+    /// The parsed quality and revision.
+    pub picture: Picture,
+    /// Its place in the watcher's order.
+    pub rank: Rank,
 }
 
 impl Candidate {
@@ -418,27 +433,19 @@ impl Candidate {
             picture,
             now,
         };
+        let episodes = gain
+            .episodes(&release, offer.posted)
+            .ok_or(Rejection::Coverage)?;
+        let rank = show
+            .wish
+            .offer_rank(picture, format.map_err(Rejection::Format)?)
+            .for_offer(offer, episodes.len());
         Ok(Candidate {
             offer: index,
-            episodes: gain
-                .episodes(&release, offer.posted)
-                .ok_or(Rejection::Coverage)?,
+            episodes,
             picture,
-            format: format.map_err(Rejection::Format)?,
-            priority: offer.priority,
-            posted: offer.posted,
+            rank,
         })
-    }
-
-    /// Smaller is better.
-    fn rank(&self, wish: &Wish) -> impl Ord + use<> {
-        (
-            wish.offer_rank(self.picture, self.format),
-            Reverse(self.episodes.len()),
-            self.priority,
-            self.posted.unwrap_or(i64::MAX),
-            self.offer,
-        )
     }
 }
 

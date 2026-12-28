@@ -7,7 +7,7 @@
 //! ```
 
 use crate::choose::{Offer, Rejection};
-use crate::upgrade::{Held, Picture, Wish};
+use crate::upgrade::{Held, Picture, Rank, Wish};
 use crate::{AirDate, Quality, Resolution, Source, title};
 use std::cmp::Reverse;
 
@@ -165,9 +165,10 @@ pub fn choose_listed(
         })
         .min_by_key(|(listed, picture, format)| {
             (
-                movie.wish.offer_rank(*picture, *format),
-                listed.offer.priority,
-                listed.offer.posted.unwrap_or(i64::MAX),
+                movie
+                    .wish
+                    .offer_rank(*picture, *format)
+                    .for_offer(listed.offer, 1),
                 listed.index,
             )
         })
@@ -208,12 +209,24 @@ pub fn assess(
     offer: &Offer,
     now: i64,
 ) -> Result<(Picture, i32), Rejection> {
+    evaluate(movie, held, offer, now).map(|(picture, rank)| (picture, rank.score()))
+}
+
+/// Evaluate a release and retain the same sort key used by the watcher.
+pub fn evaluate(
+    movie: &Wanted,
+    held: Option<&Held>,
+    offer: &Offer,
+    now: i64,
+) -> Result<(Picture, Rank), Rejection> {
     let listed = read_all(std::slice::from_ref(offer))
         .pop()
         .ok_or(Rejection::Identity)?;
-    let (picture, (Reverse(score), _, _)) =
-        listed.assess(movie, &movie.keys(), held, &|_| offer.blocked, now)?;
-    Ok((picture, score))
+    let (picture, format) = listed.assess(movie, &movie.keys(), held, &|_| offer.blocked, now)?;
+    Ok((
+        picture,
+        movie.wish.offer_rank(picture, format).for_offer(offer, 1),
+    ))
 }
 
 type RankedPicture = (Picture, (Reverse<i32>, bool, u64));

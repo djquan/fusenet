@@ -136,6 +136,9 @@ pub struct CopyRow {
 #[derive(Debug, Clone)]
 pub struct ResultRow {
     pub comparison: String,
+    /// The release on this page that won the same movie or episode.
+    pub winner: Option<i64>,
+    pub reasons: Vec<String>,
     /// The best copy's `release` row, which the Grab button names.
     pub id: i64,
     /// The query of the row's links, which names the other copies and what is watched
@@ -434,6 +437,8 @@ mod tests {
     fn row(title: &str, mark: Mark) -> ResultRow {
         ResultRow {
             comparison: String::new(),
+            reasons: Vec::new(),
+            winner: None,
             id: 7,
             query: String::new(),
             title: title.to_owned(),

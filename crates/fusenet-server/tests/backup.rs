@@ -102,14 +102,99 @@ mod what_a_backup_holds {
     use super::*;
 
     #[tokio::test]
-    async fn one_directory_named_for_the_version_and_the_second_with_the_three_files() {
+    async fn verification_accepts_a_link_above_the_backup_directory() {
+        let rig = rig(false).await;
+        let parent = TempDir::new("linked-data");
+        let alias = parent.path().join("data");
+        std::os::unix::fs::symlink(rig.data(), &alias).unwrap();
+        let copy = backup::create(
+            &rig.store,
+            &alias,
+            &alias.join("config.toml"),
+            Timestamp::from_secs(NOW),
+        )
+        .await
+        .unwrap();
+        assert_eq!(copy, alias.join("backups").join(STEM));
+        assert_eq!(names(&copy.join("nzb")).len(), 2);
+        assert_eq!(
+            std::fs::read_to_string(copy.join("config.toml")).unwrap(),
+            CONFIG
+        );
+    }
+
+    #[tokio::test]
+    async fn one_private_copy_of_each_queued_nzb_survives_changes_to_the_original() {
+        let rig = rig(false).await;
+        let live = rig.data().join("nzb");
+        let files = names(&live)
+            .into_iter()
+            .filter(|n| n.ends_with(".nzb"))
+            .collect::<Vec<_>>();
+        assert_eq!(files.len(), 2);
+        let duplicate = rig
+            .store
+            .stage(std::fs::read(live.join(&files[0])).unwrap())
+            .await
+            .unwrap();
+        rig.store.add_job(new_job(nzo(3), duplicate)).await.unwrap();
+        let _staged = rig.store.stage(b"pending".to_vec()).await.unwrap();
+        std::fs::write(live.join("orphan.nzb"), "unrelated").unwrap();
+        let saved = rig.back_up(NOW).await.unwrap().join("nzb");
+        assert_eq!(mode(&saved), 0o700);
+        assert_eq!(names(&saved), files);
+        for file in files {
+            let bytes = std::fs::read(live.join(&file)).unwrap();
+            std::fs::write(live.join(&file), "changed").unwrap();
+            assert_eq!(mode(&saved.join(&file)), 0o600);
+            assert_eq!(std::fs::read(saved.join(file)).unwrap(), bytes);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_queue_directory_cannot_be_replaced_by_a_link_during_uptime() {
+        let rig = rig(false).await;
+        let nzb = rig.data().join("nzb");
+        let moved = rig.data().join("moved");
+        std::fs::rename(&nzb, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &nzb).unwrap();
+        assert!(rig.back_up(NOW).await.is_err());
+        assert!(names(&rig.data().join("backups")).is_empty());
+        std::fs::remove_file(&nzb).unwrap();
+        std::fs::rename(&moved, &nzb).unwrap();
+        assert!(rig.back_up(NOW).await.unwrap().join("nzb").is_dir());
+    }
+
+    #[tokio::test]
+    async fn missing_corrupt_or_linked_queue_files_cannot_publish_a_backup() {
+        let rig = rig(false).await;
+        let live = rig.data().join("nzb");
+        let file = live.join(
+            names(&live)
+                .into_iter()
+                .find(|n| n.ends_with(".nzb"))
+                .unwrap(),
+        );
+        let real = rig.data().join("real.nzb");
+        std::fs::rename(&file, &real).unwrap();
+        assert!(rig.back_up(NOW).await.is_err());
+        std::os::unix::fs::symlink(&real, &file).unwrap();
+        assert!(rig.back_up(NOW).await.is_err());
+        std::fs::remove_file(&file).unwrap();
+        std::fs::write(file, "wrong").unwrap();
+        assert!(rig.back_up(NOW).await.is_err());
+        assert!(names(&rig.data().join("backups")).is_empty());
+    }
+
+    #[tokio::test]
+    async fn one_directory_named_for_the_version_and_the_second_with_the_queue() {
         let rig = rig(true).await;
         let made = rig.back_up(NOW).await.unwrap();
         assert_eq!(made, rig.data().join("backups").join(STEM));
         assert!(made.is_absolute());
         assert_eq!(
             names(&made),
-            ["config.toml", "fusenet.db", "secrets.toml"],
+            ["config.toml", "fusenet.db", "nzb", "secrets.toml"],
             "no WAL, no shm, nothing else"
         );
         assert_eq!(names(&rig.data().join("backups")), [STEM]);
@@ -133,7 +218,7 @@ mod what_a_backup_holds {
     async fn without_a_secrets_file_there_is_none_in_the_backup() {
         let rig = rig(false).await;
         let made = rig.back_up(NOW).await.unwrap();
-        assert_eq!(names(&made), ["config.toml", "fusenet.db"]);
+        assert_eq!(names(&made), ["config.toml", "fusenet.db", "nzb"]);
     }
 
     #[tokio::test]
@@ -272,7 +357,10 @@ mod two_in_one_second {
             "# changed\n[web]\n"
         );
         for dir in [first, second, third] {
-            assert_eq!(names(&dir), ["config.toml", "fusenet.db", "secrets.toml"]);
+            assert_eq!(
+                names(&dir),
+                ["config.toml", "fusenet.db", "nzb", "secrets.toml"]
+            );
         }
     }
 
@@ -296,7 +384,10 @@ mod two_in_one_second {
         made.dedup();
         assert_eq!(made.len(), 8, "{made:?}");
         for dir in made {
-            assert_eq!(names(&dir), ["config.toml", "fusenet.db", "secrets.toml"]);
+            assert_eq!(
+                names(&dir),
+                ["config.toml", "fusenet.db", "nzb", "secrets.toml"]
+            );
         }
     }
 
@@ -315,6 +406,22 @@ mod two_in_one_second {
 
 mod when_it_cannot_be_made {
     use super::*;
+
+    #[tokio::test]
+    async fn a_backup_rejects_settings_or_local_secrets_the_server_cannot_open() {
+        let rig = rig(true).await;
+        std::fs::write(rig.config(), "[web]\nlisten = 'invalid'").unwrap();
+        assert!(rig.back_up(NOW).await.is_err());
+        std::fs::write(rig.config(), CONFIG).unwrap();
+        std::fs::write(
+            rig.data().join("secrets.toml"),
+            "[web]\nunknown = 'sensitive'",
+        )
+        .unwrap();
+        let failure = rig.back_up(NOW).await.unwrap_err();
+        assert!(!failure.to_string().contains("sensitive"));
+        assert!(names(&rig.data().join("backups")).is_empty());
+    }
 
     const CHILD_DIR: &str = "FUSENET_TEST_INTERRUPTED_BACKUP";
 
@@ -366,6 +473,19 @@ mod when_it_cannot_be_made {
         )
         .await
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn devices_cannot_stand_in_for_the_settings_or_local_secrets() {
+        let rig = rig(false).await;
+        let secrets = rig.data().join("secrets.toml");
+        std::os::unix::fs::symlink("/dev/null", &secrets).unwrap();
+        assert!(rig.back_up(NOW).await.is_err(), "device as secrets");
+        std::fs::remove_file(secrets).unwrap();
+        std::fs::remove_file(rig.config()).unwrap();
+        std::os::unix::fs::symlink("/dev/null", rig.config()).unwrap();
+        assert!(rig.back_up(NOW).await.is_err(), "device as settings");
+        assert!(names(&rig.data().join("backups")).is_empty());
     }
 
     #[tokio::test]

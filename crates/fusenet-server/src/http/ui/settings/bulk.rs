@@ -7,7 +7,7 @@ use crate::http::{
         series::model::{self, Choice, RESOLUTIONS},
     },
 };
-use crate::store::bulk::{Edit, Item, Monitoring};
+use crate::store::bulk::{Edit, Filter, Item, Monitoring, PAGE_SIZE, Scope};
 use askama::Template;
 use axum::{
     body::Body,
@@ -27,6 +27,11 @@ struct Page<'a> {
     tags: BTreeSet<String>,
     filter: &'a str,
     updated: usize,
+    title: &'a str,
+    scope: &'a str,
+    page: usize,
+    pages: usize,
+    total: usize,
 }
 
 fn edit(fields: &[(String, String)], movies: bool) -> Option<Edit> {
@@ -97,17 +102,45 @@ pub(super) async fn run(
         "series" => false,
         _ => return reply::text(StatusCode::BAD_REQUEST, "Unknown library"),
     };
+    let title = field(fields, "title").trim();
+    let filter = field(fields, "tag").trim();
+    let scope = field(fields, "scope");
+    let invalid = || reply::text(StatusCode::BAD_REQUEST, "Invalid library filter");
+    if title.chars().count() > 250 || filter.len() > 64 || filter.contains(',') {
+        return invalid();
+    }
+    let query = Filter {
+        title: title.to_owned(),
+        tag: filter.to_owned(),
+        page: match field(fields, "page") {
+            "" => 1,
+            text => match text.parse::<usize>() {
+                Ok(page) if page > 0 => page,
+                _ => return invalid(),
+            },
+        },
+        scope: match scope {
+            "" => Scope::All,
+            "on" | "off" => Scope::Monitored(scope == "on"),
+            "upgrades" | "fixed" => Scope::Upgrades(scope == "upgrades"),
+            "missing" => Scope::Missing,
+            "cutoff" => Scope::Cutoff,
+            _ => return invalid(),
+        },
+    };
     let store = v.app.store();
+    let now = if movies {
+        v.app.movies().clock().now()
+    } else {
+        v.app.series().clock().now()
+    };
     let mut updated = 0;
     if apply {
         let Some(change) = edit(fields, movies) else {
             return reply::text(StatusCode::BAD_REQUEST, "Choose titles and a change");
         };
         updated = change.selection.len();
-        match store
-            .edit_selection(movies, change, crate::domain::Timestamp::now().secs())
-            .await
-        {
+        match store.edit_selection(movies, change, now.secs()).await {
             Ok(true) => {
                 if movies {
                     v.app.movies().wake().notify_one()
@@ -124,18 +157,11 @@ pub(super) async fn run(
             Err(_) => return reply::text(StatusCode::SERVICE_UNAVAILABLE, "Library busy"),
         }
     }
-    let Ok(mut rows) = store.manage(movies).await else {
+    let Ok(mut result) = store.manage(movies, query, now.secs()).await else {
         return reply::text(StatusCode::SERVICE_UNAVAILABLE, "Library busy");
     };
-    let tags = rows
-        .iter()
-        .flat_map(|r| r.tags.split(", "))
-        .filter(|s| !s.is_empty())
-        .map(String::from)
-        .collect();
-    let filter = field(fields, "tag");
     if !filter.is_empty() {
-        rows.retain(|r| r.tags.split(", ").any(|s| s.eq_ignore_ascii_case(filter)))
+        result.tags.insert(filter.to_string());
     }
     reply::html(
         StatusCode::OK,
@@ -143,10 +169,15 @@ pub(super) async fn run(
             chrome,
             source,
             movies,
-            rows,
+            rows: result.rows,
+            title,
+            scope,
+            page: result.page,
+            pages: result.total.div_ceil(PAGE_SIZE),
+            total: result.total,
             profiles: RESOLUTIONS.into(),
             updated,
-            tags,
+            tags: result.tags,
             filter,
         }),
     )

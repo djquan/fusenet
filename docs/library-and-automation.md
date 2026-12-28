@@ -13,19 +13,21 @@ Fusenet needs the configured settings file to make a backup. If `secrets.toml` i
 | Backup | How to recognize a complete set in `backups/` |
 | --- | --- |
 | Before a database upgrade | Files with the same prefix, such as `fusenet-v32-1798175419.config.toml`, optional `.secrets.toml` and `.db`. The number after `v` is the old schema version. Fusenet writes the database last. |
-| Scheduled or requested through the API | A directory named for the Fusenet version and UTC time. It contains `fusenet.db`, optional `secrets.toml` and `config.toml`. Fusenet writes the configuration last. |
+| Scheduled or requested through the API | A directory named for the Fusenet version and UTC time. It contains `fusenet.db`, `nzb/` when queued jobs have NZBs, optional `secrets.toml` and `config.toml`. Fusenet writes the configuration last. |
 
-If two backups share a timestamp, a numeric suffix distinguishes them. Keep each set together. Skip any backup directory that contains `unfinished` or lacks `config.toml`. Check that the settings are complete before restoring, especially for older backups where a crash could leave a partial `config.toml`.
+If two backups share a timestamp, a numeric suffix distinguishes them. Keep each set together. Scheduled copies have a hidden `.daily` marker for rotation. To keep one indefinitely, copy the entire directory outside `backups/`. Skip any backup directory that contains `unfinished` or lacks `config.toml`. Check that the settings are complete before restoring, especially for older backups where a crash could leave a partial `config.toml`.
 
 1. Stop the service. Keep the current configuration and the entire data directory together, including `fusenet.db-wal` and `fusenet.db-shm` if present. Leave that copy untouched.
 2. Prepare an empty data directory for the restored server. Copy the snapshot database there as `fusenet.db`. Leave out SQLite side files from other databases.
 3. Restore the matching configuration at the path passed to `--config`. Check that `[web] data_dir` points to the restored directory. If unset, Fusenet uses the directory containing the configuration. Copy the matching `secrets.toml` into the restored data directory only if the backup includes one.
 4. Give the service account ownership of the restored files and set their mode to `0600`. Restore any referenced environment variables or external secret files separately.
-5. Check the work, download and library paths before starting the matching version. For queued jobs, restore the corresponding `nzb/` and work files from a separate backup if available. Use a real directory for `nzb/`. Startup refuses a symbolic link because it cleans out `nzb/tmp/`. Check the queue and library against the files on disk after startup.
+5. Check the work, download and library paths before starting the matching version. Copy the matching `nzb/` directory from the backup if present, with directory mode `0700` and file mode `0600`. For older backups and pre-upgrade snapshots, recover queued NZBs separately. Restore work files separately to keep partial progress. Use a real directory for `nzb/`. Startup refuses a symbolic link because it cleans out `nzb/tmp/`. Check the queue and library against the files on disk after startup.
+
+**Moving to a new machine?** Queued jobs remember their original output paths. Changing the default download folder in the restored settings affects future jobs. Make the original folders available at the same paths before resuming. Keep a test restore isolated from the live folders.
 
 If a job reports **NZB file lost**, check for a missing file or a copy whose contents no longer match its name. Restore the original NZB or upload it again. Renaming a different NZB to match the old filename will not recover the job.
 
-**The built-in backup covers the database and local settings.** Back up stored NZBs, unfinished downloads and media separately. A rollback loses database changes made after the snapshot and leaves newer media files on disk. Never run the two versions against the same folders at once.
+Before publishing each backup, Fusenet parses the saved settings and local secrets, opens the copied database read-only, checks SQLite integrity and foreign keys and verifies every queued NZB against its content ID. The checks run locally without resolving external credentials or contacting providers. Jobs still fetching their NZB have only their database record. Back up unfinished downloads, media, history NZBs and external secrets separately. Keep a copy on a different disk in case this one fails. A rollback loses database changes made after the snapshot and leaves newer media files on disk. Never run the two versions against the same folders at once.
 
 ## Bring in existing files
 
@@ -40,7 +42,8 @@ For an existing Sonarr or Radarr installation, configure its URL and API key in 
 
 ## Choose what to watch
 
-- In **Series** or **Movies**, choose **Edit** to set monitoring, tags, quality or upgrades for selected titles. **Keep** preserves the existing value. A tag can narrow the selection.
+- In **Series** or **Movies**, choose **Edit** to set monitoring, tags, quality or upgrades for selected titles. **Keep** preserves the existing value. Filter by title, tag, monitoring, missing files, upgrades or cutoff. From **Wanted**, **Edit** opens the missing titles. From **Cutoff unmet**, it opens the titles with files below cutoff. Each show is listed once, even when several episodes match.
+- **Select page** checks only the visible page of up to 100 titles. Open **Edit selected** to choose changes and apply them before changing pages or filters.
 - Open **Posters** to browse cover art. Wider screens show the preview beside the gallery. Open a title for cast, metadata and an NFO download. Media information reads a bounded sample from the local file and lists matching subtitle files.
 - In **Movies → Discover**, follow a TMDB collection, public list, actor or director. Use the ID of the collection, list or person. For a one-time watchlist import, paste IMDb CSV or Trakt JSON in batches of up to 500 rows and 64 KiB. The queue resolves titles gradually. The original watchlist stays unchanged.
 - Set movie availability to announced, in cinemas or released. A show's scene exceptions map release numbers to its TVmaze episodes. For example, `S02E01-02 = S01E07` files two episodes as S01E07 and S01E08. Retrying a download from History uses the mapping saved when the release was selected. For downloads made before schema 32, the upgrade records the mapping available at upgrade time.
@@ -55,7 +58,11 @@ For an existing Sonarr or Radarr installation, configure its URL and API key in 
 | 4K | 2160p | HDR or Dolby Vision, then WEB-DL |
 | Maximum | 2160p | Remux |
 
-On a series page, **Options** jumps to the release settings. Open **Release rules** for size, score, age and upgrade limits. A minimum age schedules another search when an eligible release reaches that age. Size limits apply to the entire release, including season packs. **Compare releases** shows how the current results fit the rules. **Cutoff unmet** shows files below the requested quality.
+On a series page, **Options** jumps to the release settings. Open **Release rules** for size, score, age and upgrade limits. A minimum age schedules another search when an eligible release reaches that age. The last search shows **Waiting for minimum age** if it scheduled a retry and grabbed nothing. Size limits apply to the entire release, including season packs. **Cutoff unmet** shows files below the requested quality.
+
+Use **Compare releases** on a movie or season to check the results on that page without starting a download. Expand a comparison to see matching score rules, the rule that rejected a release or the preference that decided between eligible copies. **Winning release** takes you to the chosen row. For example, a format score can outweigh the preferred source at the same resolution. If the quality stays the same, an upgrade can still improve the score or replace a file with a corrected revision.
+
+Two episodes can have different winners. A season pack competes with the first chosen release that covers one of its episodes. The comparison uses current settings and the releases on the page, so an earlier automatic search can have a different outcome.
 
 With upgrades enabled, set an **Upgrade score cutoff** to let a better-scoring release replace one at the same resolution during the upgrade window. For example, with `+6 HEVC` and `+4 Atmos`, a cutoff of 10 lets a six-point file be replaced by one with both tags. Leave the cutoff blank to disable this. A file without a recorded release name cannot trigger a score upgrade.
 
@@ -69,7 +76,9 @@ Open **Settings → Downloads → Schedules, quotas and backups**. Times and res
 
 - Save up to eight bandwidth windows. For example, set weekdays from `17:00` to `22:00` to `5MB/s`, or enter `pause`. A window crossing midnight belongs to the day it starts. Equal times cover 24 hours. The lowest active speed limit wins, including the manual limit.
 - Set one reset period for all quotas. Daily resets happen at midnight, weekly resets on Monday and monthly resets on the first. Blank limits are disabled. For example, `800GB` under **All servers** limits total traffic and `50GB` next to one provider limits that provider. A provider at its limit drops out of rotation. Quotas use periodically recorded wire bytes, so a transfer can exceed its allowance between checks.
-- Set a daily backup time. A server started after that time catches up once for the day. Copies under `backups/` in the data directory include the database, configuration and local secrets file if present. Protect them like the live configuration. Media and external secret files need separate backups. Copies accumulate until you move or remove them. Clear the time to stop automatic backups.
+- Set a daily backup time. A server started after that time catches up once for the day. Copies under `backups/` in the data directory include the database, queued NZBs, configuration and local secrets file if present. Protect them like the live configuration. Media and external secret files need separate backups. Choose how many daily copies to keep (1–365, default 7). After a new backup passes verification, Fusenet removes older daily copies above that limit. Manual backups, snapshots taken before upgrades and older unmarked copies stay in place. Clear the time to stop automatic backups and rotation.
+- If a scheduled copy fails, **Schedules** shows **Backup failed**. The running server waits 15 minutes before retrying automatically. Once the destination is ready, save the schedule to retry a due backup immediately. **Backup saved · Cleanup failed** means the new copy succeeded and older copies may need attention.
+- Rotation checks the new copy again before removing older ones. It skips directories with changed file names, sizes, modification times or file identities. Copies moved to another filesystem may therefore need manual cleanup. Keep any copy you want to preserve outside the rotation directory.
 
 ## Process files and notify other services
 

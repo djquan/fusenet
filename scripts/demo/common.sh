@@ -1,9 +1,13 @@
 # Sourced by the demo's scripts: where the demo lives and what it is called. A second demo runs beside
 # the first with a FUSENET_DEMO_HOME, a FUSENET_DEMO_UNITS, a FUSENET_DEMO_PORT and, for
-# screenshots.sh, a FUSENET_DEMO_CHROME_PORT of its own, the same for every script. The scripts of the
-# first act on every unit whose name starts with `fusenet-demo-`, so the second takes another start.
+# screenshots.sh, a FUSENET_DEMO_CHROME_PORT of its own, the same for every script.
 DEMO_HOME=${FUSENET_DEMO_HOME:-$HOME/fusenet-demo}
 UNITS=${FUSENET_DEMO_UNITS:-fusenet-demo}
+# systemctl treats some arguments as patterns, even when the shell quotes them.
+if [[ ! $UNITS =~ ^[a-zA-Z0-9_.:][a-zA-Z0-9_.:-]*$ ]]; then
+  echo "invalid FUSENET_DEMO_UNITS service name prefix" >&2
+  exit 1
+fi
 PORT=${FUSENET_DEMO_PORT:-8099}
 CHROME_PORT=${FUSENET_DEMO_CHROME_PORT:-9339}
 STATE=$DEMO_HOME/state
@@ -25,9 +29,14 @@ PARTS="news indexer indexer2 tvmaze tmdb pushover phone web"
 
 unit_of() { echo "$UNITS-$1.service"; }
 
-# The units of the demo that systemd knows, whatever their state.
+# A test or another demo can share our prefix. Ask only for the services we start.
 known_units() {
-  systemctl --user list-units --all --plain --no-legend "$UNITS-*" | awk '{print $1}'
+  local part
+  local -a units=()
+  for part in $PARTS; do
+    units+=("$(unit_of "$part")")
+  done
+  systemctl --user list-units --all --plain --no-legend "${units[@]}" | awk '{print $1}'
 }
 
 # A ping can come from an earlier demo. Check the service's own socket before

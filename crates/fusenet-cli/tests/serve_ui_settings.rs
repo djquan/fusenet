@@ -4158,7 +4158,9 @@ async fn schedules_validate_before_saving_and_back_up_only_once_a_day() {
     let save = "/settings/downloads/schedule";
     let settings = page(&stack, &visit, "/settings/downloads").await;
     assert!(settings.contains(edit));
-    assert_eq!(post(&stack, &visit, edit, &[]).await.status, 200);
+    let form = post(&stack, &visit, edit, &[]).await;
+    assert_eq!(form.status, 200);
+    assert_eq!(input_value(&form.text(), "keep"), "7");
     let fields = [
         ("days0", "daily"),
         ("start0", "00:00"),
@@ -4167,12 +4169,15 @@ async fn schedules_validate_before_saving_and_back_up_only_once_a_day() {
         ("period", "month"),
         ("quota", "800GB"),
         ("backup", "00:00"),
+        ("keep", "14"),
     ];
     for _ in 0..2 {
         let saved = post(&stack, &visit, save, &fields).await;
         assert_eq!(saved.status, 200, "{}", saved.text());
         assert!(saved.text().contains("2MiB/s"));
         assert!(saved.text().contains("800GB"));
+        assert!(saved.text().contains("Last backup"));
+        assert_eq!(input_value(&saved.text(), "keep"), "14");
     }
     let copies: Vec<_> = std::fs::read_dir(stack.serve.data_dir().join("backups"))
         .unwrap()
@@ -4181,11 +4186,15 @@ async fn schedules_validate_before_saving_and_back_up_only_once_a_day() {
     assert_eq!(copies.len(), 1);
     assert!(copies[0].join("fusenet.db").is_file());
     assert!(copies[0].join("config.toml").is_file());
+    assert!(copies[0].join(".daily").is_file());
     for (key, bad) in [
         ("start0", "25:00"),
         ("rate0", "fast"),
         ("quota", "-1"),
         ("backup", "7"),
+        ("keep", "0"),
+        ("keep", "366"),
+        ("keep", "one"),
     ] {
         let mut invalid = fields;
         invalid.iter_mut().find(|field| field.0 == key).unwrap().1 = bad;
@@ -4193,7 +4202,34 @@ async fn schedules_validate_before_saving_and_back_up_only_once_a_day() {
     }
     let saved = post(&stack, &visit, edit, &[]).await.text();
     assert!(saved.contains("2MiB/s") && saved.contains("800GB"));
+    assert_eq!(input_value(&saved, "keep"), "14");
     assert_eq!(config(&stack), original);
+}
+
+#[tokio::test]
+async fn a_failed_backup_stays_visible_until_a_save_retries_it() {
+    let (stack, visit) = signed_in("backup-retry", false, "").await;
+    let save = "/settings/downloads/schedule";
+    let view = "/settings/downloads/automation";
+    let fields = [("period", "day"), ("backup", "00:00"), ("quota", "100GB")];
+    let root = stack.serve.data_dir().join("backups");
+    std::fs::write(&root, b"occupied").unwrap();
+    for (path, form) in [(save, fields.as_slice()), (view, &[][..])] {
+        let response = post(&stack, &visit, path, form).await;
+        assert_eq!(response.status, 200);
+        let html = response.text();
+        assert!(html.contains("Backup failed"), "{path}");
+        assert!(!html.contains("Last backup"));
+        assert!(html.contains("100GB"));
+    }
+    assert_eq!(std::fs::read(&root).unwrap(), b"occupied");
+    std::fs::remove_file(&root).unwrap();
+    for (path, form) in [(save, fields.as_slice()), (view, &[][..])] {
+        let html = post(&stack, &visit, path, form).await.text();
+        assert!(!html.contains("Backup failed"));
+        assert!(html.contains("Last backup"));
+    }
+    assert_eq!(std::fs::read_dir(root).unwrap().count(), 1);
 }
 
 #[tokio::test]

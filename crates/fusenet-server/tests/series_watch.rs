@@ -2095,14 +2095,29 @@ async fn a_delayed_episode_is_searched_again_when_it_ages_in_even_in_the_first_h
     post.item.posted = Some(now);
     w.indexer.set_releases(vec![post]);
     let rules = Rules::read(14, 10, 0, 0, 0, "require 1080p").unwrap();
-    w.add(
-        OFFICE,
-        ResolutionFilter::Any.with_rules(rules),
-        Monitor::All,
-    )
-    .await;
+    let id = w
+        .add(
+            OFFICE,
+            ResolutionFilter::Any.with_rules(rules),
+            Monitor::All,
+        )
+        .await;
     w.step().await;
     assert!(w.downloaded().is_empty());
+    let note = w
+        .app
+        .series()
+        .detail(id)
+        .await
+        .unwrap()
+        .unwrap()
+        .search
+        .unwrap()
+        .result
+        .note
+        .unwrap();
+    assert_eq!(note.as_str(), "waiting for minimum age");
+    assert_eq!(note.said(), Some("Waiting for minimum age"));
     for (after, count) in [(599, 0), (600, 1), (600, 0)] {
         assert_eq!(
             w.store

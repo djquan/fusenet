@@ -1051,6 +1051,9 @@ async fn the_earliest_delayed_movie_that_passes_all_rules_gets_one_new_search() 
         .unwrap();
     w.step().await;
     assert!(w.downloaded().is_empty());
+    let note = w.view(id).await.search.unwrap().result.note.unwrap();
+    assert_eq!(note.as_str(), "waiting for minimum age");
+    assert_eq!(note.said(), Some("Waiting for minimum age"));
     for (after, count) in [(300, 0), (599, 0), (600, 1), (600, 0)] {
         assert_eq!(
             w.store

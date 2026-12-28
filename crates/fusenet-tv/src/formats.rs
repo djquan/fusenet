@@ -239,6 +239,22 @@ impl Rules {
     }
 
     fn evaluate(&self, title: &str) -> (i32, Option<Refusal>) {
+        self.evaluate_with(title, |_| {})
+    }
+
+    /// Weighted rules that contributed to this title's score, in their original order.
+    pub fn contributions(&self, title: &str) -> Vec<&str> {
+        let lines: Vec<_> = self.text.lines().collect();
+        let mut matched = Vec::new();
+        self.evaluate_with(title, |index| {
+            if let Some(&line) = lines.get(index) {
+                matched.push(line);
+            }
+        });
+        matched
+    }
+
+    fn evaluate_with(&self, title: &str, mut matched: impl FnMut(usize)) -> (i32, Option<Refusal>) {
         let name = if self.lines.is_empty() {
             String::new()
         } else {
@@ -259,7 +275,10 @@ impl Rules {
                 Action::Reject if matches && refusal.is_none() => {
                     refusal = Some(Refusal::Rejected(index + 1))
                 }
-                Action::Score(weight) if matches => score += i32::from(weight),
+                Action::Score(weight) if matches => {
+                    score += i32::from(weight);
+                    matched(index);
+                }
                 _ => {}
             }
         }

@@ -127,7 +127,10 @@ async fn a_backup_is_a_directory_with_the_database_the_settings_and_the_secrets_
         (before..=after + 1).contains(&at),
         "{at} not in {before}..{after}"
     );
-    assert_eq!(names(&dir), ["config.toml", "fusenet.db", "secrets.toml"]);
+    assert_eq!(
+        names(&dir),
+        ["config.toml", "fusenet.db", "nzb", "secrets.toml"]
+    );
     assert_eq!(
         names(&backups(&serve)),
         [dir.file_name().unwrap().to_str().unwrap()]
@@ -206,7 +209,7 @@ async fn a_restored_backup_resumes_the_paused_download_with_its_original_key_and
     assert!(stack.serve.stop().await.success());
 
     // Restore only the backup set into an empty directory. Keep the separate work
-    // directory and bring back the NZBs, which the database references by name.
+    // directory but leave the original NZBs behind.
     let data = stack.serve.data_dir();
     let old = stack.serve.scratch.root.join("before-restore");
     std::fs::rename(&data, &old).unwrap();
@@ -215,7 +218,7 @@ async fn a_restored_backup_resumes_the_paused_download_with_its_original_key_and
     for file in ["fusenet.db", "config.toml"] {
         std::fs::copy(saved.join(file), data.join(file)).unwrap();
     }
-    std::fs::rename(old.join("nzb"), data.join("nzb")).unwrap();
+    std::fs::rename(saved.join("nzb"), data.join("nzb")).unwrap();
     stack.news.set_faults(Default::default());
     stack.serve.restart().await;
     assert!(stack.key() == key);
@@ -326,7 +329,7 @@ async fn several_at_once_are_several_complete_directories() {
     for dir in &dirs {
         assert_eq!(
             names(dir),
-            ["config.toml", "fusenet.db", "secrets.toml"],
+            ["config.toml", "fusenet.db", "nzb", "secrets.toml"],
             "{dir:?}"
         );
         assert_eq!(mode(dir), 0o700);

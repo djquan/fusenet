@@ -2725,6 +2725,15 @@ async fn a_search_makes_its_button_busy_and_its_end_draws_all_it_touched_and_say
 
     // Several that end at once are one notice, and one that could not be made is an error.
     let (url, _) = poller(&html).unwrap();
+    // A whole-show search only asks the held indexer for monitored episodes.
+    // Without one it can finish before we even ask for The Dundies.
+    world
+        .db()
+        .execute(
+            "UPDATE episode SET monitored = 1 WHERE id = ?1",
+            [diversity],
+        )
+        .unwrap();
     world.htmx(&format!("/series/{id}/search"), &[]).await;
     world
         .htmx(&format!("/series/{id}/episode/{dundies}/search"), &[])
@@ -3571,9 +3580,191 @@ async fn bulk_edit_applies_tags_profiles_and_latest_season_to_only_the_selection
 }
 
 #[tokio::test]
+async fn library_edits_page_through_filtered_titles_and_clamp_after_the_last_match_changes() {
+    let w = World::start("bulk-pages").await;
+    w.db()
+        .execute_batch(
+            "WITH RECURSIVE numbers(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM numbers WHERE n<105)
+         INSERT INTO series(tvmaze,title,status,folder,resolution,monitored,added,tags,upgrade)
+         SELECT n,printf('Éclair %03d',n),'Ended',printf('Show %03d',n),'any',1,1,
+             CASE WHEN n=105 THEN 'Other' ELSE 'Family' END, n<104 FROM numbers",
+        )
+        .unwrap();
+    let page = [
+        ("source", "series"),
+        ("tag", "Family"),
+        ("title", "éCLAir"),
+        ("scope", "upgrades"),
+        ("page", "2"),
+    ];
+    let second = w.form("/settings/library/manage", &page).await;
+    assert_eq!(second.status, 200, "{}", second.text());
+    let html = second.text();
+    assert_eq!(html.matches("name=\"pick\"").count(), 3);
+    assert!(html.contains("Éclair 101") && html.contains("Éclair 103"));
+    assert!(!html.contains("Éclair 100") && !html.contains("Éclair 104"));
+    assert!(html.contains("Page 2 of 2"));
+    let mut edit = page.to_vec();
+    edit.extend([
+        ("pick", "101"),
+        ("pick", "102"),
+        ("pick", "103"),
+        ("upgrade", "no"),
+    ]);
+    let changed = w.form("/settings/library/edit", &edit).await;
+    assert_eq!(changed.status, 200, "{}", changed.text());
+    let html = changed.text();
+    assert_eq!(html.matches("name=\"pick\"").count(), 100);
+    assert!(html.contains("Éclair 100") && !html.contains("Éclair 101"));
+    assert!(html.contains("Updated · 3"));
+    let bad = w
+        .form(
+            "/settings/library/edit",
+            &[
+                ("source", "series"),
+                ("pick", "1"),
+                ("monitor", "off"),
+                ("scope", "bogus"),
+            ],
+        )
+        .await;
+    assert_eq!(bad.status, 400);
+    assert!(
+        w.db()
+            .query_row("SELECT monitored FROM series WHERE id=1", [], |r| r
+                .get::<_, bool>(0))
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn bulk_selection_survives_folding_and_applies_only_visible_titles() {
+    use crate::support::browser::{Browser, FACES};
+    let Some(browser) = Browser::start(344, 830, "light").await else {
+        return;
+    };
+    let w = World::start("bulk-fold").await;
+    let a = w.add(526, "any", "none").await;
+    let b = w.add(4000, "any", "none").await;
+    let url = format!("http://{}", w.stack.serve.addr);
+    browser.sign_in(&url, &w.visit.session).await;
+    browser.goto(&format!("{url}/series")).await;
+    browser
+        .click("form[action$='/library/manage'] button")
+        .await;
+    browser
+        .wait_for("document.getElementById('library-filter')", 10)
+        .await;
+    browser
+        .eval("document.querySelector('#library-filter [name=title]').value='office'; true")
+        .await;
+    browser.click("#library-filter button").await;
+    browser
+        .wait_for("document.querySelectorAll('.bulk-pick').length===1", 10)
+        .await;
+    browser.click("#pick-page").await;
+    browser.click("#library-changes summary").await;
+    browser.eval("document.querySelector('#monitor').value='off'; document.querySelector('#monitor').dispatchEvent(new Event('change', {bubbles:true})); true").await;
+    for face in FACES {
+        browser.face(face).await;
+        for (width, height) in [(344, 830), (854, 740), (740, 854), (344, 830)] {
+            browser.call(serde_json::json!({"cmd":"viewport","width":width,"height":height,"mobile":true})).await;
+            browser
+                .assert_on_screen(&format!("edit library at {width}, {face}"))
+                .await;
+            assert_eq!(
+                browser
+                    .eval("document.querySelectorAll('.bulk-pick :checked').length")
+                    .await,
+                1
+            );
+            assert_eq!(
+                browser
+                    .eval("document.querySelector('#monitor').value")
+                    .await,
+                "off"
+            );
+            assert_eq!(
+                browser
+                    .eval("document.getElementById('library-selection').textContent.trim()")
+                    .await,
+                "1 selected"
+            );
+        }
+    }
+    browser.click("#library-changes button[type=submit]").await;
+    browser
+        .wait_for("document.body.innerText.includes('Updated · 1')", 10)
+        .await;
+    let monitored = |id| {
+        w.db()
+            .query_row("SELECT monitored FROM series WHERE id=?1", [id], |row| {
+                row.get::<_, bool>(0)
+            })
+            .unwrap()
+    };
+    assert!(!monitored(a) && monitored(b));
+    browser.assert_clean("bulk library edit").await;
+}
+
+#[tokio::test]
+async fn editing_the_last_title_is_in_reach_after_scrolling_and_unfolding() {
+    use crate::support::browser::{Browser, FACES};
+    let Some(browser) = Browser::start(344, 830, "dark").await else {
+        return;
+    };
+    let w = World::start("bulk-scroll").await;
+    w.db().execute_batch(
+        "WITH RECURSIVE numbers(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM numbers WHERE n<100)
+         INSERT INTO series(tvmaze,title,status,folder,resolution,monitored,added)
+         SELECT n,printf('Evening show %03d',n),'Ended',printf('Show %03d',n),'any',1,1 FROM numbers",
+    ).unwrap();
+    let url = format!("http://{}", w.stack.serve.addr);
+    browser.sign_in(&url, &w.visit.session).await;
+    browser.goto(&format!("{url}/series")).await;
+    browser
+        .click("form[action$='/library/manage'] button")
+        .await;
+    browser
+        .wait_for("document.querySelectorAll('.bulk-pick').length === 100", 10)
+        .await;
+    browser.click(".bulk-pick:last-child input").await;
+    for face in FACES {
+        browser.face(face).await;
+        for (width, height) in [(344, 830), (854, 740), (740, 344), (320, 704)] {
+            browser.call(serde_json::json!({"cmd":"viewport","width":width,"height":height,"mobile":true})).await;
+            browser
+                .eval("window.scrollTo(0, document.body.scrollHeight); true")
+                .await;
+            let control = browser.eval(r#"(() => {
+                const summary = document.querySelector('#library-changes summary');
+                const box = summary.getBoundingClientRect();
+                const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+                const last = document.querySelector('.bulk-pick:last-child input');
+                const reachable = last.checked && box.top >= 0 && box.height <= 4 * rem
+                    && box.bottom <= last.getBoundingClientRect().top
+                    && summary.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+                return {reachable, height:box.height/rem, label:summary.innerText.trim()};
+            })()"#).await;
+            assert_eq!(control["reachable"], true, "{width} {face}: {control}");
+            assert_eq!(control["label"], "Edit 1 selected");
+            browser.click("#library-changes summary").await;
+            browser.wait_for("document.querySelector('#monitor').getBoundingClientRect().top >= 0 && document.querySelector('#monitor').getBoundingClientRect().bottom <= innerHeight",10).await;
+            browser.assert_on_screen("open editor").await;
+            browser.click("#library-changes summary").await;
+        }
+    }
+    browser
+        .assert_clean("select the last of a hundred titles")
+        .await;
+}
+
+#[tokio::test]
 async fn cutoff_unmet_lists_only_monitored_files_below_the_target() {
     let world = World::start("series-cutoff").await;
     let id = world.add(526, "any", "all").await;
+    let missing = world.get("/series/wanted").await.text();
+    assert!(missing.contains("name=\"scope\" value=\"missing\""));
     let first = world.episode(id, 1, 1);
     world.give_file(first, "720p WEB-DL");
     world.give_file(world.episode(id, 1, 2), "1080p WEB-DL");
@@ -3586,11 +3777,29 @@ async fn cutoff_unmet_lists_only_monitored_files_below_the_target() {
     assert_eq!(world.htmx(&path, &rules).await.status, 204);
     let page = world.get("/series/wanted?cutoff=1").await.text();
     assert!(page.contains("1 below cutoff"), "{page}");
+    assert!(page.contains("name=\"scope\" value=\"cutoff\""));
+    let filtered = world
+        .form(
+            "/settings/library/manage",
+            &[("source", "series"), ("scope", "cutoff")],
+        )
+        .await
+        .text();
+    assert!(filtered.contains("The Office"));
+    assert!(filtered.contains("Upgrades on"));
     assert!(page.contains(&format!("/series/{id}#episode-{first}")));
     assert!(page.contains("720p WEB-DL") && page.contains("1080p"));
     world
         .htmx(&format!("/series/{id}/episode/{first}/unmonitor"), &[])
         .await;
+    let filtered = world
+        .form(
+            "/settings/library/manage",
+            &[("source", "series"), ("scope", "cutoff")],
+        )
+        .await
+        .text();
+    assert!(!filtered.contains("The Office"));
     assert!(
         world
             .get("/series/wanted?cutoff=1")

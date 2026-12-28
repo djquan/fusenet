@@ -7,6 +7,7 @@ use crate::{
         reply,
         ui::{Chrome, Visit},
     },
+    store::MetaKey,
 };
 use askama::Template;
 use axum::{
@@ -22,8 +23,9 @@ struct Page<'a> {
     days: &'static [&'static str],
     providers: Vec<(String, String)>,
     saved: bool,
-    warning: bool,
+    warning: Option<&'static str>,
     status: String,
+    last_backup: Option<String>,
 }
 
 fn read(v: &Visit, fields: &[(String, String)]) -> Option<Plan> {
@@ -32,6 +34,10 @@ fn read(v: &Visit, fields: &[(String, String)]) -> Option<Plan> {
         period: value("period"),
         quota: value("quota"),
         backup: value("backup"),
+        keep: match field(fields, "keep").trim() {
+            "" => None,
+            text => Some(text.parse().ok()?),
+        },
         ..Plan::default()
     };
     if !matches!(plan.period.as_str(), "day" | "week" | "month") {
@@ -72,12 +78,11 @@ pub(super) async fn run(
 ) -> Response<Body> {
     let app = &v.app;
     let engine = app.live().engine();
-    let _guard = engine.automation.lock().await;
+    let mut daily = engine.automation.lock().await;
     let busy = || reply::text(StatusCode::SERVICE_UNAVAILABLE, "Schedule unavailable");
-    let mut warning = false;
     let mut plan = if save {
         let Some(plan) = read(v, fields) else {
-            return reply::text(StatusCode::BAD_REQUEST, "Invalid time, speed or quota");
+            return reply::text(StatusCode::BAD_REQUEST, "Invalid schedule");
         };
         let now = Timestamp::now();
         match plan.apply(app.store(), app.live(), now, true).await {
@@ -85,10 +90,7 @@ pub(super) async fn run(
             Ok(false) => {}
             Err(_) => return busy(),
         }
-        if let Err(error) = plan.backup_if_due(app, now).await {
-            tracing::warn!(%error,"scheduled backup failed");
-            warning = true;
-        }
+        daily.check(&plan, app, now, true).await;
         engine.schedule_changed.notify_one();
         plan
     } else {
@@ -96,6 +98,9 @@ pub(super) async fn run(
             return busy();
         };
         plan
+    };
+    let Ok(last_backup) = app.store().meta(MetaKey::LastBackup).await else {
+        return busy();
     };
     let providers = v
         .snap
@@ -123,8 +128,9 @@ pub(super) async fn run(
             days: &DAYS,
             providers,
             saved: save,
-            warning,
+            warning: daily.warning(),
             status: engine.policy().summary(),
+            last_backup: last_backup.and_then(|bytes| String::from_utf8(bytes).ok()),
         }),
     )
 }

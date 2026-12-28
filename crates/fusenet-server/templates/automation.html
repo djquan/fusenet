@@ -3,7 +3,7 @@
 {% block content %}
 <div class="list-head"><h1>Schedules</h1><a class="btn" href="{{ chrome.base }}/settings/downloads">Downloads</a></div>
 {% if saved %}<p class="alert alert--ok" role="status">Saved</p>{% endif %}
-{% if warning %}<p class="alert" role="alert">Backup failed</p>{% endif %}
+{% if let Some(message) = warning %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
 {% if !status.is_empty() %}<p class="alert alert--info">{{ status }}</p>{% endif %}
 <form method="post" action="{{ chrome.base }}/settings/downloads/schedule">
 <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
@@ -35,7 +35,11 @@
 {% endfor %}
 </div></fieldset>
 <fieldset class="group"><legend>Daily backup</legend>
-<div class="fields"><label>Time · UTC<input type="time" name="backup" value="{{ plan.backup }}"></label></div>
+<div class="fields">
+<label>Time · UTC<input type="time" name="backup" value="{{ plan.backup }}"></label>
+<label>Copies to keep<input type="number" id="keep" name="keep" min="1" max="365" required value="{{ plan.copies() }}"></label>
+</div>
+{% if let Some(day) = last_backup %}<p class="hint">Last backup · {{ day }} UTC</p>{% endif %}
 </fieldset>
 <p class="actions"><button type="submit" class="btn btn--primary" data-busy="Saving…">Save</button></p>
 </form>
