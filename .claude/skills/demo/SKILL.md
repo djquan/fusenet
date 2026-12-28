@@ -31,7 +31,7 @@ The units are `fusenet-demo-news`, `-indexer`, `-indexer2`, `-tvmaze`, `-tmdb`, 
 
 ### A second demo beside the first
 
-Export the same variables for every script. The unit names must not start with `fusenet-demo-`, or the first demo's `down.sh` stops them too.
+Give each demo a distinct service prefix, home and ports. Export the same variables for every script. The stop script targets only the eight service names in `PARTS`. Run `bash scripts/demo/test-units.sh` on the demo host to check that a second demo with a longer prefix stays up.
 
 | Variable | What it moves | Default |
 | --- | --- | --- |
