@@ -4,19 +4,46 @@
 //! ```text
 //!   news servers (status, engine) ─┐
 //!   indexers held or key refused ──┤
-//!   apps that cannot sync ─────────┼─► Vec<Notice> ─┬─► System > Needs attention
-//!   failed jobs of the last day ───┤                └─► the badge on System in the rail
+//!   apps that cannot sync ─────────┼─► Notices     ─┬─► System > Needs attention
+//!   unresolved failed jobs      ───┤                └─► the badge on System in the rail
 //!   notifications given up ────────┤
 //!   disk, proxy headers, config ───┘
 //! ```
 
 use super::Visit;
-use crate::domain::{PauseReason, Timestamp};
+use super::history::model::{Entry, Redo};
+use crate::domain::{NzoId, PauseReason};
 use crate::indexers::classify;
 use crate::indexers::health::Hold;
 
-/// How far back a failed job still counts.
-const FAILED_FOR: i64 = 24 * 3600;
+#[derive(Debug, Clone, Default)]
+pub struct Notices {
+    pub rows: Vec<Notice>,
+    pub failures: Vec<Failure>,
+    /// Count across all pages of failed downloads, excluding other notices.
+    pub total: usize,
+    pub page: usize,
+    pub pages: usize,
+}
+
+impl Notices {
+    pub fn len(&self) -> usize {
+        self.rows.len() + self.total
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+#[derive(Debug, Clone, Hash)]
+pub struct Failure {
+    pub id: NzoId,
+    pub name: String,
+    pub reason: &'static str,
+    pub finished: i64,
+    pub similar: String,
+    pub redo: Redo,
+}
 
 /// One thing that needs attention, and where to deal with it.
 #[derive(Debug, Clone)]
@@ -71,7 +98,7 @@ fn lower(text: &str) -> String {
 }
 
 /// Everything that needs attention now.
-pub async fn notices(visit: &Visit) -> Vec<Notice> {
+pub async fn notices(visit: &Visit, size: usize) -> Notices {
     let app = &visit.app;
     let snap = &visit.snap;
     let live = app.live();
@@ -172,13 +199,6 @@ pub async fn notices(visit: &Visit) -> Vec<Notice> {
             .about(&name),
         );
     }
-    if let Some(failed) = failed_jobs(visit).await {
-        notices.push(Notice::at(
-            failed,
-            visit.at("/history?failed=1"),
-            "Open History",
-        ));
-    }
     if app
         .store()
         .pause_state()
@@ -208,34 +228,47 @@ pub async fn notices(visit: &Visit) -> Vec<Notice> {
             )
         });
     }
-    notices
-}
-
-/// "3 jobs failed in the last 24 hours", when some did that the History page has not shown since:
-/// a failure counts until History is opened (cross-07). "1 more job" when some of the day's
-/// failures were shown already.
-async fn failed_jobs(visit: &Visit) -> Option<String> {
-    let failed = visit.app.store().failed_since(failed_from()).await.ok()?;
-    let more = if failed.unseen < failed.total {
-        " more"
-    } else {
-        ""
+    let page = visit
+        .params
+        .get("failures")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1);
+    let pending = match app.store().pending_failures(page, size).await {
+        Ok(pending) => pending,
+        Err(error) => {
+            tracing::warn!(%error, "could not read failed downloads");
+            Default::default()
+        }
     };
-    match failed.unseen {
-        0 => None,
-        1 => Some(format!("1{more} job failed in the last 24 hours.")),
-        n => Some(format!("{n}{more} jobs failed in the last 24 hours.")),
+    let mut failures = Vec::new();
+    for job in pending.jobs {
+        let Some(mut entry) = Entry::of(&job) else {
+            continue;
+        };
+        entry.check_script_folder().await;
+        if let Some(redo) = entry.redo() {
+            failures.push(Failure {
+                reason: entry.headline().unwrap_or("Failed"),
+                id: entry.id,
+                name: entry.name,
+                finished: entry.finished,
+                similar: entry.similar.unwrap_or_default(),
+                redo,
+            });
+        }
+    }
+    Notices {
+        rows: notices,
+        failures,
+        total: pending.total,
+        page: pending.page,
+        pages: pending.total.div_ceil(size.max(1)),
     }
 }
 
-/// Since when a failed job counts.
-pub fn failed_from() -> Timestamp {
-    Timestamp::from_secs(Timestamp::now().secs() - FAILED_FOR)
-}
-
-/// How many things need attention, for the rail.
+/// Navigation needs only the count, never the job rows.
 pub async fn count(visit: &Visit) -> usize {
-    notices(visit).await.len()
+    notices(visit, 0).await.len()
 }
 
 #[cfg(test)]

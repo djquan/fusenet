@@ -27,12 +27,16 @@
 </li>
 {%- endmacro -%}
 
-{%- macro part(p, base, oob) -%}
+{% import "failure_macros.html" as f %}
+{%- macro part(p, chrome, oob) -%}
+{% let base = chrome.base %}
 <section id="{{ p.id }}" class="home-part"{% if oob %} hx-swap-oob="true"{% endif %}>
 <h2 class="home-head"><a href="{{ base }}{{ p.path }}">{{ p.heading }} <span class="count">{{ p.count }}</span></a></h2>
 {% match p.body %}
 {% when Listed::Downloads(rows) %}{% if !rows.is_empty() %}<ol class="home-list">{% for row in rows %}{% call download(row, base) %}{% endcall %}{% endfor %}</ol>{% endif %}
-{% when Listed::Notices(rows) %}{% if !rows.is_empty() %}<ul class="home-list">{% for row in rows %}{% call notice(row, base) %}{% endcall %}{% endfor %}</ul>{% endif %}
+{% when Listed::Notices(rows) %}{% if !rows.is_empty() %}<ul class="home-list">{% for row in rows.rows %}{% call notice(row, base) %}{% endcall %}{% endfor %}
+{% for row in rows.failures %}<li id="failure-{{ row.id }}-{{ row.finished }}" class="home-row home-row--notice failure-notice">{% call f::failure(row, chrome, "home", 1) %}{% endcall %}</li>{% endfor %}</ul>
+{% if rows.total > rows.failures.len() %}<a class="btn btn--quiet" href="{{ base }}/system/status#health">All {{ rows.total }} failed downloads</a>{% endif %}{% endif %}
 {% when Listed::Rows(rows) %}{% if !rows.is_empty() %}<ol class="home-list">{% for r in rows %}{% call row(r, base) %}{% endcall %}{% endfor %}</ol>{% endif %}
 {% when Listed::Links(links) %}{% if !links.is_empty() %}<ul class="home-links">{% for link in links %}<li><a href="{{ base }}{{ link.path }}">{{ link.text }}</a></li>{% endfor %}</ul>{% endif %}
 {% endmatch %}

@@ -19,7 +19,7 @@ use askama::Template;
 use axum::body::Body;
 use axum::http::{Response, StatusCode};
 
-use super::attention::Notice;
+use super::attention::Notices;
 use super::chrome::NavEntry;
 use super::{Chrome, Visit};
 use crate::domain::{NzoId, Timestamp};
@@ -98,7 +98,7 @@ fn poll(parts: &[Part; PARTS]) -> String {
 async fn read(
     visit: &Visit,
     jobs: &[NzoId],
-    notices: Vec<Notice>,
+    notices: Notices,
 ) -> Result<[Part; PARTS], SeriesError> {
     let store = visit.app.store();
     let series = visit.app.series();
@@ -135,7 +135,7 @@ async fn read(
 }
 
 /// `/`, with what needs attention, which the frame of the page counted.
-pub async fn page(visit: &Visit, chrome: &Chrome, notices: Vec<Notice>) -> Response<Body> {
+pub async fn page(visit: &Visit, chrome: &Chrome, notices: Notices) -> Response<Body> {
     let seen = visit.htmx.then(|| Seen::of(visit)).flatten();
     let jobs = seen.as_ref().map_or(&[][..], |seen| &seen.jobs);
     let parts = match read(visit, jobs, notices).await {

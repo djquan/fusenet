@@ -1709,45 +1709,79 @@ async fn badge(stack: &Stack, visit: &Visit, path: &str) -> u32 {
 }
 
 #[tokio::test]
-async fn a_failed_job_counts_on_the_rail_until_history_has_shown_it() {
-    let stack = history_stack("history-seen").await;
+async fn a_failure_stays_on_home_until_dismissed_without_removing_its_history() {
+    let stack = history_stack("history-attention").await;
     let visit = Visit::of(&stack).await;
-    assert_eq!(badge(&stack, &visit, "/queue").await, 0);
-    failed_in(&stack, "First.Failure", "firstfail", "tv").await;
-    assert_eq!(badge(&stack, &visit, "/queue").await, 1);
-    let system = stack.serve.send(&visit.get("/system/status")).await.text();
+    let id = failed_in(
+        &stack,
+        "Night.Harbor.S02E03.1080p.WEB-GROUP",
+        "missing1",
+        "tv",
+    )
+    .await;
+    for path in [
+        "/history?search=other",
+        "/history",
+        "/history?archived=1",
+        "/queue",
+    ] {
+        assert_eq!(badge(&stack, &visit, path).await, 1, "{path}");
+    }
+    let dismiss = format!("/history/{id}/dismiss");
+    for path in ["/", "/system/status"] {
+        let html = stack.serve.send(&visit.get(path)).await.text();
+        assert!(
+            html.contains("Night.Harbor.S02E03") && html.contains(&dismiss),
+            "{path}"
+        );
+        assert!(html.contains(&format!("/history/{id}/retry")));
+        assert!(
+            html.contains("Search similar")
+                && html.contains("q=Night+Harbor")
+                && html.contains("season=2")
+                && html.contains("ep=3")
+        );
+        assert!(!html.contains("q=Night.Harbor.S02E03.1080p"));
+    }
+    let history = page(&stack, &visit, "failed=1").await;
+    assert!(history.contains("Search similar"));
+    let db = rusqlite::Connection::open(stack.serve.data_dir().join("fusenet.db")).unwrap();
+    let finished: i64 = db
+        .query_row("SELECT finished FROM job WHERE nzo_id = ?1", [&id], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let post = |stamp: i64, csrf: &str| {
+        Req::post(&dismiss)
+            .cookie(&visit.session)
+            .header("Origin", &format!("http://{}", stack.serve.addr))
+            .form(&[
+                ("csrf", csrf),
+                ("finished", &stamp.to_string()),
+                ("from", "home"),
+            ])
+    };
+    assert_eq!(stack.serve.send(&post(finished, "wrong")).await.status, 403);
+    let _ = stack.serve.send(&post(finished - 1, &visit.token)).await;
+    assert_eq!(badge(&stack, &visit, "/").await, 1);
+    let second = failed_in(
+        &stack,
+        "The.Glass.Orchard.2023.1080p.BluRay",
+        "missing2",
+        "movies",
+    )
+    .await;
+    assert_eq!(badge(&stack, &visit, "/").await, 2);
+    let result = stack.serve.send(&post(finished, &visit.token)).await;
+    assert_eq!(result.status, 303);
+    assert_eq!(badge(&stack, &visit, "/").await, 1);
+    let home = stack.serve.send(&visit.get("/")).await.text();
+    assert!(!home.contains(&dismiss));
     assert!(
-        system.contains("1 job failed in the last 24 hours."),
-        "{system}"
+        home.contains(&format!("/history/{second}/dismiss"))
+            && home.contains("q=The+Glass+Orchard+2023")
     );
-
-    assert_eq!(
-        badge(&stack, &visit, "/history").await,
-        0,
-        "History shows the failure, so its own rail does not count it"
-    );
-    assert_eq!(badge(&stack, &visit, "/queue").await, 0);
-    let system = stack.serve.send(&visit.get("/system/status")).await.text();
-    assert!(!system.contains("failed in the last 24 hours"), "{system}");
-    assert_eq!(
-        badge(&stack, &visit, "/history?archived=1").await,
-        0,
-        "the archive leaves the mark as it is"
-    );
-
-    failed_in(&stack, "Second.Failure", "secondfail", "tv").await;
-    assert_eq!(
-        badge(&stack, &visit, "/queue").await,
-        1,
-        "a failure after the visit counts again"
-    );
-    let system = stack.serve.send(&visit.get("/system/status")).await.text();
-    assert!(
-        system.contains("1 more job failed in the last 24 hours."),
-        "the one History has not shown, of the two of the day: {system}"
-    );
-    assert_eq!(badge(&stack, &visit, "/history").await, 0);
-    assert_eq!(badge(&stack, &visit, "/queue").await, 0);
+    assert!(page(&stack, &visit, "failed=1").await.contains(&id));
 }
 
 #[tokio::test]

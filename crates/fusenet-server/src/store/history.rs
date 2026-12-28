@@ -11,7 +11,7 @@ use rusqlite::types::Value;
 
 use super::meta::{self, MetaKey};
 use super::{StoreError, job};
-use crate::domain::{CategoryName, FailKind, JobRow, NzoId, PhaseKind, Timestamp};
+use crate::domain::{CategoryName, FailKind, JobRow, NzoId, PhaseKind};
 
 /// The most rows one history read returns, whatever the caller asked for. `limit=0`, which
 /// means "all", gets this many.
@@ -343,70 +343,55 @@ pub(super) fn archived(conn: &Connection) -> Result<u64, StoreError> {
     Ok(u64::try_from(count).unwrap_or(0))
 }
 
-/// How many jobs outside the archive failed at `since` or later.
-pub(super) fn failed_since(conn: &Connection, since: Timestamp) -> Result<Failed, StoreError> {
-    let seen = failed_seen(conn)?;
-    let failed = failures(conn, since)?;
-    Ok(Failed {
-        total: failed.len() as u64,
-        unseen: failed
-            .iter()
-            .filter(|failure| !seen.contains(*failure))
-            .count() as u64,
-    })
+/// The unresolved failures on a page and their total across pages.
+#[derive(Debug, Default)]
+pub struct PendingFailures {
+    pub jobs: Vec<JobRow>,
+    pub page: usize,
+    pub total: usize,
 }
 
-/// How many jobs outside the archive failed since a time, and how many of those the History page
-/// has not shown.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Failed {
-    pub total: u64,
-    pub unseen: u64,
-}
+const PENDING: &str = "phase = 'finished' AND outcome = 'failed' AND archived = 0 \
+                       AND dismissed_failure IS NOT finished";
 
-/// Each failure of a job outside the archive at `since` or later, from `job_finished` alone, as
-/// `id:finished`: its row id and when it failed. A retry makes a new row and Run script again
-/// keeps the row with a new finish time, so a job that fails again is a new failure either way.
-fn failures(conn: &Connection, since: Timestamp) -> Result<Vec<String>, StoreError> {
-    let mut statement = conn.prepare(
-        "SELECT id, finished FROM job WHERE phase = 'finished' AND archived = 0 \
-         AND outcome = 'failed' AND finished >= ?1",
-    )?;
-    let failures = statement
-        .query_map([since.secs()], |row| {
-            Ok(format!(
-                "{}:{}",
-                row.get::<_, i64>(0)?,
-                row.get::<_, i64>(1)?
-            ))
-        })?
-        .collect::<Result<Vec<String>, _>>()?;
-    Ok(failures)
-}
-
-/// The failures History has shown, as [`failures`] writes them.
-fn failed_seen(conn: &Connection) -> Result<std::collections::HashSet<String>, StoreError> {
-    Ok(meta::get(conn, MetaKey::FailedSeen)?
-        .map(|bytes| {
-            String::from_utf8_lossy(&bytes)
-                .lines()
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default())
-}
-
-/// Marks every job outside the archive that failed at `since` or later as shown by History, in
-/// place of the jobs marked before, which are older or gone, and says whether a job was not
-/// marked before.
-pub(super) fn see_failed(conn: &Connection, since: Timestamp) -> Result<bool, StoreError> {
-    let failed = failures(conn, since)?;
-    let seen = failed_seen(conn)?;
-    if failed.len() == seen.len() && failed.iter().all(|failure| seen.contains(failure)) {
-        return Ok(false);
+pub(super) fn pending(
+    conn: &Connection,
+    page: usize,
+    size: usize,
+) -> Result<PendingFailures, StoreError> {
+    let tx = conn.unchecked_transaction()?;
+    let total = tx.query_row(
+        &format!("SELECT count(*) FROM job WHERE {PENDING}"),
+        [],
+        |row| row.get::<_, i64>(0),
+    )? as usize;
+    if total == 0 || size == 0 {
+        return Ok(PendingFailures {
+            total,
+            ..Default::default()
+        });
     }
-    meta::set(conn, MetaKey::FailedSeen, failed.join("\n").as_bytes())?;
-    Ok(failed.iter().any(|failure| !seen.contains(failure)))
+    let size = size.min(HISTORY_LIMIT as usize);
+    let page = page.clamp(1, total.div_ceil(size));
+    let jobs = job::rows_where(
+        &tx,
+        &format!("{PENDING} ORDER BY finished DESC, id DESC LIMIT ? OFFSET ?"),
+        vec![
+            Value::from(size as i64),
+            Value::from(((page - 1) * size) as i64),
+        ],
+    )?;
+    Ok(PendingFailures { jobs, page, total })
+}
+
+pub(super) fn dismiss(conn: &Connection, id: &NzoId, finished: i64) -> Result<bool, StoreError> {
+    Ok(conn.execute(
+        &format!(
+            "UPDATE job SET dismissed_failure = finished \
+         WHERE nzo_id = ?1 AND finished = ?2 AND {PENDING}"
+        ),
+        rusqlite::params![id.as_str(), finished],
+    )? == 1)
 }
 
 /// SABnzbd's `last_history_update`: how many times history changed. A client that holds the
@@ -524,7 +509,7 @@ mod tests {
     }
 
     #[test]
-    fn the_bulk_acts_and_the_failures_of_a_day_are_counted_past_any_page_from_an_index() {
+    fn the_bulk_acts_and_pending_failures_are_counted_past_any_page_from_an_index() {
         let (mut conn, _dir) = with_history(10_000);
         let scans = job_scans(&mut conn, |conn| {
             let kept = Mutex::default();
@@ -537,87 +522,64 @@ mod tests {
             assert_eq!(count(Taking::Failed), 800);
             assert_eq!(count(Taking::Retryable), 800);
             assert_eq!(archived(conn).unwrap(), 200);
-            let since = |seconds_after_the_first: i64| {
-                failed_since(
-                    conn,
-                    Timestamp::from_secs(1_700_000_000 + seconds_after_the_first),
-                )
-                .unwrap()
-            };
-            let all = |total| Failed {
-                total,
-                unseen: total,
-            };
-            assert_eq!(since(0), all(800), "every failure outside the archive");
-            assert_eq!(since(9_000), all(80), "those of the last 1,000 seconds");
-            assert_eq!(since(9_991), all(0), "the last failure was archived");
+            assert_eq!(pending(conn, 0, 0).unwrap().total, 800);
+            let page = pending(conn, 1, 20).unwrap();
+            assert_eq!(page.jobs.len(), 20);
+            assert_eq!(page.jobs[0].name, "Show.9990");
+            assert_eq!(pending(conn, 999, 20).unwrap().page, 40);
         });
         assert!(scans.is_empty(), "{scans:#?}");
     }
 
     #[test]
-    fn a_failure_history_has_shown_is_counted_but_not_as_unseen_and_the_next_one_is() {
-        let (conn, _dir) = with_history(10_000);
-        let day = Timestamp::from_secs(1_700_000_000 + 9_000);
-        assert_eq!(
-            failed_since(&conn, day).unwrap(),
-            Failed {
-                total: 80,
-                unseen: 80
-            }
-        );
-        assert!(see_failed(&conn, day).unwrap(), "80 failures were new");
-        assert_eq!(
-            failed_since(&conn, day).unwrap(),
-            Failed {
-                total: 80,
-                unseen: 0
-            }
-        );
-        assert!(
-            !see_failed(&conn, day).unwrap(),
-            "a second look finds nothing new"
-        );
-        let stored = meta::get(&conn, MetaKey::FailedSeen).unwrap().unwrap();
-        assert_eq!(String::from_utf8(stored).unwrap().lines().count(), 80);
+    fn only_a_later_import_of_the_same_movie_or_every_episode_resolves_a_failure() {
+        let (conn, _dir) = with_history(40);
+        let count = || pending(&conn, 0, 0).unwrap().total;
+        conn.execute_batch("
+            INSERT INTO series (id,tvmaze,title,status,folder,resolution,monitored,added)
+              VALUES (1,1,'Series','Running','Series','any',1,1);
+            INSERT INTO episode (id,series,tvmaze,season,number,title,monitored)
+              VALUES (1,1,1,1,1,'First',1),(2,1,2,1,2,'Next',1);
+            INSERT INTO series_grab (nzo_id,series,indexer,guid,title,quality,grabbed,settled,outcome)
+              VALUES ('SABnzbd_nzo_00000010',1,1,'a','Series','720p',1,2,'failed');
+            INSERT INTO series_grab_episode VALUES ('SABnzbd_nzo_00000010',1),('SABnzbd_nzo_00000010',2);
+            INSERT INTO movie (id,tmdb,title,status,folder,resolution,monitored,added)
+              VALUES (1,1,'Film','Released','Film','any',1,1),(2,2,'Other','Released','Other','any',1,1);
+            INSERT INTO movie_grab (nzo_id,movie,indexer,guid,title,quality,grabbed,settled,outcome)
+              VALUES ('SABnzbd_nzo_00000020',1,1,'b','Film','720p',1,2,'failed');
+        ").unwrap();
+        assert_eq!(count(), 4);
+        conn.execute_batch(
+            "
+            UPDATE episode SET file='first',file_at=1700000100,file_placed=1 WHERE id=1;
+            UPDATE movie SET file='other',file_at=1700000100,file_placed=1 WHERE id=2;
+            UPDATE movie SET file='old',file_at=1700000001,file_placed=1 WHERE id=1;
+        ",
+        )
+        .unwrap();
+        assert_eq!(count(), 4);
+        conn.execute_batch("UPDATE movie SET file='new',file_at=1700000100 WHERE id=1;")
+            .unwrap();
+        assert_eq!(count(), 3);
+        conn.execute_batch(
+            "UPDATE episode SET file='second',file_at=1700000200,file_placed=1 WHERE id=2;",
+        )
+        .unwrap();
+        assert_eq!(count(), 2);
+        conn.execute_batch("UPDATE episode SET file=NULL; UPDATE movie SET file=NULL;")
+            .unwrap();
+        assert_eq!(count(), 2, "a resolved alert stays cleared");
+        assert_eq!(count_history_failures(&conn), 4);
+    }
 
-        conn.execute(
-            "UPDATE job SET outcome = 'failed', fail_kind = 'incomplete', fail_message = 'x' \
-             WHERE nzo_id = (SELECT nzo_id FROM job WHERE phase = 'finished' AND archived = 0 \
-             AND outcome = 'completed' ORDER BY finished DESC LIMIT 1)",
-            [],
+    fn count_history_failures(conn: &Connection) -> u64 {
+        count(
+            conn,
+            &HistoryQuery::default(),
+            Taking::Failed,
+            &Mutex::default(),
         )
-        .unwrap();
-        assert_eq!(
-            failed_since(&conn, day).unwrap(),
-            Failed {
-                total: 81,
-                unseen: 1
-            },
-            "a job that fails after the look counts"
-        );
-        assert!(see_failed(&conn, day).unwrap());
-        conn.execute(
-            "UPDATE job SET finished = finished + 1 WHERE id = (SELECT id FROM job \
-             WHERE phase = 'finished' AND archived = 0 AND outcome = 'failed' \
-             ORDER BY finished DESC LIMIT 1)",
-            [],
-        )
-        .unwrap();
-        assert_eq!(
-            failed_since(&conn, day).unwrap(),
-            Failed {
-                total: 81,
-                unseen: 1
-            },
-            "a job whose script failed again, in the same row, counts again"
-        );
-        let later = Timestamp::from_secs(1_700_000_000 + 9_990);
-        assert!(see_failed(&conn, later).unwrap());
-        let stored = meta::get(&conn, MetaKey::FailedSeen).unwrap().unwrap();
-        assert!(
-            String::from_utf8(stored).unwrap().lines().count() < 80,
-            "the mark keeps only the failures of the day it is asked about"
-        );
+        .unwrap()
+        .jobs
     }
 }

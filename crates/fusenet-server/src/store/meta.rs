@@ -40,9 +40,6 @@ pub enum MetaKey {
     /// power-loss rule of HP2 has run: it says the work directories of the unfinished jobs cannot
     /// be trusted. The value is `1`.
     PowerLoss,
-    /// The failures the History page has shown, as `id:finished` (the row id and when the job
-    /// failed), one to a line: the rail's count of failed jobs leaves them out.
-    FailedSeen,
     /// The folders that had files of shows or of movies, a JSON list of paths.
     Libraries,
     /// The folders of jobs that were published in such a folder while its disk was away, a JSON list
@@ -71,7 +68,6 @@ impl MetaKey {
             Self::CategoriesSeeded => "categories_seeded",
             Self::CredentialsDigest => "credentials_digest",
             Self::PowerLoss => "power_loss",
-            Self::FailedSeen => "failed_seen",
             Self::Libraries => "libraries",
             Self::LibraryStrays => "library_strays",
             Self::Automation => "automation",

@@ -71,7 +71,7 @@ fn a_row_the_table_took_and_no_stage_writes_is_an_error_to_read_not_a_job() {
 }
 
 #[test]
-fn the_names_list_every_column_but_the_ones_the_server_does_not_use_yet() {
+fn the_names_list_every_column_owned_by_the_job_model() {
     let (conn, _dir) = database("job-names");
     let table: BTreeSet<String> = conn
         .prepare("SELECT name FROM pragma_table_info('job')")
@@ -82,10 +82,11 @@ fn the_names_list_every_column_but_the_ones_the_server_does_not_use_yet() {
         .unwrap();
     let ours: BTreeSet<String> = NAMES.iter().map(|name| (*name).to_owned()).collect();
     assert!(ours.is_subset(&table), "{:?}", ours.difference(&table));
-    let unused: Vec<_> = table.difference(&ours).map(String::as_str).collect();
+    // History owns dismissal. Updating a job must never overwrite it from a stale JobRow.
+    let outside: Vec<_> = table.difference(&ours).map(String::as_str).collect();
     assert_eq!(
-        unused,
-        ["id", "started"],
+        outside,
+        ["dismissed_failure", "id", "started"],
         "a column the table has and the job does not: decide whether the job needs it"
     );
 }

@@ -16,7 +16,7 @@ use askama::Template;
 use axum::body::Body;
 use axum::http::{HeaderValue, Response, StatusCode};
 
-use super::attention::{self, Notice};
+use super::attention::{self, Notices};
 use super::fmt;
 use super::pages::SYSTEM;
 use super::settings::{Stamp, Tab, tabs};
@@ -120,7 +120,7 @@ struct Page<'a> {
     disks: Vec<Disk>,
     servers: Vec<ServerRow>,
     totals: String,
-    notices: Vec<Notice>,
+    notices: Notices,
     warnings: Vec<WarningRow>,
     clear: String,
     reload: String,
@@ -195,7 +195,7 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
         "Running".to_owned()
     };
 
-    let notices = attention::notices(visit).await;
+    let notices = attention::notices(visit, 20).await;
 
     let warnings = warnings
         .unwrap_or_default()

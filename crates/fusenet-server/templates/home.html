@@ -10,6 +10,6 @@
 </form>
 <i sse-swap="numbers" hx-swap="none" hidden></i>
 {% call h::poller(poll, chrome.base, false) %}{% endcall %}
-{% for part in parts %}{% call h::part(part, chrome.base, false) %}{% endcall %}
+{% for part in parts %}{% call h::part(part, chrome, false) %}{% endcall %}
 {% endfor %}</div>
 {% endblock %}

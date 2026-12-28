@@ -27,7 +27,7 @@ use axum::body::Body;
 use axum::http::{Response, StatusCode};
 
 use super::notice::{Kind, with_notice};
-use super::{Chrome, Visit, attention, watched};
+use super::{Chrome, Visit, watched};
 use crate::app::AppState;
 use crate::dispatch::{DispatchError, Files};
 use crate::domain::NzoId;
@@ -43,6 +43,7 @@ use model::{Entry, Filter, How, Listing, pages_of};
 pub enum Action {
     /// Run the failed job again, as a new job.
     Retry(NzoId),
+    Dismiss(NzoId),
     /// Take the job out of the list and keep it in the archive.
     Archive(NzoId),
     /// Bring an archived job back to the list.
@@ -71,6 +72,7 @@ pub fn parse(path: &str) -> Option<Action> {
     let id = NzoId::parse(id)?;
     match rest {
         ["retry"] => Some(Action::Retry(id)),
+        ["dismiss"] => Some(Action::Dismiss(id)),
         ["archive"] => Some(Action::Archive(id)),
         ["delete"] => Some(Action::Delete(id, Files::Leftovers)),
         ["delete", "files"] => Some(Action::Delete(id, Files::Delete)),
@@ -96,11 +98,7 @@ async fn read(app: &AppState, filter: &Filter) -> Result<Listing, StoreError> {
         let mut watched = watched::of_jobs(app.series(), app.movies(), &read.jobs).await;
         for entry in &mut listing.entries {
             entry.watched = watched.remove(&entry.id);
-            if let Some(folder) = &entry.script_folder
-                && !tokio::fs::try_exists(folder).await.unwrap_or(false)
-            {
-                entry.script_folder = None;
-            }
+            entry.check_script_folder().await;
         }
         return Ok(listing);
     }
@@ -120,31 +118,9 @@ async fn counts(store: &Store, filter: &Filter) -> Result<view::Counts, StoreErr
     })
 }
 
-/// The History page. Opening its list marks the day's failed jobs as shown, so the rail stops
-/// counting them; the rail of this page is counted again after the mark.
 pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
     let filter = Filter::parse(&visit.params);
     let store = visit.app.store();
-    let seen = if filter.archived {
-        false
-    } else {
-        store
-            .see_failed(attention::failed_from())
-            .await
-            .unwrap_or_else(|error| {
-                tracing::warn!(%error, "the failed jobs History shows could not be marked as shown");
-                false
-            })
-    };
-    let recounted;
-    let chrome = if seen {
-        recounted = chrome
-            .clone()
-            .needing_attention(attention::count(visit).await);
-        &recounted
-    } else {
-        chrome
-    };
     // The counter before the list: a change in between leaves the page with a counter that is
     // behind its list, which the stream answers with one more fetch, and not the other way.
     let read_at = match store.history_counter().await {
@@ -245,8 +221,29 @@ pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> 
     let app = &visit.app;
     let dispatcher = app.dispatcher();
     let unarchiving = matches!(action, Action::Unarchive(_));
+    let page;
+    let back = match field(fields, "from") {
+        "home" => "/",
+        "system" => match field(fields, "failures").parse::<usize>() {
+            Ok(number) if number > 1 => {
+                page = format!("/system/status?failures={number}#health");
+                &page
+            }
+            _ => "/system/status#health",
+        },
+        _ => "/history",
+    };
     let done = match action {
-        Action::Retry(id) => return retry(visit, &id, field(fields, "password")).await,
+        Action::Dismiss(id) => {
+            let Ok(finished) = field(fields, "finished").parse::<i64>() else {
+                return reply::text(StatusCode::BAD_REQUEST, "Invalid failure time");
+            };
+            return match app.store().dismiss_failure(&id, finished).await {
+                Ok(_) => reply::redirect(&visit.at(back)),
+                Err(error) => failed(&error),
+            };
+        }
+        Action::Retry(id) => return retry(visit, &id, field(fields, "password"), back).await,
         Action::Bulk(which) => return bulk(visit, which).await,
         Action::Unarchive(id) => app
             .store()
@@ -420,7 +417,7 @@ pub async fn ended(visit: &Visit, id: &NzoId) -> Response<Body> {
 
 /// Retry, as `mode=retry` does it: a new job downloads the failed one again, or the job runs its
 /// script again on its folder.
-async fn retry(visit: &Visit, id: &NzoId, password: &str) -> Response<Body> {
+async fn retry(visit: &Visit, id: &NzoId, password: &str, back: &str) -> Response<Body> {
     let password = (!password.is_empty()).then_some(password);
     let name = match visit.app.store().job(id).await {
         Ok(Some(row)) => row.name,
@@ -442,7 +439,7 @@ async fn retry(visit: &Visit, id: &NzoId, password: &str) -> Response<Body> {
                 name: &name,
             }),
         ),
-        Ok(_) => left(visit),
+        Ok(_) => reply::redirect(&visit.at(back)),
         Err(RetryError::NothingToRetry(_)) => reply::text(
             StatusCode::NOT_FOUND,
             "That job cannot be retried: it is not a failed job, or its NZB is gone.",

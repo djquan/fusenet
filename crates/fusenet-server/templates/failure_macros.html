@@ -1,0 +1,19 @@
+{%- macro similar(base, query) -%}
+<a class="btn btn--quiet" href="{{ base }}/search{% if !query.is_empty() %}?{{ query }}{% endif %}">Search similar</a>
+{%- endmacro -%}
+
+{%- macro failure(row, chrome, origin, page) -%}
+<p><strong>{{ row.name }}</strong><br>{{ row.reason }}</p>
+<div class="failure-actions">
+<form method="post" action="{{ chrome.base }}/history/{{ row.id }}/retry">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}"><input type="hidden" name="from" value="{{ origin }}">{% if page > 1 %}<input type="hidden" name="failures" value="{{ page }}">{% endif %}
+{% if row.redo.asks_password() %}<input type="password" name="password" autocomplete="off" placeholder="Archive password" aria-label="Archive password for {{ row.name }}" required>{% endif %}
+<button class="btn" type="submit" aria-label="{{ row.redo.name_for(row.name) }}">{% if row.redo.runs_script() %}Run script again{% else %}Retry{% endif %}</button>
+</form>
+{% call similar(chrome.base, row.similar) %}{% endcall %}
+<form method="post" action="{{ chrome.base }}/history/{{ row.id }}/dismiss">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}"><input type="hidden" name="from" value="{{ origin }}">{% if page > 1 %}<input type="hidden" name="failures" value="{{ page }}">{% endif %}<input type="hidden" name="finished" value="{{ row.finished }}">
+<button class="btn btn--quiet" type="submit" aria-label="Dismiss {{ row.name }}">Dismiss</button>
+</form>
+</div>
+{%- endmacro -%}
