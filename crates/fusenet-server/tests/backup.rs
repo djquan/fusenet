@@ -102,6 +102,28 @@ mod what_a_backup_holds {
     use super::*;
 
     #[tokio::test]
+    async fn verification_accepts_a_link_above_the_backup_directory() {
+        let rig = rig(false).await;
+        let parent = TempDir::new("linked-data");
+        let alias = parent.path().join("data");
+        std::os::unix::fs::symlink(rig.data(), &alias).unwrap();
+        let copy = backup::create(
+            &rig.store,
+            &alias,
+            &alias.join("config.toml"),
+            Timestamp::from_secs(NOW),
+        )
+        .await
+        .unwrap();
+        assert_eq!(copy, alias.join("backups").join(STEM));
+        assert_eq!(names(&copy.join("nzb")).len(), 2);
+        assert_eq!(
+            std::fs::read_to_string(copy.join("config.toml")).unwrap(),
+            CONFIG
+        );
+    }
+
+    #[tokio::test]
     async fn one_private_copy_of_each_queued_nzb_survives_changes_to_the_original() {
         let rig = rig(false).await;
         let live = rig.data().join("nzb");
