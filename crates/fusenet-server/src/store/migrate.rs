@@ -46,6 +46,7 @@ pub(super) const MIGRATIONS: &[&str] = &[
     include_str!("migrations/031_release_profiles.sql"),
     include_str!("migrations/032_library_choices.sql"),
     include_str!("migrations/033_quota_days.sql"),
+    include_str!("migrations/034_failure_attention.sql"),
 ];
 
 /// Takes `conn`'s database to the version of the last of `migrations`, each step in its own
@@ -287,6 +288,7 @@ mod tests {
                 "grab_release",
                 "indexer_event_at",
                 "indexer_event_window",
+                "job_attention",
                 "job_content",
                 "job_finished",
                 "job_history",

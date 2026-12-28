@@ -1,5 +1,6 @@
 {% extends "app.html" %}
 {% import "queue_macros.html" as q %}
+{% import "failure_macros.html" as f %}
 {% block title %}{{ self.title() }}{% endblock %}
 {% macro totals(sizes) %}<div><dt>Today</dt><dd>{{ sizes[0] }}</dd></div><div><dt>This week</dt><dd>{{ sizes[1] }}</dd></div><div><dt>This month</dt><dd>{{ sizes[2] }}</dd></div>{% endmacro %}
 {% block content %}
@@ -49,6 +50,7 @@
 {% if let Some(reason) = entry.reason() %}<div><dt>Why it failed</dt><dd data-f="reason">{{ reason }}{% if let Some(raw) = entry.raw_message() %}<span class="entry-message" data-f="message">{{ raw }}</span>{% endif %}</dd></div>{% endif %}
 {% if entry.folder().is_some() %}<div><dt>Folder</dt><dd><code class="entry-storage" data-f="storage">{{ entry.folder_breaks() }}</code> <button class="btn btn--quiet" type="button" data-copy aria-label="Copy the folder">Copy</button></dd></div>{% endif %}
 </dl>
+{% if let Some(query) = entry.similar.as_ref() %}{% call f::similar(chrome.base, query) %}{% endcall %}{% endif %}
 {% if let Some(script) = entry.script.as_ref() %}{% if script.log.is_empty() %}<p class="entry-script" data-f="script">Script: {{ script.line }}</p>{% else %}<details class="entry-script" data-f="script"><summary>Script: {{ script.line }}</summary><pre class="script-log" data-f="script-log">{{ script.log }}</pre></details>{% endif %}{% endif %}
 {% let stages = entry.shown_stages() %}{% if !stages.is_empty() %}<ol class="stages">{% for stage in stages %}<li><b>{{ stage.name }}</b>{% for action in stage.actions %}<span>{{ action }}</span>{% endfor %}</li>{% endfor %}</ol>{% endif %}
 </div>

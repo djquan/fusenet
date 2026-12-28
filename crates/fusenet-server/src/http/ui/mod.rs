@@ -285,7 +285,7 @@ async fn page(ctx: Ctx, entry: Entry) -> Response<Body> {
         Page::Home => {
             let chrome = Chrome::app(&ctx, &entry, Some(Nav::Home));
             let visit = Visit::of(&ctx);
-            let notices = attention::notices(&visit).await;
+            let notices = attention::notices(&visit, 5).await;
             let chrome = chrome.needing_attention(notices.len());
             home::page(&visit, &chrome, notices).await
         }

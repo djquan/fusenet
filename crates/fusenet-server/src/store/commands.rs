@@ -13,8 +13,8 @@ use super::library;
 use super::moves::{self, Place, Removal, Removed};
 use super::writer::{Command, Sql};
 use super::{
-    Counted, Failed, Fetch, HistoryPage, HistoryQuery, NewGrab, Scrape, Store, StoreError, Taking,
-    dupes, history, job, metrics, pause, stats, target,
+    Counted, Fetch, HistoryPage, HistoryQuery, NewGrab, PendingFailures, Scrape, Store, StoreError,
+    Taking, dupes, history, job, metrics, pause, stats, target,
 };
 use crate::domain::stats::{Calendar, DayCount, Sums};
 use crate::domain::{
@@ -378,22 +378,22 @@ impl Store {
         self.inner.readers.read(history::archived).await
     }
 
-    /// Marks the jobs outside the archive that failed at `since` or later as shown, so that
-    /// [`Store::failed_since`] counts only the ones that fail after. Says whether one of them was
-    /// not marked before. With none that was not, the writer is not asked for anything.
-    pub async fn see_failed(&self, since: Timestamp) -> Result<bool, StoreError> {
-        if self.failed_since(since).await?.unseen == 0 {
-            return Ok(false);
-        }
-        self.sql(move |conn| history::see_failed(conn, since)).await
-    }
-
-    /// How many jobs outside the archive failed at `since` or later, and how many of them are
-    /// not marked as shown by [`Store::see_failed`].
-    pub async fn failed_since(&self, since: Timestamp) -> Result<Failed, StoreError> {
+    /// Read only unresolved failures. A size of zero asks for the badge count alone.
+    pub async fn pending_failures(
+        &self,
+        page: usize,
+        size: usize,
+    ) -> Result<PendingFailures, StoreError> {
         self.inner
             .readers
-            .read(move |conn| history::failed_since(conn, since))
+            .read(move |conn| history::pending(conn, page, size))
+            .await
+    }
+
+    /// Dismiss this occurrence only, preserving the job and its files.
+    pub async fn dismiss_failure(&self, id: &NzoId, finished: i64) -> Result<bool, StoreError> {
+        let id = id.clone();
+        self.sql(move |conn| history::dismiss(conn, &id, finished))
             .await
     }
 

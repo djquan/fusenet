@@ -11,7 +11,7 @@ use rusqlite::types::Value;
 
 use super::meta::{self, MetaKey};
 use super::{StoreError, job};
-use crate::domain::{CategoryName, FailKind, JobRow, NzoId, PhaseKind, Timestamp};
+use crate::domain::{CategoryName, FailKind, JobRow, NzoId, PhaseKind};
 
 /// The most rows one history read returns, whatever the caller asked for. `limit=0`, which
 /// means "all", gets this many.
@@ -343,70 +343,55 @@ pub(super) fn archived(conn: &Connection) -> Result<u64, StoreError> {
     Ok(u64::try_from(count).unwrap_or(0))
 }
 
-/// How many jobs outside the archive failed at `since` or later.
-pub(super) fn failed_since(conn: &Connection, since: Timestamp) -> Result<Failed, StoreError> {
-    let seen = failed_seen(conn)?;
-    let failed = failures(conn, since)?;
-    Ok(Failed {
-        total: failed.len() as u64,
-        unseen: failed
-            .iter()
-            .filter(|failure| !seen.contains(*failure))
-            .count() as u64,
-    })
+/// The unresolved failures on a page and their total across pages.
+#[derive(Debug, Default)]
+pub struct PendingFailures {
+    pub jobs: Vec<JobRow>,
+    pub page: usize,
+    pub total: usize,
 }
 
-/// How many jobs outside the archive failed since a time, and how many of those the History page
-/// has not shown.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Failed {
-    pub total: u64,
-    pub unseen: u64,
-}
+const PENDING: &str = "phase = 'finished' AND outcome = 'failed' AND archived = 0 \
+                       AND dismissed_failure IS NOT finished";
 
-/// Each failure of a job outside the archive at `since` or later, from `job_finished` alone, as
-/// `id:finished`: its row id and when it failed. A retry makes a new row and Run script again
-/// keeps the row with a new finish time, so a job that fails again is a new failure either way.
-fn failures(conn: &Connection, since: Timestamp) -> Result<Vec<String>, StoreError> {
-    let mut statement = conn.prepare(
-        "SELECT id, finished FROM job WHERE phase = 'finished' AND archived = 0 \
-         AND outcome = 'failed' AND finished >= ?1",
-    )?;
-    let failures = statement
-        .query_map([since.secs()], |row| {
-            Ok(format!(
-                "{}:{}",
-                row.get::<_, i64>(0)?,
-                row.get::<_, i64>(1)?
-            ))
-        })?
-        .collect::<Result<Vec<String>, _>>()?;
-    Ok(failures)
-}
-
-/// The failures History has shown, as [`failures`] writes them.
-fn failed_seen(conn: &Connection) -> Result<std::collections::HashSet<String>, StoreError> {
-    Ok(meta::get(conn, MetaKey::FailedSeen)?
-        .map(|bytes| {
-            String::from_utf8_lossy(&bytes)
-                .lines()
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default())
-}
-
-/// Marks every job outside the archive that failed at `since` or later as shown by History, in
-/// place of the jobs marked before, which are older or gone, and says whether a job was not
-/// marked before.
-pub(super) fn see_failed(conn: &Connection, since: Timestamp) -> Result<bool, StoreError> {
-    let failed = failures(conn, since)?;
-    let seen = failed_seen(conn)?;
-    if failed.len() == seen.len() && failed.iter().all(|failure| seen.contains(failure)) {
-        return Ok(false);
+pub(super) fn pending(
+    conn: &Connection,
+    page: usize,
+    size: usize,
+) -> Result<PendingFailures, StoreError> {
+    let tx = conn.unchecked_transaction()?;
+    let total = tx.query_row(
+        &format!("SELECT count(*) FROM job WHERE {PENDING}"),
+        [],
+        |row| row.get::<_, i64>(0),
+    )? as usize;
+    if total == 0 || size == 0 {
+        return Ok(PendingFailures {
+            total,
+            ..Default::default()
+        });
     }
-    meta::set(conn, MetaKey::FailedSeen, failed.join("\n").as_bytes())?;
-    Ok(failed.iter().any(|failure| !seen.contains(failure)))
+    let size = size.min(HISTORY_LIMIT as usize);
+    let page = page.clamp(1, total.div_ceil(size));
+    let jobs = job::rows_where(
+        &tx,
+        &format!("{PENDING} ORDER BY finished DESC, id DESC LIMIT ? OFFSET ?"),
+        vec![
+            Value::from(size as i64),
+            Value::from(((page - 1) * size) as i64),
+        ],
+    )?;
+    Ok(PendingFailures { jobs, page, total })
+}
+
+pub(super) fn dismiss(conn: &Connection, id: &NzoId, finished: i64) -> Result<bool, StoreError> {
+    Ok(conn.execute(
+        &format!(
+            "UPDATE job SET dismissed_failure = finished \
+         WHERE nzo_id = ?1 AND finished = ?2 AND {PENDING}"
+        ),
+        rusqlite::params![id.as_str(), finished],
+    )? == 1)
 }
 
 /// SABnzbd's `last_history_update`: how many times history changed. A client that holds the

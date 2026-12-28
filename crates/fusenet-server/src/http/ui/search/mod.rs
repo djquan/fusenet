@@ -27,6 +27,7 @@
 
 mod compare;
 mod form;
+pub(super) use form::similar;
 mod order;
 mod sources;
 mod view;

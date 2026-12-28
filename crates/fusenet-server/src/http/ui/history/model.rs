@@ -180,7 +180,7 @@ pub enum How {
 }
 
 /// What the row's own button does for a failed job.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Redo {
     /// Retry: a new job downloads it again.
     Download,
@@ -307,6 +307,7 @@ fn source_phrase(row: &JobRow) -> String {
 pub struct Entry {
     pub id: NzoId,
     pub name: String,
+    pub similar: Option<String>,
     pub category: String,
     /// The show or the movie that grabbed the job, which its category links to. [`Entry::of`] knows
     /// none.
@@ -393,6 +394,20 @@ impl Entry {
         };
         Some(Self {
             id: row.nzo_id.clone(),
+            similar: (how == How::Failed).then(|| {
+                let title = row
+                    .release
+                    .as_ref()
+                    .map(|r| r.title.as_str())
+                    .unwrap_or(&name);
+                if matches!(row.source, Source::Url { .. })
+                    && row.release.is_none()
+                    && matches!(outcome, Outcome::Failed { nzb: None, .. })
+                {
+                    return String::new();
+                }
+                crate::http::ui::search::similar(title)
+            }),
             name,
             category: row.category.as_str().to_owned(),
             watched: None,
@@ -429,6 +444,15 @@ impl Entry {
         match self.how {
             How::Completed => "done",
             How::Failed => "failed",
+        }
+    }
+
+    /// A failed script can run again only while its downloaded files are still there.
+    pub async fn check_script_folder(&mut self) {
+        if let Some(folder) = &self.script_folder
+            && !tokio::fs::try_exists(folder).await.unwrap_or(false)
+        {
+            self.script_folder = None;
         }
     }
 

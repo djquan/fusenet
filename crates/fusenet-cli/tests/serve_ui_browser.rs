@@ -586,7 +586,10 @@ const HISTORY_DOM: &str = "JSON.stringify({
   svgs: document.querySelectorAll('svg:not(#nav > a > svg.nav-icon)').length,
   scripts: Array.from(document.scripts).filter((s) => !s.src).length,
   handlers: Array.from(document.querySelectorAll('*')).filter((e) => e.hasAttribute('onerror') || e.hasAttribute('onload')).length,
-  foreign: Array.from(document.querySelectorAll('#history *')).map((e) => e.tagName).filter((t) => !['LI', 'DIV', 'SPAN', 'CODE', 'TIME', 'BUTTON', 'P', 'B', 'DETAILS', 'SUMMARY', 'PRE', 'DL', 'DT', 'DD', 'OL', 'WBR'].includes(t)),
+  foreign: Array.from(document.querySelectorAll('#history *'))
+    .filter((e) => !(e.matches('.entry--failed .entry-detail > a.btn') && e.textContent === 'Search similar'
+      && e.origin === location.origin && e.pathname === '/search'))
+    .map((e) => e.tagName).filter((t) => !['LI', 'DIV', 'SPAN', 'CODE', 'TIME', 'BUTTON', 'P', 'B', 'DETAILS', 'SUMMARY', 'PRE', 'DL', 'DT', 'DD', 'OL', 'WBR'].includes(t)),
   xss: window.__xss ?? null,
   marker: window.__marker ?? null,
 })";

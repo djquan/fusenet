@@ -16,6 +16,62 @@ pub const PAGE_SIZE: u32 = 50;
 /// someone made up from becoming a request of kilobytes.
 const TEXT_MAX: usize = 200;
 
+/// Broaden the release to its title while retaining the episode or movie year.
+/// Only title text goes to indexers, never a failed fetch URL or a local path.
+pub(crate) fn similar(title: &str) -> String {
+    use fusenet_tv::{
+        Scheme, movie,
+        release::{self, Numbering},
+    };
+    let words = |name: &str| {
+        name.split(|c: char| matches!(c, '.' | '_') || c.is_whitespace() || c.is_control())
+            .filter(|word| !word.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let file = fusenet::nzb::split_filename_password(title.trim());
+    let title = file.stem.trim();
+    if title.contains(['/', '\\', '?']) || title.contains("{{") {
+        return String::new();
+    }
+    let mut fields = Vec::new();
+    let query = if let Some(tv) =
+        release::parse(title).or_else(|| release::parse_as(title, Scheme::Daily))
+    {
+        fields.push(("cat", "5000".to_owned()));
+        let show = words(&tv.show);
+        match tv.numbering {
+            Numbering::Episodes { season, episodes } => {
+                fields.push(("season", season.to_string()));
+                if let [episode] = episodes.as_slice() {
+                    fields.push(("ep", episode.to_string()));
+                }
+            }
+            Numbering::Season { season } => fields.push(("season", season.to_string())),
+            Numbering::Daily(day) => {
+                fields.push(("season", day.year().to_string()));
+                fields.push(("ep", format!("{:02}/{:02}", day.month(), day.day())));
+            }
+            _ => {}
+        }
+        show
+    } else if let Some(film) = movie::parse(title) {
+        fields.push(("cat", "2000".to_owned()));
+        let name = words(&film.title);
+        match film.year {
+            Some(year) => format!("{name} {year}"),
+            None => name,
+        }
+    } else {
+        words(title)
+    };
+    if query.trim().is_empty() {
+        return String::new();
+    }
+    fields.insert(0, ("q", query.chars().take(TEXT_MAX).collect()));
+    serde_urlencoded::to_string(fields).unwrap_or_default()
+}
+
 /// What kind of release is wanted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {

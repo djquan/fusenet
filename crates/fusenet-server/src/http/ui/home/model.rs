@@ -16,7 +16,7 @@ use fusenet_tv::AirDate;
 use crate::domain::{JobRow, NzoId, Outcome, Phase, Timestamp, is_day_ahead};
 use crate::http::date::iso8601;
 use crate::http::sab::slot::Status;
-use crate::http::ui::attention::Notice;
+use crate::http::ui::attention::Notices;
 use crate::http::ui::queue::model::{self as queue, QueueState};
 use crate::store::{Airs, Episode, MovieDays, Week};
 
@@ -314,7 +314,7 @@ pub struct Link {
 #[derive(Debug, Clone)]
 pub enum Body {
     Downloads(Vec<Download>),
-    Notices(Vec<Notice>),
+    Notices(Notices),
     Rows(Vec<Row>),
     Links(Vec<Link>),
 }
@@ -344,7 +344,8 @@ impl Part {
                 }
             }
             Body::Notices(notices) => {
-                for notice in notices {
+                notices.failures.hash(&mut hasher);
+                for notice in &notices.rows {
                     (&notice.text, &notice.link).hash(&mut hasher);
                 }
             }
@@ -361,7 +362,7 @@ pub struct Inputs {
     /// How many jobs the queue has.
     pub jobs: usize,
     pub downloads: Vec<Download>,
-    pub notices: Vec<Notice>,
+    pub notices: Notices,
     pub week: Week,
     /// How many episodes are wanted.
     pub wanted: u32,
@@ -601,7 +602,7 @@ mod tests {
         let parts = parts(Inputs {
             jobs: 0,
             downloads: Vec::new(),
-            notices: Vec::new(),
+            notices: Notices::default(),
             week: Week::default(),
             wanted: 0,
             now: at(NOW),
@@ -625,7 +626,7 @@ mod tests {
             let [.., wanted] = parts(Inputs {
                 jobs: 0,
                 downloads: Vec::new(),
-                notices: Vec::new(),
+                notices: Notices::default(),
                 week: Week {
                     wanted_movies: movies,
                     ..Week::default()

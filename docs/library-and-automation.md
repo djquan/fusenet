@@ -2,7 +2,7 @@
 
 ## Upgrade an existing server
 
-This version uses database schema 33. It adds an index on the daily usage records so quota checks can read just the current period. On the first start with an older, populated database, the server saves a copy of the database and its settings under `backups/` in the data directory before it migrates. The startup log gives the backup path. Protect these copies because they can contain credentials. Use a real directory for `backups/`. If that path is a symlink, backups and upgrades stop before writing through it.
+This version uses database schema 34. After the upgrade, older unarchived failures can appear in **Needs attention** even if you already viewed History. On the first start with an older, populated database, the server saves a copy of the database and its settings under `backups/` in the data directory before it migrates. The startup log gives the backup path. Protect these copies because they can contain credentials. Use a real directory for `backups/`. If that path is a symlink, backups and upgrades stop before writing through it.
 
 ## Restore a backup
 
@@ -28,6 +28,16 @@ If two backups share a timestamp, a numeric suffix distinguishes them. Keep each
 If a job reports **NZB file lost**, check for a missing file or a copy whose contents no longer match its name. Restore the original NZB or upload it again. Renaming a different NZB to match the old filename will not recover the job.
 
 Before publishing each backup, Fusenet parses the saved settings and local secrets, opens the copied database read-only, checks SQLite integrity and foreign keys and verifies every queued NZB against its content ID. The checks run locally without resolving external credentials or contacting providers. Jobs still fetching their NZB have only their database record. Back up unfinished downloads, media, history NZBs and external secrets separately. Keep a copy on a different disk in case this one fails. A rollback loses database changes made after the snapshot and leaves newer media files on disk. Never run the two versions against the same folders at once.
+
+## Recover a failed download
+
+Home shows the five most recent unresolved failures. Open **System → Needs attention** for the full list. Each entry shows the reason and offers three actions.
+
+- **Retry** tries the same download again. For an encrypted archive, enter the password. If only a script failed and the downloaded files are still available, choose **Run script again**.
+- **Search similar** opens Search so you can choose another release. Fusenet keeps the episode or movie year when it recognizes one. You can also open this search from **History → Details**.
+- **Dismiss** clears just that alert. The job and its files stay in History.
+
+Reading History leaves alerts in place. A retry, archiving or deleting the job, or a successful replacement in a watched library clears the alert. For a failed pack, all affected episodes need replacements. Downloads without a library match stay visible until you act on them.
 
 ## Bring in existing files
 
