@@ -35,7 +35,7 @@
 {% match p.body %}
 {% when Listed::Downloads(rows) %}{% if !rows.is_empty() %}<ol class="home-list">{% for row in rows %}{% call download(row, base) %}{% endcall %}{% endfor %}</ol>{% endif %}
 {% when Listed::Notices(rows) %}{% if !rows.is_empty() %}<ul class="home-list">{% for row in rows.rows %}{% call notice(row, base) %}{% endcall %}{% endfor %}
-{% for row in rows.failures %}<li class="home-row home-row--notice failure-notice">{% call f::failure(row, chrome, "home", 1) %}{% endcall %}</li>{% endfor %}</ul>
+{% for row in rows.failures %}<li id="failure-{{ row.id }}-{{ row.finished }}" class="home-row home-row--notice failure-notice">{% call f::failure(row, chrome, "home", 1) %}{% endcall %}</li>{% endfor %}</ul>
 {% if rows.total > rows.failures.len() %}<a class="btn btn--quiet" href="{{ base }}/system/status#health">All {{ rows.total }} failed downloads</a>{% endif %}{% endif %}
 {% when Listed::Rows(rows) %}{% if !rows.is_empty() %}<ol class="home-list">{% for r in rows %}{% call row(r, base) %}{% endcall %}{% endfor %}</ol>{% endif %}
 {% when Listed::Links(links) %}{% if !links.is_empty() %}<ul class="home-links">{% for link in links %}<li><a href="{{ base }}{{ link.path }}">{{ link.text }}</a></li>{% endfor %}</ul>{% endif %}
