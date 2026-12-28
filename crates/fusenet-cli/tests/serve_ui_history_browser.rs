@@ -27,6 +27,53 @@ fn row_of(id: &str) -> String {
 /// The text of the Archive tab.
 const ARCHIVE_TAB: &str = "document.querySelector('nav.tabs a:last-child').textContent";
 
+#[tokio::test]
+async fn an_archive_password_stays_with_its_failure_when_home_refreshes() {
+    let Some(browser) = Browser::start(344, 800, "dark").await else {
+        return;
+    };
+    let stack = Stack::start(
+        "home-password",
+        Make {
+            fixture: Some("dod5-password-data"),
+            part_size: 10_000,
+            ..Make::default()
+        },
+    )
+    .await;
+    set_password(&stack);
+    let first = stack.add_nzb("Vault.One", stack.nzb.as_bytes(), "").await;
+    stack.failed(&first).await;
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/")).await;
+    let password = |id: &str| {
+        format!("document.querySelector(\"form[action$='/{id}/retry'] input[type=password]\")")
+    };
+    browser
+        .eval(&format!("{}.value = 'only-for-one'", password(&first)))
+        .await;
+    let second = stack.add_nzb("Vault.Two", stack.nzb.as_bytes(), "").await;
+    stack.failed(&second).await;
+    browser
+        .wait_for(&format!("{} !== null", password(&second)), 45)
+        .await;
+    assert_eq!(
+        browser.eval(&format!("{}.value", password(&second))).await,
+        ""
+    );
+    assert_eq!(
+        browser.eval(&format!("{}.value", password(&first))).await,
+        "only-for-one"
+    );
+    for face in FACES {
+        browser.face(face).await;
+        browser.assert_on_screen(face).await;
+    }
+    browser.assert_clean("passwords on Home").await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_retry_with_a_wrong_password_drops_its_line_when_the_failed_row_comes_back() {
     let Some(browser) = Browser::start(1280, 800, "light").await else {
