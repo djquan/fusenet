@@ -95,12 +95,12 @@ async fn snapshot(
     now: Timestamp,
     daily: bool,
 ) -> Result<PathBuf, BackupError> {
-    let made = {
+    let (made, reported) = {
         let data_dir = data_dir.to_owned();
         blocking(move || make_directory(&data_dir, now)).await?
     };
     match fill(store, &made, data_dir, config, daily.then_some(now)).await {
-        Ok(()) => Ok(made),
+        Ok(()) => Ok(reported),
         Err(error) => {
             let unfinished = made.clone();
             let _ = blocking(move || {
@@ -183,8 +183,13 @@ async fn fill(
 
 /// `<data_dir>/backups/` if it is missing, 0700, and in it the first directory of the second's name
 /// that is not taken, 0700.
-fn make_directory(data_dir: &Path, now: Timestamp) -> Result<PathBuf, BackupError> {
-    let data_dir = std::path::absolute(data_dir).map_err(io_error("find", data_dir))?;
+fn make_directory(data_dir: &Path, now: Timestamp) -> Result<(PathBuf, PathBuf), BackupError> {
+    // SQLite's NOFOLLOW checks every component. Resolve only the configured root,
+    // keeping backups/ and everything below it subject to the link checks.
+    let reported = std::path::absolute(data_dir)
+        .map_err(io_error("find", data_dir))?
+        .join("backups");
+    let data_dir = fs::canonicalize(data_dir).map_err(io_error("find", data_dir))?;
     let backups = data_dir.join("backups");
     prepare_private_dir(&backups).map_err(io_error("make the directory", &backups))?;
     sync_dir(&data_dir).map_err(io_error("sync", &data_dir))?;
@@ -195,9 +200,9 @@ fn make_directory(data_dir: &Path, now: Timestamp) -> Result<PathBuf, BackupErro
         } else {
             format!("{stem}-{n}")
         };
-        let dir = backups.join(name);
+        let dir = backups.join(&name);
         match make_private_directory(&dir) {
-            Ok(()) => return Ok(dir),
+            Ok(()) => return Ok((dir, reported.join(name))),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(io_error("make the directory", &dir)(error)),
         }
