@@ -1012,7 +1012,7 @@ fn failed_rows(stack: &Stack, tag: char, count: u32, finished: i64, archived: bo
 /// Old failures still need attention. The archive stays out of the list.
 #[tokio::test(flavor = "multi_thread")]
 async fn attention_pages_old_failures_without_listing_archived_ones() {
-    let stack = stack("system-many-failed", true, "").await;
+    let stack = stack("system-many-failed", false, "").await;
     let visit = Visit::another(&stack, "/system/status").await;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

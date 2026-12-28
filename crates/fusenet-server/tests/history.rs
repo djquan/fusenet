@@ -361,9 +361,9 @@ async fn reading_failures_is_read_only_and_dismissal_survives_restart() {
     let before = store.stats();
     assert_eq!(store.pending_failures(1, 5).await.unwrap().total, 1);
     assert_eq!(store.stats(), before);
-    assert!(!store.dismiss_failure(&first, 99).await.unwrap());
-    assert!(store.dismiss_failure(&first, 100).await.unwrap());
-    assert!(!store.dismiss_failure(&first, 100).await.unwrap());
+    assert!(!store.dismiss_failure(&first, at(99).secs()).await.unwrap());
+    assert!(store.dismiss_failure(&first, at(100).secs()).await.unwrap());
+    assert!(!store.dismiss_failure(&first, at(100).secs()).await.unwrap());
     store.shutdown().await.unwrap();
     let store = open(&dir);
     assert_eq!(store.pending_failures(1, 5).await.unwrap().total, 0);

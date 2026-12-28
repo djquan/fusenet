@@ -447,6 +447,48 @@ mod tests {
         }
     }
 
+    #[test]
+    fn similar_searches_keep_the_episode_or_year_and_drop_release_details() {
+        let single = asked(&similar("Night.Harbor.S02E03.1080p.WEB-GROUP"));
+        assert_eq!(single.kind, Kind::Tv);
+        assert_eq!(single.words, "Night Harbor");
+        assert_eq!(single.season, "2");
+        assert_eq!(single.episode, "3");
+        for title in ["Night.Harbor.S02.720p", "Night.Harbor.S02E03E04.1080p"] {
+            let pack = asked(&similar(title));
+            assert_eq!(pack.words, "Night Harbor");
+            assert_eq!(pack.season, "2");
+            assert!(pack.episode.is_empty());
+        }
+        let daily = asked(&similar("Late.Show.2025.04.21.720p.WEB"));
+        assert_eq!(daily.words, "Late Show");
+        assert_eq!(daily.season, "2025");
+        assert_eq!(daily.episode, "04/21");
+        let movie = asked(&similar("The.Glass.Orchard.2023.1080p.BluRay"));
+        assert_eq!(movie.kind, Kind::Movie);
+        assert_eq!(movie.words, "The Glass Orchard 2023");
+    }
+
+    #[test]
+    fn similar_never_uses_a_file_password_path_or_link_as_search_terms() {
+        for unsafe_name in [
+            "https://example.org/secret",
+            "file?token=private",
+            "/private/library.nzb",
+            r"C:\Users\private.nzb",
+            "relative/private.nzb",
+        ] {
+            assert!(similar(unsafe_name).is_empty());
+        }
+        let plain = asked(&similar("Rock_&_Roll{{private}}.NZB"));
+        assert_eq!(plain.words, "Rock & Roll");
+        assert_eq!(plain.kind, Kind::Any);
+        assert_eq!(
+            asked(&similar(&"é".repeat(500))).words.chars().count(),
+            TEXT_MAX
+        );
+    }
+
     fn wrong(query: &str) -> String {
         match read(&params(query), &settings()) {
             Visit::Wrong(_, problem) => problem,
