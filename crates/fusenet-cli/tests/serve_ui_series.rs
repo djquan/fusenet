@@ -180,6 +180,16 @@ impl World {
         indexer: Option<IndexerServer>,
         video: &'static str,
     ) -> Self {
+        Self::build_with_files(name, library, no_server, indexer, vec![(video, 300_000)]).await
+    }
+
+    async fn build_with_files(
+        name: &str,
+        library: bool,
+        no_server: bool,
+        indexer: Option<IndexerServer>,
+        files: Vec<(&'static str, usize)>,
+    ) -> Self {
         let indexer_lines = indexer.as_ref().map_or_else(String::new, |indexer| {
             format!(
                 "\n[[indexer]]\nid = 3\nname = \"Fake\"\nurl = \"{}\"\napi_key = \"{INDEXER_KEY}\"\n\
@@ -203,7 +213,7 @@ impl World {
         let stack = Stack::start(
             name,
             Make {
-                files: vec![(video, 300_000)],
+                files,
                 part_size: 100_000,
                 no_server,
                 downloads: format!(
@@ -2989,6 +2999,8 @@ async fn every_button_is_refused_without_the_token_from_another_site_and_without
     let pilot = world.episode(id, 1, 1);
     let paths = [
         "/settings/series/save".to_owned(),
+        "/system/recover".to_owned(),
+        "/system/recover/dismiss".to_owned(),
         "/series/add/527".to_owned(),
         format!("/series/{id}/search"),
         format!("/series/{id}/unmonitor"),
@@ -4700,4 +4712,595 @@ async fn preview_scores_real_files_without_saving_or_reopening_old_and_unmonitor
     db.execute("DELETE FROM release_profile", []).unwrap();
     assert_eq!(world.htmx(&path, &check).await.status, 404);
     assert_eq!(saved(), "any");
+}
+
+async fn unmatched_download(name: &str) -> (World, String, PathBuf, i64) {
+    let indexer = IndexerServer::start(IndexerConfig::new(INDEXER_KEY, vec![]))
+        .await
+        .unwrap();
+    let world = World::build_with_files(
+        name,
+        true,
+        false,
+        Some(indexer),
+        vec![
+            ("Disc.A.S01E07.mkv", 300_000),
+            ("Disc.B.S01E08.mp4", 250_000),
+            ("sample.mkv", 2_000),
+        ],
+    )
+    .await;
+    world
+        .indexer
+        .as_ref()
+        .unwrap()
+        .set_releases(vec![Release::episode(
+            "The.Office",
+            73_244,
+            1,
+            1,
+            now() - DAY,
+            world.stack.nzb.clone().into_bytes(),
+        )]);
+    let series = world.add(526, "1080p", "all").await;
+    let episode = world.episode(series, 1, 1);
+    let (job, folder): (String, String) = tokio::time::timeout(Duration::from_secs(90), async {
+        let mut poll = tokio::time::interval(Duration::from_millis(25));
+        loop {
+            poll.tick().await;
+            let found = world.db().query_row(
+                "SELECT j.nzo_id,j.storage FROM job j JOIN series_grab g USING(nzo_id)
+                 WHERE j.outcome='completed' AND g.outcome LIKE 'no video for %'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            );
+            if let Ok(found) = found {
+                break found;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    (world, job, PathBuf::from(folder), episode)
+}
+
+#[tokio::test]
+async fn manual_import_chooses_a_video_from_attention_after_restart() {
+    use crate::support::browser::{Browser, FACES};
+    let Some(browser) = Browser::start(344, 780, "dark").await else {
+        return;
+    };
+    let (mut world, job, folder, episode) = unmatched_download("recover-series").await;
+    assert!(world.stack.serve.stop().await.success());
+    world.stack.serve.restart().await;
+    let open = format!("/system/recover?job={job}");
+    for path in ["/", "/system/status"] {
+        assert!(world.get(path).await.text().contains(&open), "{path}");
+    }
+    let html = world.get(&open).await.text();
+    assert!(html.contains("Disc.A.S01E07.mkv") && html.contains("Disc.B.S01E08.mp4"));
+    assert!(!html.contains("sample.mkv"));
+    assert!(html.contains("S01E01") && html.contains("Pilot"));
+    let first = folder.join("Disc.A.S01E07.mkv");
+    let second = folder.join("Disc.B.S01E08.mp4");
+    let bytes = std::fs::read(&second).unwrap();
+    let url = world.origin();
+    browser.sign_in(&url, &world.visit.session).await;
+    browser.goto(&format!("{url}/system/status")).await;
+    browser.click(&format!("a[href='{open}']")).await;
+    browser
+        .wait_for("!!document.querySelector('#recover-video')", 20)
+        .await;
+    for face in FACES {
+        browser.face(face).await;
+        browser.assert_on_screen("manual import").await;
+    }
+    browser
+        .eval("document.getElementById('recover-video').selectedIndex = 1")
+        .await;
+    browser.click("#preview-import").await;
+    browser
+        .wait_for("!!document.querySelector('#confirm-import')", 20)
+        .await;
+    assert!(
+        browser
+            .eval("document.querySelector('main').innerText.includes('Pilot')")
+            .await
+            .as_bool()
+            .unwrap()
+    );
+    assert!(second.is_file(), "preview does not move the video");
+    browser.click("#confirm-import").await;
+    browser
+        .wait_for("location.pathname.startsWith('/series/')", 20)
+        .await;
+    let file: String = world
+        .db()
+        .query_row("SELECT file FROM episode WHERE id=?1", [episode], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert!(file.contains("S01E01") && file.ends_with(".mp4"), "{file}");
+    assert_eq!(std::fs::read(world.library().join(file)).unwrap(), bytes);
+    assert!(first.is_file() && !second.exists());
+    assert!(!world.get("/system/status").await.text().contains(&open));
+    browser.assert_clean("manual import").await;
+}
+
+#[tokio::test]
+async fn manual_import_rechecks_the_video_target_and_owner_on_confirmation() {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+    let (world, job, folder, episode) = unmatched_download("recover-checks").await;
+    let target = format!("episode-{episode}");
+    let preview = format!("/system/recover?job={job}&video=0&target={target}");
+    let page = world.get(&preview).await;
+    assert_eq!(page.status, 200, "{}", page.text());
+    let html = page.text();
+    let check = html
+        .split_once("name=\"check\" value=\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    let apply = "/system/recover";
+    let fields = [
+        ("job", job.as_str()),
+        ("video", "0"),
+        ("target", &target),
+        ("check", check),
+    ];
+    let unsafe_file = [
+        ("job", job.as_str()),
+        ("video", "../a.mkv"),
+        ("target", &target),
+        ("check", check),
+    ];
+    assert_eq!(world.form(apply, &unsafe_file).await.status, 409);
+    let wrong = [
+        ("job", job.as_str()),
+        ("video", "1"),
+        ("target", &target),
+        ("check", check),
+    ];
+    assert_eq!(world.form(apply, &wrong).await.status, 409);
+    let source = folder.join("Disc.A.S01E07.mkv");
+    let original = fs::read(&source).unwrap();
+    let show = world.library().join("The Office (2005)");
+    let outside = Scratch::new("recover-elsewhere");
+    symlink(&outside.root, &show).unwrap();
+    assert_eq!(world.form(apply, &fields).await.status, 409);
+    assert_eq!(fs::read_dir(&outside.root).unwrap().count(), 0);
+    fs::remove_file(&show).unwrap();
+    let season = show.join("Season 01");
+    fs::create_dir_all(&season).unwrap();
+    let name = html
+        .split_once("id=\"recover-path\"")
+        .unwrap()
+        .1
+        .split_once('>')
+        .unwrap()
+        .1
+        .split('<')
+        .next()
+        .unwrap();
+    let destination = world.library().join(name);
+    fs::write(&destination, b"other").unwrap();
+    assert_eq!(world.form(apply, &fields).await.status, 409);
+    assert_eq!(fs::read(&destination).unwrap(), b"other");
+    fs::remove_file(&destination).unwrap();
+    assert_eq!(fs::read(&source).unwrap(), original);
+    fs::remove_file(&source).unwrap();
+    symlink(folder.join("Disc.B.S01E08.mp4"), &source).unwrap();
+    assert_eq!(world.form(apply, &fields).await.status, 409);
+    fs::remove_file(&source).unwrap();
+    fs::write(&source, vec![42; original.len()]).unwrap();
+    assert_eq!(world.form(apply, &fields).await.status, 409);
+    assert!(!destination.exists());
+    assert_eq!(fs::read(&source).unwrap(), vec![42; original.len()]);
+    assert_eq!(
+        world
+            .form("/system/recover/dismiss", &[("job", &job)])
+            .await
+            .status,
+        303
+    );
+    assert!(
+        !world
+            .get("/system/status")
+            .await
+            .text()
+            .contains(&format!("/system/recover?job={job}"))
+    );
+    assert!(source.is_file());
+}
+
+#[cfg(feature = "crash-points")]
+#[tokio::test]
+async fn a_crash_during_manual_import_resumes_only_the_confirmed_video() {
+    use std::fs;
+    use std::os::unix::process::ExitStatusExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    for (point, cross) in [
+        ("after_manual_claim", false),
+        ("after_manual_move", false),
+        #[cfg(target_os = "linux")]
+        ("after_manual_copy", true),
+        #[cfg(target_os = "linux")]
+        ("after_manual_move", true),
+    ] {
+        let (mut world, job, folder, original_episode) = unmatched_download("recover-crash").await;
+        let (extra, episode): (Option<Scratch>, i64) = match cross {
+            #[cfg(target_os = "linux")]
+            true => {
+                let Some((root, id)) = another_disk(&world).await else {
+                    continue;
+                };
+                (Some(root), id)
+            }
+            _ => (None, original_episode),
+        };
+        let library = extra
+            .as_ref()
+            .map_or_else(|| world.library(), |root| root.root.clone());
+        let first = folder.join("Disc.A.S01E07.mkv");
+        let original = fs::read(&first).unwrap();
+        let second = folder.join("Disc.B.S01E08.mp4");
+        let other = fs::read(&second).unwrap();
+        assert!(world.stack.serve.stop().await.success());
+        world.stack.serve.set_env("FUSENET_CRASH_AT", point);
+        world.stack.serve.restart().await;
+        let target = format!("episode-{episode}");
+        let preview = format!("/system/recover?job={job}&video=0&target={target}");
+        let html = world.get(&preview).await.text();
+        let check = html
+            .split_once("name=\"check\" value=\"")
+            .unwrap()
+            .1
+            .split('"')
+            .next()
+            .unwrap();
+        let body = format!("job={job}&video=0&target={target}&check={check}");
+        let request = world
+            .visit
+            .htmx(&world.stack, "/system/recover")
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .body(body.as_bytes().to_vec());
+        let addr = world.stack.serve.addr;
+        let mut wire = tokio::net::TcpStream::connect(addr).await.unwrap();
+        wire.write_all(&request.head(&addr.to_string()))
+            .await
+            .unwrap();
+        wire.write_all(body.as_bytes()).await.unwrap();
+        let mut reply = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(45), wire.read_to_end(&mut reply))
+            .await
+            .unwrap();
+        assert!(
+            reply.is_empty(),
+            "{point}: {}",
+            String::from_utf8_lossy(&reply)
+        );
+        assert_eq!(world.stack.serve.exit_status().await.signal(), Some(6));
+        assert_eq!(first.is_file(), cross || point == "after_manual_claim");
+        let pending = |world: &World| {
+            world
+                .db()
+                .query_row(
+                    "SELECT count(*) FROM manual_import WHERE pending IS NOT NULL",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap()
+        };
+        assert_eq!(pending(&world), 1);
+        world.stack.serve.set_env("FUSENET_CRASH_AT", "");
+        if cross && point == "after_manual_move" {
+            // The destination can be offline for a restart. A different grab
+            // proves that the watcher ran and was free to settle other jobs.
+            let missing = "SABnzbd_nzo_deadbeef";
+            let owner: i64 = world
+                .db()
+                .query_row(
+                    "SELECT series FROM episode WHERE id=?1",
+                    [original_episode],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            world.grab_of_a_job_that_is_gone(owner, world.episode(owner, 2, 1), missing, "Gone");
+            let offline = library.with_extension("away");
+            fs::rename(&library, &offline).unwrap();
+            world.stack.serve.restart().await;
+            support::eventually("other grabs still settle with a library offline", || {
+                world.is_settled(missing)
+            })
+            .await;
+            let waiting = pending(&world);
+            let html = world
+                .get(&format!("/system/recover?job={job}"))
+                .await
+                .text();
+            assert!(world.stack.serve.stop().await.success());
+            fs::rename(&offline, &library).unwrap();
+            assert_eq!(waiting, 1, "a missing mount cannot cancel the claim");
+            assert!(html.contains("Import pending") && !html.contains("id=\"preview-import\""));
+            // Someone has republished a different video under the old name.
+            // Only the verified copy goes in the catalogue.
+            fs::write(&first, b"another download").unwrap();
+        }
+        world.stack.serve.restart().await;
+        tokio::time::timeout(Duration::from_secs(90), async {
+            let mut poll = tokio::time::interval(Duration::from_millis(25));
+            while pending(&world) != 0 || first.exists() && !(cross && point == "after_manual_move")
+            {
+                poll.tick().await;
+            }
+        })
+        .await
+        .unwrap();
+        let file: String = world
+            .db()
+            .query_row("SELECT file FROM episode WHERE id=?1", [episode], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(fs::read(library.join(file)).unwrap(), original);
+        assert_eq!(fs::read(second).unwrap(), other);
+        if cross && point == "after_manual_move" {
+            assert_eq!(fs::read(first).unwrap(), b"another download");
+        } else {
+            assert!(!first.exists());
+        }
+        assert_eq!(
+            world
+                .get("/system/status")
+                .await
+                .text()
+                .contains(&format!("/system/recover?job={job}")),
+            cross
+        );
+    }
+}
+
+#[tokio::test]
+async fn manual_import_can_pick_another_show_and_rejects_a_target_taken_since_preview() {
+    let (w, job, folder, original) = unmatched_download("recover-alt").await;
+    let other = w.add(527, "any", "none").await;
+    let downsize = w.episode(other, 1, 1);
+    let target = format!("episode-{downsize}");
+    let open = format!("/system/recover?job={job}");
+    let matches = w.get(&format!("{open}&find=1&q=Downsize")).await;
+    assert_eq!(matches.status, 200, "{}", matches.text());
+    assert!(matches.text().contains(&target));
+    assert!(
+        !matches
+            .text()
+            .contains(&format!("value=\"episode-{original}\""))
+    );
+    let preview = w
+        .get(&format!("{open}&video=1&target={target}"))
+        .await
+        .text();
+    let check = preview
+        .split_once("name=\"check\" value=\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    let fields = [
+        ("job", job.as_str()),
+        ("target", &target),
+        ("video", "1"),
+        ("check", check),
+    ];
+    let taken = w.library().join("Season 01");
+    std::fs::create_dir_all(&taken).unwrap();
+    std::fs::write(taken.join("a.mkv"), [0; 1000]).unwrap();
+    w.give_file(downsize, "720p WEB-DL");
+    assert_eq!(w.form("/system/recover", &fields).await.status, 409);
+    let source = folder.join("Disc.B.S01E08.mp4");
+    let bytes = std::fs::read(&source).unwrap();
+    let id = w.add(335, "any", "none").await;
+    let ep = w.episode(id, 4, 1);
+    let other = format!("episode-{ep}");
+    let preview = w
+        .get(&format!("{open}&video=1&target={other}"))
+        .await
+        .text();
+    let check = preview
+        .split_once("name=\"check\" value=\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    let saved = w
+        .form(
+            "/system/recover",
+            &[
+                ("job", &job),
+                ("target", &other),
+                ("video", "1"),
+                ("check", check),
+            ],
+        )
+        .await;
+    assert_eq!(saved.status, 303, "{}", saved.text());
+    let file = |row: i64| {
+        w.db()
+            .query_row("SELECT file FROM episode WHERE id=?1", [row], |r| {
+                r.get::<_, Option<String>>(0)
+            })
+            .unwrap()
+    };
+    let path = file(ep).unwrap();
+    assert!(path.contains("Sherlock") && path.contains("S04E01"));
+    assert_eq!(std::fs::read(w.library().join(path)).unwrap(), bytes);
+    assert_eq!(file(downsize).as_deref(), Some("Season 01/a.mkv"));
+    assert!(file(original).is_none());
+    assert!(!source.exists());
+    assert!(w.get(&open).await.text().contains("Disc.A.S01E07.mkv"));
+    assert!(!w.get(&open).await.text().contains("Disc.B.S01E08.mp4"));
+}
+
+#[cfg(target_os = "linux")]
+async fn another_disk(w: &World) -> Option<(Scratch, i64)> {
+    use std::os::unix::fs::MetadataExt;
+    let device = w.library().metadata().unwrap().dev();
+    let Some(disk) = ["/dev/shm", "/tmp"]
+        .iter()
+        .map(std::path::Path::new)
+        .find(|path| path.metadata().is_ok_and(|info| info.dev() != device))
+    else {
+        eprintln!("no second filesystem for a manual import");
+        return None;
+    };
+    let root = disk.join(w.library.root.file_name().unwrap());
+    std::fs::create_dir(&root).unwrap();
+    let extra = Scratch { root };
+    let episode = show_in_extra_root(w, &extra).await;
+    Some((extra, episode))
+}
+
+async fn show_in_extra_root(w: &World, extra: &Scratch) -> i64 {
+    let path = extra.root.to_str().unwrap();
+    let add = w
+        .form(
+            "/settings/library/roots",
+            &[("source", "series"), ("path", path)],
+        )
+        .await;
+    assert_eq!(add.status, 303, "{}", add.text());
+    let show = w
+        .form("/series/add/335", &[("root", "1"), ("monitor", "none")])
+        .await;
+    assert_eq!(show.status, 303, "{}", show.text());
+    let id = show
+        .header("location")
+        .unwrap()
+        .trim_start_matches("/series/")
+        .parse()
+        .unwrap();
+    w.episode(id, 4, 1)
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn manual_import_hands_the_chosen_video_to_a_title_on_another_disk() {
+    let (w, job, folder, _) = unmatched_download("recover-other-disk").await;
+    let Some((extra, episode)) = another_disk(&w).await else {
+        return;
+    };
+    let source = folder.join("Disc.A.S01E07.mkv");
+    let original = std::fs::read(&source).unwrap();
+    let target = format!("episode-{episode}");
+    let html = w
+        .get(&format!(
+            "/system/recover?job={job}&video=0&target={target}"
+        ))
+        .await
+        .text();
+    let check = html
+        .split_once("name=\"check\" value=\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    let answer = w
+        .form(
+            "/system/recover",
+            &[
+                ("job", &job),
+                ("video", "0"),
+                ("target", &target),
+                ("check", check),
+            ],
+        )
+        .await;
+    assert_eq!(answer.status, 303, "{}", answer.text());
+    assert!(!source.exists());
+    let path: String = w
+        .db()
+        .query_row("SELECT file FROM episode WHERE id=?1", [episode], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(std::fs::read(extra.root.join(&path)).unwrap(), original);
+    assert!(!w.library().join(path).exists());
+}
+
+#[tokio::test]
+async fn manual_import_refuses_a_different_disk_under_the_previewed_root() {
+    let (w, job, folder, _) = unmatched_download("recover-replaced-root").await;
+    let extra = Scratch::new("recover-root");
+    let episode = show_in_extra_root(&w, &extra).await;
+    let source = folder.join("Disc.A.S01E07.mkv");
+    let original = std::fs::read(&source).unwrap();
+    let target = format!("episode-{episode}");
+    let html = w
+        .get(&format!(
+            "/system/recover?job={job}&video=0&target={target}"
+        ))
+        .await
+        .text();
+    let check = html
+        .split_once("name=\"check\" value=\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    let held = extra.root.with_extension("away");
+    std::fs::rename(&extra.root, &held).unwrap();
+    std::fs::create_dir(&extra.root).unwrap();
+    let old = Scratch { root: held };
+    let answer = w
+        .form(
+            "/system/recover",
+            &[
+                ("job", &job),
+                ("video", "0"),
+                ("target", &target),
+                ("check", check),
+            ],
+        )
+        .await;
+    assert_eq!(answer.status, 409);
+    assert_eq!(std::fs::read(source).unwrap(), original);
+    for root in [extra, old] {
+        assert!(!root.root.join("Sherlock (2010)").exists());
+    }
+}
+
+#[tokio::test]
+async fn manual_import_forgets_a_removed_owner_and_leaves_its_files() {
+    let (world, job, folder, episode) = unmatched_download("recover-unwatch").await;
+    let id: i64 = world
+        .db()
+        .query_row("SELECT series FROM episode WHERE id=?1", [episode], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let source = folder.join("Disc.A.S01E07.mkv");
+    let original = std::fs::read(&source).unwrap();
+    assert_eq!(world.count("manual_import"), 1);
+    assert_eq!(
+        world
+            .form(&format!("/series/{id}/remove"), &[])
+            .await
+            .status,
+        303
+    );
+    assert_eq!(world.count("manual_import"), 0);
+    assert_eq!(
+        world
+            .get(&format!("/system/recover?job={job}"))
+            .await
+            .status,
+        409
+    );
+    assert_eq!(std::fs::read(source).unwrap(), original);
 }

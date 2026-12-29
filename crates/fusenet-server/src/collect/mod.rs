@@ -18,6 +18,7 @@ pub(crate) mod health;
 pub(crate) mod history;
 pub(crate) mod inventory;
 mod library;
+pub(crate) mod manual;
 pub mod offers;
 pub mod replaced;
 pub(crate) mod scan;

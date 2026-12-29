@@ -218,6 +218,7 @@ enum Button {
     Settings(settings::Action),
     Import(settings::import::Action),
     System(system::Action),
+    Recover(system::recover::Action),
 }
 
 enum PasswordDialog {
@@ -282,6 +283,7 @@ fn button(path: &str) -> Option<Button> {
         .or_else(|| indexers::parse(path).map(Button::Indexers))
         .or_else(|| settings::import::parse(path).map(Button::Import))
         .or_else(|| settings::parse(path).map(Button::Settings))
+        .or_else(|| system::recover::parse(path).map(Button::Recover))
         .or_else(|| system::parse(path).map(Button::System))
 }
 
@@ -325,6 +327,10 @@ async fn post(mut ctx: Ctx, entry: Entry) -> Response<Body> {
                 body: std::mem::take(&mut ctx.request.body),
             };
             settings::import::run(&visit, &chrome, &who, action, &fields, incoming).await
+        }
+        Button::Recover(action) => {
+            let chrome = frame(&ctx, &entry, Some(Nav::System)).await;
+            system::recover::run(&visit, &chrome, action, &fields).await
         }
         Button::System(action) => {
             let chrome = frame(&ctx, &entry, Some(Nav::System)).await;
@@ -422,6 +428,10 @@ async fn page(ctx: Ctx, entry: Entry) -> Response<Body> {
         Page::SystemStorage => {
             let chrome = frame(&ctx, &entry, Some(Nav::System)).await;
             system::storage::page(&Visit::of(&ctx), &chrome).await
+        }
+        Page::SystemRecover => {
+            let chrome = frame(&ctx, &entry, Some(Nav::System)).await;
+            system::recover::page(&Visit::of(&ctx), &chrome).await
         }
         Page::SystemLibrary => {
             let chrome = frame(&ctx, &entry, Some(Nav::System)).await;

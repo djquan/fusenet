@@ -28,6 +28,7 @@ impl Counts {
                               WHERE g.settled IS NULL AND (g.placing IS NOT NULL OR j.outcome = 'completed'))
                     OR EXISTS(SELECT 1 FROM replaced_file WHERE moved IS NULL)
                     OR EXISTS(SELECT 1 FROM upgrade WHERE restoring)
+                    OR EXISTS(SELECT 1 FROM manual_import WHERE pending IS NOT NULL)
                     OR EXISTS(SELECT 1 FROM meta WHERE key = 'power_loss')",
             [],
             |row| Ok(Self {

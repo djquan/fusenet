@@ -52,6 +52,7 @@ pub(super) const MIGRATIONS: &[&str] = &[
     include_str!("migrations/037_undo_upgrade.sql"),
     include_str!("migrations/038_undo_activity.sql"),
     include_str!("migrations/039_server_delivery.sql"),
+    include_str!("migrations/040_manual_import.sql"),
 ];
 
 /// Check a snapshot against the objects its recorded version needs. Build
@@ -292,6 +293,7 @@ mod tests {
                 "indexer_state",
                 "job",
                 "library_root",
+                "manual_import",
                 "meta",
                 "movie",
                 "movie_block",
@@ -342,6 +344,7 @@ mod tests {
                 "job_queue",
                 "job_release",
                 "job_target",
+                "manual_pending",
                 "movie_arrived",
                 "movie_file",
                 "movie_folder",

@@ -254,16 +254,52 @@ fn largest_in(
     Ok(best)
 }
 
-/// Where `video` goes, below the library: `Dune (2021)/Dune (2021) [1080p WEB-DL].mkv`, and ` (2)`
+pub(crate) fn custom_stem(
+    format: Option<&fusenet::NamePattern>,
+    folder: &str,
+    title: &str,
+    year: Option<u16>,
+    tmdb: u32,
+    quality: Quality,
+) -> Option<String> {
+    format?.render(&[
+        ("movie", folder),
+        ("title", title),
+        (
+            "year",
+            &year.map_or_else(|| "unknown".to_owned(), |year| year.to_string()),
+        ),
+        ("tmdb", &tmdb.to_string()),
+        ("quality", &quality.to_string()),
+    ])
+}
+
+fn target(plan: &Plan, folder: &str, video: &Video, copy: u32) -> PathBuf {
+    movie_path(
+        plan.stem.as_deref(),
+        folder,
+        plan.quality,
+        video.extension,
+        copy,
+    )
+}
+
+/// Where a video goes, below the library: `Dune (2021)/Dune (2021) [1080p WEB-DL].mkv`, and ` (2)`
 /// before the quality for the second `copy`. The folder's name is cut when the whole is too long for
 /// one.
-fn target(plan: &Plan, folder: &str, video: &Video, copy: u32) -> PathBuf {
-    if let Some(stem) = plan.stem.as_deref().and_then(fusenet::folder_name) {
-        let tail = format!("{}.{}", copy_mark(copy), video.extension);
+pub(crate) fn movie_path(
+    stem: Option<&str>,
+    folder: &str,
+    quality: Quality,
+    extension: &str,
+    copy: u32,
+) -> PathBuf {
+    if let Some(stem) = stem.and_then(fusenet::folder_name) {
+        let tail = format!("{}.{}", copy_mark(copy), extension);
         return Path::new(folder)
             .join(format!("{}{tail}", cut(&stem, MAX_NAME_BYTES - tail.len())));
     }
-    let tail = format!("{} [{}].{}", copy_mark(copy), plan.quality, video.extension);
+    let tail = format!("{} [{}].{}", copy_mark(copy), quality, extension);
     let name = format!("{}{tail}", cut(folder, MAX_NAME_BYTES - tail.len()));
     Path::new(folder).join(name)
 }

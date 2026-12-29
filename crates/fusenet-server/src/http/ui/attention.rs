@@ -233,6 +233,25 @@ pub async fn notices(visit: &Visit, size: usize) -> Notices {
             )
         });
     }
+    match app.store().unfiled(0, 2).await {
+        Ok(rows) => match rows.as_slice() {
+            [] => {}
+            [(job, title)] => {
+                let release = crate::add::name::display_release(title);
+                notices.push(Notice::at(
+                    format!("Unfiled · {release}"),
+                    visit.at(&format!("/system/recover?job={job}")),
+                    "Import manually",
+                ));
+            }
+            _ => notices.push(Notice::at(
+                "Unfiled downloads",
+                visit.at("/system/recover"),
+                "Review imports",
+            )),
+        },
+        Err(error) => tracing::warn!(%error, "could not read unfiled downloads"),
+    }
     let page = visit
         .params
         .get("failures")

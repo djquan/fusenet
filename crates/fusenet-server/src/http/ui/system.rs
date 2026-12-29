@@ -13,6 +13,7 @@ mod indexers;
 pub mod library;
 pub mod log;
 pub mod orphans;
+pub mod recover;
 pub mod storage;
 
 use std::collections::BTreeMap;
