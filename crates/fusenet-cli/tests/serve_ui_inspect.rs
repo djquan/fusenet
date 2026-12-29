@@ -257,3 +257,40 @@ async fn attention_keeps_retry_and_search_tied_to_the_selected_failure() {
     neighbors(&browser).await;
     browser.assert_clean("attention details").await;
 }
+
+#[tokio::test]
+async fn the_home_attention_tray_survives_a_live_failure_and_dismisses_only_its_selection() {
+    let Some(browser) = Browser::start(344, 770, "light").await else {
+        return;
+    };
+    let fleet = Fleet::start("home-attention-reader", vec![]).await;
+    let stack = &fleet.stack;
+    let first = stack
+        .add_nzb("A.Lost.Movie.2026", &nzb("gone-one", None), "")
+        .await;
+    stack.failed(&first).await;
+    set_password(stack);
+    let visit = Visit::of(stack).await;
+    let url = format!("http://{}", stack.serve.addr);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/")).await;
+    inspect(&browser, "#home-attention li.failure-notice").await;
+    let second = stack
+        .add_nzb("B.Lost.Movie.2026", &nzb("gone-two", None), "")
+        .await;
+    stack.failed(&second).await;
+    browser
+        .wait_for(
+            "document.querySelectorAll('#home-attention li.failure-notice').length === 2 &&
+         document.querySelector('#reader h2')?.textContent === 'A.Lost.Movie.2026' &&
+         document.querySelector('[data-reading] strong')?.textContent === 'A.Lost.Movie.2026'",
+            30,
+        )
+        .await;
+    browser.click("#reader [data-act=dismiss]").await;
+    browser.wait_for(
+        "document.querySelectorAll('#home-attention li.failure-notice').length === 1 &&
+         document.querySelector('#home-attention li.failure-notice strong')?.textContent === 'B.Lost.Movie.2026' &&
+         !document.querySelector('#reader')",30).await;
+    browser.assert_clean("home failure details").await;
+}
