@@ -195,6 +195,8 @@ and corpus counts from a separate `-runs=0` replay of the resulting inputs.
 |---|---:|---:|---:|---:|---:|
 | `nzb_parse` | 10,592,554 | 2718 | 13435 | 2404 | 0 |
 | `journal_replay` | 3,567,878 | 993 | 4837 | 773 | 0 |
+| `nntp_response` | 1,434,099 | 2620 | 9784 | 1052 | 0 |
+| `newznab_rss` | 7,137,515 | 3538 | 18203 | 4486 | 0 |
 
 ## rar_open
 
