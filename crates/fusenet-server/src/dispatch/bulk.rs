@@ -118,7 +118,7 @@ pub async fn delete_history(
 }
 
 /// Every page of the rows of `kind` until none is left that a delete takes. Each page is read
-/// from the top, because what a command took is no longer in the list it was read from.
+/// from the top until an entire page is protected by pending imports.
 async fn take(
     store: &Store,
     dispatcher: &Dispatcher,
@@ -129,14 +129,22 @@ async fn take(
     files: Files,
 ) -> Result<u64, DispatchError> {
     let mut taken = 0;
+    let mut start = 0;
     loop {
-        let ids = page(store, bulk, kind, archived, 0).await?;
+        let ids = page(store, bulk, kind, archived, start).await?;
         if ids.is_empty() {
             return Ok(taken);
         }
+        let full = ids.len() == PAGE as usize;
         let removed = dispatcher.delete_history(ids, how, files).await?;
         if removed.is_empty() {
-            return Ok(taken);
+            if !full {
+                return Ok(taken);
+            }
+            let Some(next) = start.checked_add(PAGE) else {
+                return Ok(taken);
+            };
+            start = next;
         }
         taken += removed.len() as u64;
     }

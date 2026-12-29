@@ -365,11 +365,18 @@ pub(super) fn delete_history(
     how: Removal,
 ) -> Result<Vec<Removed>, StoreError> {
     let mut gone = Vec::new();
+    // History owns the confirmation. A cascade between publication and
+    // the catalogue commit would lose the only record of the move.
+    let mut held =
+        conn.prepare("SELECT 1 FROM manual_import WHERE nzo_id=?1 AND pending IS NOT NULL")?;
     for id in ids {
         let Some(row) = job::by_nzo_id(conn, id)? else {
             continue;
         };
-        if !row.is_finished() || (how == Removal::Archive && row.archived) {
+        if !row.is_finished()
+            || (how == Removal::Archive && row.archived)
+            || held.exists([id.as_str()])?
+        {
             continue;
         }
         match how {
