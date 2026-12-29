@@ -60,6 +60,8 @@ pub enum Place {
     Wanted,
     /// `/series/upcoming`.
     Upcoming,
+    /// Recent searches and grabs.
+    Activity(SeriesId),
     /// `/series/{id}`.
     Show(SeriesId),
     /// `/series/{id}/live`: what the poller of a show's page asks, not a page.
@@ -73,7 +75,12 @@ impl Place {
     pub fn is_page(self) -> bool {
         matches!(
             self,
-            Self::List | Self::Add | Self::Wanted | Self::Upcoming | Self::Show(_)
+            Self::List
+                | Self::Add
+                | Self::Wanted
+                | Self::Upcoming
+                | Self::Show(_)
+                | Self::Activity(_)
         )
     }
 }
@@ -87,6 +94,7 @@ pub fn place(rest: &str) -> Option<Place> {
         ["upcoming"] => Some(Place::Upcoming),
         [id] => show_id(id).map(Place::Show),
         ["wanted", "live"] => Some(Place::WantedLive),
+        [id, "activity"] => show_id(id).map(Place::Activity),
         [id, "live"] => show_id(id).map(Place::ShowLive),
         _ => None,
     }

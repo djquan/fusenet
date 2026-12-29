@@ -47,6 +47,7 @@ pub(super) const MIGRATIONS: &[&str] = &[
     include_str!("migrations/032_library_choices.sql"),
     include_str!("migrations/033_quota_days.sql"),
     include_str!("migrations/034_failure_attention.sql"),
+    include_str!("migrations/035_activity.sql"),
 ];
 
 /// Check a snapshot against the objects its recorded version needs. Build

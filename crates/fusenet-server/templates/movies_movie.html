@@ -18,6 +18,7 @@
 <div class="row-actions">
 <button id="monitor-movie" class="toggle" type="button" aria-pressed="{{ movie.monitored }}" hx-post="{{ chrome.base }}/movies/{{ movie.id }}/{% if movie.monitored %}unmonitor{% else %}monitor{% endif %}" hx-swap="none">Monitored</button>
 {% call v::search(chrome.base, movie, false) %}{% endcall %}
+<a class="btn btn--quiet" href="{{ chrome.base }}/movies/{{ movie.id }}/activity">Activity</a>
 <button class="btn btn--quiet btn--danger" type="button" hx-post="{{ chrome.base }}/movies/{{ movie.id }}/remove" hx-swap="none" hx-confirm="Remove {{ movie.title }}? Its files stay.">Remove</button>
 </div></div>
 </header>

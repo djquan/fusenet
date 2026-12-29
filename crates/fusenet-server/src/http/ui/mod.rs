@@ -11,6 +11,7 @@
 //! three scripts, and gets what is common to all of them from a [`Chrome`]. The rules a page
 //! follows are in the crate's README, under "The UI".
 
+mod activity;
 pub mod assets;
 mod attention;
 mod chrome;
@@ -380,6 +381,16 @@ async fn page(ctx: Ctx, entry: Entry) -> Response<Body> {
         Page::Series(series::Place::Add) => {
             let chrome = frame(&ctx, &entry, Some(Nav::Series)).await;
             series::add_page(&Visit::of(&ctx), &chrome).await
+        }
+        Page::Series(series::Place::Activity(id)) => {
+            let chrome = frame(&ctx, &entry, Some(Nav::Series)).await;
+            activity::page(
+                &Visit::of(&ctx),
+                &chrome,
+                crate::store::LibraryKind::Series,
+                id.get(),
+            )
+            .await
         }
         Page::Series(series::Place::Show(id)) => {
             let chrome = frame(&ctx, &entry, Some(Nav::Series)).await;

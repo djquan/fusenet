@@ -327,6 +327,10 @@ pub(super) fn rename_grab(
     Ok(())
 }
 
+/// Search after release or airing, then monthly after the last scheduled check.
+pub(super) const SEARCH_AFTER_RELEASE: [i64; 4] = [3_600, 86_400, 7 * 86_400, 30 * 86_400];
+pub(super) const SEARCH_EVERY: i64 = 30 * 86_400;
+
 /// When a better file than the one it has is searched for: a day and a week after the first file
 /// came, or after a person asked for another, in seconds. The feeds are read for one all the while.
 pub(super) const SEARCH_AFTER_FILE: [i64; 2] = [86_400, 7 * 86_400];

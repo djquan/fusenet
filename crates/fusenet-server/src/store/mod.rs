@@ -12,6 +12,7 @@
 //! tasks ──Store::meta ─────▶ 4 read-only connections, on spawn_blocking
 //! ```
 
+pub(crate) mod activity;
 mod apps;
 mod arrivals;
 pub(crate) mod bulk;

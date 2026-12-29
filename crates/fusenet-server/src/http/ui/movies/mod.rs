@@ -48,6 +48,8 @@ pub enum Place {
     Wanted,
     /// `/movies/upcoming`.
     Upcoming,
+    /// Recent searches and grabs.
+    Activity(MovieId),
     /// `/movies/{id}`.
     Movie(MovieId),
     /// `/movies/live`, `/movies/wanted/live` and `/movies/{id}/live`: what the poller of a page
@@ -95,6 +97,7 @@ pub fn place(rest: &str) -> Option<Place> {
         ["live"] => Some(Place::Live(Polled::List)),
         ["wanted", "live"] => Some(Place::Live(Polled::Wanted)),
         [id] => movie_id(id).map(Place::Movie),
+        [id, "activity"] => movie_id(id).map(Place::Activity),
         [id, "live"] => movie_id(id).map(|id| Place::Live(Polled::Movie(id))),
         _ => None,
     }
@@ -246,6 +249,15 @@ pub async fn page(visit: &Visit, chrome: &Chrome, place: Place) -> Response<Body
         Place::Upcoming => upcoming(visit, chrome).await,
         Place::Add => add_page(visit, chrome).await,
         Place::Discover(source) => discovery::page(visit, chrome, source).await,
+        Place::Activity(id) => {
+            return super::activity::page(
+                visit,
+                chrome,
+                crate::store::LibraryKind::Movies,
+                id.get(),
+            )
+            .await;
+        }
         Place::Movie(id) => match movie_page(visit, chrome, id).await {
             Ok(Some(page)) => Ok(page),
             Ok(None) => Ok(super::not_found(chrome)),

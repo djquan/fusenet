@@ -6157,3 +6157,30 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   max-width: min(100%, 12rem);
   text-overflow: ellipsis;
 }
+
+.activity-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.activity-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  border-top: 1px solid var(--rule);
+  padding-block: var(--space-3);
+  gap: var(--space-1) var(--space-3);
+  overflow-wrap: anywhere;
+}
+
+.activity-list time {
+  color: var(--ink-soft);
+  font-size: .875rem;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (min-width: 44rem) {
+  .activity-list li {
+    grid-template-columns: 12rem minmax(0, 1fr);
+  }
+}

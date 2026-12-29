@@ -218,6 +218,7 @@
 <div class="row-actions">
 {% call show_toggle(base, show, false) %}{% endcall %}
 {% call search_button(base, show.search, false) %}{% endcall %}
+<a class="btn btn--quiet" href="{{ base }}/series/{{ show.id }}/activity">Activity</a>
 <button class="btn btn--quiet btn--danger" type="button" hx-post="{{ base }}/series/{{ show.id }}/remove" hx-swap="none" hx-confirm="Remove {{ show.title }}? Its files stay.">Remove</button>
 </div></div>
 </header>
