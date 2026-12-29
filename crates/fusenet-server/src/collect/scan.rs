@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use fusenet_tv::release::{Numbering, parse};
@@ -138,11 +139,28 @@ pub(super) fn quality(relative: &Path, movies: bool) -> fusenet_tv::Quality {
         .unwrap_or_default()
 }
 
+// An empty folder can be the entire basis for forgetting a missing file.
+// App migrations also preview titles that have no local folder yet.
+fn directory_id(path: &Path) -> io::Result<Option<(u64, u64)>> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => Ok(Some((meta.dev(), meta.ino()))),
+        Ok(_) => Err(io::ErrorKind::NotADirectory.into()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 pub(crate) fn read(root: &Path, name: String, movies: bool) -> io::Result<Folder> {
     if !importable(&name) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let listing = list_videos(&root.join(&name))?;
+    let folder = root.join(&name);
+    let location = || -> io::Result<_> {
+        let library = directory_id(root)?.ok_or(io::ErrorKind::NotFound)?;
+        Ok((library, directory_id(&folder)?))
+    };
+    let before = location()?;
+    let listing = list_videos(&folder)?;
     if !listing.complete {
         return Err(io::Error::other("Too many entries"));
     }
@@ -165,6 +183,10 @@ pub(crate) fn read(root: &Path, name: String, movies: bool) -> io::Result<Folder
         });
     }
     let mut digest = Sha256::new();
+    for (dev, ino) in [Some(before.0), before.1].into_iter().flatten() {
+        digest.update(dev.to_le_bytes());
+        digest.update(ino.to_le_bytes());
+    }
     digest.update(name.as_bytes());
     digest.update([0]);
     for file in &videos {
@@ -175,10 +197,17 @@ pub(crate) fn read(root: &Path, name: String, movies: bool) -> io::Result<Folder
         if !meta.is_file() || meta.len() != file.size {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        use std::os::unix::fs::MetadataExt;
-        for n in [meta.ino(), meta.mtime() as u64, meta.mtime_nsec() as u64] {
+        for n in [
+            meta.dev(),
+            meta.ino(),
+            meta.mtime() as u64,
+            meta.mtime_nsec() as u64,
+        ] {
             digest.update(n.to_le_bytes())
         }
+    }
+    if location()? != before {
+        return Err(io::ErrorKind::InvalidData.into());
     }
     Ok(Folder {
         name,
