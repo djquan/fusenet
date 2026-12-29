@@ -678,12 +678,19 @@ sequenceDiagram
 - **The answer is text.** `reply::message` sends one sentence as `text/plain`, with `nosniff`: `Added`; `Not an NZB: …` or the gzip error (422); `The NZB is over 100 MiB once unzipped.` or `That file is over 100 MiB.` (413); `A duplicate of a job that completed, so it was not added.` (409); a request with no `name` (400). The script writes `name: sentence` with `textContent` into one `<li>` of `#upload-results` for each file, so a hostile file name is text. A file larger than the page's `data-max` is refused by the script without a request.
 - **The page's script** sends with `fetch` (`redirect: 'manual'`, so a session that ended is a 303 the script sends to the login, not a login page read as an answer). It sets no inline handler: the button, the picker and the drop are `addEventListener` in `app.js`, and the drop's are on `document`, so a drop anywhere counts.
 
+The Queue and History markup and the event stream omit saved archive passwords.
+Opening an eligible dialog retrieves its first password with a signed-in,
+CSRF-protected POST to `/queue/{id}/password` or `/history/{id}/password`. The
+response has `Cache-Control: no-store`. Closing the dialog clears the field. The
+SABnzbd API keeps its existing password fields.
+
 ### The History page
 
 `GET /history` reads one page of `store.history` through the filters of the address (`search`, `category`, `failed=1`, `archived=1`, `page`), 50 rows at a time, newest first: the order of `mode=history`, and the same query, but for Find. Find means the same here as on the Queue and on Search: every word is somewhere in the name, in any order and case (`HistoryQuery::words`), where the API's `search` is one text (`HistoryQuery::search`). The rows are finished jobs only. A job in its server step (verifying, repairing, extracting, moving) is on the Queue page, as it is there while the engine downloads it, and comes here when it ends. A page past the last is the last, a category that is no name matches nothing, and anything else that makes no sense reads as the default. The form is a plain `GET` that htmx upgrades: on submit or change it fetches the address, swaps `#history-results` (`hx-select` of the full page, so the answer to a history-restore request is a page too) and pushes the address.
 
 | Button | Posts | Does |
 | --- | --- | --- |
+| Check availability | `/history/{id}/availability` | Checks a sample of payload articles on idle servers, returns only counts, and yields to a new download. See [Recover a failed download](../../docs/library-and-automation.md#recover-a-failed-download) |
 | Retry (a failed row) | `/history/{id}/retry` | `Retrier::retry`, as `mode=retry`: a new job under a new id, which the Queue page shows. A job that is not a failure, or whose NZB is gone, is a 404 with the reason; a work folder that cannot be discarded is a 409. A job whose archive needs a password asks for it first, in a dialog that names the job and holds the password it tried |
 | Archive | `/history/{id}/archive` | `delete_history(Removal::Archive)`: the row is in `archived=1`. Not offered in the archive |
 | Delete | `/history/{id}/delete` | `delete_history(Removal::Delete, Files::Leftovers)`: a failed job's work folder is discarded, and every published folder stays |

@@ -4,6 +4,30 @@
 
 This version uses database schema 34. After the upgrade, older unarchived failures can appear in **Needs attention** even if you already viewed History. On the first start with an older, populated database, the server saves a copy of the database and its settings under `backups/` in the data directory before it migrates. The startup log gives the backup path. Protect these copies because they can contain credentials. Use a real directory for `backups/`. If that path is a symlink, backups and upgrades stop before writing through it.
 
+## Make and check a backup
+
+Open **Settings → Downloads → Schedules, quotas and backups** and select **Back up now**.
+The result names a directory under `backups/` in the data folder. The button copies the
+saved settings. It leaves unsaved edits on screen and the daily schedule unchanged.
+Manual backups stay outside daily rotation. Copy the whole directory to another disk
+and protect it like the live credentials.
+
+To check the copy, use a completed directory with no process writing to it.
+
+```sh
+fusenet backup verify /mnt/backups/fusenet-0.1.0-2027.01.15_08.00.00
+```
+
+The check reads the settings, optional local secrets, SQLite database and each distinct
+queued NZB. It verifies database integrity, foreign keys and the content ID of every
+queued file. It leaves the copy untouched. Use `--json` for a script. Exit 0 means the
+checks passed and exit 2 means the copy could not be verified.
+
+The check cannot confirm that the credentials work, detect a missing optional secrets
+file or prove a backup came from a trusted source. Keep the matching external secrets,
+media, unfinished downloads and history NZBs separately. For pre-upgrade snapshots,
+follow the file list below.
+
 ## Restore a backup
 
 For a rollback, choose the snapshot taken immediately before the upgrade. A backup made by the newer version can already contain a schema the older version cannot read.
@@ -31,11 +55,32 @@ Before publishing each backup, Fusenet parses the saved settings and local secre
 
 ## Recover a failed download
 
-Home shows the five most recent unresolved failures. Open **System → Needs attention** for the full list. Each entry shows the reason and offers three actions.
+Home and Queue show a live count when articles are missing. PAR2 recovery can still
+repair the job. While the download runs, **Queue → More → Search similar** opens
+a separate search and leaves the job running.
 
-- **Retry** tries the same download again. For an encrypted archive, enter the password. If only a script failed and the downloaded files are still available, choose **Run script again**.
-- **Search similar** opens Search so you can choose another release. Fusenet keeps the episode or movie year when it recognizes one. You can also open this search from **History → Details**.
+Home shows the five most recent unresolved failures. Open **System → Needs attention** for the full list. Select a failed download’s name to open its details in History, even after it moves to an older page. Each alert shows the reason and offers these actions.
+
+- **Retry** tries the same download again. Fusenet checks a saved NZB against the original content ID before replacing the failed job or discarding work. If the file is missing or damaged, restore it or use **Search similar**. For an encrypted archive, enter the password. If only a script failed and the downloaded files are still available, choose **Run script again**.
+- **Search similar** opens Search so you can choose another release. Fusenet keeps the episode or movie year when it recognizes one. For a watched movie or series, the results compare releases with its profile. A link with no usable title opens an empty search. You can also open this search from **History → Details**.
 - **Dismiss** clears just that alert. The job and its files stay in History.
+
+For missing or damaged articles, a failed repair with too little recovery data, or
+a provider failure, open **History → Details → Check availability** while downloads
+are idle. This sends up to 12 article IDs from across the payload to your news servers
+using NNTP `STAT`. It skips PAR2 files and never requests article bodies or retries the job.
+
+- **Available** means at least one provider reported the article present.
+- **Missing** means every enabled provider reported it absent.
+- **Unknown** means no provider reported it present and at least one could not answer.
+  Fusenet skips logins the provider already refused.
+
+A sample can miss gaps. A server may still fail to deliver an article it lists.
+For failures recorded after this update, History also keeps the bytes received and
+time spent downloading and processing. Older entries retain their original values.
+
+On System, **Dismiss … download alerts** asks for confirmation and clears only the
+failed downloads shown on that page. New failures and other pages stay visible.
 
 Reading History leaves alerts in place. A retry, archiving or deleting the job, or a successful replacement in a watched library clears the alert. For a failed pack, all affected episodes need replacements. Downloads without a library match stay visible until you act on them.
 

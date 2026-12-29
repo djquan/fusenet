@@ -8,6 +8,7 @@ The `fusenet` command. It reads a TOML config file, hands an NZB to the [`fusene
 | --- | --- |
 | `fusenet download <FILE>` | Downloads the post, verifies and repairs it with PAR2, and unpacks its RAR sets into `<output>/<job name>/` |
 | `fusenet inspect <FILE>` | Prints the NZB's files, sizes, PAR2 blocks, groups and warnings. It does not connect to anything |
+| `fusenet backup verify <directory> [--json]` | Checks a completed directory backup offline. See [Backup verification](#backup-verification). |
 | `fusenet config check` | Connects and logs in to each configured server and says what each answered. A server with no login in the file is asked whether it wants one. Exits 0 when every server can be used, 3 when one cannot |
 | `fusenet serve` | Runs the web server of [`fusenet-server`](../fusenet-server/README.md) until SIGTERM or SIGINT stops it. See [`fusenet serve`](#fusenet-serve) |
 | `fusenet auth set-password`, `fusenet auth rotate-key` | Change the web server's UI password or one of its API keys from a shell, and ask a running server to reload. See [`fusenet auth`](#fusenet-auth) |
@@ -69,6 +70,18 @@ fusenet import prowlarr <backup.zip or folder> [--config FILE] [--dry-run] [--re
 ```
 
 The reading, the comparing and the writing are [`fusenet-import`](../fusenet-import/README.md); this command is the flags, the words, and the reload. It prints what is imported and what is not, each with its reason, and no key or password. `--dry-run` writes nothing and makes no file or folder. A config file that does not exist is made, as a first run makes it, with the keys the import did not bring. What the config already holds with other values is left alone and listed until `--replace` says to use the imported values. When the file changed and the server runs, it is asked to read it again with the key it knew before (`POST /native/v1/reload`), as `fusenet auth` does. An unreadable or hostile source is exit 2 with the reason, and writes nothing. The names of the failures, `import_source` and `config`, are in `tests/messages.txt`.
+
+## Backup verification
+
+Run `fusenet backup verify <directory> [--json]` against a stationary manual or daily
+copy. See [Make and check a backup](../../docs/library-and-automation.md#make-and-check-a-backup)
+for the checks, limitations and restore procedure. Each TOML file must be at most 16 MiB.
+A directory with an unfinished marker or SQLite side files fails the check.
+
+On success the command exits 0. JSON includes `valid`, `schema`, `queued_nzbs` (distinct
+files) and `secrets` (whether a local secrets file was present). On failure it exits 2
+and returns `valid: false`, `exit_code`, `message` and an `error` of `incomplete`, `settings`,
+`database`, `newer_schema` or `queue`. The report contains no saved settings or job names.
 
 ## `fusenet health`
 
