@@ -54,6 +54,10 @@ impl From<Event> for Line {
             job: None,
         };
         match event.action {
+            Action::Restored(title) => {
+                line.label = "Upgrade undone";
+                line.release = blank_url_keys(&without_password(&title));
+            }
             Action::Search {
                 grabbed,
                 note,

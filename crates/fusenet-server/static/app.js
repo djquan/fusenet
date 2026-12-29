@@ -41,6 +41,7 @@
     'Search similar': 'Buscar similares', 'Check availability': 'Comprobar disponibilidad',
     'Only failures still unresolved after 5 min': 'Solo fallos sin resolver después de 5 min',
     'Unresolved failures': 'Fallos sin resolver',
+    'Upgrade undone': 'Mejora deshecha',
     Activity: 'Actividad', 'Next search': 'Próxima búsqueda', 'Search completed': 'Búsqueda completada',
     'None scheduled': 'Sin programar', 'Release blocked': 'Publicación bloqueada', 'Download added': 'Descarga añadida',
     'Automatic alternatives per movie or episode · 7 days': 'Alternativas automáticas por película o episodio · 7 días',

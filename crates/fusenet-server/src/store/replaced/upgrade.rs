@@ -256,6 +256,12 @@ impl Store {
                  FROM upgrade u JOIN replaced_file r ON r.id = u.replaced WHERE r.id = ?1 RETURNING id",
                 params![pair.id, now.secs()], |row| row.get(0),
             )?;
+            let filename = pair.old.path.file_name().and_then(|s| s.to_str()).unwrap_or_default();
+            conn.execute(
+                "INSERT INTO undo_activity (displaced, movie, episode, restored) \
+                 SELECT ?1, movie, episode, coalesce(release, ?2) FROM upgrade WHERE replaced = ?3",
+                params![new, filename, pair.id],
+            )?;
             conn.execute("DELETE FROM replaced_file WHERE id = ?1", [pair.id])?;
             Ok(Some(new))
         }).await

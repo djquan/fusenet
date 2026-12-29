@@ -8,7 +8,7 @@ Fusenet keeps the previous video for seven days after it moves the file out of t
 
 Fusenet puts the video back at its original path. It restores the quality, release, revision, arrival time, and whether Fusenet placed the file or found it in your library. Automatic upgrades stop for this file. You can still use **Replace**.
 
-The displaced upgrade gets its own seven days in `.fusenet/replaced/` under the same library root. If that destination is occupied, Fusenet leaves the upgrade beside the restored video.
+The **Activity** page records the restore while the displaced upgrade is in retention. The displaced upgrade gets its own seven days in `.fusenet/replaced/` under the same library root. If that destination is occupied, Fusenet leaves the upgrade beside the restored video.
 
 ## When Undo is unavailable
 

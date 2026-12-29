@@ -26,6 +26,7 @@ pub(crate) struct Event {
 }
 
 pub(crate) enum Action {
+    Restored(String),
     Search {
         grabbed: Option<u32>,
         note: Option<SearchNote>,
@@ -85,7 +86,8 @@ fn read(
         |row| row.get(0),
     )?;
     let (held, next) = schedule(conn, kind, id, now)?;
-    let mut events = searches(conn, kind, table, id)?;
+    let mut events = restores(conn, kind, id)?;
+    events.extend(searches(conn, kind, table, id)?);
     events.extend(releases(conn, kind, table, id)?);
     // Stable sorting keeps a settlement ahead of the matching grab in
     // reverse chronological order when both happen in the same second.
@@ -98,6 +100,31 @@ fn read(
         next,
         events,
     }))
+}
+
+fn restores(conn: &Connection, kind: LibraryKind, id: i64) -> rusqlite::Result<Vec<Event>> {
+    let (scope, owner) = match kind {
+        LibraryKind::Movies => ("NULL, NULL", "WHERE a.movie=?1"),
+        LibraryKind::Series => (
+            "e.season, e.number",
+            "JOIN episode e ON e.id=a.episode WHERE e.series=?1",
+        ),
+    };
+    let mut statement = conn.prepare(&format!(
+        "SELECT r.at, a.restored, {scope} FROM undo_activity a
+           JOIN replaced_file r ON r.id=a.displaced {owner}
+           ORDER BY r.at DESC, r.id DESC LIMIT {LIMIT}"
+    ))?;
+    statement
+        .query_map([id], |row| {
+            let number = row.get(3)?;
+            Ok(Event {
+                at: Timestamp::from_secs(row.get(0)?),
+                scope: row.get::<_, Option<u16>>(2)?.map(|season| (season, number)),
+                action: Action::Restored(row.get(1)?),
+            })
+        })?
+        .collect()
 }
 
 fn searches(
