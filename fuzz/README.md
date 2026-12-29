@@ -197,6 +197,8 @@ and corpus counts from a separate `-runs=0` replay of the resulting inputs.
 | `journal_replay` | 3,567,878 | 993 | 4837 | 773 | 0 |
 | `nntp_response` | 1,434,099 | 2620 | 9784 | 1052 | 0 |
 | `newznab_rss` | 7,137,515 | 3538 | 18203 | 4486 | 0 |
+| `release_title` | 12,626,940 | 4554 | 21124 | 6206 | 0 |
+| `movie_title` | 3,982,430 | 1651 | 8261 | 3418 | 0 |
 
 ## rar_open
 
