@@ -1096,9 +1096,17 @@ async fn the_log_page_filters_its_lines_by_level_and_by_text_and_refresh_reads_t
     );
 
     enter(&browser, "#log-level", "warn", "change").await;
+    // Startup can add warnings of its own, e.g. under a low open-file limit.
     let warned = shown_log_lines(&browser).await;
-    assert_eq!(warned.len(), 2, "{warned:?}");
-    assert!(warned[0].contains("gamma three") && warned[1].contains("beta two"));
+    let is_error = |line: &String| line.contains(" ERROR ");
+    let is_warning = |line: &String| line.contains(" WARN ") || is_error(line);
+    assert_eq!(
+        warned.len(),
+        everything.iter().filter(|line| is_warning(line)).count()
+    );
+    assert!(warned.iter().all(is_warning), "{warned:?}");
+    assert!(warned.iter().any(|line| line.contains("gamma three")));
+    assert!(warned.iter().any(|line| line.contains("beta two")));
     let count = browser
         .eval("document.getElementById('log-count').textContent")
         .await;
@@ -1106,14 +1114,18 @@ async fn the_log_page_filters_its_lines_by_level_and_by_text_and_refresh_reads_t
         count
             .as_str()
             .unwrap()
-            .starts_with(&format!("2 of {total} lines")),
+            .starts_with(&format!("{} of {total} lines", warned.len())),
         "{count}"
     );
 
     enter(&browser, "#log-level", "error", "change").await;
     let errors = shown_log_lines(&browser).await;
-    assert_eq!(errors.len(), 1, "{errors:?}");
-    assert!(errors[0].contains("gamma three"));
+    assert!(errors.iter().any(|line| line.contains("gamma three")));
+    assert_eq!(
+        errors.len(),
+        everything.iter().filter(|line| is_error(line)).count()
+    );
+    assert!(errors.iter().all(is_error), "{errors:?}");
 
     enter(&browser, "#log-level", "", "change").await;
     enter(&browser, "#log-find", "DELTA FOUR", "input").await;
