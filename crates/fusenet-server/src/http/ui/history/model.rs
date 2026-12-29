@@ -308,6 +308,7 @@ pub struct Entry {
     pub id: NzoId,
     pub name: String,
     pub similar: Option<String>,
+    pub has_password: bool,
     pub category: String,
     /// The show or the movie that grabbed the job, which its category links to. [`Entry::of`] knows
     /// none.
@@ -392,6 +393,7 @@ impl Entry {
         };
         Some(Self {
             id: row.nzo_id.clone(),
+            has_password: !row.passwords.is_empty(),
             similar: (how == How::Failed).then(|| {
                 let title = row
                     .release
@@ -442,6 +444,13 @@ impl Entry {
             How::Completed => "done",
             How::Failed => "failed",
         }
+    }
+
+    pub fn set_watch(&mut self, watch: Option<Watched>) {
+        if let (Some(query), Some(watched)) = (&mut self.similar, &watch) {
+            crate::http::ui::search::compare_similar(query, watched);
+        }
+        self.watched = watch;
     }
 
     /// A failed script can run again only while its downloaded files are still there.

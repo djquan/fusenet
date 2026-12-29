@@ -97,7 +97,7 @@ async fn read(app: &AppState, filter: &Filter) -> Result<Listing, StoreError> {
         let mut listing = Listing::sized(&read.jobs, read.total, page, filter.size);
         let mut watched = watched::of_jobs(app.series(), app.movies(), &read.jobs).await;
         for entry in &mut listing.entries {
-            entry.watched = watched.remove(&entry.id);
+            entry.set_watch(watched.remove(&entry.id));
             entry.check_script_folder().await;
         }
         return Ok(listing);

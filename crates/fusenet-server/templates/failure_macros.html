@@ -1,5 +1,5 @@
 {%- macro similar(base, query) -%}
-<a class="btn btn--quiet" href="{{ base }}/search{% if !query.is_empty() %}?{{ query }}{% endif %}">Search similar</a>
+<a class="btn btn--quiet" href="{{ base }}/search{% if !query.is_empty() %}?{{ query }}{% endif %}">{% if query.is_empty() %}Search{% else %}Search similar{% endif %}</a>
 {%- endmacro -%}
 
 {%- macro failure(row, chrome, origin, page) -%}

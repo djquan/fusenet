@@ -240,11 +240,13 @@ pub async fn notices(visit: &Visit, size: usize) -> Notices {
             Default::default()
         }
     };
-    let mut failures = Vec::new();
+    let mut watched = super::watched::of_jobs(app.series(), app.movies(), &pending.jobs).await;
+    let mut failures = Vec::with_capacity(pending.jobs.len());
     for job in pending.jobs {
         let Some(mut entry) = Entry::of(&job) else {
             continue;
         };
+        entry.set_watch(watched.remove(&entry.id));
         entry.check_script_folder().await;
         if let Some(redo) = entry.redo() {
             failures.push(Failure {

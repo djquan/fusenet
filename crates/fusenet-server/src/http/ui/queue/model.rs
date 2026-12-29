@@ -54,6 +54,8 @@ pub struct Fixed {
     pub next: bool,
     /// The job downloads, no connection is open and no news server answers.
     pub waiting_for_server: bool,
+    /// Only jobs with a saved password need a separate request when renamed.
+    pub has_password: bool,
     /// The disk watchdog holds the job in place: there is no Pause to offer.
     pub disk_held: bool,
 }
@@ -90,6 +92,15 @@ fn rev_of(shown: &impl Hash) -> String {
 impl Row {
     pub fn rev(&self) -> String {
         rev_of(&self.fixed)
+    }
+
+    /// A search link costs a title parse only when rendering a running job.
+    pub fn similar(&self) -> String {
+        let mut query = crate::http::ui::search::similar(&self.fixed.name);
+        if let Some(watch) = &self.fixed.watched {
+            crate::http::ui::search::compare_similar(&mut query, watch);
+        }
+        query
     }
 
     /// Which colour the row's wire burns in.
@@ -686,6 +697,7 @@ pub fn build(inputs: &Inputs<'_>) -> QueueState {
                 pp: job.pp,
                 next: false,
                 waiting_for_server,
+                has_password: !job.passwords.is_empty(),
                 disk_held: held_in_place == Some("disk full"),
             },
             live: Live {

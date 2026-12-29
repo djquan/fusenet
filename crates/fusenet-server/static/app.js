@@ -448,6 +448,12 @@
   const openMenu = (button) => {
     menuRow = button.closest('li');
     button.setAttribute('aria-expanded', 'true');
+    const similar = menu.querySelector('a[data-similar]');
+    if (similar) {
+      similar.hidden = !button.dataset.similar;
+      if (similar.hidden) similar.removeAttribute('href');
+      else similar.href = `${base}/search?${button.dataset.similar}`;
+    }
     for (const part of menu.querySelectorAll('[data-move]')) part.hidden = button.dataset.move !== 'true';
     for (const part of menu.querySelectorAll('[data-for]')) part.hidden = part.dataset.for !== button.dataset.kind;
     for (const item of menu.querySelectorAll('[data-group]')) {
@@ -512,7 +518,7 @@
   const editJob = document.getElementById('edit-job');
   let originalPassword = '';
   const openEdit = async (row) => {
-    const password = await loadPassword('queue', row);
+    const password = row.querySelector('[data-has-password]') ? await loadPassword('queue', row) : '';
     if (password === undefined) return;
     editJob.dataset.row = row.id;
     originalPassword = password;
@@ -540,7 +546,7 @@
   const retryJob = document.getElementById('retry-job');
   const openRetry = async (button) => {
     const row = button.closest('li');
-    const tried = await loadPassword('history', row);
+    const tried = button.hasAttribute('data-has-password') ? await loadPassword('history', row) : '';
     if (tried === undefined) return;
     retryJob.dataset.row = row.id;
     document.getElementById('retry-title').textContent = button.getAttribute('aria-label');
