@@ -901,3 +901,39 @@ async fn a_job_that_ends_while_a_filtered_list_settles_is_on_the_page() {
     let second = finished(&stack, 20, 1).await;
     listed(&browser, &second).await;
 }
+
+#[tokio::test]
+async fn a_phone_can_check_a_failed_download_without_retrying() {
+    let Some(browser) = Browser::start(344, 800, "dark").await else {
+        return;
+    };
+    let stack = stack("history-sample", false, "").await;
+    let id = stack.add_nzb("Broken.Show", &nzb("broken", None), "").await;
+    stack.failed(&id).await;
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/history")).await;
+    let row = row_of(&id);
+    browser
+        .eval(&format!("{row}.querySelector('details').open = true"))
+        .await;
+    let button = format!("{row}.querySelector('[data-check-availability]')");
+    browser.eval(&format!("{button}.click()")).await;
+    browser
+        .wait_for(
+            &format!("{row}.textContent.includes('2 missing') && !{button}.disabled"),
+            20,
+        )
+        .await;
+    for face in FACES {
+        browser.face(face).await;
+        assert_eq!(
+            browser
+                .eval("document.documentElement.scrollWidth <= innerWidth")
+                .await,
+            json!(true)
+        );
+    }
+    browser.assert_clean("the availability sample").await;
+}

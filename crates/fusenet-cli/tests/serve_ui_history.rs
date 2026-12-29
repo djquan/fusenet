@@ -2116,3 +2116,39 @@ async fn the_line_of_a_retry_asks_how_the_job_ended_and_is_told_once_it_has() {
         .await;
     assert_eq!(stranger.status, 303, "{}", stranger.text());
 }
+
+#[tokio::test]
+async fn checking_availability_in_history_is_explicit_and_leaves_the_job_alone() {
+    let stack = history_stack("history-availability").await;
+    let done = completed_in(&stack, "Done.One", "tv").await;
+    let broken = failed_in(&stack, "Broken.One", "broken", "tv").await;
+    let visit = Visit::of(&stack).await;
+    let before = stack.news.stats();
+    let html = page(&stack, &visit, "").await;
+    assert!(row_of(&html, &broken).contains("data-check-availability"));
+    assert!(!row_of(&html, &done).contains("data-check-availability"));
+    let path = format!("/history/{broken}/availability");
+    let no_token = Req::post(&path)
+        .cookie(&visit.session)
+        .header("Origin", &format!("http://{}", stack.serve.addr));
+    assert_eq!(stack.serve.send(&no_token).await.status, 403);
+    let complete = visit.htmx(&stack, &format!("/history/{done}/availability"));
+    assert_eq!(stack.serve.send(&complete).await.status, 404);
+    assert_eq!(stack.news.stats().stats, before.stats);
+    let reply = stack.serve.send(&visit.htmx(&stack, &path)).await;
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.header("cache-control"), Some("no-store"));
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&reply.text()).unwrap(),
+        serde_json::json!({"sampled":2,"available":0,"missing":2,"unknown":0})
+    );
+    let after = stack.news.stats();
+    assert_eq!(after.bodies_read, before.bodies_read);
+    for id in ["broken.1@x.test", "broken.2@x.test"] {
+        assert_eq!(
+            after.stats[id],
+            before.stats.get(id).copied().unwrap_or(0) + 1
+        );
+    }
+    assert_eq!(ids(&page(&stack, &visit, "").await), ids(&html));
+}
