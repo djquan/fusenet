@@ -728,7 +728,10 @@ mod tests {
         let page = |jobs: &Jobs| Movie::of(view.clone(), NOW, jobs).state.job.unwrap();
         assert!(page(&Jobs::new()).starts_with("/queue#"));
         let over = Jobs::from([(id, Job::over(false))]);
-        assert!(page(&over).starts_with("/history#"));
+        assert_eq!(
+            page(&over),
+            "/history?job=SABnzbd_nzo_abcdefgh#job-SABnzbd_nzo_abcdefgh"
+        );
     }
 
     #[test]

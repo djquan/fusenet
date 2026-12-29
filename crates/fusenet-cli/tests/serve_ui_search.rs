@@ -1531,9 +1531,12 @@ async fn a_row_that_has_a_job_offers_a_quiet_grab_again_once_it_is_completed() {
         !fragment.contains("data-grab"),
         "it is not the grab of a release nobody has"
     );
+    let jobs = fleet.jobs_named(&row.title);
+    assert_eq!(jobs.len(), 1);
+    let id = &jobs[0];
     assert!(
-        fragment.contains("href=\"/history\""),
-        "the chip of a finished job links to History: {fragment}"
+        fragment.contains(&format!("href=\"/history?job={id}#job-{id}\"")),
+        "the chip of a finished job links to its History row: {fragment}"
     );
 }
 
