@@ -91,6 +91,7 @@ struct Inner {
     calendar_failures: Mutex<FailureLog>,
     calendar: Feed,
     feeds: tokio::sync::Mutex<()>,
+    manual_backup: tokio::sync::Mutex<()>,
     /// The places of the tests of a news server that may run at once.
     server_tests: Arc<Semaphore>,
     /// The news server's password the first-run page was sent and has not saved yet: the page
@@ -193,6 +194,7 @@ impl AppState {
                 calendar_failures: Mutex::new(FailureLog::of_calendar()),
                 calendar: Feed::default(),
                 feeds: tokio::sync::Mutex::new(()),
+                manual_backup: tokio::sync::Mutex::new(()),
                 server_tests: Arc::new(Semaphore::new(AT_ONCE)),
                 setup_news_password: Mutex::new(None),
                 scan_now: ScanNow::new(),
@@ -203,6 +205,11 @@ impl AppState {
 
     pub(crate) fn feeds(&self) -> &tokio::sync::Mutex<()> {
         &self.inner.feeds
+    }
+
+    /// One manual UI copy at a time without holding up the scheduler's quota checks.
+    pub(crate) fn try_manual_backup(&self) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+        self.inner.manual_backup.try_lock().ok()
     }
 
     pub fn live(&self) -> &Live {

@@ -1021,6 +1021,12 @@ textarea:focus-visible {
   padding-left: 2.1rem;
 }
 
+#backup-result {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--text-small);
+}
+
 .btn.htmx-request {
   opacity: 0.55;
   pointer-events: none;
