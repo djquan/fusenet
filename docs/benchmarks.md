@@ -90,6 +90,39 @@ python3 -I bench/run.py diff OLD.json NEW.json           # medians, ranges, and 
 - A run found wrong after the fact (the clocks dropped, the machine was busy) can be given an `invalid` field saying why; `report` and `diff` leave it out and `report` says how many it left out.
 - `diff` says "ranges apart" only when every run of one side is outside every run of the other, and "too few runs to tell" when a side has fewer than 3. For criterion rows the range is the 95% confidence interval.
 
+## Peak memory of offline backup verification (2026-12-28)
+
+Measured on Linux, Ryzen AI 9 HX 370, 24 logical CPUs, Rust 1.100.1 release
+builds, amd-pstate-epp with the powersave governor. CPU 0 reported 3.57 GHz
+before the run. The one-minute load was 17.73 for 64 MiB and 17.83 for
+8 MiB, unchanged at the start and end of each run. This measures memory only.
+
+Each cell gives median peak resident memory in KiB and the range over seven
+alternating runs per build after a warm-up. GNU time measures the whole
+`fusenet backup verify --json` process. The server created one snapshot per
+size, with one queued NZB padded by an XML comment, then stopped. Each run
+reported one checked NZB. Changing its last byte made both builds reject it.
+
+| Queued NZB | 495b0ad9, whole file | e49e696b, streaming |
+| --- | ---: | ---: |
+| 8 MiB | 19,660 (19,384–19,964) | 11,864 (10,780–12,264) |
+| 64 MiB | 77,060 (76,636–77,208) | 11,872 (10,896–12,080) |
+
+The ranges are apart at each size. The old check held the entire NZB while
+hashing it. The new check reuses a 32 KiB buffer. In separate diagnostic runs
+at 64 MiB, `strace -c` counted 17 and 2,063 reads respectively. The 2,048
+chunks in the new check explain the increase in reads. The nearly constant
+peak is consistent with removing the file-sized allocation. It says nothing
+about how quickly the disk can serve the reads.
+
+To repeat, point `--base` and `--new` at the two release binaries and repeat
+with `--mib 8`. Omit `--profile` to skip the separate strace runs.
+
+```sh
+python3 -I bench/backup.py --base /path/to/old/fusenet --new /path/to/new/fusenet \
+  --scratch ~/fusenet-bench/backup --mib 64 --rounds 7 --profile
+```
+
 ## Two and three queued posts after the M13 review's fixes (2026-12-06)
 
 `suite --only overlap --base-rev 8c7781a`, then `suite --only overlap --overlap-jobs 3 --base-rev 49cae86`, on `web-m13` at `57c28dc` (the harness's `--overlap-jobs` uncommitted then, which is in no binary). `8c7781a` is main before M13, which runs the jobs one after another; `49cae86` is `web-m13` before the review's fixes. Raw results, kept outside the repository: `m13-review-overlap2.json` and `m13-review-overlap3.json`, with their `.log` files and `m13-review-conditions.log` (battery and load every 30 s). Every number is measured unless it says inferred.
