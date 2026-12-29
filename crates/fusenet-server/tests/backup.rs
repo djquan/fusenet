@@ -429,6 +429,23 @@ mod when_it_cannot_be_made {
     use super::*;
 
     #[tokio::test]
+    async fn a_backup_cannot_publish_settings_that_exceed_the_restore_limit() {
+        const LIMIT: usize = 16 * 1024 * 1024;
+        let rig = rig(true).await;
+        let mut comment = vec![b'x'; LIMIT + 1];
+        comment[0] = b'#';
+        for file in [rig.config(), rig.data().join("secrets.toml")] {
+            let saved = std::fs::read(&file).unwrap();
+            std::fs::write(&file, &comment).unwrap();
+            assert!(rig.back_up(NOW).await.is_err(), "{file:?}");
+            assert!(names(&rig.data().join("backups")).is_empty());
+            std::fs::write(&file, saved).unwrap();
+        }
+        std::fs::write(rig.config(), &comment[..LIMIT]).unwrap();
+        backup::verify(&rig.back_up(NOW).await.unwrap()).unwrap();
+    }
+
+    #[tokio::test]
     async fn a_backup_rejects_settings_or_local_secrets_the_server_cannot_open() {
         let rig = rig(true).await;
         std::fs::write(rig.config(), "[web]\nlisten = 'invalid'").unwrap();
