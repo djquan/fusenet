@@ -156,6 +156,18 @@ pub fn choose_listed(
     is_out: impl Fn(usize) -> bool,
     now: i64,
 ) -> Option<Pick> {
+    choose_listed_with_history(movie, held, listed, is_out, now, |_| 0)
+}
+
+/// Like [`choose_listed`], with a local track record to break ties before posting date.
+pub fn choose_listed_with_history(
+    movie: &Wanted,
+    held: Option<&Held>,
+    listed: &[Listed<'_>],
+    is_out: impl Fn(usize) -> bool,
+    now: i64,
+    history: impl Fn(&Offer) -> i8,
+) -> Option<Pick> {
     let keys = movie.keys();
     listed
         .iter()
@@ -168,7 +180,8 @@ pub fn choose_listed(
                 movie
                     .wish
                     .offer_rank(*picture, *format)
-                    .for_offer(listed.offer, 1),
+                    .for_offer(listed.offer, 1)
+                    .with_history(history(listed.offer)),
                 listed.index,
             )
         })

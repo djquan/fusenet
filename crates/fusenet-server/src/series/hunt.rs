@@ -41,6 +41,7 @@ use super::titles::{Names, OTHERS_ASKED};
 use super::{ANIME_NEWZNAB_CATEGORY, Hunt, SeriesError, TV_NEWZNAB_CATEGORY};
 use crate::app::AppState;
 use crate::collect::decisions::Sample;
+use crate::collect::history::History;
 use crate::collect::offers::{Gone, Misses, has_indexer, offers, taken_since};
 use crate::collect::step::{Picks, Reach, Stopped};
 use crate::domain::{Asker, GrabOrigin, SearchNote, SeriesId, Timestamp};
@@ -353,6 +354,7 @@ pub(super) struct Hunter<'a> {
     /// looked at: a title that two of them have would be taken for either.
     names: Option<Names>,
     learnt: bool,
+    history: History,
     gone: &'a mut Gone,
     /// What this search, or this read of the feeds, asked each indexer for in vain.
     misses: Misses,
@@ -375,6 +377,7 @@ impl<'a> Hunter<'a> {
             taken: HashSet::new(),
             names: None,
             learnt: false,
+            history: History::default(),
             gone,
             misses: Misses::default(),
             searching,
@@ -393,6 +396,11 @@ impl<'a> Hunter<'a> {
         self.taken = taken.unwrap_or_default();
         let names = self.app.series().names().await;
         self.names = names.reached("read the titles of the shows")?;
+        self.history = self
+            .app
+            .store()
+            .release_history(self.app.series().clock().now())
+            .await;
         self.learnt = true;
         Ok(())
     }
@@ -759,7 +767,9 @@ impl<'a> Hunter<'a> {
     /// The releases of `offers` to grab for the show, as [`choose`](choose::choose) picks them now.
     fn choose(&self, hunt: &Hunt, offers: &[Offer]) -> Vec<Pick> {
         let now = self.app.series().clock().now().secs();
-        choose::choose(&hunt.show, &hunt.wants, offers, now)
+        choose::choose_with_history(&hunt.show, &hunt.wants, offers, now, |offer| {
+            self.history.score(offer)
+        })
     }
 
     /// Whether the choice of `posts` for the show has a pick for each of `wanted`. A pick below the

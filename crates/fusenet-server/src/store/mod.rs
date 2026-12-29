@@ -26,6 +26,7 @@ pub(crate) mod files;
 mod follows;
 mod history;
 mod indexers;
+pub(crate) mod insights;
 mod job;
 mod library;
 mod lock;

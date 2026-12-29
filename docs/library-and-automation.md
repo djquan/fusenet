@@ -184,6 +184,8 @@ On a series page, **Options** jumps to the release settings. Open **Release rule
 
 Use **Compare releases** on a movie or season to check the results on that page without starting a download. Expand a comparison to see matching score rules, the rule that rejected a release or the preference that decided between eligible copies. **Winning release** takes you to the chosen row. For example, a format score can outweigh the preferred source at the same resolution. If the quality stays the same, an upgrade can still improve the score or replace a file with a corrected revision.
 
+If several releases fit equally well, [local download history](provider-insights.md#break-release-ties-with-download-history) can help choose between them. This preference is off by default.
+
 Two episodes can have different winners. A season pack competes with the first chosen release that covers one of its episodes. The comparison uses current settings and the releases on the page, so an earlier automatic search can have a different outcome.
 
 With upgrades enabled, set an **Upgrade score cutoff** to let a better-scoring release replace one at the same resolution during the upgrade window. For example, with `+6 HEVC` and `+4 Atmos`, a cutoff of 10 lets a six-point file be replaced by one with both tags. Leave the cutoff blank to disable this. A file without a recorded release name cannot trigger a score upgrade.

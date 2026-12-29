@@ -265,10 +265,26 @@ pub struct Pick {
 /// not a 1080p WEB-DL. What those leave equal keeps the order of `offers`. Walking that order,
 /// an offer is picked only when none of its episodes is in an earlier pick.
 pub fn choose(show: &Show, wants: &Wants, offers: &[Offer], now: i64) -> Vec<Pick> {
+    choose_with_history(show, wants, offers, now, |_| 0)
+}
+
+/// Like [`choose`], with an optional tie-break from prior downloads before posting date.
+/// The callback sees only eligible releases and never changes the upgrade cutoff.
+pub fn choose_with_history(
+    show: &Show,
+    wants: &Wants,
+    offers: &[Offer],
+    now: i64,
+    history: impl Fn(&Offer) -> i8,
+) -> Vec<Pick> {
     let mut candidates: Vec<Candidate> = offers
         .iter()
         .enumerate()
-        .filter_map(|(index, offer)| Candidate::accept(index, offer, show, wants, now).ok())
+        .filter_map(|(index, offer)| {
+            let mut candidate = Candidate::accept(index, offer, show, wants, now).ok()?;
+            candidate.rank = candidate.rank.with_history(history(offer));
+            Some(candidate)
+        })
         .collect();
     candidates.sort_by_key(|candidate| (candidate.rank, candidate.offer));
     let mut taken = BTreeSet::new();

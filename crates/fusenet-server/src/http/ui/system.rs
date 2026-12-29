@@ -9,6 +9,7 @@
 //! The page answers when the system is unwell: a disk or a database that cannot be read shows as
 //! empty, as it does in `fullstatus`. Nothing here prints a secret.
 
+mod indexers;
 pub mod library;
 pub mod log;
 pub mod orphans;
@@ -39,6 +40,7 @@ const WARNINGS: u32 = 100;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     ClearWarnings,
+    ReleaseHistory,
     Reload,
     Orphans(orphans::Action),
     Restart,
@@ -48,6 +50,7 @@ pub enum Action {
 pub fn parse(path: &str) -> Option<Action> {
     match path.strip_prefix("/system/")? {
         "warnings/clear" => Some(Action::ClearWarnings),
+        "release-history" => Some(Action::ReleaseHistory),
         "reload" => Some(Action::Reload),
         "restart" => Some(Action::Restart),
         other => orphans::parse(other.strip_prefix("orphans/")?).map(Action::Orphans),
@@ -170,6 +173,7 @@ struct Page<'a> {
     disks: Vec<Disk>,
     servers: Vec<ServerRow>,
     deliveries: BTreeMap<&'a str, Delivery>,
+    indexers: Option<indexers::Report<'a>>,
     totals: String,
     notices: Notices,
     warnings: Vec<WarningRow>,
@@ -190,14 +194,15 @@ pub async fn page(visit: &Visit, chrome: &Chrome, notices: Notices) -> Response<
     let app = &visit.app;
     let snap = &visit.snap;
     let status = measure::status(app, &snap.dirs).await;
-    let (warnings, pause, days) = tokio::join!(
+    let now = Timestamp::now();
+    let (warnings, pause, days, indexers) = tokio::join!(
         app.store().recent_warnings(WARNINGS),
         app.store().pause_state(),
         app.store().server_days(),
+        indexers::read(visit, now),
     );
     let pause = pause.unwrap_or_default();
     let live = app.live();
-    let now = Timestamp::now();
     let calendar = Calendar::of(now);
 
     let servers = &snap.settings.servers;
@@ -289,6 +294,7 @@ pub async fn page(visit: &Visit, chrome: &Chrome, notices: Notices) -> Response<
             totals: fmt::bytes(stats.sums.total),
             servers: rows,
             deliveries: deliveries(&days, now),
+            indexers,
             notices,
             warnings,
             clear: format!("{}/system/warnings/clear", visit.base),
@@ -298,8 +304,14 @@ pub async fn page(visit: &Visit, chrome: &Chrome, notices: Notices) -> Response<
     )
 }
 
-pub async fn run(visit: &Visit, chrome: &Chrome, action: Action) -> Response<Body> {
+pub async fn run(
+    visit: &Visit,
+    chrome: &Chrome,
+    action: Action,
+    fields: &[(String, String)],
+) -> Response<Body> {
     match action {
+        Action::ReleaseHistory => indexers::save(visit, fields).await,
         Action::Orphans(action) => orphans::run(visit, chrome, action).await,
         Action::Restart => {
             tracing::info!("a restart was asked for from the System page");
