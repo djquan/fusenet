@@ -2530,3 +2530,60 @@ async fn movie_profile_preview_is_a_draft_until_save_even_when_resolution_change
     );
     browser.assert_clean("preview movie profile").await;
 }
+
+#[tokio::test]
+async fn a_saved_profile_can_be_previewed_and_changed_on_the_cover_before_applying() {
+    let Some(browser) = Browser::start(320, 720, "light").await else {
+        return;
+    };
+    let world = World::start("saved-preview", Some(TMDB_KEY)).await;
+    let film = world.add(605).await;
+    let path = format!("{film}/wish");
+    for (name, choice) in [("Quiet", "hevc"), ("Light", "")] {
+        assert_eq!(
+            world
+                .form(&path, &[("resolution", "balanced"), ("codec", choice)])
+                .await
+                .status,
+            303
+        );
+        assert_eq!(
+            world
+                .form(&path, &[("profile_action", "save"), ("profile_name", name)])
+                .await
+                .status,
+            303
+        );
+    }
+    let before = world.stored("resolution");
+    let url = format!("http://{}", world.stack.serve.addr);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser.goto(&format!("{url}{film}")).await;
+    browser
+        .click(".release-rules:has(#saved-preview) > summary")
+        .await;
+    for (id, expected) in [(1, true), (2, false)] {
+        assert_eq!(browser.eval(&format!("(() => {{ const select=document.querySelector('select[name=profile_id]'); select.value='{id}'; select.dispatchEvent(new Event('input', {{ bubbles:true }})); return document.querySelector('#saved-preview').innerText.trim(); }})()")).await,"");
+        browser
+            .click(".release-rules:has(#saved-preview) [data-preview]")
+            .await;
+        browser
+            .wait_for(
+                "!!document.querySelector('#saved-preview .profile-impact')",
+                10,
+            )
+            .await;
+        assert_eq!(
+            browser
+                .eval("document.querySelector('#saved-preview').innerText.includes('HEVC')")
+                .await,
+            expected
+        );
+        assert_eq!(world.stored("resolution"), before);
+        for face in support::browser::FACES {
+            browser.face(face).await;
+            browser.assert_on_screen(face).await;
+        }
+    }
+    browser.assert_clean("saved profile preview").await;
+}
