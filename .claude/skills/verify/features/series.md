@@ -32,3 +32,16 @@ Preconditions: `PAYLOAD="Show.S01E01.1080p.WEB.h264-FUSE.mkv:300000" .claude/ski
 - The Series pages in a browser (the Add and Search buttons, the poller while an episode is fetched) are driven by `crates/fusenet-cli/tests/serve_ui_browser.rs`; this journey uses the same requests the pages send, with curl.
 
 The series journey saves and reopens a weekly alternative limit of one. It follows the show to **Activity** after import and checks the episode and History link.
+
+## Manual import
+
+`ser-manual` exercises the recovery link for a completed episode download. Run
+`bash .claude/skills/verify/scripts/all.sh manual-import.sh`. The fake indexer
+offers episode 1, but the download contains videos numbered 7 and 8. The
+journey selects the second file, checks the first cannot be substituted after
+preview, confirms the import and compares both videos with their original
+bytes. It also checks that the alert clears and a repeated confirmation is
+refused. Evidence is in `$RUN/evidence/manual-import/`.
+
+The CLI integration tests cover the movie case, touch layouts, destination
+conflicts and recovery after an interrupted move.
