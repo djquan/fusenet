@@ -1914,3 +1914,22 @@ fn quality_preferences_recognize_audio_layouts_and_hdr10_plus_without_partial_ma
         assert_eq!(rules.score(&release, NOW), Ok(score), "{tags}");
     }
 }
+
+#[test]
+fn terminal_audio_tags_keep_their_whole_name_with_or_without_a_group() {
+    let resolution: ResolutionFilter = "any|14|0|0|0|0~,,ddp,,|".parse().unwrap();
+    let rules = resolution.rules();
+    for prefix in ["Show.Name.S01E01.1080p", "Paper.Moons.2025.1080p"] {
+        for (tag, points) in [
+            ("E-AC-3", 5),
+            ("e-Ac3", 5),
+            ("E-AC-3-Name_2", 5),
+            ("AC-3", 0),
+            ("DTS-HD", 0),
+            ("ENG-Dolby", 0),
+        ] {
+            let name = format!("{prefix}.WEB-DL.{tag}");
+            assert_eq!(rules.score(&offer(&name), NOW), Ok(points), "{name}");
+        }
+    }
+}

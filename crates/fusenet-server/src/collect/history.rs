@@ -196,4 +196,29 @@ mod tests {
             assert_eq!(group(title), None, "{title}");
         }
     }
+
+    #[test]
+    fn terminal_metadata_never_builds_a_group_reputation() {
+        for suffix in [
+            "hdr10",
+            "HDR10Plus",
+            "MULTI",
+            "Atmos",
+            "DoVi",
+            "AC3",
+            "E-AC3",
+            "TrueHD",
+            "French",
+            "ENG",
+            "PROPER",
+            "REPACK",
+            "AVC",
+            "DDP5",
+            "WEB-DL",
+        ] {
+            let name = format!("Paper.Moons.2025.1080p-{suffix}");
+            assert_eq!(group(&name), None, "{name}");
+        }
+        assert_eq!(group("Paper.Moons.2025.1080p.HDR10-Name_2"), Some("Name_2"));
+    }
 }
