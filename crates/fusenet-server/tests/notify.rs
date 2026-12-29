@@ -545,3 +545,24 @@ async fn unresolved_alerts_drop_a_dismissed_failure_before_a_transport_retry() {
     assert_eq!(phone.waiting().await, 0);
     assert!(phone.trouble().await.is_empty());
 }
+
+#[tokio::test]
+async fn opting_out_of_failures_during_the_grace_period_cancels_the_queued_alert() {
+    let files = [("One.mkv", 60_000)];
+    let mut phone = Phone::start(
+        Spec::new(&files),
+        &destination("Phone", "unresolved_only = true"),
+    )
+    .await;
+    failed_download(&phone, 0, "One").await;
+    phone.told().await;
+    assert_eq!(phone.waiting().await, 1);
+    phone
+        .tell(&destination("Phone", "events = [\"movie\"]"))
+        .await;
+    phone.world.advance(300);
+    phone.step().await;
+    assert_eq!(phone.asked(), 0);
+    assert_eq!(phone.waiting().await, 0);
+    assert!(phone.trouble().await.is_empty());
+}
