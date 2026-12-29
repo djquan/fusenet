@@ -41,7 +41,9 @@ fn inventory(dir: &Path, publishing: bool) -> io::Result<Option<[u8; 32]>> {
             Some("config.toml") if !publishing && kind.is_file() => {
                 files.insert("config.toml".to_owned(), item.metadata()?);
             }
-            Some(name @ ("fusenet.db" | "secrets.toml")) if kind.is_file() => {
+            Some(name @ ("fusenet.db" | "secrets.toml" | super::checksums::NAME))
+                if kind.is_file() =>
+            {
                 files.insert(name.to_owned(), item.metadata()?);
             }
             Some(MARKER) if !publishing && kind.is_file() => {}

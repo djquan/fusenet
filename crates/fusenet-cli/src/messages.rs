@@ -1025,6 +1025,7 @@ fn render() -> String {
         VerifyError::Database,
         VerifyError::Newer,
         VerifyError::Queue,
+        VerifyError::Checksum,
     ] {
         let failure = crate::backup::failure(error);
         list.failure(failure.kind, &failure);

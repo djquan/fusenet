@@ -21,11 +21,21 @@ fusenet backup verify /mnt/backups/fusenet-0.1.0-2027.01.15_08.00.00
 The check reads the settings, optional local secrets, SQLite database and each distinct
 queued NZB. It checks the database for the tables, columns, views, indexes and
 triggers expected at the saved version, then checks SQLite integrity, foreign keys
-and the content ID of every queued file. It leaves the copy untouched. Use `--json` for a script. Exit 0 means the
-checks passed and exit 2 means the copy could not be verified.
+and the content ID of every queued file. It leaves the copy untouched.
 
-The check cannot confirm that the credentials work, detect a missing optional secrets
-file or prove a backup came from a trusted source. Keep the matching external secrets,
+New manual and scheduled backups include `SHA256SUMS`. It covers `config.toml`,
+`fusenet.db` and `secrets.toml` when present. Verify the copy before editing paths
+or starting the server. Even a valid edit changes the checksum. If a checksum
+fails, compare the copy with the original or use a different backup.
+
+Use `--json` for a script. Exit 0 means the checks passed and exit 2 means the
+copy could not be verified. If `SHA256SUMS` is missing, the older checks still
+run and the report says `"checksums": false`. In that case a missing optional
+secrets file can go unnoticed. For new backups, look for both `"valid": true`
+and `"checksums": true`.
+
+The check cannot confirm that the credentials work or prove a backup came
+from a trusted source. Keep the matching external secrets,
 media, unfinished downloads and history NZBs separately. For pre-upgrade snapshots,
 follow the file list below.
 

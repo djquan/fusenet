@@ -1,13 +1,14 @@
 //! Offline inspection of a finished scheduled or manual backup. Do not open
 //! the store, migrate the database, resolve secrets or read a configured path.
 
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use rusqlite::{Connection, OpenFlags, config::DbConfig};
 
+use super::checksums;
 use crate::store::{SCHEMA_VERSION, inspect_queue, matches_schema, stream_nzb};
 
 /// What was present in the checked copy. No settings or identifiers leave the check.
@@ -16,6 +17,7 @@ pub struct Verified {
     pub schema: u32,
     pub queued_nzbs: u64,
     pub secrets: bool,
+    pub checksums: bool,
 }
 
 /// Never include raw TOML, database rows or a provider's secrets in a diagnostic.
@@ -31,6 +33,8 @@ pub enum VerifyError {
     Newer,
     #[error("a queued NZB is missing, unreadable or has different contents")]
     Queue,
+    #[error("the backup checksums are unreadable or do not match the saved files")]
+    Checksum,
 }
 
 fn present(path: &Path) -> Result<bool, VerifyError> {
@@ -42,13 +46,10 @@ fn present(path: &Path) -> Result<bool, VerifyError> {
 }
 
 // Read only the files in the copy, even if it came from another machine.
-fn settings(path: &Path) -> io::Result<String> {
-    use rustix::fs::{Mode, OFlags, open};
-    const MAX_BYTES: u64 = 16 * 1024 * 1024;
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
-    let file = File::from(open(path, flags, Mode::empty())?);
+fn read_text(path: &Path, limit: u64) -> io::Result<String> {
+    let file = super::regular_file(path)?;
     let meta = file.metadata()?;
-    if !meta.is_file() || meta.len() > MAX_BYTES {
+    if meta.len() > limit {
         return Err(io::ErrorKind::InvalidData.into());
     }
     let mut text = String::new();
@@ -107,9 +108,10 @@ pub fn verify(dir: &Path) -> Result<Verified, VerifyError> {
         return Err(Incomplete);
     }
     let secrets = dir.join("secrets.toml");
-    let config = settings(&config).map_err(|_| Settings)?;
+    const MAX_SETTINGS: u64 = 16 * 1024 * 1024;
+    let config = read_text(&config, MAX_SETTINGS).map_err(|_| Settings)?;
     let secrets = present(&secrets)?
-        .then(|| settings(&secrets))
+        .then(|| read_text(&secrets, MAX_SETTINGS))
         .transpose()
         .map_err(|_| Settings)?;
     fusenet_config::ConfigFile::check_backup(&config, secrets.as_deref()).map_err(|_| Settings)?;
@@ -143,7 +145,18 @@ pub fn verify(dir: &Path) -> Result<Verified, VerifyError> {
         Ok(())
     })
     .map_err(|_| failure)?;
+    let manifest = dir.join(checksums::NAME);
+    let checksums = present(&manifest)?;
+    if checksums {
+        let saved = read_text(&manifest, 256).map_err(|_| VerifyError::Checksum)?;
+        let expected =
+            checksums::render(&path, &config, secrets.as_deref()).map_err(|_| Database)?;
+        if saved != expected {
+            return Err(VerifyError::Checksum);
+        }
+    }
     Ok(Verified {
+        checksums,
         schema,
         queued_nzbs,
         secrets: secrets.is_some(),

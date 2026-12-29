@@ -32,6 +32,7 @@ pub fn failure(reason: VerifyError) -> Failure {
         VerifyError::Database => "database",
         VerifyError::Newer => "newer_schema",
         VerifyError::Queue => "queue",
+        VerifyError::Checksum => "checksum",
     };
     Failure::new(USAGE, kind, reason.to_string())
 }
@@ -46,13 +47,19 @@ pub fn run(BackupCommand::Verify { directory, json }: BackupCommand) -> ExitCode
                         .uint("schema", u64::from(report.schema))
                         .uint("queued_nzbs", report.queued_nzbs)
                         .bool("secrets", report.secrets)
+                        .bool("checksums", report.checksums)
                         .finish(),
                 );
             } else {
                 let suffix = if report.queued_nzbs == 1 { "" } else { "s" };
                 let secrets = if report.secrets { "present" } else { "absent" };
+                let checksums = if report.checksums {
+                    "verified"
+                } else {
+                    "unavailable"
+                };
                 print_line(&format!(
-                    "Backup checked · schema {} · {} queued NZB{suffix} · secrets.toml {secrets}",
+                    "Backup checked · schema {} · {} queued NZB{suffix} · secrets.toml {secrets} · checksums {checksums}",
                     report.schema, report.queued_nzbs
                 ));
             }

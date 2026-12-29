@@ -983,6 +983,10 @@ fusenet: the database schema is newer than this version of fusenet
 exit 2 queue
 fusenet: a queued NZB is missing, unreadable or has different contents
 
+## checksum
+exit 2 checksum
+fusenet: the backup checksums are unreadable or do not match the saved files
+
 ## a panic
 exit 1 internal
 fusenet: stopped on an internal error
