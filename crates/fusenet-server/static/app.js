@@ -1463,23 +1463,44 @@
     });
   }
 
-  // A filter that changes the address in place (History, Add show) is a step of the browser's
-  // history. htmx keeps no copy of the page, whose rows hold passwords: Back and Forward load it
-  // again, and it goes to where it was left, which the browser forgets when the list it leaves is
-  // the shorter one.
-  const stored = (key) => JSON.parse(sessionStorage.getItem(key) ?? 'null');
-  body.addEventListener('htmx:beforeHistorySave', (event) => {
-    sessionStorage.setItem('places', JSON.stringify({ ...stored('places'), [event.detail.path]: seenAt }));
-  });
-  window.addEventListener('popstate', (event) => {
-    if (event.state?.htmx) sessionStorage.setItem('returning', 'true');
-  });
-  if (stored('returning')) {
-    sessionStorage.removeItem('returning');
-    history.scrollRestoration = 'manual';
-    scrollTo({ top: stored('places')?.[location.pathname + location.search] ?? 0, behavior: 'instant' });
-    // Not before: the browser puts its own place back as late as the end of the load.
-    window.addEventListener('pagehide', () => { history.scrollRestoration = 'auto'; });
+  // Back and Forward reload filtered pages. Remember only opaque history
+  // entry keys and scroll offsets, never the filter or the page contents.
+  const positions = `fusenet.positions:${base}`;
+  const returning = `fusenet.returning:${base}`;
+  let entry;
+  const entered = () => {
+    entry = window.navigation?.currentEntry?.key;
+    // htmx writes this path even with historyCacheSize=0. Without it htmx
+    // uses the current URL, which is enough when the page always reloads.
+    try { sessionStorage.removeItem('htmx-current-path-for-history'); } catch { /* optional */ }
+  };
+  entered();
+  body.addEventListener('htmx:pushedIntoHistory', entered);
+  body.addEventListener('htmx:replacedInHistory', entered);
+  if (entry) {
+    let places = new Map();
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(positions));
+      if (Array.isArray(saved)) places = new Map(saved.slice(-64));
+      const back = sessionStorage.getItem(returning);
+      sessionStorage.removeItem(returning);
+      const top = places.get(entry);
+      if (entry === back && Number.isFinite(top)) {
+        history.scrollRestoration = 'manual';
+        scrollTo({ top, behavior: 'instant' });
+        window.addEventListener('pagehide', () => { history.scrollRestoration = 'auto'; });
+      }
+    } catch { /* Let the browser restore the page when storage is unavailable. */ }
+    body.addEventListener('htmx:beforeHistorySave', () => {
+      places.delete(entry);
+      places.set(entry, seenAt);
+      if (places.size > 64) places.delete(places.keys().next().value);
+      try { sessionStorage.setItem(positions, JSON.stringify([...places])); } catch { /* optional */ }
+    });
+    window.addEventListener('popstate', (event) => {
+      if (!event.state?.htmx) return;
+      try { sessionStorage.setItem(returning, window.navigation.currentEntry.key); } catch { /* optional */ }
+    });
   }
 
   // Keep the selected tab in view when the strip changes width. Scrolling it by hand
@@ -1918,13 +1939,14 @@
   if (!document.querySelector('.seasons')) return;
   const all = () => document.querySelectorAll('.seasons > .season');
   const fold = (left) => {
-    for (const season of all()) if (season.id in left) season.open = left[season.id];
+    for (const season of all()) if (typeof left[season.id] === 'boolean') season.open = left[season.id];
   };
 
   const key = `folds ${location.pathname}`;
   let chosen = {};
   try {
-    chosen = JSON.parse(sessionStorage.getItem(key)) ?? {};
+    const saved = JSON.parse(sessionStorage.getItem(key));
+    if (saved && typeof saved === 'object' && !Array.isArray(saved)) chosen = saved;
   } catch { /* no storage: a reload has the folds of the page */ }
   document.addEventListener('click', (event) => {
     const head = event.target.closest('.season-head');
@@ -2002,6 +2024,11 @@
   };
   fold(chosen);
   if (performance.getEntriesByType('navigation')[0]?.type === 'navigate') goToNamed();
-  else if (document.querySelector(absent)) left = JSON.parse(sessionStorage.getItem(place));
+  else if (document.querySelector(absent)) {
+    try {
+      const top = JSON.parse(sessionStorage.getItem(place));
+      if (Number.isFinite(top)) left = top;
+    } catch { /* Leave the native scroll position alone. */ }
+  }
   window.addEventListener('hashchange', goToNamed);
 })();

@@ -3661,7 +3661,7 @@ async fn a_season_stays_as_it_was_left_and_a_link_to_an_episode_opens_its_season
         true
     );
     // Incomplete or stale state from another page on the same origin.
-    browser.eval("sessionStorage.setItem('returning', '{'); sessionStorage.setItem('folds ' + location.pathname, '7'); true").await;
+    browser.eval("sessionStorage.setItem('returning', '{'); sessionStorage.setItem('fusenet.positions:', '{'); sessionStorage.setItem('folds ' + location.pathname, '7'); true").await;
     browser.goto(&format!("{url}/series")).await;
     browser.goto(&format!("{show}#episode-{diversity}")).await;
     browser
