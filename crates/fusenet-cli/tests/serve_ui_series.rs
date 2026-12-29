@@ -4937,15 +4937,17 @@ async fn a_crash_during_manual_import_resumes_only_the_confirmed_video() {
             fs::rename(&offline, &library).unwrap();
             assert_eq!(waiting, 1, "a missing mount cannot cancel the claim");
             assert!(html.contains("Import pending") && !html.contains("id=\"preview-import\""));
+        }
+        let published = point == "after_manual_move";
+        if published {
             // Someone has republished a different video under the old name.
-            // Only the verified copy goes in the catalogue.
+            // Only the verified library file goes in the catalogue.
             fs::write(&first, b"another download").unwrap();
         }
         world.stack.serve.restart().await;
         tokio::time::timeout(Duration::from_secs(90), async {
             let mut poll = tokio::time::interval(Duration::from_millis(25));
-            while pending(&world) != 0 || first.exists() && !(cross && point == "after_manual_move")
-            {
+            while pending(&world) != 0 || first.exists() && !published {
                 poll.tick().await;
             }
         })
@@ -4959,7 +4961,7 @@ async fn a_crash_during_manual_import_resumes_only_the_confirmed_video() {
             .unwrap();
         assert_eq!(fs::read(library.join(file)).unwrap(), original);
         assert_eq!(fs::read(second).unwrap(), other);
-        if cross && point == "after_manual_move" {
+        if published {
             assert_eq!(fs::read(first).unwrap(), b"another download");
         } else {
             assert!(!first.exists());
