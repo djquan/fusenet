@@ -326,8 +326,7 @@ impl Scheduler {
         }
         let mut holes = Vec::new();
         if self.files[file.index()].remaining == 0 {
-            self.check_layout(file, leader, size);
-            holes = layout::holes(&self.files[file.index()].placed, leader, size);
+            holes = self.check_layout(file, leader, size);
         }
         self.files[file.index()].placed = Vec::new();
         let name = match name {
@@ -423,15 +422,27 @@ impl Scheduler {
 
     /// A complete file whose articles overlap, or leave bytes that no missing segment accounts
     /// for, is damaged in a way nothing else counts.
-    pub(super) fn check_layout(&mut self, file: FileIndex, winner: FactsId, size: u64) {
-        let layout = layout::check(&mut self.files[file.index()].placed, winner, size);
-        let accounted = self.job.plan.files[file.index()].gaps > 0
+    fn check_layout(&mut self, file: FileIndex, winner: FactsId, size: u64) -> Vec<(u64, u64)> {
+        let mut holes = Vec::new();
+        let count = self.fast.enabled();
+        let layout = layout::check(
+            &mut self.files[file.index()].placed,
+            winner,
+            size,
+            |start, end| {
+                if count {
+                    holes.push((start, end));
+                }
+            },
+        );
+        let accounted = !layout.uncovered
+            || self.job.plan.files[file.index()].gaps > 0
             || self
                 .table
                 .file(file)
                 .iter()
                 .any(|state| matches!(state, SegmentState::Missing { .. }));
-        if layout.overlapping || (layout.uncovered && !accounted) {
+        if layout.overlapping || !accounted {
             self.counters.inconsistent_files += 1;
             self.files[file.index()].inconsistent = true;
             self.warn(JobWarning::InconsistentFileLayout {
@@ -440,6 +451,7 @@ impl Scheduler {
                 uncovered: layout.uncovered,
             });
         }
+        holes
     }
 
     /// What a file adds to the byte total: its size once the articles have said it, else the
