@@ -145,7 +145,15 @@ pub(super) async fn check(app: &AppState, id: &NzoId) -> Response<Body> {
     let mut changes = app.dispatcher().board().subscribe();
     let deadline = tokio::time::sleep(Duration::from_secs(15));
     tokio::pin!(deadline);
-    while !downloading(app) {
+    loop {
+        if downloading(app) {
+            // Keep partial evidence. Without any, explain the interruption
+            // just as we would for a check started during a download.
+            if replies.iter().all(Vec::is_empty) {
+                return reply::empty(StatusCode::CONFLICT);
+            }
+            break;
+        }
         while pending.len() < crate::http::sab::server_test::AT_ONCE {
             let Some(server) = servers.next() else { break };
             let ids = Arc::clone(&ids);

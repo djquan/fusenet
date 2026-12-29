@@ -76,6 +76,9 @@ using NNTP `STAT`. It skips PAR2 files and never requests article bodies or retr
 - **Unknown** means no provider reported it present and at least one could not answer.
   Fusenet skips logins the provider already refused.
 
+If a download starts, the check stops. You see any answers already received.
+If none arrived, try again when downloads are idle.
+
 A sample can miss gaps. A server may still fail to deliver an article it lists.
 For failures recorded after this update, History also keeps the bytes received and
 time spent downloading and processing. Older entries retain their original values.
