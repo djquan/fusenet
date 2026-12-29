@@ -37,7 +37,8 @@ pub(super) async fn shelf(visit: &Visit, asked: &Asked) -> Option<Titles> {
     {
         return None;
     }
-    let local = visit.app.store().find_titles(q).await;
+    let include_movies = asked.season.is_empty();
+    let local = visit.app.store().find_titles(q, include_movies).await;
     if let Err(error) = &local {
         tracing::warn!(%error, "could not search the library");
     }
@@ -45,7 +46,7 @@ pub(super) async fn shelf(visit: &Visit, asked: &Asked) -> Option<Titles> {
         query: serde_urlencoded::to_string([("q", q)]).ok()?,
         unavailable: local.is_err(),
         local: local.unwrap_or_default(),
-        movies: visit.app.movies().has_key() && asked.season.is_empty(),
+        movies: include_movies && visit.app.movies().has_key(),
     })
 }
 

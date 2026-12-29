@@ -1,7 +1,7 @@
 //! A small shelf of matches for a submitted Home search. Only names and
 //! identifiers cross the reader boundary, even for a library of many seasons.
 
-use fusenet_tv::title::{Name, key};
+use fusenet_tv::title::Name;
 
 use super::{LibraryKind, Store, StoreError};
 
@@ -15,13 +15,23 @@ struct Rank {
     id: i64,
 }
 
-fn score(name: &str, query: &str) -> u8 {
-    let name = key(name);
-    if name == query {
+fn score(name: &str, query: &Name, year: Option<u16>) -> u8 {
+    let mut name = Name::new(name);
+    // A final number can be the word the user is looking for, even when
+    // the work was released in a different year.
+    if query.year.is_some() && query.year != year && query.year != name.year {
+        return 3;
+    }
+    if let Some(number) = name.year
+        && name.year != query.year
+    {
+        name.key.push_str(&number.to_string());
+    }
+    if name.key == query.key {
         0
-    } else if name.starts_with(query) {
+    } else if name.key.starts_with(&query.key) {
         1
-    } else if name.contains(query) {
+    } else if name.key.contains(&query.key) {
         2
     } else {
         3
@@ -36,7 +46,11 @@ pub(crate) struct Match {
 }
 
 impl Store {
-    pub(crate) async fn find_titles(&self, words: &str) -> Result<Vec<Match>, StoreError> {
+    pub(crate) async fn find_titles(
+        &self,
+        words: &str,
+        include_movies: bool,
+    ) -> Result<Vec<Match>, StoreError> {
         let query = Name::new(words);
         if query.key.is_empty() {
             return Ok(Vec::new());
@@ -47,22 +61,22 @@ impl Store {
                 // Read aliases with their title so one series can occupy at most
                 // one place. Prefer a full name to a prefix and a prefix to an infix.
                 let mut names = conn.prepare(
-                    "SELECT 0, id, title, year, original FROM movie
+                    "SELECT 0, id, title, year, original FROM movie WHERE ?1
                  UNION ALL
                  SELECT 1, s.id, s.title, s.year, a.title
                  FROM series s LEFT JOIN series_title a ON a.series = s.id AND a.removed = 0",
                 )?;
-                let mut rows = names.query([])?;
+                let mut rows = names.query([include_movies])?;
                 let mut best = Vec::<(Rank, Match)>::new();
                 while let Some(row) = rows.next()? {
                     let year = row.get::<_, Option<u16>>(3)?;
-                    if query.year.is_some() && query.year != year {
-                        continue;
-                    }
                     let title: String = row.get(2)?;
                     let alias: Option<String> = row.get(4)?;
-                    let order = score(&title, &query.key)
-                        .min(alias.as_deref().map_or(3, |alias| score(alias, &query.key)));
+                    let order = score(&title, &query, year).min(
+                        alias
+                            .as_deref()
+                            .map_or(3, |alias| score(alias, &query, year)),
+                    );
                     if order == 3 {
                         continue;
                     }
