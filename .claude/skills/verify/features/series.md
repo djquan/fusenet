@@ -30,3 +30,5 @@ Preconditions: `PAYLOAD="Show.S01E01.1080p.WEB.h264-FUSE.mkv:300000" .claude/ski
 - The TVmaze and indexer request files are written every 100 ms. The journey sends a request of its own and waits for it in the file (`indexer_synced URL FILE`) before it reads either.
 - `launch.sh --serve-tvmaze` writes `[series] metadata_url` to the config before the server starts, so a launch with it needs no reload. The library is `$RUN/web-complete/series`, which cleanup deletes with the rest of `web-complete` after the proof has been copied to the evidence.
 - The Series pages in a browser (the Add and Search buttons, the poller while an episode is fetched) are driven by `crates/fusenet-cli/tests/serve_ui_browser.rs`; this journey uses the same requests the pages send, with curl.
+
+The series journey saves and reopens a weekly alternative limit of one. It follows the show to **Activity** after import and checks the episode and History link.

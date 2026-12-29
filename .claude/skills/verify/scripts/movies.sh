@@ -132,6 +132,8 @@ expect "and it is the only file in the library" test "$(cat "$d/library-tree.txt
 has_it() { [ "$(state_of /movies/1)" = have ]; }
 wait_until 60 has_it
 expect "its page says Have" has_it
+page /movies/1/activity > "$d/activity.html"
+expect "Activity records the film, its import and the schedule" sh -c "grep -q 'Film.2020.1080p' '$d/activity.html' && grep -q '>Imported<' '$d/activity.html' && grep -q '>Next search<' '$d/activity.html'"
 page "/movies?view=posters&preview=1" > "$d/posters.html"
 expect "the poster view opens a preview of Film" grep -q '<h2>Film (2020)</h2>' "$d/posters.html"
 page /movies/1/movie.nfo > "$d/movie.nfo"

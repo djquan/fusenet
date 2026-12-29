@@ -66,6 +66,10 @@ expect "Settings, Series is one select of the categories, the series category ch
 cp "$config" "$d/config-before.toml"
 expect "a name that is no category is refused with 422 and nothing is written" \
   sh -c "[ \"\$(curl -s -m 30 -o /dev/null -w '%{http_code}' -b 'fusenet_session=$session' -H 'Origin: $WEB_URL' --data-urlencode 'csrf=$(token)' --data-urlencode 'category=no-such' '$WEB_URL/settings/series/save')\" = 422 ] && cmp -s '$config' '$d/config-before.toml'"
+expect "the weekly alternative limit accepts one" test "$(post /settings/downloads/schedule period=month replacements=1 | cut -d' ' -f1)" = 200
+curl -fsS -m 30 -b "fusenet_session=$session" -H "Origin: $WEB_URL" --data-urlencode "csrf=$(token)" "$WEB_URL/settings/downloads/automation" > "$d/schedule.html"
+expect "the limit is still one on reopening the schedule" grep -q 'name="replacements".*value="1"' "$d/schedule.html"
+
 expect "the library is not there before a show is grabbed" test ! -e "$library"
 
 # --- search TVmaze, then add
@@ -102,6 +106,9 @@ expect "its hash is the one the server was given" test "$(cut -d' ' -f1 "$d/libr
 shows_have() { page /series/1 | grep -q 'state--have'; }
 wait_until 60 shows_have
 page /series/1 > "$d/show.html"
+page /series/1/activity > "$d/activity.html"
+expect "the show links to Activity" grep -q '/series/1/activity' "$d/show.html"
+expect "the episode and its History entry are in Activity" sh -c "grep -q 'S01E01' '$d/activity.html' && grep -q '/history?job=' '$d/activity.html' && grep -q '>Imported<' '$d/activity.html'"
 episode_states < "$d/show.html" > "$d/show-states.txt"
 expect "the show page says Have for episode 1, with its quality, and Unaired for episode 2" \
   sh -c "[ \"\$(cat '$d/show-states.txt')\" = \"\$(printf '1 have\n2 unaired')\" ] && grep -q 'state-quality\">1080p<.*> WEB-DL<' '$d/show.html'"

@@ -39,3 +39,5 @@ Preconditions: `PAYLOAD="a-big.bin:6000000 b-mid.bin:1000000 c-mid.bin:1000000" 
 - Chrome asks the page for `/favicon.ico` unless it links an icon; the layout does, so a 404 in the console is a bug.
 - The journey takes its screenshots while the big job is still running, so the queue shows a bar burning, a paused row, a High job and the hostile name. The job finishes about 15 s after it is added.
 - The frame test (300 rows, 4x CPU throttle, 30 s, no main-thread task over 16.7 ms) and the CPU of 50 streams are `crates/fusenet-cli/tests/serve_ui_load.rs`, which is `#[ignore]`d: they measure, and want a machine that is not busy. They are not part of this journey.
+
+The browser journey folds History from 344 to 854 CSS pixels and back with a failed job open. It checks the two panes and keyboard focus after **Close**, and saves `unfolded-details.png`.

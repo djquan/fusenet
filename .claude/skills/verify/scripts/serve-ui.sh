@@ -286,6 +286,18 @@ expect "no img was made of it, and nothing ran" \
 expect "a time is a <time> with its own instant" \
   test "$(b_eval "$(hrow "$a").querySelector('time').getAttribute('datetime').endsWith('Z')")" = true
 
+# The same job stays open from the cover screen to the inner screen and back.
+b_viewport 344 844 true > /dev/null
+expect "Details opens on the cover" b_click "#job-$e .entry-panel > summary"
+b_viewport 854 820 true > /dev/null
+expect "the failed job remains beside its details when unfolded" b_wait "document.querySelector('#history.inspect #job-$e .entry-panel[open] .entry-detail')?.getBoundingClientRect().left >= $(hrow "$e").getBoundingClientRect().right"
+b_shot "$shots/unfolded-details.png" > /dev/null
+b_viewport 344 844 true > /dev/null
+expect "the selected job stays open when folded" b_wait "!document.querySelector('#history.inspect') && $(hrow "$e").querySelector('.entry-panel').open"
+expect "Close returns to the job" b_click "#job-$e [data-browse=close]"
+expect "the job has focus" b_wait "$(hrow "$e").contains(document.activeElement) && !$(hrow "$e").querySelector('.entry-panel').open"
+b_eval 'scrollTo({top:0,behavior:"instant"});true' > /dev/null
+
 # the screenshots, with a completed job, two failed ones and the hostile name
 b_viewport 1280 800 > /dev/null
 b_scheme light > /dev/null
