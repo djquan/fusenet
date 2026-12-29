@@ -183,6 +183,56 @@ async fn a_search_lists_what_the_api_search_lists_in_the_same_order_with_each_re
 }
 
 #[tokio::test]
+async fn a_fold_shows_both_provider_tables_and_saves_the_release_preference() {
+    use serde_json::json;
+    use support::browser::{Browser, FACES};
+    let Some(browser) = Browser::start(344, 830, "dark").await else {
+        return;
+    };
+    let (fleet, visit) = start("ui-indexer-fold").await;
+    let rows = results(&page(&fleet, &visit, "type=search&q=").await);
+    let release = row_titled(&rows, &fleet.spec(3).title(1));
+    assert_eq!(grab(&fleet, &visit, release.id, &[]).await.status, 200);
+    let job = fleet.jobs_named(&release.title).pop().unwrap();
+    fleet.stack.completed(&job).await;
+    let base = format!("http://{}", fleet.stack.serve.addr);
+    browser.sign_in(&base, &visit.session).await;
+    browser.goto(&format!("{base}/system/status")).await;
+    browser.click("#delivery summary").await;
+    browser.click("#indexer-performance summary").await;
+    for face in FACES {
+        browser.face(face).await;
+        for width in [344, 854, 740, 320, 1280] {
+            browser
+                .call(json!({"cmd":"viewport","width":width,"height":756,"mobile":true}))
+                .await;
+            browser
+                .assert_on_screen("provider and indexer tables")
+                .await;
+            let boxes = browser.eval(r#"(() => {
+                const wraps = document.querySelectorAll('#delivery .table-wrap, #indexer-performance .table-wrap');
+                const select = document.querySelector('#use-history');
+                const save = select.form.querySelector('button');
+                return [select.value, select.getBoundingClientRect().bottom <= save.getBoundingClientRect().bottom + 1
+                    && select.getBoundingClientRect().right <= save.getBoundingClientRect().left,
+                    ...Array.from(wraps, w => w.clientWidth > 0 && w.scrollWidth <= w.clientWidth + 1)];
+            })()"#).await;
+            assert_eq!(
+                boxes,
+                json!(["0", true, true, true]),
+                "width {width}, {face}"
+            );
+        }
+    }
+    browser
+        .eval("document.querySelector('#use-history').value = '1'")
+        .await;
+    browser.click("#indexer-performance button").await;
+    browser.wait_for("location.hash === '#indexer-performance' && document.querySelector('#use-history')?.value === '1'", 10).await;
+    browser.assert_clean("save the release preference").await;
+}
+
+#[tokio::test]
 async fn system_shows_unique_listings_and_observed_response_times_without_polling_the_indexers() {
     let (fleet, visit) = start("ui-indexer-delivery").await;
     let html = page(&fleet, &visit, "type=search&q=").await;
