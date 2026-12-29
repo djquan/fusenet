@@ -60,6 +60,19 @@ const SERVICE_PREFIXES: [&str; 6] = [
 pub const NAMES: &[&str] = &[
     "apikey",
     "api_key",
+    "access_token",
+    "refresh_token",
+    "auth_token",
+    "authorization",
+    "auth",
+    "passkey",
+    "passwd",
+    "pwd",
+    "sig",
+    "signature",
+    "x-amz-signature",
+    "x-amz-security-token",
+    "x-goog-signature",
     "api",
     "r",
     "token",
@@ -126,7 +139,7 @@ impl Redactor {
 }
 
 /// `%XX` for every byte but the unreserved ones, and with `form` a space is `+`.
-fn percent_encode(text: &str, form: bool) -> String {
+pub(crate) fn percent_encode(text: &str, form: bool) -> String {
     let mut out = String::with_capacity(text.len());
     for byte in text.bytes() {
         match byte {

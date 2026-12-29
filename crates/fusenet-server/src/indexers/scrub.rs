@@ -54,15 +54,7 @@ pub fn reveal(text: &str, key: &str) -> String {
 
 /// Everything but the unreserved characters of RFC 3986, as `%XX`.
 pub fn percent_encode(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for byte in text.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
-            out.push(char::from(byte));
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
+    crate::redact::percent_encode(text, false)
 }
 
 /// A release as the server keeps it, taken from an upstream item.

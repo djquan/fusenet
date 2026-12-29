@@ -10,9 +10,6 @@ use fusenet::{JobId, folder_name};
 /// folder has its own, shorter limit.
 const MAX_NAME_BYTES: usize = 1024;
 
-/// The parameters whose values `source_name` blanks (HP21).
-const KEY_PARAMETERS: [&str; 7] = ["apikey", "api", "r", "token", "nzbkey", "key", "password"];
-
 /// SABnzbd's `scan_password`: the name, and the password the name carries.
 ///
 /// ```text
@@ -226,35 +223,71 @@ pub fn blank_url_keys(url: &str) -> String {
         Some((location, query)) => (location, Some(query)),
         None => (head, None),
     };
-    let mut shown = blank_pairs(&blank_userinfo(location));
+    let location = blank_userinfo(location);
+    let mut shown = blank_pairs(&blank_archive_password(&location));
     if let Some(query) = query {
         shown.push('?');
         shown.push_str(&blank_pairs(query));
     }
     if let Some(fragment) = fragment {
         shown.push('#');
-        shown.push_str(fragment);
+        if let Some((path, query)) = fragment.split_once('?') {
+            shown.push_str(&blank_pairs(path));
+            shown.push('?');
+            shown.push_str(&blank_pairs(query));
+        } else {
+            shown.push_str(&blank_pairs(fragment));
+        }
     }
     shown
 }
 
-/// `text` with the value of each `&`-separated key-bearing pair blanked.
+/// A link can carry the same archive password as an uploaded NZB name. Remove
+/// it only from the display copy. Keep any classic indexer parameters after it.
+fn blank_archive_password(location: &str) -> std::borrow::Cow<'_, str> {
+    let end = location.find('&').unwrap_or(location.len());
+    let (path, tail) = location.split_at(end);
+    if let Some((dir, file)) = path.rsplit_once('/')
+        && dir.contains("://")
+    {
+        let decoded = percent_decode(file);
+        let stem = without_nzb_extension(&decoded);
+        if stem.len() < decoded.len() {
+            let (title, password) = scan_password(stem);
+            if password.is_some() {
+                let name = crate::redact::percent_encode(&title, false);
+                return format!("{dir}/{name}{}{tail}", &decoded[stem.len()..]).into();
+            }
+        }
+    }
+    location.into()
+}
+
+/// Preserve the spelling and order of parameters. Use the log's list of names
+/// after decoding each key, including in Newznab's `&r=...` path suffix.
 fn blank_pairs(text: &str) -> String {
-    let pairs: Vec<String> = text
-        .split('&')
-        .map(|pair| match pair.split_once('=') {
-            Some((key, _)) if is_key_parameter(key) => format!("{key}="),
-            _ => pair.to_owned(),
-        })
-        .collect();
-    pairs.join("&")
+    let mut safe = String::with_capacity(text.len());
+    for (at, pair) in text.split('&').enumerate() {
+        if at > 0 {
+            safe.push('&');
+        }
+        if let Some((key, _)) = pair.split_once('=')
+            && is_key_parameter(key)
+        {
+            safe.push_str(key);
+            safe.push('=');
+        } else {
+            safe.push_str(pair);
+        }
+    }
+    safe
 }
 
 fn is_key_parameter(key: &str) -> bool {
     let decoded = percent_decode(key);
-    KEY_PARAMETERS
+    crate::redact::NAMES
         .iter()
-        .any(|name| decoded.eq_ignore_ascii_case(name))
+        .any(|name| decoded.trim().eq_ignore_ascii_case(name))
 }
 
 /// `%41` as `A`, and `+` as a space, as a query reads its names.

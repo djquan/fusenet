@@ -315,7 +315,36 @@ static UPDATE: LazyLock<String> = LazyLock::new(|| {
 
 fn parse(columns: JobColumns) -> Result<JobRow, StoreError> {
     let nzo_id = columns.nzo_id.clone();
-    JobRow::from_columns(columns).map_err(|source| StoreError::CorruptRow { nzo_id, source })
+    let mut row = JobRow::from_columns(columns)
+        .map_err(|source| StoreError::CorruptRow { nzo_id, source })?;
+    if let Source::Url { url } = &mut row.source {
+        // Older stores may have displayed credentials that are now recognised.
+        // Refresh only copies of the old display text, never the private fetch URL.
+        let safe = crate::add::name::blank_url_keys(url);
+        if safe != *url {
+            if row.name == crate::add::name::grab_placeholder(url) {
+                row.name = crate::add::name::grab_placeholder(&safe);
+            }
+            if let Phase::Finished(
+                crate::domain::Outcome::Completed { report, .. }
+                | crate::domain::Outcome::Failed {
+                    report: Some(report),
+                    ..
+                },
+            ) = &mut row.phase
+                && let Some(source) = report.stage_log.first_mut()
+                && source.name == "Source"
+            {
+                for line in &mut source.actions {
+                    if line == url {
+                        line.clone_from(&safe);
+                    }
+                }
+            }
+            *url = safe;
+        }
+    }
+    Ok(row)
 }
 
 fn rows(conn: &Connection, tail: &str, args: Vec<Value>) -> Result<Vec<JobRow>, StoreError> {
