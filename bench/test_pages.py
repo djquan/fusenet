@@ -19,6 +19,27 @@ import pages  # noqa: E402
 
 
 class PageComparison(unittest.TestCase):
+    def test_a_failed_start_cannot_use_the_ping_of_another_server(self):
+        release = pages.REPO / "target/release"
+        with contextlib.ExitStack() as stack:
+            scratch = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+            fakes = pages.Fakes(release / "examples", scratch)
+            stack.callback(fakes.stop)
+            with socket.socket() as port:
+                port.bind(("127.0.0.1", 0))
+                shared = port.getsockname()[1]
+            first, second = [
+                pages.App(label, release / "fusenet", scratch / label, shared, fakes)
+                for label in ("first", "second")
+            ]
+            for app in (first, second):
+                stack.callback(app.stop)
+                app.configure()
+            first.start()
+            with self.assertRaises(SystemExit):
+                second.start()
+            self.assertEqual(first.get("/ping")[0], 200)
+
     def test_each_calendar_is_read_with_the_key_of_its_own_server(self):
         release = pages.REPO / "target/release"
         with contextlib.ExitStack() as stack:
