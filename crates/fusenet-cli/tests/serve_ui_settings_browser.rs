@@ -2432,6 +2432,15 @@ async fn navigation_and_common_actions_can_use_spanish_per_url_base_without_chan
             true
         );
     }
+    browser
+        .eval("document.body.addEventListener('htmx:load', () => { if (document.querySelector('[data-backup-now]')) window.backupLoaded = true; })")
+        .await;
+    browser.click("#automation button:not([formaction])").await;
+    browser.wait_for("window.backupLoaded === true", 15).await;
+    assert_eq!(
+        texts(&browser, "[data-backup-now]").await,
+        ["Crear copia ahora"]
+    );
     browser.eval("htmx.ajax('GET', '/desk/queue', {target:'#nav', select:'#nav', swap:'outerHTML'}); true").await;
     browser
         .wait_for(
@@ -2445,6 +2454,10 @@ async fn navigation_and_common_actions_can_use_spanish_per_url_base_without_chan
         ["Pause"]
     );
     assert_eq!(texts(&browser, "button[data-bulk=pause]").await, ["Pausar"]);
+    assert_eq!(
+        texts(&browser, "#row-menu a[data-similar]").await,
+        ["Buscar similares"]
+    );
     browser.goto(&format!("{origin}/settings/servers")).await;
     assert_eq!(
         texts(&browser, "#nav a").await[0],

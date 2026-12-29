@@ -961,5 +961,29 @@ async fn a_phone_can_check_a_failed_download_without_retrying() {
             .await,
         json!("")
     );
+    browser
+        .eval("localStorage.setItem('fusenet.language:', 'es')")
+        .await;
+    browser.goto(&format!("{url}/history")).await;
+    browser
+        .eval(&format!("{row}.querySelector('details').open = true"))
+        .await;
+    for face in FACES {
+        browser.face(face).await;
+        assert_eq!(
+            browser
+                .eval(&format!(
+                    "Array.from({row}.querySelectorAll('[data-check-availability], .entry-detail > a.btn'), \
+                     e => [e.textContent, e.lang, e.scrollWidth <= e.clientWidth + 1, \
+                     e.getBoundingClientRect().right <= innerWidth])"
+                ))
+                .await,
+            json!([
+                ["Comprobar disponibilidad", "es", true, true],
+                ["Buscar similares", "es", true, true]
+            ]),
+            "{face}"
+        );
+    }
     browser.assert_clean("the availability sample").await;
 }
