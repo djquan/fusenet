@@ -4458,3 +4458,31 @@ async fn series_activity_names_a_rejected_release_of_this_show() {
         0
     );
 }
+
+#[tokio::test]
+async fn a_failed_episode_links_directly_to_its_shows_activity() {
+    let world = World::with_releases("series-failed-activity").await;
+    world.stack.news.set_faults(fusenet_testserver::Faults {
+        missing: [world.stack.source.message_id(0, 1)].into(),
+        ..Default::default()
+    });
+    let id = world.add(526, "any", "all").await;
+    support::eventually("a failed episode", || {
+        world
+            .db()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM job WHERE phase='finished' AND outcome='failed')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    })
+    .await;
+    for path in ["/", "/system/status", "/history"] {
+        let html = world.get(path).await.text();
+        assert!(
+            html.contains(&format!("href=\"/series/{id}/activity\"")),
+            "{path} must link to show activity"
+        );
+    }
+}

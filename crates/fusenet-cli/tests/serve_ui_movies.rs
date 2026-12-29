@@ -680,6 +680,10 @@ async fn a_failed_movie_links_to_alternatives_compared_with_its_profile() {
         .await;
     for path in ["/", "/system/status", "/history"] {
         let html = world.page(path).await;
+        assert!(
+            html.contains("href=\"/movies/1/activity\""),
+            "{path} must link to the watcher decisions"
+        );
         let link = html
             .split(">Search similar</a>")
             .next()
@@ -695,6 +699,7 @@ async fn a_failed_movie_links_to_alternatives_compared_with_its_profile() {
     world.htmx("/movies/1/remove", &[]).await;
     let history = world.page("/history").await;
     assert!(history.contains("Search similar") && !history.contains("compare=movie-1"));
+    assert!(!history.contains("/movies/1/activity"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
