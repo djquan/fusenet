@@ -494,3 +494,77 @@ async fn a_failed_release_does_not_put_an_archive_password_on_the_phone() {
     assert_eq!(sent.len(), 1);
     assert_eq!(said(&sent[0]).1, "Release: Missing articles");
 }
+
+#[tokio::test]
+async fn resubscribing_between_two_checks_does_not_replay_an_old_delivery() {
+    let to = destination("Night", &format!("{FINISHED}\ndigest_at = \"07:00\""));
+    let mut phone = phone(&to).await;
+    move_to(&phone, 6, 0);
+    phone.finishes(1).await;
+    phone.told().await;
+    assert_eq!(phone.waiting().await, 1);
+    phone
+        .tell(&destination("Night", "events = [\"failed\"]"))
+        .await;
+    phone.tell(&to).await;
+    phone.finishes(2).await;
+    phone.told().await;
+    move_to(&phone, 7, 0);
+    phone.step().await;
+    let sent = phone.messages();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(said(&sent[0]).1, "Job 2");
+}
+
+#[tokio::test]
+async fn a_daily_digest_shows_the_failure_that_its_action_opens() {
+    let to = destination(
+        "News",
+        "events = [\"movie\", \"failed\"]\ndigest_at = \"07:00\"",
+    );
+    let mut phone = phone(&to).await;
+    move_to(&phone, 6, 0);
+    for n in 1..=6 {
+        phone
+            .happens(Event::movie_ready(
+                MovieId::new(n),
+                &format!("Movie {n}"),
+                None,
+            ))
+            .await;
+    }
+    phone.told().await;
+    let id = nzo(12);
+    phone
+        .happens(Event::download_failed(&id, "Broken", FailKind::Incomplete))
+        .await;
+    phone.told().await;
+    move_to(&phone, 7, 0);
+    phone.step().await;
+    let sent = phone.messages();
+    assert_eq!(sent.len(), 1);
+    let (_, body) = said(&sent[0]);
+    assert!(body.lines().next().unwrap().contains("Broken"), "{body}");
+    assert!(body.ends_with("and 2 more"), "{body}");
+    let expected = format!("https://fusenet.example/history?job={id}#job-{id}");
+    assert_eq!(sent[0].field("url"), Some(expected.as_str()));
+}
+
+#[tokio::test]
+async fn a_queued_library_finding_is_silent_when_the_check_is_off() {
+    let to = destination("Desk", "events = [\"attention\"]\ndigest_at = \"12:00\"");
+    let mut phone = phone(&to).await;
+    move_to(&phone, 11, 0);
+    phone
+        .happens(Event::Attention {
+            about: fusenet_server::domain::notice::Matter::Library,
+            text: "Old report".to_owned(),
+        })
+        .await;
+    phone.told().await;
+    assert_eq!(phone.waiting().await, 1);
+    move_to(&phone, 12, 0);
+    phone.step().await;
+    assert_eq!(phone.waiting().await, 0);
+    assert_eq!(phone.asked(), 0);
+}
