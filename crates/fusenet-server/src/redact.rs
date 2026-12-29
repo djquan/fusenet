@@ -392,6 +392,21 @@ mod tests {
     }
 
     #[test]
+    fn percent_encoding_a_parameter_name_does_not_expose_the_value() {
+        for (line, expected) in [
+            ("?api%6Bey=secret&cat=tv", "?api%6Bey=***&cat=tv"),
+            ("%3F%74oken%3dprivate%26x%3D2", "%3F%74oken%3d***%26x%3D2"),
+            ("?%61%70%69%5f%4b%45%59=hidden", "?%61%70%69%5f%4b%45%59=***"),
+            ("&x%2damz%2dsignature=secret", "&x%2damz%2dsignature=***"),
+            ("?mode=set_config&val%75e=secret", "?mode=set_config&val%75e=***"),
+            ("?my%61pikey=x&other%2Etoken=y", "?my%61pikey=x&other%2Etoken=y"),
+            ("?%56=abc&%zz=x", "?%56=abc&%zz=x"),
+        ] {
+            assert_eq!(blank_named(line), expected, "{line}");
+        }
+    }
+
+    #[test]
     fn the_value_of_a_named_parameter_is_blanked_in_a_query_string() {
         for (line, expected) in [
             (

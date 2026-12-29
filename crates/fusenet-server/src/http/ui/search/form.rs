@@ -530,6 +530,10 @@ mod tests {
         for unsafe_name in [
             "https://example.org/secret",
             "file?token=private",
+            "Series password=private",
+            "Show%7B%7Bprivate%7D%7D.nzb",
+            "https%3A%2F%2Fexample.org%2Fprivate",
+            "file%3ftoken%3dprivate",
             "/private/library.nzb",
             r"C:\Users\private.nzb",
             "relative/private.nzb",
