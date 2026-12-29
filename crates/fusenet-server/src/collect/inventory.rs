@@ -13,7 +13,7 @@ use crate::unfollowed::{FOLDER, PASSAGE};
 pub(crate) const ENTRIES: usize = 100_000;
 const DEPTH: usize = super::files::MAX_DEPTH + 1;
 
-fn directory(path: &Path) -> io::Result<OwnedFd> {
+pub(crate) fn directory(path: &Path) -> io::Result<OwnedFd> {
     if !path.is_absolute() || path.parent().is_none() {
         return Err(io::ErrorKind::InvalidInput.into());
     }

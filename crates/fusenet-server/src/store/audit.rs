@@ -35,6 +35,26 @@ pub(crate) struct Catalogue {
 }
 
 impl Store {
+    pub(crate) async fn recorded_in_root(
+        &self,
+        kind: LibraryKind,
+        root: Option<i64>,
+    ) -> Result<bool, StoreError> {
+        let sql = match kind {
+            LibraryKind::Movies => {
+                "SELECT EXISTS (SELECT 1 FROM movie WHERE root_id IS ?1 AND file IS NOT NULL)"
+            }
+            LibraryKind::Series => {
+                "SELECT EXISTS (SELECT 1 FROM series s JOIN episode e ON s.id=e.series
+                WHERE s.root_id IS ?1 AND e.file IS NOT NULL)"
+            }
+        };
+        self.inner
+            .readers
+            .read(move |conn| Ok(conn.query_row(sql, [root], |row| row.get(0))?))
+            .await
+    }
+
     pub(crate) async fn audit(
         &self,
         kind: LibraryKind,

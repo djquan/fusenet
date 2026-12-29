@@ -191,7 +191,7 @@ async fn check(v: &Visit, location: &Location) -> Result<Option<Report>, StoreEr
     let Ok(permit) = CHECKS.acquire().await else {
         return Ok(None);
     };
-    if !location.library.can_scan(store).await? {
+    if !location.library.can_scan(store, location.id).await? {
         return Ok(None);
     }
     let kind = location.kind;

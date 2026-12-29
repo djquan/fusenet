@@ -46,7 +46,10 @@ async fn queued_work_includes_paused_jobs_and_the_same_disk_is_budgeted_once() {
     assert_eq!(bytes(&html, "Estimated need"), expected);
     assert_eq!(html.matches("<dt>Estimated need</dt>").count(), 1);
     assert!(html.contains("Disk space") && html.contains("Queue forecast"));
-    assert!(html.contains("href=\"/queue\"") && html.contains("href=\"/settings/downloads\""));
+    assert!(
+        html.contains("href=\"/queue\"")
+            && html.contains("href=\"/settings/downloads#d-download_free\"")
+    );
     assert!(!html.contains("/delete"));
     assert_eq!(scheduled(), expected);
 }

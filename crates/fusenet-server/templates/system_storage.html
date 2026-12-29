@@ -1,0 +1,59 @@
+{% extends "app.html" %}
+{% import "settings_macros.html" as m %}
+{% block title %}Storage - System - fusenet{% endblock %}
+{% block content %}
+<h1>System</h1>
+{% call m::tabs(tabs, "System") %}{% endcall %}
+{% let q = forecast.queue %}
+<section class="panel" id="forecast">
+<header class="panel-head"><h2>Queue forecast</h2><a class="btn" href="{{ chrome.base }}/queue">Queue · {{ q.count }}</a></header>
+{% if q.partial %}<div class="alert" role="alert">Partial forecast</div>{% endif %}
+<dl class="facts">
+<div><dt>To download</dt><dd><data value="{{ q.remaining }}">{{ fmt::bytes(*q.remaining) }}</data></dd></div>
+<div><dt>Paused</dt><dd><data value="{{ q.paused }}">{{ fmt::bytes(*q.paused) }}</data></dd></div>
+{% if q.unknown > 0 %}<div><dt>Size unknown</dt><dd>{{ q.unknown }}</dd></div>{% endif %}
+{% if let Some(eta) = q.estimate %}<div><dt>Active queue</dt><dd>{{ eta }}</dd></div>{% endif %}
+<div><dt>Keep free</dt><dd><data value="{{ q.reserve }}">{{ fmt::bytes(*q.reserve) }}</data> · <a href="{{ chrome.base }}/settings/downloads#d-download_free">Downloads</a></dd></div>
+</dl>
+</section>
+<section class="panel" id="disk-space">
+<header class="panel-head"><h2>Disk space</h2><a class="btn" href="{{ chrome.base }}/system/storage">Refresh</a></header>
+{% for drive in forecast.drives %}
+{% for path in drive.paths %}<div class="root-path"><code>{{ path.display() }}</code></div>{% endfor %}
+<progress max="100" value="{{ drive.used_percent }}" aria-label="Disk used"></progress>
+<dl class="facts">
+<div><dt>Used</dt><dd>{{ drive.used }} of {{ drive.total }}</dd></div>
+<div><dt>Free now</dt><dd>{{ drive.free }}</dd></div>
+<div><dt>Estimated need</dt><dd><data value="{{ drive.need }}">{{ fmt::bytes(*drive.need) }}</data></dd></div>
+{% if drive.short %}<div class="alert"><dt>Short by</dt><dd>{{ drive.balance }}</dd></div>
+{% else %}<div><dt>After reserve</dt><dd>{{ drive.balance }}</dd></div>{% endif %}
+</dl>
+{% endfor %}
+{% for path in forecast.unavailable %}<div class="alert root-path">Unavailable · {{ path.display() }}</div>{% endfor %}
+<div>NZB sizes · Excludes extra space for repair and unpacking</div>
+</section>
+<section class="panel" id="cleanup">
+<header class="panel-head"><h2>Cleanup</h2>
+{% if let Some(info) = cleanup %}{% if info.folders > 0 %}<a class="btn" href="{{ chrome.base }}/system/orphans">Review leftovers</a>{% endif %}{% endif %}
+</header>
+{% if let Some(info) = cleanup %}
+<dl class="facts">
+<div><dt>Leftover folders</dt><dd>{{ info.folders }}</dd></div>
+<div><dt>Reclaimable</dt><dd><data value="{{ info.bytes }}">{{ fmt::bytes(*info.bytes) }}</data>{% if info.partial %} · Partial estimate{% endif %}</dd></div>
+</dl>
+{% else %}<div>Unavailable · <a href="{{ chrome.base }}/settings/servers">News servers</a></div>{% endif %}
+</section>
+<section class="panel" id="folders">
+<header class="panel-head"><h2>Folder sizes</h2><a class="btn" href="{{ chrome.base }}/system/storage?folders=1#folders">Measure folders</a></header>
+{% if let Some(rows) = folders %}
+<dl class="facts">
+{% for folder in rows %}
+<div><dt>{{ folder.label }}</dt><dd>{% if let Some(bytes) = folder.bytes %}<data value="{{ bytes }}">{{ fmt::bytes(**bytes) }}</data>{% if folder.partial %} · Partial estimate{% endif %}{% else %}Unavailable{% endif %}
+<div class="root-path">{{ folder.path.display() }}</div>
+{% if let Some(link) = folder.library %}<a href="{{ chrome.base }}/system/library{{ link }}">Library health</a>{% endif %}
+</dd></div>
+{% endfor %}
+</dl>
+{% endif %}
+</section>
+{% endblock %}
