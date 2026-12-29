@@ -729,3 +729,33 @@ async fn changing_the_device_discards_held_updates_but_editing_the_schedule_keep
     assert_eq!(sent[0].field("device"), Some("tablet"));
     assert_eq!(said(&sent[0]).1, "Job 2");
 }
+
+#[tokio::test]
+async fn a_sound_edit_preserves_retries_and_a_token_change_retires_them() {
+    let mut phone = phone(&destination("Phone", FINISHED)).await;
+    phone.faults(failing());
+    phone.finishes(1).await;
+    phone.told().await;
+    assert_eq!(phone.asked(), 1);
+    phone
+        .tell(&destination(
+            "Phone",
+            &format!("{FINISHED}\nsound = \"siren\""),
+        ))
+        .await;
+    phone.world.advance(59);
+    phone.step().await;
+    assert_eq!(phone.asked(), 1);
+    phone.world.advance(1);
+    phone.step().await;
+    assert_eq!(phone.asked(), 2);
+    assert_eq!(phone.waiting().await, 1);
+    phone
+        .tell(&destination_with("Phone", USER, &"x".repeat(30), FINISHED))
+        .await;
+    assert_eq!(phone.waiting().await, 0);
+    phone.world.advance(300);
+    phone.step().await;
+    assert_eq!(phone.asked(), 2);
+    assert!(phone.trouble().await.is_empty());
+}

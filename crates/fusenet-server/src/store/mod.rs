@@ -97,6 +97,7 @@ pub use movies::{
     MovieStanding, NewMovie, NewMovieGrab,
 };
 pub use notices::{ClaimedMessage, NoticeTopic, WaitingEvent};
+pub(crate) use notices::{NoticeSubscription, NoticeTarget};
 pub use nzb::StagedNzb;
 pub(crate) use nzb::{inspect_queue, read_nzb, stream_nzb};
 pub(crate) const SCHEMA_VERSION: usize = migrate::MIGRATIONS.len();

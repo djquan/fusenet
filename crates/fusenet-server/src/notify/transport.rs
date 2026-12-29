@@ -2,7 +2,10 @@
 //! [`Transport`], made of its variant in the settings (`fusenet_config::Transport`). The README of
 //! this crate lists every place a second service touches ("A second service").
 
-use fusenet_config::{DEFAULT_TELEGRAM_URL, Destination, Secret, Transport as Saved};
+use std::collections::BTreeMap;
+
+use fusenet_config::{DEFAULT_TELEGRAM_URL, Destination, Secret, Settings, Transport as Saved};
+use sha2::{Digest, Sha256};
 
 use super::pushover::Pushover;
 use crate::domain::Timestamp;
@@ -10,6 +13,49 @@ use crate::notify_edit::Service;
 use crate::outbound::{self, BuildError, Method, Outbound, Payload, Purpose, Reply, Timeouts, Url};
 use crate::redact::Redactor;
 use crate::settings::Snapshot;
+
+/// Bind an outbox row to the resolved recipient across edits and restarts.
+/// Use length-prefixed fields in a fixed order. Keep delivery times, sounds,
+/// selection and network policy out of the identity so ordinary edits preserve
+/// pending deliveries. The database receives only the digest.
+pub(crate) fn recipient(
+    settings: &Settings,
+    secrets: &BTreeMap<(String, &'static str), Secret>,
+    to: &Destination,
+) -> [u8; 32] {
+    let mut digest = Sha256::new();
+    let mut field = |value: &str| {
+        digest.update((value.len() as u64).to_le_bytes());
+        digest.update(value.as_bytes());
+    };
+    field("fusenet notification recipient v1");
+    field(to.transport.kind().name());
+    for (key, _) in to.transport.secrets() {
+        field(key);
+        field(
+            secrets
+                .get(&(to.name.clone(), key))
+                .map_or("", Secret::expose),
+        );
+    }
+    match &to.transport {
+        Saved::Pushover(phone) => {
+            field(&settings.pushover.url);
+            field(phone.device.as_deref().unwrap_or_default());
+        }
+        Saved::Telegram { api_url, .. } => field(api_url),
+        Saved::Plex {
+            server_url,
+            section,
+            ..
+        } => {
+            field(server_url.as_str());
+            field(&section.to_string());
+        }
+        Saved::Webhook { .. } | Saved::Discord { .. } => {}
+    }
+    digest.finalize().into()
+}
 
 /// A message as every service is given it, with no key in it. Cutting it to what a service takes
 /// is the service's.

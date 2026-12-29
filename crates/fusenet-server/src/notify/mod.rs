@@ -23,7 +23,7 @@ pub mod transport;
 mod webhook;
 pub mod window;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -35,7 +35,7 @@ use crate::domain::Timestamp;
 use crate::domain::notice::{Event, Matter, cut, plain};
 use crate::redact::Redactor;
 use crate::settings::Snapshot;
-use crate::store::{ClaimedMessage, StoreError};
+use crate::store::{ClaimedMessage, NoticeTarget, StoreError};
 use transport::{Clients, Outgoing, SendError, Transport};
 use window::Verdict;
 
@@ -120,7 +120,7 @@ impl Notify {
                 // The file may have changed while the server was down.
                 self.app
                     .store()
-                    .cancel_unwanted(subscriptions(&snap))
+                    .cancel_unwanted(snap.subscriptions.clone())
                     .await?;
             }
             let since = wanting(&snap)
@@ -167,7 +167,8 @@ impl Notify {
             let to = told.as_ref().map_or_else(Vec::new, |event| {
                 wanting(snap)
                     .filter(|to| to.events.contains(&event.kind()))
-                    .map(|to| {
+                    .filter_map(|to| {
+                        let recipient = snap.subscriptions.get(&to.name)?.recipient;
                         let due = if to.unresolved_only
                             && matches!(event, Event::DownloadsFailed { .. })
                         {
@@ -175,7 +176,11 @@ impl Notify {
                         } else {
                             now
                         };
-                        (to.name.clone(), due)
+                        Some(NoticeTarget {
+                            name: to.name.clone(),
+                            due,
+                            recipient: Some(recipient),
+                        })
                     })
                     .collect()
             });
@@ -205,7 +210,12 @@ impl Notify {
         mut message: ClaimedMessage,
     ) -> Result<Option<ClaimedMessage>, StoreError> {
         let store = self.app.store();
-        if !to.events.contains(&message.event.kind()) || message.at < oldest(to, now) {
+        if snap
+            .subscriptions
+            .get(&to.name)
+            .is_none_or(|current| !current.accepts(&message.event, message.recipient))
+            || message.at < oldest(to, now)
+        {
             store.discard_message(message.id).await?;
             return Ok(None);
         }
@@ -341,12 +351,6 @@ fn quiet(to: &Destination, now: Timestamp) -> bool {
 fn digest_cutoff(at: fusenet_config::UtcTime, now: Timestamp) -> Timestamp {
     let elapsed = (now.secs().rem_euclid(86_400) - at.minutes() * 60).rem_euclid(86_400);
     Timestamp::from_secs(now.secs().saturating_sub(elapsed))
-}
-
-pub(crate) fn subscriptions(snap: &Snapshot) -> BTreeMap<String, Vec<fusenet_config::NoticeKind>> {
-    snap.subscriptions()
-        .map(|(name, events)| (name.to_owned(), events.to_owned()))
-        .collect()
 }
 
 /// The destinations that are turned on.

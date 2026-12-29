@@ -263,6 +263,7 @@ pub struct Snapshot {
     /// The secrets of each `[[notify]]` by its name and their keys (`user_key`), wherever their
     /// sources put them. One whose source gives nothing has none.
     pub notify_secrets: BTreeMap<(String, &'static str), Secret>,
+    pub(crate) subscriptions: BTreeMap<String, crate::store::NoticeSubscription>,
     /// Each `[[server]]`'s password by its position in the file, wherever its source puts it. A
     /// server with no password, or one whose source gives nothing, has none. A test of a server
     /// with a masked password reads it through [`Snapshot::kept`].
@@ -274,16 +275,6 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    pub(crate) fn subscriptions(
-        &self,
-    ) -> impl Iterator<Item = (&str, &[fusenet_config::NoticeKind])> {
-        self.settings
-            .notify
-            .iter()
-            .filter(|to| to.enabled)
-            .map(|to| (to.name.as_str(), to.events.as_slice()))
-    }
-
     /// Reads `file`'s settings and secrets.
     pub fn read(file: &ConfigFile) -> Result<Self, ConfigError> {
         let settings = file.settings().clone();
@@ -351,6 +342,21 @@ impl Snapshot {
                 Some(((to.name.clone(), key), secret))
             })
             .collect();
+        let subscriptions = settings
+            .notify
+            .iter()
+            .filter(|to| to.enabled)
+            .map(|to| {
+                let recipient = crate::notify::transport::recipient(&settings, &notify_secrets, to);
+                (
+                    to.name.clone(),
+                    crate::store::NoticeSubscription {
+                        kinds: to.events.clone(),
+                        recipient,
+                    },
+                )
+            })
+            .collect();
         let server_passwords = settings
             .servers
             .iter()
@@ -375,6 +381,7 @@ impl Snapshot {
             app_inputs,
             movies_key,
             notify_secrets,
+            subscriptions,
             server_passwords,
             credentials: digest.finalize().into(),
             generation: 0,
@@ -704,7 +711,7 @@ impl Live {
             engine_started,
             keys: KeysChanged::between(&previous.keys, &next.keys),
             apps: previous.app_inputs != next.app_inputs,
-            subscriptions_changed: previous.subscriptions().ne(next.subscriptions()),
+            subscriptions_changed: previous.subscriptions != next.subscriptions,
         })
     }
 
