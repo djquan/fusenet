@@ -2,7 +2,7 @@
 
 ## Upgrade an existing server
 
-This version uses database schema 34. After the upgrade, older unarchived failures can appear in **Needs attention** even if you already viewed History. On the first start with an older, populated database, the server saves a copy of the database and its settings under `backups/` in the data directory before it migrates. The startup log gives the backup path. Protect these copies because they can contain credentials. Use a real directory for `backups/`. If that path is a symlink, backups and upgrades stop before writing through it.
+This version uses database schema 36. After the upgrade, older unarchived failures can appear in **Needs attention** even if you already viewed History. On the first start with an older, populated database, the server saves a copy of the database and its settings under `backups/` in the data directory before it migrates. The startup log gives the backup path. Protect these copies because they can contain credentials. Use a real directory for `backups/`. If that path is a symlink, backups and upgrades stop before writing through it.
 
 ## Make and check a backup
 
@@ -117,6 +117,20 @@ On System, **Dismiss … download alerts** asks for confirmation and clears only
 failed downloads shown on that page. New failures and other pages stay visible.
 
 Reading History leaves alerts in place. A retry, archiving or deleting the job, or a successful replacement in a watched library clears the alert. For a failed pack, all affected episodes need replacements. Downloads without a library match stay visible until you act on them.
+
+## See what happened to a title
+
+Open a movie or series and choose **Activity**. The newest 50 events include
+searches, grabs and import decisions. Expand **Rejected** on a search to see up
+to three example releases and the rules they missed at that time. Examples
+come from the first 24 offers examined for the search. Search records expire
+after a week as new searches finish. A release links to its Queue or History
+entry while the job still exists.
+
+**Next search** shows the earliest planned check across the title, excluding
+live downloads and weekly holds. **Due** can wait for the library or an
+indexer to become available. A feed can find a release sooner. Older imports
+without a recorded filing decision show **Completed**.
 
 ## Bring in existing files
 

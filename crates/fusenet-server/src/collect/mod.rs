@@ -12,6 +12,7 @@
 //!
 //! What a show or a movie is, what it wants and how its files are named is not here.
 
+pub(crate) mod decisions;
 pub mod files;
 mod library;
 pub mod offers;

@@ -29,6 +29,7 @@ pub(crate) enum Action {
     Search {
         grabbed: Option<u32>,
         note: Option<SearchNote>,
+        rejected: Vec<(String, String)>,
     },
     Release {
         title: String,
@@ -113,7 +114,7 @@ fn searches(
         LibraryKind::Movies => ("NULL,NULL", ""),
     };
     let mut statement = conn.prepare(&format!(
-        "SELECT coalesce(s.finished,s.asked), s.finished, s.grabbed, s.note, {scope}
+        "SELECT coalesce(s.finished,s.asked), s.finished, s.grabbed, s.note, {scope}, s.rejected
            FROM {table}_search s {join} WHERE s.{table}=?1
           ORDER BY coalesce(s.finished,s.asked) DESC,s.id DESC LIMIT {LIMIT}"
     ))?;
@@ -126,6 +127,10 @@ fn searches(
                 scope: row.get::<_, Option<u16>>(4)?.map(|season| (season, number)),
                 action: Action::Search {
                     grabbed: done.then_some(row.get::<_, Option<u32>>(2)?.unwrap_or_default()),
+                    rejected: row
+                        .get::<_, Option<String>>(6)?
+                        .and_then(|s| serde_json::from_str(&s).ok())
+                        .unwrap_or_default(),
                     note: row
                         .get::<_, Option<String>>(3)?
                         .as_deref()

@@ -21,6 +21,7 @@ use fusenet_tv::upgrade::Held;
 
 use super::{MovieError, MovieView};
 use crate::app::AppState;
+use crate::collect::decisions::Sample;
 use crate::collect::offers::{Gone, Misses, has_indexer, offers, taken_since};
 use crate::collect::step::{Picks, Reach, Stopped};
 use crate::domain::{Asker, GrabOrigin, MovieId, MovieState, SearchNote, Timestamp};
@@ -266,7 +267,7 @@ impl<'a> Hunter<'a> {
                 return Ok(());
             }
             for search in asked {
-                if let Ran::Wait = self.over(search, Some(note)).await? {
+                if let Ran::Wait = self.over(search, Some(note), None).await? {
                     return Ok(());
                 }
             }
@@ -321,11 +322,15 @@ impl<'a> Hunter<'a> {
 
     async fn run(&mut self, search: MovieSearch, asked: &mut usize) -> Result<Ran, Stopped> {
         if !self.locations.ready(search.movie.get()) {
-            return self.over(search, Some(SearchNote::NoLibrary)).await;
+            return self.over(search, Some(SearchNote::NoLibrary), None).await;
         }
         let view = match self.app.movies().detail(search.movie).await {
             Ok(Some(view)) => view,
-            Ok(None) => return self.over(search, Some(SearchNote::NothingWanted)).await,
+            Ok(None) => {
+                return self
+                    .over(search, Some(SearchNote::NothingWanted), None)
+                    .await;
+            }
             Err(error) => {
                 Err::<(), MovieError>(error).reached("read a movie")?;
                 return Ok(Ran::Wait);
@@ -335,11 +340,16 @@ impl<'a> Hunter<'a> {
             Some(hunt) if hunt.held.is_none() || view.seeks_better(search.asker, self.now()) => {
                 hunt
             }
-            _ => return self.over(search, Some(SearchNote::NothingWanted)).await,
+            _ => {
+                return self
+                    .over(search, Some(SearchNote::NothingWanted), None)
+                    .await;
+            }
         };
         let mut heard = false;
         let mut found = Vec::new();
         let mut delayed = false;
+        let mut rejected = Sample::default();
         for request in requests(&view.movie) {
             let posts = match self.ask(&hunt, request, asked).await? {
                 Answer::Heard(posts) => posts,
@@ -354,12 +364,16 @@ impl<'a> Hunter<'a> {
                     .reached("mark a movie searched")?;
             }
             let offered = offers(&posts, |_| false);
+            let now = self.now().secs();
+            rejected.consider(&hunt.wanted.wish, &offered, |offer| {
+                movie::assess(&hunt.wanted, hunt.held.as_ref(), offer, now).err()
+            });
             let picks = self
                 .grab_listed(&hunt, &movie::read(&offered), &posts)
                 .await?;
             delayed |= picks.delayed;
             if picks.grabbed > 0 {
-                return self.over(search, None).await;
+                return self.over(search, None, rejected.json()).await;
             }
             // A reason that says "only" must hold across both id and title searches.
             if hunt.held.is_none() {
@@ -368,26 +382,37 @@ impl<'a> Hunter<'a> {
         }
         match (heard, search.asker) {
             (true, _) if self.misses.goes_on() => Ok(Ran::Later),
-            (true, _) if delayed => self.over(search, Some(SearchNote::MinimumAge)).await,
+            (true, _) if delayed => {
+                self.over(search, Some(SearchNote::MinimumAge), rejected.json())
+                    .await
+            }
             (true, _) => {
                 let note = match movie::refused(&hunt.wanted, &found) {
                     Some(movie::Refused::Resolution) => SearchNote::OtherResolutions,
                     Some(movie::Refused::Leaked) => SearchNote::OnlyLeaks,
                     None => SearchNote::NothingFound,
                 };
-                self.over(search, Some(note)).await
+                self.over(search, Some(note), rejected.json()).await
             }
-            (false, Asker::Person) => self.over(search, Some(SearchNote::NoIndexerAnswered)).await,
+            (false, Asker::Person) => {
+                self.over(search, Some(SearchNote::NoIndexerAnswered), rejected.json())
+                    .await
+            }
             (false, Asker::Watcher) => Ok(Ran::Wait),
         }
     }
 
     /// Takes the search out of the queue, with why it grabbed nothing.
-    async fn over(&self, search: MovieSearch, note: Option<SearchNote>) -> Result<Ran, Stopped> {
+    async fn over(
+        &self,
+        search: MovieSearch,
+        note: Option<SearchNote>,
+        rejected: Option<String>,
+    ) -> Result<Ran, Stopped> {
         let finished = self
             .app
             .store()
-            .finish_movie_search(search.id, self.now(), note)
+            .record_movie_search(search.id, self.now(), note, rejected)
             .await;
         Ok(match finished.reached("finish a search")? {
             Some(_) => Ran::Over,

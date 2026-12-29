@@ -33,6 +33,7 @@ struct Line {
     label: &'static str,
     release: String,
     detail: String,
+    rejected: Vec<(String, String)>,
     job: Option<String>,
 }
 
@@ -49,10 +50,16 @@ impl From<Event> for Line {
             label: "",
             release: String::new(),
             detail: String::new(),
+            rejected: Vec::new(),
             job: None,
         };
         match event.action {
-            Action::Search { grabbed, note } => {
+            Action::Search {
+                grabbed,
+                note,
+                rejected,
+            } => {
+                line.rejected = rejected;
                 line.label = if grabbed.is_some() {
                     "Search completed"
                 } else {

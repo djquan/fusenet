@@ -16,6 +16,13 @@
 <div><strong>{{ row.label }}</strong>{% if !row.scope.is_empty() %} · {{ row.scope }}{% endif %}
 {% if !row.detail.is_empty() %}<span class="count"> · {{ row.detail }}</span>{% endif %}
 {% if !row.release.is_empty() %}<div>{% if let Some(job) = row.job %}<a href="{{ chrome.base }}{{ job }}">{{ row.release }}</a>{% else %}{{ row.release }}{% endif %}</div>{% endif %}
+{% if !row.rejected.is_empty() %}
+<details><summary>Rejected · {{ row.rejected.len() }}</summary>
+{% for (name, reason) in row.rejected %}
+<div><strong>{{ reason }}</strong> · {{ name }}</div>
+{% endfor %}
+</details>
+{% endif %}
 </div></li>
 {% endfor %}
 </ol>

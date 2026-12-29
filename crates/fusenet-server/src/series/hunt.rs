@@ -40,6 +40,7 @@ use super::model::Named;
 use super::titles::{Names, OTHERS_ASKED};
 use super::{ANIME_NEWZNAB_CATEGORY, Hunt, SeriesError, TV_NEWZNAB_CATEGORY};
 use crate::app::AppState;
+use crate::collect::decisions::Sample;
 use crate::collect::offers::{Gone, Misses, has_indexer, offers, taken_since};
 use crate::collect::step::{Picks, Reach, Stopped};
 use crate::domain::{Asker, GrabOrigin, SearchNote, SeriesId, Timestamp};
@@ -101,6 +102,7 @@ pub(super) struct Begun {
     /// The episodes asked for by themselves.
     episodes: HashSet<(u16, u16)>,
     picks: Picks,
+    rejected: Sample,
     /// What it asked for in vain.
     misses: Misses,
 }
@@ -468,7 +470,7 @@ impl<'a> Hunter<'a> {
                 return Ok(());
             }
             for search in asked {
-                if let Ran::Wait = self.over(&search, 0, Some(note)).await? {
+                if let Ran::Wait = self.over(&search, 0, Some(note), None).await? {
                     return Ok(());
                 }
             }
@@ -521,7 +523,9 @@ impl<'a> Hunter<'a> {
     /// search that waits keeps what it has done, and goes on from there in the next step.
     async fn run(&mut self, search: SeriesSearch, asked: &mut usize) -> Result<Ran, Stopped> {
         if !self.locations.ready(search.series.get()) {
-            return self.over(&search, 0, Some(SearchNote::NoLibrary)).await;
+            return self
+                .over(&search, 0, Some(SearchNote::NoLibrary), None)
+                .await;
         }
         let named = named(&search);
         let key = (search.series, search.scope, search.asked);
@@ -547,7 +551,10 @@ impl<'a> Hunter<'a> {
                     Some(SearchNote::NothingFound)
                 };
             };
-            match self.ask(hunt, named, ask, asked).await? {
+            match self
+                .ask(hunt, named, ask, asked, &mut begun.rejected)
+                .await?
+            {
                 Answer::Heard { picks, deeper } => {
                     begun.picks.grabbed += picks.grabbed;
                     begun.picks.delayed |= picks.delayed;
@@ -566,7 +573,8 @@ impl<'a> Hunter<'a> {
                 }
             }
         };
-        self.over(&search, begun.picks.grabbed, note).await
+        self.over(&search, begun.picks.grabbed, note, begun.rejected.json())
+            .await
     }
 
     /// Keeps the search as it stands for the next step.
@@ -582,12 +590,13 @@ impl<'a> Hunter<'a> {
         search: &SeriesSearch,
         grabbed: u32,
         note: Option<SearchNote>,
+        rejected: Option<String>,
     ) -> Result<Ran, Stopped> {
         let now = self.app.series().clock().now();
         let finished = self
             .app
             .store()
-            .finish_series_search(search.id, now, grabbed, note)
+            .record_series_search(search.id, now, grabbed, note, rejected)
             .await;
         Ok(match finished.reached("finish a search")? {
             Some(_) => Ran::Over,
@@ -604,6 +613,7 @@ impl<'a> Hunter<'a> {
         named: Named,
         ask: Ask,
         asked: &mut usize,
+        rejected: &mut Sample,
     ) -> Result<Answer, Stopped> {
         let wanted = ask.sought(&hunt);
         if wanted.is_empty() {
@@ -649,7 +659,7 @@ impl<'a> Hunter<'a> {
                 || offers(&posts, |_| false)
                     .iter()
                     .any(|offer| choose::is_numbered_release(&hunt.show, numbers, offer)));
-        let picks = self.grab_best(hunt, named, &posts).await?;
+        let picks = self.grab_best(hunt, named, &posts, Some(rejected)).await?;
         Ok(Answer::Heard { picks, deeper })
     }
 
@@ -827,7 +837,7 @@ impl<'a> Hunter<'a> {
             }
         }
         for hunt in wanting {
-            self.grab_best(hunt, Named::Wants, &posts).await?;
+            self.grab_best(hunt, Named::Wants, &posts, None).await?;
         }
         Ok(true)
     }
@@ -843,12 +853,19 @@ impl<'a> Hunter<'a> {
         mut hunt: Box<Hunt>,
         named: Named,
         posts: &[Post],
+        mut rejected: Option<&mut Sample>,
     ) -> Result<Picks, Stopped> {
         let mut failed: HashSet<String> = HashSet::new();
         let mut outcome = Picks::default();
         loop {
             let offers = self.offers(&hunt, named, posts, &failed);
             let picks = self.choose(&hunt, &offers);
+            if let Some(sample) = rejected.take() {
+                let now = self.app.series().clock().now().secs();
+                sample.consider(&hunt.show.wish, &offers, |offer| {
+                    choose::assess(&hunt.show, &hunt.wants, offer, now).err()
+                });
+            }
             if failed.is_empty() && hunt.show.wish.resolution.rules().delay() > 0 {
                 let now = self.app.series().clock().now().secs();
                 let later = choose::delayed(&hunt.show, &hunt.wants, &offers, now);

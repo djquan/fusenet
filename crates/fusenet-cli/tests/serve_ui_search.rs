@@ -612,6 +612,10 @@ async fn a_release_that_cannot_be_had_says_why_adds_no_job_and_keeps_its_button(
 /// with what undoes it.
 const UNDO_AFTER_VERSION_5: &[(&str, &str)] = &[
     (
+        "036_rejected.sql",
+        "ALTER TABLE series_search DROP COLUMN rejected; ALTER TABLE movie_search DROP COLUMN rejected;",
+    ),
+    (
         "035_activity.sql",
         "DROP INDEX movie_search_history; ALTER TABLE series_grab DROP COLUMN filing; ALTER TABLE movie_grab DROP COLUMN filing;",
     ),

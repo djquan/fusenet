@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use fusenet_tv::choose::{self, Offer, Rejection};
 use fusenet_tv::formats::Refusal;
-use fusenet_tv::movie::{self, Flaw};
+use fusenet_tv::movie;
 use fusenet_tv::upgrade::{Held, Picture, Preference, Rank, Wish};
 
 use super::sources::Whose;
@@ -227,37 +227,8 @@ fn refusal(row: &mut ResultRow, wish: &Wish, offer: &Offer, reason: Rejection) -
     {
         row.reasons.push(text.to_owned());
     }
-    match reason {
-        Rejection::Resolution => "Outside profile",
-        Rejection::Identity => "Title, year, ID or numbering mismatch",
-        Rejection::Blocked => "Blocked or previously grabbed",
-        Rejection::Coverage => "Episodes not wanted or already covered",
-        Rejection::Unaired => "Season still airing",
-        Rejection::Held => "No upgrade for this file",
-        Rejection::Dubbed => "Unrequested dub",
-        Rejection::Flaw(Flaw::Leaked) => "Cam, screener or leak",
-        Rejection::Flaw(Flaw::ThreeD) => "3D release",
-        Rejection::Flaw(Flaw::Disc) => "Disc image",
-        Rejection::Flaw(Flaw::Several) => "Collection or series",
-        Rejection::Flaw(Flaw::Extra) => "Extra or trailer",
-        Rejection::Format(Refusal::Delay) => return format!("Minimum age {} min", rules.delay()),
-        Rejection::Format(Refusal::Size) if offer.size == 0 => "Size unknown",
-        Rejection::Format(Refusal::Size)
-            if offer.size < u64::from(rules.smallest()) * 1024 * 1024 =>
-        {
-            return format!("Below {} MiB minimum", rules.smallest());
-        }
-        Rejection::Format(Refusal::Size) => {
-            return format!("Above {} MiB maximum", rules.largest());
-        }
-        Rejection::Format(Refusal::Missing(line)) => {
-            return format!("Missing required format {line}");
-        }
-        Rejection::Format(Refusal::Rejected(line)) => return format!("Rejected by rule {line}"),
-        Rejection::Format(Refusal::Score(score)) => {
-            scores(row, wish, offer);
-            return format!("Score {score} below {}", rules.minimum());
-        }
+    if matches!(reason, Rejection::Format(Refusal::Score(_))) {
+        scores(row, wish, offer);
     }
-    .to_owned()
+    crate::collect::decisions::explain(wish, offer, reason)
 }

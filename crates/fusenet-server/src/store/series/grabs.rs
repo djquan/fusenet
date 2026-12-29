@@ -462,17 +462,30 @@ impl Store {
         grabbed: u32,
         note: Option<SearchNote>,
     ) -> Result<bool, StoreError> {
+        self.record_series_search(id, now, grabbed, note, None)
+            .await
+    }
+
+    pub(crate) async fn record_series_search(
+        &self,
+        id: SearchId,
+        now: Timestamp,
+        grabbed: u32,
+        note: Option<SearchNote>,
+        rejected: Option<String>,
+    ) -> Result<bool, StoreError> {
         self.sql(move |conn| {
             let finished =
                 conn.prepare(
-                    "UPDATE series_search SET finished = ?2, grabbed = ?3, note = ?4 \
+                    "UPDATE series_search SET finished = ?2, grabbed = ?3, note = ?4, rejected = ?5 \
                      WHERE id = ?1 AND finished IS NULL",
                 )?
                 .execute(params![
                     id.get(),
                     now.secs(),
                     grabbed,
-                    note.map(SearchNote::as_str)
+                    note.map(SearchNote::as_str),
+                    rejected
                 ])? > 0;
             conn.prepare("DELETE FROM series_search WHERE finished < ?1")?
                 .execute([now.secs().saturating_sub(SEARCH_KEPT_SECS)])?;
