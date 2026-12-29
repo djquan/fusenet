@@ -183,15 +183,11 @@ pub(super) struct Imported {
 }
 
 impl Imported {
-    /// Whether the job's folder goes once the grab is settled. It goes when the listing looked at
-    /// all of it and either every video it lists is in the library (placed now, or by the run
-    /// that a crash cut short before its grab was settled) and an episode has a file, or nothing
-    /// was placed and an episode got no video, which blocks a release whose folder holds nothing
-    /// the library takes: a release with nothing in it is not kept to fill the disk.
+    /// An unmatched video may be the right episode under the wrong name.
+    /// Keep it for manual import. An empty or metadata-only release can go.
     pub(super) fn folder_goes(&self) -> bool {
-        let all_in = !self.leftover && !(self.files.is_empty() && self.found.is_empty());
-        let worthless = self.complete && self.placed == 0 && !self.missing.is_empty();
-        all_in || worthless
+        !self.leftover
+            && (!self.files.is_empty() || !self.found.is_empty() || !self.missing.is_empty())
     }
 }
 
