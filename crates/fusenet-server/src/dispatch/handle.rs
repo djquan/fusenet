@@ -104,6 +104,11 @@ pub(super) enum Command {
         paused: bool,
         reply: Reply<()>,
     },
+    PauseSelected {
+        ids: Vec<NzoId>,
+        paused: bool,
+        reply: Reply<usize>,
+    },
     PauseAll {
         until: Option<Timestamp>,
         reply: Reply<PauseState>,
@@ -285,6 +290,16 @@ impl Dispatcher {
             reply,
         })
         .await
+    }
+
+    /// Pause or resume a selection, skipping jobs that have left the queue.
+    pub(crate) async fn pause_selected(
+        &self,
+        ids: Vec<NzoId>,
+        paused: bool,
+    ) -> Result<usize, DispatchError> {
+        self.ask(|reply| Command::PauseSelected { ids, paused, reply })
+            .await
     }
 
     /// Pauses the whole queue, for good or until `until`, and says the new state.

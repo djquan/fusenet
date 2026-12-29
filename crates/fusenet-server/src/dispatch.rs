@@ -1373,6 +1373,11 @@ impl Actor {
                 self.tick().await;
                 let _ = reply.send(result.map_err(DispatchError::from));
             }
+            Command::PauseSelected { ids, paused, reply } => {
+                let result = self.store.pause_selected(ids, paused).await;
+                self.tick().await;
+                let _ = reply.send(result.map_err(DispatchError::from));
+            }
             Command::PauseAll { until, reply } => {
                 let result = self.store.pause_user(until).await;
                 self.tick().await;

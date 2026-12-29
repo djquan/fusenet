@@ -482,20 +482,16 @@ async fn pause_for(call: &Call<'_>, minutes: i64) -> SabAnswer {
 /// `queue` `pause` and `resume`: the jobs the ids name, and the answer says every id it was given,
 /// as SABnzbd does for ids it does not know.
 async fn pause_jobs(call: &Call<'_>, ids: &[String], pause: bool) -> SabAnswer {
-    let dispatcher = call.app.dispatcher();
-    for id in parsed(ids) {
-        let done = if pause {
-            dispatcher.pause_job(&id).await
-        } else {
-            dispatcher.resume_job(&id).await
-        };
-        if let Err(error) = done
-            && !is_gone(&error)
-        {
-            return dispatch_failed(&error);
-        }
+    let mut seen = std::collections::HashSet::new();
+    let jobs = ids
+        .iter()
+        .filter(|id| seen.insert(id.as_str()))
+        .filter_map(|id| NzoId::parse(id))
+        .collect();
+    match call.app.dispatcher().pause_selected(jobs, pause).await {
+        Ok(_) => act::handled(ids),
+        Err(error) => dispatch_failed(&error),
     }
-    act::handled(ids)
 }
 
 /// `queue` `priority`: each job gets the priority, and the answer is where the last one stands, or

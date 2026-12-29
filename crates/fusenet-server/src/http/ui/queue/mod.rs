@@ -384,18 +384,6 @@ fn known_category(visit: &Visit, name: &str) -> bool {
             .any(|category| category.name == name)
 }
 
-/// Counts a job that was changed, and lets one that is gone pass.
-fn tally(done: &mut usize, result: Result<(), DispatchError>) -> Result<(), DispatchError> {
-    match result {
-        Ok(()) => {
-            *done += 1;
-            Ok(())
-        }
-        Err(error) if is_gone(&error) => Ok(()),
-        Err(error) => Err(error),
-    }
-}
-
 /// `1 job`, `3 jobs`.
 fn jobs(count: usize) -> String {
     format!("{count} job{}", if count == 1 { "" } else { "s" })
@@ -437,17 +425,10 @@ async fn bulk(visit: &Visit, what: Bulk, fields: &[(String, String)]) -> Respons
     let mut done = 0usize;
     let outcome: Result<&str, DispatchError> = async {
         match what {
-            Bulk::Pause => {
-                for id in &ids {
-                    tally(&mut done, dispatcher.pause_job(id).await)?;
-                }
-                Ok("Paused")
-            }
-            Bulk::Resume => {
-                for id in &ids {
-                    tally(&mut done, dispatcher.resume_job(id).await)?;
-                }
-                Ok("Resumed")
+            Bulk::Pause | Bulk::Resume => {
+                let paused = what == Bulk::Pause;
+                done = dispatcher.pause_selected(ids, paused).await?;
+                Ok(if paused { "Paused" } else { "Resumed" })
             }
             Bulk::Priority => {
                 let Some(priority) = value.parse().ok().and_then(Priority::from_number) else {

@@ -159,24 +159,12 @@ pub(super) fn set_priorities(
     priority: Priority,
 ) -> Result<usize, StoreError> {
     let mut range = job::position_range(conn)?;
-    let mut changes = job::Changes::new(conn)?;
-    let mut done = 0;
-    for id in ids {
-        let changed = changes.apply(id, |row| {
-            let position = place_for(range, row, priority);
-            row.set_priority(priority, position)?;
-            Ok(position)
-        });
-        match changed {
-            Ok(position) => {
-                range = (range.0.min(position), range.1.max(position));
-                done += 1;
-            }
-            Err(StoreError::NoSuchJob(_) | StoreError::JobMoved { .. }) => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(done)
+    job::apply_selected(conn, ids, |row| {
+        let position = place_for(range, row, priority);
+        row.set_priority(priority, position)?;
+        range = (range.0.min(position), range.1.max(position));
+        Ok(())
+    })
 }
 
 /// The position `row` takes when it takes `priority`, given the lowest and highest position of the

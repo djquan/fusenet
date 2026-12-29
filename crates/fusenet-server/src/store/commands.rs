@@ -251,6 +251,16 @@ impl Store {
             .await
     }
 
+    /// Change all selected flags before the dispatcher chooses the next job.
+    pub(crate) async fn pause_selected(
+        &self,
+        ids: Vec<NzoId>,
+        paused: bool,
+    ) -> Result<usize, StoreError> {
+        self.sql(move |conn| job::apply_selected(conn, &ids, |row| row.set_paused(paused)))
+            .await
+    }
+
     /// Gives a job a priority, and says how many jobs now run before it. A job that changes
     /// priority goes first among the jobs of a `Force` priority and last among the others.
     pub async fn set_priority(&self, id: &NzoId, priority: Priority) -> Result<u64, StoreError> {

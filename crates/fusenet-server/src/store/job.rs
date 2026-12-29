@@ -472,6 +472,25 @@ pub(super) fn apply<T>(
     Changes::new(conn)?.apply(id, change)
 }
 
+/// Apply an edit to a selection in the same writer command. Skip jobs
+/// that have left the queue. A write failure rolls back the whole command.
+pub(super) fn apply_selected(
+    conn: &Connection,
+    ids: &[NzoId],
+    mut change: impl FnMut(&mut JobRow) -> Result<(), WrongStage>,
+) -> Result<usize, StoreError> {
+    let mut changes = Changes::new(conn)?;
+    let mut done = 0;
+    for id in ids {
+        match changes.apply(id, &mut change) {
+            Ok(()) => done += 1,
+            Err(StoreError::NoSuchJob(_) | StoreError::JobMoved { .. }) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(done)
+}
+
 /// Keep both statements for the duration of one writer command. Each
 /// move still reads the result of any earlier move in the transaction.
 pub(super) struct Changes<'a> {
