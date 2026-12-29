@@ -65,6 +65,11 @@ pub fn verify(password: &str, stored: &str) -> bool {
     ct_eq(&digest, &expected)
 }
 
+/// Whether a saved hash has a form the login verifier can use.
+pub(crate) fn usable_hash(stored: &str) -> bool {
+    parse(stored).is_some()
+}
+
 fn parse(stored: &str) -> Option<(u32, Vec<u8>, Vec<u8>)> {
     let mut parts = stored.split('$');
     if parts.next()? != SCHEME {

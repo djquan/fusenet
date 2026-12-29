@@ -22,8 +22,11 @@ impl Counts {
                     (SELECT count(*) FROM job WHERE phase = 'finished'),
                     (SELECT count(*) FROM series), (SELECT count(*) FROM movie),
                     EXISTS(SELECT 1 FROM job WHERE phase = 'grabbing' OR post_step IS NOT NULL)
-                    OR EXISTS(SELECT 1 FROM movie_grab WHERE settled IS NULL AND placing IS NOT NULL)
-                    OR EXISTS(SELECT 1 FROM series_grab WHERE settled IS NULL AND placing IS NOT NULL)
+                    OR EXISTS(SELECT 1 FROM movie_grab g LEFT JOIN job j USING (nzo_id)
+                              WHERE g.settled IS NULL AND (g.placing IS NOT NULL OR j.outcome = 'completed'))
+                    OR EXISTS(SELECT 1 FROM series_grab g LEFT JOIN job j USING (nzo_id)
+                              WHERE g.settled IS NULL AND (g.placing IS NOT NULL OR j.outcome = 'completed'))
+                    OR EXISTS(SELECT 1 FROM replaced_file WHERE moved IS NULL)
                     OR EXISTS(SELECT 1 FROM meta WHERE key = 'power_loss')",
             [],
             |row| Ok(Self {

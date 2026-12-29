@@ -196,11 +196,11 @@ pub(crate) fn preview(
         (None, _) => Err("Different database version"),
         (_, None) => Err("No checksums"),
         _ if current.queue != 0 => Err("Current queue must be empty"),
-        _ if !checked.password_source => Err("No saved password"),
+        _ if !checked.password_source => Err("No saved password or invalid hash"),
         _ if !ready => Err("NZB folder unavailable"),
         _ if conflict => Err("NZB conflict in the data folder"),
         (Some(saved), _) if saved.in_progress || current.in_progress => {
-            Err("Unfinished import, fetch or recovery")
+            Err("Unfinished import, media move, fetch or recovery")
         }
         (_, Some(sums)) => approve(data, config, &dir, &sums, current),
     };

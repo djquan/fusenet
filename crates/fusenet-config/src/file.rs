@@ -75,19 +75,22 @@ impl ConfigFile {
     /// Check a saved settings file and its local secrets without following paths
     /// back into the live data directory or resolving external credentials.
     pub fn check_backup(settings: &str, secrets: Option<&str>) -> Result<(), ConfigError> {
-        Self::backup_has_password_source(settings, secrets).map(|_| ())
+        Self::backup_password_source(settings, secrets).map(|_| ())
     }
 
-    /// Check both files and report whether they supply a UI password or
-    /// name an external source for one. Never open that source here.
-    pub fn backup_has_password_source(
+    /// Check both files and find the UI password source. A saved local
+    /// value is the fallback. Never open an external source here.
+    pub fn backup_password_source(
         settings: &str,
         secrets: Option<&str>,
-    ) -> Result<bool, ConfigError> {
+    ) -> Result<Option<SecretSource>, ConfigError> {
         let web = Settings::parse(settings)?.web;
         let local = secrets.map(parse_secrets).transpose()?;
-        Ok(web.password_hash.is_some()
-            || local.is_some_and(|keys| keys.contains_key(&WebSecret::PasswordHash)))
+        Ok(web.password_hash.or_else(|| {
+            local?
+                .remove(&WebSecret::PasswordHash)
+                .map(SecretSource::Inline)
+        }))
     }
 
     /// Reads and checks the settings file at `path`, and `<data_dir>/secrets.toml` if there

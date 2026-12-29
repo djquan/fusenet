@@ -6,7 +6,7 @@ use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
-use fusenet_config::MAX_SETTINGS_BYTES;
+use fusenet_config::{ConfigFile, MAX_SETTINGS_BYTES, SecretSource};
 use rusqlite::{Connection, OpenFlags, config::DbConfig};
 
 use super::checksums;
@@ -122,9 +122,13 @@ pub(super) fn checked(
         .then(|| read_text(&secrets, MAX_SETTINGS_BYTES))
         .transpose()
         .map_err(|_| Settings)?;
-    let password_source =
-        fusenet_config::ConfigFile::backup_has_password_source(&config, secrets.as_deref())
-            .map_err(|_| Settings)?;
+    let password_source = match ConfigFile::backup_password_source(&config, secrets.as_deref())
+        .map_err(|_| Settings)?
+    {
+        Some(SecretSource::Inline(hash)) => crate::http::auth::password::usable_hash(hash.expose()),
+        Some(_) => true,
+        None => false,
+    };
 
     let path = dir.join("fusenet.db");
     if !path.symlink_metadata().is_ok_and(|meta| meta.is_file()) {

@@ -288,8 +288,11 @@ pub fn apply(approval: Approval, config: Option<&Path>) -> io::Result<()> {
         undo.record(&data, &stage)?;
         undo.switch(&data, &config, &stage, false)?;
         let file = ConfigFile::open(&config, Env::from_process()).map_err(|_| invalid())?;
+        let snapshot = Snapshot::read(&file).map_err(|_| invalid())?;
         if file.data_dir().canonicalize()? != data
-            || !Snapshot::read(&file).is_ok_and(|s| s.password_set())
+            || !snapshot
+                .password_hash
+                .is_some_and(|hash| crate::http::auth::password::usable_hash(hash.expose()))
         {
             return Err(invalid());
         }
