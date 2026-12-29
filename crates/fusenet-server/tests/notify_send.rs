@@ -759,3 +759,162 @@ async fn a_sound_edit_preserves_retries_and_a_token_change_retires_them() {
     assert_eq!(phone.asked(), 2);
     assert!(phone.trouble().await.is_empty());
 }
+
+#[tokio::test]
+async fn a_mixed_batch_only_includes_each_recipients_own_events() {
+    let route = |name: &str, device: &str, events: &str| {
+        destination(name, &format!("device = \"{device}\"\n{events}"))
+    };
+    let retained = route("Unchanged", "same", FINISHED);
+    let original = [
+        retained.clone(),
+        route("Moved", "old", FINISHED),
+        route("Opted out", "brief", FINISHED),
+        route("Expanded", "expanded", "events = [\"failed\"]"),
+    ]
+    .concat();
+    let mut phone = phone(&original).await;
+    phone.finishes(1).await;
+    phone
+        .happens(Event::download_failed(
+            &nzo(3),
+            "Earlier failure",
+            FailKind::Incomplete,
+        ))
+        .await;
+    let edited = [
+        format!("{retained}sound = \"siren\"\n"),
+        route("Moved", "new", FINISHED),
+        route("Added", "added", FINISHED),
+        route("Expanded", "expanded", "events = [\"failed\",\"finished\"]"),
+    ]
+    .concat();
+    phone.tell(&edited).await;
+    phone
+        .tell(&format!(
+            "{edited}{}",
+            route("Opted out", "brief", FINISHED)
+        ))
+        .await;
+    phone.finishes(2).await;
+    phone.told().await;
+    let messages = phone.messages();
+    assert_eq!(messages.len(), 6);
+    for device in ["same", "new", "added", "brief", "expanded"] {
+        let (_, body) = messages
+            .iter()
+            .filter(|message| message.field("device") == Some(device))
+            .map(said)
+            .find(|(_, body)| body.contains("Job 2"))
+            .unwrap();
+        assert_eq!(body.contains("Job 1"), device == "same", "{device}: {body}");
+    }
+    assert!(
+        messages
+            .iter()
+            .any(|message| message.field("device") == Some("expanded")
+                && said(message).1.contains("Earlier failure"))
+    );
+}
+
+#[tokio::test]
+async fn the_batching_window_keeps_its_original_audience_across_a_restart() {
+    let config = [
+        destination("Original", &format!("{FINISHED}\ndevice = \"old\"")),
+        destination("Unchanged", &format!("{FINISHED}\ndevice = \"same\"")),
+    ]
+    .concat();
+    let phone = phone(&config).await;
+    phone.finishes(1).await;
+    drop(phone.notify);
+    let stopped = phone.world.stop().await;
+    let file = stopped.dir.path().join("config.toml");
+    let changed = std::fs::read_to_string(&file)
+        .unwrap()
+        .replace("device = \"old\"", "device = \"new\"");
+    std::fs::write(&file, changed).unwrap();
+    let running = crate::series_watch_kit::Running::open(stopped.dir.path()).await;
+    running
+        .clock
+        .advance(stopped.now + 31 - running.clock.now().secs());
+    let mut notify = Notify::new(running.app.clone());
+    assert!(notify.step().await);
+    let messages = phone.pushover.messages();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].field("device"), Some("same"));
+    drop(notify);
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn an_event_before_any_subscription_is_never_sent_to_a_new_destination() {
+    let mut phone = phone("").await;
+    phone.finishes(1).await;
+    phone.tell(&destination("New", FINISHED)).await;
+    phone.told().await;
+    assert_eq!(phone.asked(), 0);
+    phone.finishes(2).await;
+    phone.told().await;
+    assert_eq!(phone.messages().len(), 1);
+    assert_eq!(said(&phone.messages()[0]).1, "Job 2");
+}
+
+#[tokio::test]
+async fn quiet_hours_do_not_resurrect_a_disk_warning_when_space_is_free_again() {
+    let mut phone = phone(&destination(
+        "Evening",
+        "events = [\"attention\"]\nquiet_start = \"22:00\"\nquiet_end = \"07:00\"",
+    ))
+    .await;
+    move_to(&phone, 23, 0);
+    phone.world.store.set_disk_pause(true).await.unwrap();
+    phone.step().await;
+    phone.told().await;
+    assert_eq!(phone.waiting().await, 1);
+    phone.world.store.set_disk_pause(false).await.unwrap();
+    move_to(&phone, 7, 0);
+    phone.step().await;
+    assert_eq!(phone.asked(), 0);
+    assert_eq!(phone.waiting().await, 0);
+}
+
+#[tokio::test]
+async fn the_library_notifies_on_a_changed_summary_and_shows_it_once_in_the_digest() {
+    let immediate = destination("Now", "events = [\"attention\"]");
+    let daily = destination(
+        "Daily",
+        "events = [\"attention\"]\ndigest_at = \"07:00\"\ndevice = \"daily\"",
+    );
+    let mut phone = phone(&[immediate, daily].concat()).await;
+    move_to(&phone, 6, 0);
+    for (offline, count) in [(false, 1), (true, 2), (true, 2)] {
+        let issues = usize::from(!offline);
+        let schedule = serde_json::json!({
+            "at":"02:00", "requested":false,
+            "last": {"started": phone.world.now(), "roots": [{
+                "source":"series","id":null,"path":phone.world.library,
+                "checked":0,"issues":issues,"missing":issues,"duplicates":0,
+                "imports":0,"partial":false,"unavailable":offline
+            }]}
+        });
+        phone
+            .world
+            .store
+            .set_meta(
+                fusenet_server::store::MetaKey::LibraryCheck,
+                schedule.to_string(),
+            )
+            .await
+            .unwrap();
+        phone.told().await;
+        phone.told().await;
+        assert_eq!(phone.asked(), count);
+    }
+    move_to(&phone, 7, 0);
+    phone.step().await;
+    let sent = phone.messages();
+    assert_eq!(sent.len(), 3);
+    assert_eq!(sent[2].field("device"), Some("daily"));
+    assert_eq!(said(&sent[2]), ("Library check", "1 unavailable"));
+    assert_eq!(phone.waiting().await, 0);
+}
