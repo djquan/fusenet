@@ -40,6 +40,28 @@ class PageComparison(unittest.TestCase):
                 second.start()
             self.assertEqual(first.get("/ping")[0], 200)
 
+    def test_pause_comparison_resumes_every_job_after_the_warm_up(self):
+        release = pages.REPO / "target/release"
+        with contextlib.ExitStack() as stack:
+            scratch = Path(stack.enter_context(tempfile.TemporaryDirectory()))
+            fakes = pages.Fakes(release / "examples", scratch)
+            stack.callback(fakes.stop)
+            app = pages.App("base", release / "fusenet", scratch / "base", pages.ports(1)[0], fakes)
+            stack.callback(app.stop)
+            app.configure()
+            app.start()
+            pages.add_queue(app)
+            app.stop()
+            results = {}
+            with contextlib.redirect_stdout(io.StringIO()):
+                pages.part_pause(SimpleNamespace(settle=0, rounds=1), [app], results)
+            row = results["pause"]["base"]
+            self.assertEqual(row["jobs"], pages.QUEUED)
+            self.assertEqual(len(row["ms"]), 1)
+            app.start()
+            jobs = app.api(mode="queue", limit=0)["queue"]["slots"]
+            self.assertEqual([job["status"] for job in jobs], ["Queued"] * pages.QUEUED)
+
     def test_each_calendar_is_read_with_the_key_of_its_own_server(self):
         release = pages.REPO / "target/release"
         with contextlib.ExitStack() as stack:
