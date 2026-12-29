@@ -16,7 +16,7 @@ use rustix::fs::{AtFlags, statat, unlinkat};
 use rustix::io::Errno;
 use sha2::{Digest, Sha256};
 
-use super::files::entry::{Entry, identity};
+use super::files::entry::{Entry, identity, same_after_move};
 use super::files::{list_open, video_extension};
 use super::step::{Reach, Stopped};
 use super::{INCOMING, Library, REPLACED};
@@ -261,28 +261,34 @@ impl Plan {
         ))
     }
 
+    fn published(&self, stamp: &str) -> io::Result<bool> {
+        let info = self.destination(false)?.info()?;
+        Ok(info.nlink() == 1 && same_after_move(stamp, &identity(&info)))
+    }
+
     fn place(&self, resume: bool) -> io::Result<bool> {
         let to = self.destination(true)?;
         if let Some(copy) = &self.request.copied {
             if resume && to.moved_here(copy) {
                 to.sync_folder()?;
-                return Ok(true);
+                return self.published(copy);
             }
             // An unpublished, unnamed copy disappeared with its process.
             return Err(io::ErrorKind::CrossesDevices.into());
         }
-        let from = self.source()?;
         let stamp = &self.chosen().identity;
         if resume && to.moved_here(stamp) {
-            // A filesystem without no-replace rename can leave a second name.
-            match from.info() {
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Ok(info) if info.nlink() == 2 && from.moved_here(stamp) => {
-                    unlinkat(&from.folder, from.name, AtFlags::empty())?;
+            // The old name may already have been reused. Only touch it
+            // when a link-based publication left two names for our file.
+            if to.info()?.nlink() == 2 {
+                let from = self.source()?;
+                if !from.moved_here(stamp) {
+                    return Ok(false);
                 }
-                _ => return Ok(false),
+                unlinkat(&from.folder, from.name, AtFlags::empty())?;
             }
         } else {
+            let from = self.source()?;
             if identity(&from.info()?) != *stamp {
                 return Ok(false);
             }
@@ -290,7 +296,7 @@ impl Plan {
             crash_point!("after_manual_move");
         }
         to.sync_folder()?;
-        Ok(self.destination(false)?.moved_here(stamp))
+        self.published(stamp)
     }
 }
 

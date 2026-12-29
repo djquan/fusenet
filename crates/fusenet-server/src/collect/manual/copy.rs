@@ -77,7 +77,7 @@ pub(super) async fn run(store: &Store, plan: &mut Plan) -> Result<bool, StoreErr
         linkat(CWD, name, &to.folder, to.name, AtFlags::SYMLINK_FOLLOW)?;
         crash_point!("after_manual_move");
         to.sync_folder()?;
-        Ok(checked.destination(false)?.moved_here(&stamp))
+        checked.published(&stamp)
     })
     .await
     .map_err(io::Error::other)??;
@@ -91,9 +91,7 @@ pub(super) async fn cleanup(plan: Plan) {
             return Ok(());
         };
         let from = plan.source()?;
-        if plan.destination(false)?.moved_here(stamp)
-            && identity(&from.info()?) == plan.chosen().identity
-        {
+        if plan.published(stamp)? && identity(&from.info()?) == plan.chosen().identity {
             unlinkat(&from.folder, from.name, AtFlags::empty())?;
             from.sync_folder()?;
         }
