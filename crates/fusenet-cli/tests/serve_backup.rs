@@ -608,3 +608,55 @@ async fn backup_checks_the_end_of_a_large_nzb_and_never_publishes_a_damaged_copy
     assert_eq!(failed.text(), FAILED);
     assert_eq!(names(&backups(&serve)).len(), 1);
 }
+
+#[tokio::test]
+async fn offline_verification_checks_the_structure_for_the_saved_version_without_migrating() {
+    let serve = Serve::start("backup-structure", Opts::default()).await;
+    let dir = made(&call(&serve, "mode=config&name=create_backup").await.text());
+    let db = dir.join("fusenet.db");
+    let report = verify_backup(&dir);
+    assert_eq!(report["queued_nzbs"], 0);
+    let version = report["schema"].as_i64().unwrap();
+
+    // Each change leaves a valid SQLite file and an empty queue.
+    let pristine = std::fs::read(&db).unwrap();
+    for edit in [
+        "DROP TABLE warning",
+        "ALTER TABLE warning RENAME COLUMN text TO other",
+        "DROP TRIGGER reset_failure",
+    ] {
+        let writer = rusqlite::Connection::open(&db).unwrap();
+        writer.execute_batch(edit).unwrap();
+        drop(writer);
+        assert_eq!(verify_backup(&dir)["error"], "database", "{edit}");
+        std::fs::write(&db, &pristine).unwrap();
+    }
+
+    let writer = rusqlite::Connection::open(&db).unwrap();
+    writer
+        .pragma_update(None, "user_version", version + 1)
+        .unwrap();
+    drop(writer);
+    assert_eq!(verify_backup(&dir)["error"], "newer_schema");
+
+    std::fs::remove_file(&db).unwrap();
+    database_of_version_13(&db);
+    let before = support::sha256_file(&db);
+    let report = verify_backup(&dir);
+    assert_eq!(report["valid"], true, "{report}");
+    assert_eq!(report["schema"], 13);
+    assert_eq!(support::sha256_file(&db), before);
+}
+
+#[tokio::test]
+async fn offline_verification_refuses_a_link_in_place_of_an_empty_queue_directory() {
+    let serve = Serve::start("backup-empty-nzb", Opts::default()).await;
+    let dir = made(&call(&serve, "mode=config&name=create_backup").await.text());
+    let nzbs = dir.join("nzb");
+    assert!(!nzbs.exists());
+    std::os::unix::fs::symlink("missing", &nzbs).unwrap();
+    assert_eq!(verify_backup(&dir)["error"], "queue");
+    std::fs::remove_file(&nzbs).unwrap();
+    std::fs::create_dir(&nzbs).unwrap();
+    assert_eq!(verify_backup(&dir)["valid"], true);
+}
