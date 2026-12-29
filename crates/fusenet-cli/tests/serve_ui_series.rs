@@ -4897,10 +4897,44 @@ async fn a_crash_during_manual_import_resumes_only_the_confirmed_video() {
         };
         assert_eq!(pending(&world), 1);
         world.stack.serve.set_env("FUSENET_CRASH_AT", "");
+        if cross && point == "after_manual_move" {
+            // The destination can be offline for a restart. A different grab
+            // proves that the watcher ran and was free to settle other jobs.
+            let missing = "SABnzbd_nzo_deadbeef";
+            let owner: i64 = world
+                .db()
+                .query_row(
+                    "SELECT series FROM episode WHERE id=?1",
+                    [original_episode],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            world.grab_of_a_job_that_is_gone(owner, world.episode(owner, 2, 1), missing, "Gone");
+            let offline = library.with_extension("away");
+            fs::rename(&library, &offline).unwrap();
+            world.stack.serve.restart().await;
+            support::eventually("other grabs still settle with a library offline", || {
+                world.is_settled(missing)
+            })
+            .await;
+            let waiting = pending(&world);
+            let html = world
+                .get(&format!("/system/recover?job={job}"))
+                .await
+                .text();
+            assert!(world.stack.serve.stop().await.success());
+            fs::rename(&offline, &library).unwrap();
+            assert_eq!(waiting, 1, "a missing mount cannot cancel the claim");
+            assert!(html.contains("Import pending") && !html.contains("id=\"preview-import\""));
+            // Someone has republished a different video under the old name.
+            // Only the verified copy goes in the catalogue.
+            fs::write(&first, b"another download").unwrap();
+        }
         world.stack.serve.restart().await;
         tokio::time::timeout(Duration::from_secs(90), async {
             let mut poll = tokio::time::interval(Duration::from_millis(25));
-            while pending(&world) != 0 || first.exists() {
+            while pending(&world) != 0 || first.exists() && !(cross && point == "after_manual_move")
+            {
                 poll.tick().await;
             }
         })
@@ -4914,7 +4948,11 @@ async fn a_crash_during_manual_import_resumes_only_the_confirmed_video() {
             .unwrap();
         assert_eq!(fs::read(library.join(file)).unwrap(), original);
         assert_eq!(fs::read(second).unwrap(), other);
-        assert!(!first.exists());
+        if cross && point == "after_manual_move" {
+            assert_eq!(fs::read(first).unwrap(), b"another download");
+        } else {
+            assert!(!first.exists());
+        }
         assert_eq!(
             world
                 .get("/system/status")
