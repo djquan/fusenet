@@ -57,6 +57,11 @@
 {% if let Some(query) = entry.similar.as_ref() %}{% call f::similar(chrome.base, query) %}{% endcall %}{% endif %}
 {% if let Some(script) = entry.script.as_ref() %}{% if script.log.is_empty() %}<p class="entry-script" data-f="script">Script: {{ script.line }}</p>{% else %}<details class="entry-script" data-f="script"><summary>Script: {{ script.line }}</summary><pre class="script-log" data-f="script-log">{{ script.log }}</pre></details>{% endif %}{% endif %}
 {% let stages = entry.shown_stages() %}{% if !stages.is_empty() %}<ol class="stages">{% for stage in stages %}<li><b>{{ stage.name }}</b>{% for action in stage.actions %}<span>{{ action }}</span>{% endfor %}</li>{% endfor %}</ol>{% endif %}
+<div class="entry-browse">
+<button class="btn btn--quiet" type="button" data-browse="newer">Newer</button>
+<button class="btn btn--quiet" type="button" data-browse="older">Older</button>
+<button class="btn" type="button" data-browse="close">Close</button>
+</div>
 </div>
 </details>
 </li>{% endfor %}</ol>

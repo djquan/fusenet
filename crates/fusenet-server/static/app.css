@@ -3524,6 +3524,120 @@ progress::-moz-progress-bar {
   }
 }
 
+/* History keeps native disclosures. On an inner screen, their contents
+   share a column beside the list. No cloned fields or duplicate job IDs. */
+.entry-browse {
+  display: none;
+}
+
+@media (width <= 72rem) {
+  .can-browse .entry-browse {
+    display: flex;
+    gap: var(--space-1);
+    position: sticky;
+    bottom: var(--tab-bar, 0px);
+    padding-block: var(--space-1);
+    background: var(--panel);
+    border-top: 1px solid var(--rule);
+  }
+
+  .entry-browse .btn {
+    flex: 1;
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    padding-inline: var(--space-1);
+    min-height: 2.75rem;
+    font-size: var(--text-small);
+  }
+
+  .entry-detail {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .entry-detail :is(button, a, summary) {
+    scroll-margin-block: 3.5rem;
+  }
+}
+
+#history.inspect {
+  position: relative;
+  min-height: calc(100dvh - var(--tab-bar, 0px) - 2rem);
+  padding-inline-end: calc(48% + var(--space-4));
+}
+
+.inspect > .entry {
+  padding-block: var(--space-2);
+}
+
+.inspect .entry-id {
+  display: contents;
+}
+
+.inspect .row-name {
+  grid-area: 1 / 1 / 2 / -1;
+}
+
+.inspect .entry .row-facts {
+  grid-area: 2 / 1;
+  overflow: hidden;
+  max-height: 3lh;
+  align-self: center;
+}
+
+.inspect .entry > .row-actions,
+.inspect .entry-panel > summary {
+  margin-block: 0;
+  align-self: center;
+}
+
+.inspect .entry > .row-actions {
+  grid-area: 2 / 3;
+}
+
+.inspect .entry-panel {
+  grid-row: 1 / 3;
+}
+
+.inspect .entry-panel > summary {
+  grid-area: 2 / 2;
+}
+
+.inspect .entry > .row-actions > .btn,
+.inspect .entry-panel > summary {
+  padding-inline: var(--space-2);
+}
+
+.inspect .entry:has(.entry-panel[open]) {
+  background: var(--selected);
+  box-shadow: inset 0 -2px var(--signal);
+}
+
+.inspect .entry-panel[open]::details-content {
+  position: absolute;
+  inset: 0 0 0 52%;
+  grid-area: auto;
+}
+
+.inspect .entry-detail {
+  position: sticky;
+  top: var(--space-2);
+  margin: 0;
+  max-height: calc(100dvh - var(--tab-bar, 0px) - 2rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-left-color: var(--signal);
+}
+
+.inspect .entry-browse {
+  bottom: 0;
+}
+
+.inspect :is(.facts > div, .stages li) {
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-1);
+}
+
 /* Settings and System: forms and facts in the same rules-not-cards vocabulary as the Queue. A
    section is a rule with a heading over it; the lit fuse is reused for how full a disk is. */
 

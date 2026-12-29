@@ -32,6 +32,7 @@
     Notifications: 'Notificaciones', Status: 'Estado', Log: 'Registro', Orphans: 'Huérfanos',
     Wanted: 'Pendientes', Upcoming: 'Próximos', Library: 'Biblioteca', Calendar: 'Calendario',
     Save: 'Guardar', Cancel: 'Cancelar', Add: 'Añadir', Remove: 'Quitar', Edit: 'Editar',
+    Newer: 'Reciente', Older: 'Anterior',
     Delete: 'Eliminar', Close: 'Cerrar', Yes: 'Sí', No: 'No', Back: 'Volver',
     Pause: 'Pausar', Resume: 'Reanudar', Retry: 'Reintentar', Refresh: 'Actualizar',
     Details: 'Detalles', Keep: 'Conservar', Replace: 'Reemplazar', Grab: 'Descargar',
@@ -1186,6 +1187,67 @@
         .finally(() => answered(ids, frames.get(queueList) ?? 0));
     });
     refresh();
+  }
+
+  // Keep the same details, including the result of a check in progress, on
+  // either side of a fold. Multiple open desktop entries stay inline.
+  if (document.getElementById('history')) {
+    body.classList.add('can-browse');
+    const split = matchMedia('(min-width: 680px) and (min-width: 34rem) and (max-width: 72rem)');
+    const inspect = () => {
+      const list = document.getElementById('history');
+      if (!list) return;
+      const open = list.querySelectorAll('.entry-panel[open]');
+      list.classList.toggle('inspect', split.matches && open.length === 1 && CSS.supports('selector(::details-content)'));
+      for (const panel of open) {
+        const row = panel.closest('.entry');
+        panel.querySelector('[data-browse=newer]').disabled = !row.previousElementSibling;
+        panel.querySelector('[data-browse=older]').disabled = !row.nextElementSibling;
+      }
+    };
+    const showEntry = panel => {
+      const summary = panel.querySelector('summary');
+      const box = summary.getBoundingClientRect();
+      if (box.top < 0 || box.bottom > innerHeight * .65) {
+        summary.scrollIntoView({ block: 'center', behavior: 'instant' });
+      }
+    };
+    body.addEventListener('toggle', ({ target }) => {
+      if (!target.matches('.entry-panel')) return;
+      inspect();
+      if (target.open && split.matches && target.contains(document.activeElement)) showEntry(target);
+    }, true);
+    body.addEventListener('click', event => {
+      const summary = event.target.closest('.entry-panel > summary');
+      if (summary && !summary.parentElement.open && split.matches) {
+        for (const panel of document.querySelectorAll('.entry-panel[open]')) panel.open = false;
+      }
+      const button = event.target.closest('[data-browse]');
+      if (!button) return;
+      const row = button.closest('.entry');
+      const direction = button.dataset.browse;
+      const other = direction === 'older' ? row.nextElementSibling : row.previousElementSibling;
+      const next = direction === 'close' ? row : other;
+      if (!next) return;
+      row.querySelector('.entry-panel').open = false;
+      const panel = next.querySelector('.entry-panel');
+      panel.open = next !== row;
+      inspect();
+      panel.querySelector('summary').focus({ preventScroll: true });
+      showEntry(panel);
+      if (panel.open) panel.querySelector('.entry-detail').scrollTop = 0;
+    });
+    let width = innerWidth;
+    window.addEventListener('resize', () => {
+      if (width === innerWidth) return;
+      width = innerWidth;
+      inspect();
+      const panels = document.querySelectorAll('.entry-panel[open]');
+      const panel = document.activeElement.closest('.entry-panel[open]') || (panels.length === 1 && panels[0]);
+      if (panel) showEntry(panel);
+    });
+    body.addEventListener('htmx:load', inspect);
+    inspect();
   }
 
   // History changed while its list was being fetched: the list says at which count of the changes

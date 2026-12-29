@@ -118,6 +118,13 @@ failed downloads shown on that page. New failures and other pages stay visible.
 
 Reading History leaves alerts in place. A retry, archiving or deleting the job, or a successful replacement in a watched library clears the alert. For a failed pack, all affected episodes need replacements. Downloads without a library match stay visible until you act on them.
 
+### Review jobs on a folding phone
+
+Open **History → Details**. On an inner screen with room for both panes, the
+selected job stays beside the list. Folding back puts its details under the
+same job. **Newer** and **Older** move within the current page. **Close**
+returns focus to the job. Several entries opened on a desktop stay inline.
+
 ## See what happened to a title
 
 Open a movie or series and choose **Activity**. The newest 50 events include
