@@ -62,17 +62,23 @@ pub struct Video {
 /// is not followed and is no video. A sample is left out. A missing job folder has no videos.
 /// A link in its place is an error so the import waits for the real folder.
 pub fn list_videos(root: &Path) -> io::Result<Listing> {
+    match rustix::fs::open(root, FOLDER, Mode::empty()) {
+        Ok(folder) => list_open(root, &folder),
+        Err(Errno::NOENT) => Ok(Listing {
+            videos: Vec::new(),
+            complete: true,
+        }),
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub(super) fn list_open(root: &Path, folder: &OwnedFd) -> io::Result<Listing> {
     let mut listing = Listing {
         videos: Vec::new(),
         complete: true,
     };
-    let folder = match rustix::fs::open(root, FOLDER, Mode::empty()) {
-        Ok(folder) => folder,
-        Err(Errno::NOENT) => return Ok(listing),
-        Err(error) => return Err(error.into()),
-    };
     let mut looked = 0;
-    visit(&folder, root, root, 0, &mut looked, &mut listing)?;
+    visit(folder, root, root, 0, &mut looked, &mut listing)?;
     listing.videos.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(listing)
 }

@@ -38,6 +38,9 @@ pub(crate) struct Request {
     pub video: usize,
     pub target: String,
     pub check: String,
+    /// Set only by the server before publishing a copy to another disk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copied: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -267,20 +270,25 @@ impl Store {
             .await
     }
 
-    pub(crate) async fn begin_import(
+    pub(crate) async fn claim_import(
         &self,
         from: Source,
         to: Target,
         path: String,
         request: Request,
+        previous: Option<Request>,
     ) -> Result<bool, StoreError> {
         self.sql(move |conn| {
             if !allowed(conn, &from, &to, &path)? {
                 return Ok(false);
             }
             Ok(conn.execute(
-                "UPDATE manual_import SET pending=?2 WHERE nzo_id=?1 AND pending IS NULL",
-                params![from.job.as_str(), encode(&request)?],
+                "UPDATE manual_import SET pending=?2 WHERE nzo_id=?1 AND pending IS ?3",
+                params![
+                    from.job.as_str(),
+                    encode(&request)?,
+                    previous.as_ref().map(encode).transpose()?
+                ],
             )? == 1)
         })
         .await

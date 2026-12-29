@@ -2,6 +2,9 @@
 //! The preview and confirmation build the same path from the catalogue.
 //! A committed request bridges the no-replace move and the catalogue write.
 
+#[cfg(target_os = "linux")]
+mod copy;
+
 use std::ffi::OsStr;
 use std::io;
 use std::os::unix::fs::MetadataExt;
@@ -12,7 +15,7 @@ use rustix::io::Errno;
 use sha2::{Digest, Sha256};
 
 use super::files::entry::{Entry, identity};
-use super::files::{list_videos, video_extension};
+use super::files::{list_open, video_extension};
 use super::step::{Reach, Stopped};
 use super::{INCOMING, Library, REPLACED};
 use crate::app::AppState;
@@ -33,7 +36,8 @@ fn candidates(folder: &Path) -> io::Result<Vec<Candidate>> {
         return Ok(Vec::new());
     }
     let mut candidates = Vec::new();
-    for video in list_videos(folder)?.videos {
+    let directory = super::inventory::directory(folder)?;
+    for video in list_open(folder, &directory)?.videos {
         let Ok(path) = video.path.strip_prefix(folder) else {
             continue;
         };
@@ -191,6 +195,7 @@ pub(crate) async fn plan(
             video,
             target,
             check,
+            copied: None,
         },
     }))
 }
@@ -234,9 +239,17 @@ impl Plan {
     }
 
     fn place(&self, resume: bool) -> io::Result<bool> {
+        let to = self.destination(true)?;
+        if let Some(copy) = &self.request.copied {
+            if resume && to.moved_here(copy) {
+                to.sync_folder()?;
+                return Ok(true);
+            }
+            // An unpublished, unnamed copy disappeared with its process.
+            return Err(io::ErrorKind::CrossesDevices.into());
+        }
         let from = self.source()?;
         let stamp = &self.chosen().identity;
-        let to = self.destination(true)?;
         if resume && to.moved_here(stamp) {
             // A filesystem without no-replace rename can leave a second name.
             match from.info() {
@@ -281,11 +294,12 @@ pub(crate) async fn apply(
             return Ok(None);
         }
         if !store
-            .begin_import(
+            .claim_import(
                 plan.from.clone(),
                 plan.to.clone(),
                 plan.path.clone(),
                 request,
+                None,
             )
             .await?
         {
@@ -304,16 +318,40 @@ async fn commit(app: &AppState, plan: Plan, resume: bool) -> Result<Option<Targe
     let moved = tokio::task::spawn_blocking(move || check.place(resume))
         .await
         .map_err(io::Error::other)?;
+    #[cfg(target_os = "linux")]
+    let (plan, moved) = match moved {
+        Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
+            let mut plan = plan;
+            let result = match copy::run(store, &mut plan).await {
+                Ok(result) => Ok(result),
+                Err(StoreError::Io(error)) => Err(error),
+                Err(other) => return Err(other),
+            };
+            (plan, result)
+        }
+        other => (plan, other),
+    };
     let job = plan.from.job.clone();
     match moved {
         Ok(true) => {
             plan.library.note(store).await?;
             let now = app.indexers().clock().now();
             if store
-                .finish_import(plan.from, plan.to.clone(), plan.path, plan.request, now)
+                .finish_import(
+                    plan.from.clone(),
+                    plan.to.clone(),
+                    plan.path.clone(),
+                    plan.request.clone(),
+                    now,
+                )
                 .await?
             {
-                return Ok(Some(plan.to));
+                let target = plan.to.clone();
+                #[cfg(target_os = "linux")]
+                if plan.request.copied.is_some() {
+                    copy::cleanup(plan).await;
+                }
+                return Ok(Some(target));
             }
         }
         Ok(false) => {}
@@ -329,9 +367,10 @@ pub(crate) async fn resume(app: &AppState, kind: LibraryKind) -> Result<(), Stor
     let store = app.store();
     for (job, request) in store.pending_imports(kind).await? {
         if let Some(from) = store.unfiled_job(job.clone()).await?
-            && let Some(plan) = plan(app, from, request.video, request.target.clone()).await?
-            && plan.request == request
+            && let Some(mut plan) = plan(app, from, request.video, request.target.clone()).await?
+            && plan.request.check == request.check
         {
+            plan.request.copied = request.copied;
             commit(app, plan, true).await?;
         } else {
             store.cancel_import(job).await?;

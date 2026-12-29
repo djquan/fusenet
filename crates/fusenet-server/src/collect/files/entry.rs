@@ -11,7 +11,7 @@ use rustix::fs::{
 };
 use rustix::io::Errno;
 
-use crate::unfollowed::{FOLDER, PASSAGE, READ, regular};
+use crate::unfollowed::{FOLDER, READ, regular};
 
 /// A rename changes ctime. Check it too except when identifying the same
 /// file immediately after a move or resuming an interrupted move.
@@ -58,8 +58,12 @@ impl<'a> Entry<'a> {
         })
     }
 
+    pub(crate) fn file(&self) -> io::Result<File> {
+        regular(openat(&self.folder, self.name, READ, Mode::empty())?)
+    }
+
     pub(crate) fn info(&self) -> io::Result<Metadata> {
-        regular(openat(&self.folder, self.name, READ, Mode::empty())?)?.metadata()
+        self.file()?.metadata()
     }
 
     pub(crate) fn moved_here(&self, before: &str) -> bool {
@@ -105,13 +109,7 @@ impl<'a> Entry<'a> {
     /// Only the destination below the existing library root can be made.
     pub(crate) fn checked(root: &Path, path: &'a Path, create: bool) -> io::Result<Self> {
         let invalid = io::ErrorKind::InvalidInput;
-        let mut folder = open("/", PASSAGE, Mode::empty())?;
-        for part in root.strip_prefix("/").map_err(|_| invalid)?.components() {
-            let Component::Normal(name) = part else {
-                return Err(invalid.into());
-            };
-            folder = openat(&folder, name, PASSAGE, Mode::empty())?;
-        }
+        let mut folder = crate::collect::inventory::directory(root)?;
         for part in path.parent().ok_or(invalid)?.components() {
             let Component::Normal(name) = part else {
                 return Err(invalid.into());

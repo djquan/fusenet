@@ -221,6 +221,7 @@ pub async fn run(
                 video,
                 target: field(fields, "target").to_owned(),
                 check: field(fields, "check").to_owned(),
+                copied: None,
             };
             manual::apply(v.app.clone(), job.clone(), request)
                 .await
