@@ -337,7 +337,7 @@ fn sync_folder(folder: &Path) -> io::Result<()> {
 }
 
 /// Whether the filesystem says that it does not have what was asked of it.
-fn has_no(error: &io::Error) -> bool {
+pub(super) fn has_no(error: &io::Error) -> bool {
     let errors = [Errno::INVAL, Errno::NOSYS, Errno::NOTSUP, Errno::OPNOTSUPP];
     Errno::from_io_error(error).is_some_and(|error| errors.contains(&error))
 }

@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 
 use fusenet_server::collect::{INCOMING, REPLACED};
+use fusenet_server::domain::{EpisodeId, SeriesId};
 use fusenet_testserver::FakeShow;
 use fusenet_tv::Resolution;
 
@@ -42,6 +43,14 @@ async fn crash_child() {
     let now: i64 = std::env::var(NOW).unwrap().parse().unwrap();
     let mut running = Running::open(Path::new(&dir)).await;
     running.clock.advance(now - running.clock.now().secs());
+    if std::env::var("FUSENET_CRASH_AT").is_ok_and(|point| point.starts_with("after_undo_")) {
+        running
+            .app
+            .series()
+            .undo_upgrade(SeriesId::new(1), EpisodeId::new(1), 1)
+            .await
+            .unwrap();
+    }
     assert!(running.watch.step().await);
     running.stop().await;
     println!("done");
@@ -309,6 +318,41 @@ async fn survives(kind: Kind, point: &str) {
     scene.ended(point);
     lived(&step(&scene.world, now + 120, None), point);
     scene.ended(point);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn undo_upgrade_resumes_before_and_after_the_move_and_after_the_store_commits() {
+    for point in ["after_undo_claim", "after_undo_move", "after_undo_commit"] {
+        interrupted_undo(point).await;
+    }
+}
+
+async fn interrupted_undo(point: &str) {
+    let scene = scene(Kind::Better).await;
+    let now = scene.world.now;
+    lived(&step(&scene.world, now, None), "the upgrade");
+    scene.ended("the upgrade");
+    died(&step(&scene.world, now + 60, Some(point)), point);
+    let swap = &scene.swaps[0];
+    if point == "after_undo_claim" {
+        scene.ended(point);
+    } else {
+        assert_eq!(scene.season(), [swap.old.clone(), swap.new.clone()].into());
+        let file = if point == "after_undo_move" {
+            &swap.new
+        } else {
+            &swap.old
+        };
+        assert_eq!(scene.recorded()[0].0, Path::new(SEASON).join(&file.0));
+    }
+    lived(&step(&scene.world, now + 120, None), "finish the undo");
+    assert_eq!(scene.recorded()[0].0, Path::new(SEASON).join(&swap.old.0));
+    lived(&step(&scene.world, now + 180, None), "retire the upgrade");
+    assert_eq!(scene.season(), [swap.old.clone()].into());
+    assert_eq!(
+        scene.replaced(),
+        [(format!("2/{}", swap.new.0), swap.new.1.clone())].into()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

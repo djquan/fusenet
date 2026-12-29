@@ -209,6 +209,106 @@ fn told(w: &World) -> i64 {
 // Upgrades.
 
 #[tokio::test]
+async fn undo_upgrade_restores_the_episode_once_and_closes_its_upgrade_window() {
+    let (mut w, id, _) = with_1080_fetched().await;
+    let episode = pilot(&w, id).await;
+    w.step().await;
+    let series = w.app.series();
+    let undo = || series.undo_upgrade(id, episode, 1);
+    assert!(
+        !series
+            .undo_upgrade(SeriesId::new(99), episode, 1)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !series
+            .undo_upgrade(id, EpisodeId::new(99), 1)
+            .await
+            .unwrap()
+    );
+    assert!(!series.undo_upgrade(id, episode, 99).await.unwrap());
+    assert_eq!(w.library_files(), [PILOT_1080]);
+    let (a, b) = tokio::join!(undo(), undo());
+    assert_ne!(a.unwrap(), b.unwrap(), "only one click takes effect");
+    assert_eq!(w.library_files(), [PILOT_720]);
+    assert_eq!(library_bytes(&w, PILOT_720), w.video(P720));
+    assert_eq!(
+        replaced(&w),
+        [(format!("2/{}", name_of(PILOT_1080)), w.video(P1080))]
+    );
+    assert_eq!(recorded(&w, id).await, [(1, PILOT_720.into(), 10_000)]);
+    let row = w
+        .store
+        .series_episodes(id)
+        .await
+        .unwrap()
+        .unwrap()
+        .episodes
+        .remove(0);
+    assert_eq!(row.file.unwrap().quality.resolution, Resolution::R720);
+    assert_eq!(row.age.first, None);
+    assert!(row.age.placed);
+    assert_eq!(row.age.revision, 1);
+    assert_eq!(row.age.replace_asked, None);
+    let release: String = w.sql(|c| {
+        c.query_row(
+            "SELECT file_release FROM episode WHERE id=?1",
+            [episode.get()],
+            |r| r.get(0),
+        )
+        .unwrap()
+    });
+    assert_eq!(release, title(P720));
+    list(&w, &[P1080, PROPER]);
+    feed(&mut w).await;
+    w.advance(DAY);
+    w.step().await;
+    assert_eq!(w.downloaded(), [title(P720), title(P1080)]);
+    assert_eq!(w.library_files(), [PILOT_720]);
+    w.advance(6 * DAY);
+    w.step().await;
+    assert!(replaced(&w).is_empty());
+    assert_eq!(library_bytes(&w, PILOT_720), w.video(P720));
+}
+
+#[tokio::test]
+async fn undo_upgrade_refuses_an_occupied_name_a_linked_season_and_a_shared_current_file() {
+    let (mut w, id, _) = with_1080_fetched().await;
+    w.step().await;
+    let episode = pilot(&w, id).await;
+    let series = w.app.series();
+    let undo = || series.undo_upgrade(id, episode, 1);
+    let old = w.library.join(PILOT_720);
+    fs::write(&old, w.video(P720)).unwrap();
+    assert!(
+        !undo().await.unwrap(),
+        "a different file with the same bytes"
+    );
+    assert_eq!(fs::read(&old).unwrap(), w.video(P720));
+    fs::remove_file(&old).unwrap();
+    let season = w.library.join(SEASON);
+    let away = w.library.join("Away");
+    fs::rename(&season, &away).unwrap();
+    symlink(&away, &season).unwrap();
+    assert!(!undo().await.unwrap());
+    assert!(!old.exists());
+    fs::remove_file(&season).unwrap();
+    fs::rename(&away, &season).unwrap();
+    w.sql(|c| {
+        c.execute(
+            "INSERT INTO episode (series, tvmaze, season, number, title, monitored, file, file_size) \
+             SELECT series, 999999, 1, 2, 'Other', 1, file, file_size FROM episode WHERE id=?1",
+            [episode.get()],
+        ).unwrap()
+    });
+    assert!(!undo().await.unwrap());
+    assert_eq!(w.library_files(), [PILOT_1080]);
+    assert_eq!(library_bytes(&w, PILOT_1080), w.video(P1080));
+    assert_eq!(replaced(&w)[0].1, w.video(P720));
+}
+
+#[tokio::test]
 async fn the_first_acceptable_release_is_taken_at_once_and_the_wanted_one_replaces_it() {
     let (mut w, id) = with_720().await;
     let news = told(&w);

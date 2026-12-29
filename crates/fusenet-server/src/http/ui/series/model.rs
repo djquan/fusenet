@@ -38,6 +38,37 @@ const TVMAZE_SHOW: &str = "https://www.tvmaze.com/shows/";
 /// Where TVmaze is, for the credit its data asks for.
 pub const TVMAZE: &str = "https://www.tvmaze.com/";
 
+/// A retained release on either title page. The button sends row numbers only.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Undo {
+    pub id: i64,
+    pub path: String,
+    pub label: String,
+    pub until: When,
+}
+
+impl Undo {
+    pub(crate) fn of(pair: crate::store::Upgrade) -> Self {
+        use crate::store::Owner;
+        let item = match pair.owner {
+            Owner::Movie(id) => format!("/movies/{id}"),
+            Owner::Episode(show, id) => format!("/series/{show}/episode/{id}"),
+        };
+        let until = pair
+            .moved
+            .secs()
+            .saturating_add(crate::collect::replaced::KEPT_SECS);
+        Self {
+            id: pair.id,
+            path: format!("{item}/undo/{}", pair.id),
+            label: pair
+                .release
+                .unwrap_or_else(|| pair.old.path.display().to_string()),
+            until: When::of(Timestamp::from_secs(until)),
+        }
+    }
+}
+
 /// An instant as a `<time>` writes it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct When {
@@ -795,6 +826,7 @@ pub struct Episode {
     pub file: Option<String>,
     /// Whether another file can be asked for in its place, or was: `Some(true)` once it was.
     pub replacing: Option<bool>,
+    pub undo: Option<Undo>,
     /// Whether its Details are drawn open: in the answer to a button in them.
     pub open: bool,
     /// Whether it counts among the aired of its season (see `counts_as_aired`).
@@ -834,6 +866,7 @@ impl Episode {
                 .then(|| SearchButton::of(target, &name, searching)),
             replacing: (has && (view.better.is_none() || view.replacing()))
                 .then_some(view.replacing()),
+            undo: None,
             open: false,
             code,
             name,
@@ -853,7 +886,7 @@ impl Episode {
 
     /// What the page shows of the row that can change by itself.
     pub fn digest(&self) -> Digest {
-        Digest::of(&self.state)
+        Digest::of(&(&self.state, &self.undo))
     }
 
     /// Whether the row may be otherwise than a page that was read at `since` shows it, when that
@@ -898,6 +931,7 @@ impl Episode {
             search: None,
             file: None,
             replacing: None,
+            undo: None,
             open: false,
         }
     }

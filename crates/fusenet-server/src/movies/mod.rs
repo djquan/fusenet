@@ -319,6 +319,18 @@ impl Movies {
         }
     }
 
+    /// Restores the previous file if this movie still has its upgrade.
+    pub async fn undo_upgrade(&self, id: MovieId, replaced: i64) -> Result<bool, MovieError> {
+        Ok(crate::collect::replaced::undo(
+            &self.inner.store,
+            self.library(),
+            crate::store::Owner::Movie(id),
+            replaced,
+            self.clock().clone(),
+        )
+        .await?)
+    }
+
     /// Keeps the file the movie has, whatever [`replace`](Self::replace) asked for.
     pub async fn keep(&self, id: MovieId) -> Result<(), MovieError> {
         found(self.inner.store.keep_movie_file(id).await?)

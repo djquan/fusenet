@@ -657,6 +657,85 @@ async fn a_better_copy_replaces_a_movie_and_replace_and_keep_are_in_its_details(
     }
 }
 
+#[tokio::test]
+async fn undo_upgrade_restores_the_movie_after_a_restart_and_rejects_a_second_click() {
+    let Some(browser) = Browser::start(360, 800, "dark").await else {
+        return;
+    };
+    let mut world = World::start("movies-undo", Some(TMDB_KEY)).await;
+    world.list(&[("720p.WEB-DL.H264-ONE", 0)]);
+    let lower = [("resolution", "1080p"), ("upgrade", "1")];
+    world.htmx("/movies/add/603", &lower).await;
+    world
+        .until("/movies/1", |p| p.contains("[720p WEB-DL].mkv"))
+        .await;
+    let original = world.stored("file");
+    let old = world.library.root.join(&original);
+    let bytes = std::fs::read(&old).unwrap();
+    let release = world.stored("file_release");
+    let arrived = world.stored("file_at");
+
+    world.list(&[("1080p.WEB-DL.H264-TWO", 1)]);
+    assert!(world.stack.serve.stop().await.success());
+    world.stack.serve.restart().await;
+    world
+        .until("/movies/1", |p| p.contains("[1080p WEB-DL].mkv"))
+        .await;
+    let folder = world.stored("folder");
+    world
+        .holds_only(&folder, &format!("{folder} [1080p WEB-DL].mkv"))
+        .await;
+    let current = world.library.root.join(world.stored("file"));
+    let upgrade = std::fs::read(&current).unwrap();
+    assert!(world.stack.serve.stop().await.success());
+    world.stack.serve.restart().await;
+
+    let html = world
+        .until("/movies/1", |p| p.contains("Undo upgrade"))
+        .await;
+    let path = "/movies/1/undo/1";
+    assert!(html.contains(path) && html.contains(&release));
+    assert_eq!(world.htmx("/movies/2/undo/1", &[]).await.status, 409);
+    let url = format!("http://{}", world.stack.serve.addr);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser.goto(&format!("{url}/movies/1")).await;
+    for face in support::browser::FACES {
+        browser.face(face).await;
+        browser.assert_on_screen("movie with Undo upgrade").await;
+    }
+    let button = "button[hx-post='/movies/1/undo/1']";
+    browser.click(button).await;
+    assert!(browser.question().await.contains(&release));
+    assert_eq!(
+        browser
+            .eval("document.getElementById('confirm-yes').textContent")
+            .await,
+        "Restore"
+    );
+    browser.decline().await;
+    assert!(!old.exists() && current.is_file());
+    browser.click(button).await;
+    browser.confirm().await;
+    browser
+        .wait_for("document.querySelector('#movie-file').textContent.includes('[720p WEB-DL].mkv') && !document.querySelector('#movie-file [hx-post*=\"/undo/\"]')", 15)
+        .await;
+    browser.assert_clean("movie restored").await;
+    assert_eq!(world.stored("file"), original);
+    assert_eq!(world.stored("file_at"), arrived);
+    assert_eq!(world.stored("file_release"), release);
+    assert_eq!(world.stored("file_first"), "");
+    assert_eq!(world.stored("file_placed"), "1");
+    assert_eq!(world.stored("file_quality"), "720p WEB-DL");
+    assert_eq!(world.htmx(path, &[]).await.status, 409);
+    assert_eq!(std::fs::read(old).unwrap(), bytes);
+    assert!(!current.exists());
+    let kept = world.library.root.join(".fusenet/replaced/2");
+    assert_eq!(
+        std::fs::read(kept.join(current.file_name().unwrap())).unwrap(),
+        upgrade
+    );
+}
+
 /// The category cells of the row of `job` in a page or a frame.
 fn categories_of(html: &str, job: &str) -> Vec<String> {
     let row = html.split(&format!("id=\"job-{job}\"")).nth(1).unwrap();

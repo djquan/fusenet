@@ -347,10 +347,13 @@ pub(super) fn import(
     for part in &plan.parts {
         match stands.get(&part.id) {
             Some(Stand::GivesWay(old))
-                if !imported.replaced.contains(old)
-                    && imported.files.iter().any(|(id, _)| *id == part.id) =>
+                if !imported.replaced.iter().any(|file| file.path == old.path)
+                    && let Some((_, new)) =
+                        imported.files.iter().find(|(id, _)| *id == part.id) =>
             {
-                imported.replaced.push(old.clone());
+                let mut old = old.clone();
+                crate::collect::replaced::identify(&mut old, &new.path, new.size);
+                imported.replaced.push(old);
             }
             Some(Stand::Changed(size)) => imported.changed.push((part.id, *size)),
             _ => {}

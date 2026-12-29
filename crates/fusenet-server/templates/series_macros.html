@@ -40,6 +40,15 @@
 {% for id in ids %}<tr id="episode-{{ id }}" hx-swap-oob="delete"></tr>{% endfor %}
 {%- endmacro -%}
 
+{%- macro undo_upgrade(base, u, target) -%}
+<div class="undo-upgrade">
+<button type="button" class="btn btn--quiet" aria-describedby="previous-{{ u.id }}"
+        hx-post="{{ base }}{{ u.path }}" hx-target="{{ target }}" hx-swap="outerHTML"
+        data-confirm-yes="Restore" hx-confirm="Restore {{ u.label }}? Automatic upgrades stop for this file.">Undo upgrade</button>
+<span id="previous-{{ u.id }}">{{ u.label }} · until <time datetime="{{ u.until.iso }}" data-ts="{{ u.until.secs }}">{{ u.until.text }}</time></span>
+</div>
+{%- endmacro -%}
+
 {#- What an episode offers: its Search, or for one that is here its Details, which open under the
     row and have its Replace, or for a special nobody can monitor a search by name. -#}
 {%- macro episode_act(base, e) -%}
@@ -48,7 +57,8 @@
 <div hx-post="{{ base }}/series/{{ e.show }}/episode/{{ e.id }}/media"
      hx-trigger="{% if e.open %}load{% else %}toggle once from:closest details{% endif %}"
      hx-target="this" hx-swap="outerHTML"></div>
-{% if let Some(replacing) = e.replacing %}<button id="replace-{{ e.id }}" class="btn btn--quiet episode-replace" type="button" hx-post="{{ base }}/series/{{ e.show }}/episode/{{ e.id }}/{% if replacing %}keep{% else %}replace{% endif %}" hx-target="closest tr" hx-swap="outerHTML">{% if replacing %}Keep{% else %}Replace{% endif %}<span class="sr-only"> {{ e.name }}</span></button>{% endif %}</details>
+{% if let Some(replacing) = e.replacing %}<button id="replace-{{ e.id }}" class="btn btn--quiet episode-replace" type="button" hx-post="{{ base }}/series/{{ e.show }}/episode/{{ e.id }}/{% if replacing %}keep{% else %}replace{% endif %}" hx-target="closest tr" hx-swap="outerHTML">{% if replacing %}Keep{% else %}Replace{% endif %}<span class="sr-only"> {{ e.name }}</span></button>{% endif %}
+{% if let Some(u) = e.undo %}{% call undo_upgrade(base, u, "closest tr") %}{% endcall %}{% endif %}</details>
 {%- else if let Some(query) = e.by_name -%}<a class="btn btn--quiet" href="{{ base }}/search?{{ query }}">Search<span class="sr-only"> {{ e.title }}</span></a>
 {%- endif -%}
 {%- endmacro -%}

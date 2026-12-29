@@ -4010,6 +4010,119 @@ async fn episode_details_load_subtitles_in_place_on_first_open() {
 }
 
 #[tokio::test]
+async fn undo_upgrade_returns_an_adopted_episode_to_its_original_name_and_ownership() {
+    let Some(browser) = crate::support::browser::Browser::start(360, 800, "dark").await else {
+        return;
+    };
+    let indexer = IndexerServer::start(IndexerConfig::new(INDEXER_KEY, Vec::new()))
+        .await
+        .unwrap();
+    let world = World::build_with_file(
+        "series-undo",
+        true,
+        false,
+        Some(indexer),
+        "The.Office.S01E01.mkv",
+    )
+    .await;
+    let episode =
+        "The Office (2005)/Season 01/The Office (2005) - S01E01 - Pilot [720p WEB-DL].mkv";
+    let old = world.library().join(episode);
+    std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+    std::fs::write(&old, b"my original").unwrap();
+    world
+        .indexer
+        .as_ref()
+        .unwrap()
+        .set_releases(vec![Release::episode(
+            "The.Office",
+            73_244,
+            1,
+            1,
+            now() - DAY,
+            world.stack.nzb.clone().into_bytes(),
+        )]);
+    let id = world.add(526, "1080p", "none").await;
+    let pilot = world.episode(id, 1, 1);
+    let base = format!("/series/{id}/episode/{pilot}");
+    let answer = world.htmx(&format!("{base}/replace"), &[]).await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    const PATIENCE: Duration = Duration::from_secs(90);
+    tokio::time::timeout(PATIENCE, async {
+        while !world
+            .db()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM replaced_file WHERE moved IS NOT NULL)",
+                [],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap()
+        {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("the imported episode displaced the old file");
+
+    let page = world.get(&format!("/series/{id}")).await.text();
+    assert!(
+        page.contains(&format!("{base}/undo/1")),
+        "missing episode undo"
+    );
+    let url = format!("http://{}", world.stack.serve.addr);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser.goto(&format!("{url}/series/{id}")).await;
+    browser
+        .eval("document.getElementById('season-1').open = true")
+        .await;
+    let details = format!("#details-{pilot}");
+    browser.click(&format!("{details} > summary")).await;
+    for face in support::browser::FACES {
+        browser.face(face).await;
+        browser.assert_on_screen("episode with Undo upgrade").await;
+    }
+    browser
+        .eval(&format!(
+            "document.querySelector('{details} .undo-upgrade button').focus()"
+        ))
+        .await;
+    browser.press("Enter").await;
+    assert!(browser.question().await.contains(episode));
+    browser.confirm().await;
+    browser
+        .wait_for(
+            &format!("!document.querySelector('{details} .undo-upgrade')"),
+            15,
+        )
+        .await;
+    assert_eq!(
+        browser
+            .eval(&format!("document.querySelector('{details}').open"))
+            .await,
+        true
+    );
+    assert_eq!(
+        browser
+            .eval(&format!(
+                "document.querySelector('{details} .episode-detail dd').textContent"
+            ))
+            .await,
+        episode
+    );
+    assert_eq!(std::fs::read(old).unwrap(), b"my original");
+    let restored: (String, bool, Option<String>) = world
+        .db()
+        .query_row(
+            "SELECT file, file_placed, file_release FROM episode WHERE id = ?1",
+            [pilot],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(restored, (episode.to_owned(), false, None));
+    browser.assert_clean("restored episode").await;
+}
+
+#[tokio::test]
 async fn episode_media_reads_the_recorded_file_and_refuses_a_linked_season() {
     let world = World::with_news("series-media").await;
     let id = world.add(526, "any", "all").await;

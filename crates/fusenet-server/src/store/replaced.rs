@@ -4,11 +4,14 @@
 
 use std::path::{Path, PathBuf};
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use tokio::sync::MutexGuard;
 
 use super::{Store, StoreError};
 use crate::domain::{Said, Timestamp};
+
+mod upgrade;
+pub(crate) use upgrade::{Owner, Previous, Upgrade};
 
 /// A file an import saw whole in the library, and put another in the place of.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,6 +22,27 @@ pub struct GaveWay {
     pub path: PathBuf,
     /// Its size in bytes.
     pub size: u64,
+    pub(crate) stamps: Option<Stamps>,
+}
+
+impl GaveWay {
+    /// The file at `path` below `library`, before the import identifies its replacement.
+    pub fn new(library: PathBuf, path: PathBuf, size: u64) -> Self {
+        Self {
+            library,
+            path,
+            size,
+            stamps: None,
+        }
+    }
+}
+
+/// The two files seen together by the import. The first attempt to move
+/// the old one into retention may be much later.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Stamps {
+    pub old: String,
+    pub current: String,
 }
 
 /// A file that gave way, until it is removed.
@@ -34,6 +58,9 @@ pub struct ReplacedFile {
     pub moved: Option<Timestamp>,
     /// Whether an episode or a movie has the file at this path now, so that it is not to go.
     pub named: bool,
+    pub(crate) identity: Option<String>,
+    pub(crate) after_undo: bool,
+    pub(crate) restoring: bool,
 }
 
 /// Whether an episode or a movie has the file at the SQL `path`.
@@ -58,22 +85,27 @@ impl Store {
             .readers
             .read(|conn| {
                 let mut statement = conn.prepare(&format!(
-                    "SELECT id, library, path, size, at, moved, \
-                       moved IS NULL AND {named} FROM replaced_file r ORDER BY id",
+                    "SELECT r.id, r.library, r.path, r.size, r.at, r.moved, \
+                       r.moved IS NULL AND {named}, r.identity, r.after_undo, \
+                       coalesce(u.restoring, 0) FROM replaced_file r \
+                       LEFT JOIN upgrade u ON u.replaced = r.id ORDER BY r.id",
                     named = named_sql("r.path"),
                 ))?;
                 let files = statement
                     .query_map([], |row| {
                         Ok(ReplacedFile {
                             id: row.get(0)?,
-                            file: GaveWay {
-                                library: PathBuf::from(row.get::<_, String>(1)?),
-                                path: PathBuf::from(row.get::<_, String>(2)?),
-                                size: u64::try_from(row.get::<_, i64>(3)?).unwrap_or_default(),
-                            },
+                            file: GaveWay::new(
+                                PathBuf::from(row.get::<_, String>(1)?),
+                                PathBuf::from(row.get::<_, String>(2)?),
+                                u64::try_from(row.get::<_, i64>(3)?).unwrap_or_default(),
+                            ),
                             at: Timestamp::from_secs(row.get(4)?),
                             moved: row.get::<_, Option<i64>>(5)?.map(Timestamp::from_secs),
                             named: row.get(6)?,
+                            identity: row.get(7)?,
+                            after_undo: row.get(8)?,
+                            restoring: row.get(9)?,
                         })
                     })?
                     .collect::<Result<_, _>>()?;
@@ -102,10 +134,17 @@ impl Store {
     }
 
     /// Notes that the file of the row `id` left the library's folders at `now`.
-    pub async fn replaced_file_moved(&self, id: i64, now: Timestamp) -> Result<(), StoreError> {
+    pub(crate) async fn replaced_file_moved(
+        &self,
+        id: i64,
+        now: Timestamp,
+        identity: String,
+    ) -> Result<(), StoreError> {
         self.sql(move |conn| {
-            conn.prepare("UPDATE replaced_file SET moved = ?2 WHERE id = ?1")?
-                .execute([id, now.secs()])?;
+            conn.execute(
+                "UPDATE replaced_file SET moved = ?2, identity = ?3 WHERE id = ?1",
+                params![id, now.secs(), identity],
+            )?;
             Ok(())
         })
         .await
@@ -124,19 +163,33 @@ impl Store {
 
 /// Writes that `old` gave way at `now`, unless an episode or a movie still has it: a file of two
 /// episodes goes when both have another.
-pub(super) fn gave_way(conn: &Connection, old: &GaveWay, now: Timestamp) -> Result<(), StoreError> {
+pub(super) fn gave_way(
+    conn: &Connection,
+    old: &GaveWay,
+    now: Timestamp,
+    before: Option<Previous>,
+) -> Result<(), StoreError> {
     let size = stored_size(old.size)?;
-    conn.prepare(&format!(
-        "INSERT INTO replaced_file (library, path, size, at) \
-         SELECT ?1, ?2, ?3, ?4 WHERE NOT {named}",
-        named = named_sql("?2"),
-    ))?
-    .execute(params![
-        text(&old.library)?,
-        text(&old.path)?,
-        size,
-        now.secs()
-    ])?;
+    let id = conn
+        .prepare(&format!(
+            "INSERT INTO replaced_file (library, path, size, at, identity) \
+         SELECT ?1, ?2, ?3, ?4, ?5 WHERE NOT {named} RETURNING id",
+            named = named_sql("?2"),
+        ))?
+        .query_row(
+            params![
+                text(&old.library)?,
+                text(&old.path)?,
+                size,
+                now.secs(),
+                old.stamps.as_ref().map(|s| &s.old)
+            ],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let (Some(id), Some(previous), Some(stamps)) = (id, before, &old.stamps) {
+        previous.remember(conn, id, now, &stamps.current)?;
+    }
     Ok(())
 }
 

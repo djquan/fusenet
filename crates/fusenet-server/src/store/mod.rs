@@ -102,6 +102,7 @@ pub(crate) use nzb::{inspect_queue, read_nzb, stream_nzb};
 pub(crate) const SCHEMA_VERSION: usize = migrate::MIGRATIONS.len();
 pub(crate) use profiles::{ProfileChange, ReleaseProfile};
 pub use replaced::{GaveWay, ReplacedFile};
+pub(crate) use replaced::{Owner, Stamps, Upgrade};
 pub(crate) use roots::Root;
 pub use series::{
     AcrossRow, EpisodeFile, EpisodeRow, FileAge, LastSearch, NamedShow, NewSeries, NewSeriesGrab,
