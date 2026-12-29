@@ -302,6 +302,7 @@ mod tests {
                 "movie_watchlist",
                 "notice_event",
                 "notice_message",
+                "notice_subscription",
                 "release",
                 "release_profile",
                 "replaced_file",

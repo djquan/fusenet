@@ -37,6 +37,9 @@ pub enum ConfigWriterError {
     /// settings still run. An environment variable it names is not set, say.
     #[error("the settings were saved, but the server cannot use them: {0}")]
     Apply(#[source] ConfigError),
+    /// The new notification audience could not be recorded. The old settings stay live.
+    #[error("the settings were saved, but notifications could not be updated: {0}")]
+    Notifications(#[source] StoreError),
     /// Ending the sessions after a key or the password changed failed.
     #[error("the settings were saved, but the sessions could not be ended: {0}")]
     Sessions(#[source] StoreError),
@@ -86,14 +89,27 @@ impl ConfigWriter {
     pub fn spawn(file: ConfigFile, live: Arc<Live>, store: Store) -> io::Result<Self> {
         let (jobs, mut inbox) = mpsc::channel::<Job>(64);
         let thread_live = Arc::clone(&live);
+        let thread_store = store.clone();
+        let (started, ready) = std::sync::mpsc::sync_channel(1);
         std::thread::Builder::new()
             .name("config-writer".into())
             .spawn(move || {
+                // Record any changes made while stopped before a dispatcher or
+                // watcher can commit the first events of this run.
+                let result = thread_store
+                    .set_notice_subscriptions(thread_live.snapshot().subscriptions.clone());
+                if started.send(result).is_err() {
+                    return;
+                }
                 let mut file = file;
                 while let Some(job) = inbox.blocking_recv() {
                     job(&mut file, &thread_live);
                 }
             })?;
+        ready
+            .recv()
+            .map_err(io::Error::other)?
+            .map_err(io::Error::other)?;
         Ok(Self {
             jobs,
             live,
@@ -112,12 +128,24 @@ impl ConfigWriter {
         change: impl FnOnce(&mut ConfigFile) -> Result<T, WriteError> + Send + 'static,
     ) -> Result<T, ConfigWriterError> {
         let (reply, answer) = oneshot::channel();
+        let store = self.store.clone();
         let job: Job = Box::new(move |file, live| {
             let written = change(file);
-            let applied = live.apply(file);
+            // Perform this on the writer thread. A dropped request or a second
+            // queued edit must not skip an intervening opt-out.
+            let applied = crate::settings::Snapshot::read(file)
+                .map_err(ConfigWriterError::Apply)
+                .and_then(|next| {
+                    if next.subscriptions != live.snapshot().subscriptions {
+                        store
+                            .set_notice_subscriptions(next.subscriptions.clone())
+                            .map_err(ConfigWriterError::Notifications)?;
+                    }
+                    Ok(live.install(file, next))
+                });
             let _ = reply.send(match (written, applied) {
                 (Err(error), _) => Err(ConfigWriterError::Write(error)),
-                (Ok(_), Err(error)) => Err(ConfigWriterError::Apply(error)),
+                (Ok(_), Err(error)) => Err(error),
                 (Ok(value), Ok(applied)) => Ok((value, applied)),
             });
         });
@@ -215,14 +243,6 @@ impl ConfigWriter {
         }
         if applied.credentials_changed {
             self.end_sessions().await?;
-        }
-        // A destination can be enabled again before the sender's next tick.
-        // Retire the old messages before returning control to the caller.
-        if applied.subscriptions_changed {
-            let wanted = self.live.snapshot().subscriptions.clone();
-            if let Err(error) = self.store.cancel_unwanted(wanted).await {
-                tracing::warn!(%error, "queued notifications could not be cancelled");
-            }
         }
         if applied.apps {
             self.resync_apps();

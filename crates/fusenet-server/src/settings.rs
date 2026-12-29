@@ -532,8 +532,6 @@ pub struct Applied {
     /// Something an `[[app]]` is synced from changed: an app, its key, the full or feed key, or
     /// an indexer's number, name, state or priority.
     pub apps: bool,
-    /// The enabled notification destinations or the events they accept changed.
-    pub subscriptions_changed: bool,
 }
 
 /// The live settings: the snapshot, the redactor it feeds, the engine slot, and the status of the
@@ -683,7 +681,10 @@ impl Live {
 
     /// Takes `file` as the settings. On an error the old settings stay.
     pub fn apply(&self, file: &ConfigFile) -> Result<Applied, ConfigError> {
-        let mut next = Snapshot::read(file)?;
+        Ok(self.install(file, Snapshot::read(file)?))
+    }
+
+    pub(crate) fn install(&self, file: &ConfigFile, mut next: Snapshot) -> Applied {
         next.generation = self.applies.fetch_add(1, Ordering::AcqRel) + 1;
         let generation = next.generation;
         let next = Arc::new(next);
@@ -706,13 +707,12 @@ impl Live {
         if !engine_started && let Some(engine) = self.engine.get() {
             self.follow(file, &engine, generation);
         }
-        Ok(Applied {
+        Applied {
             credentials_changed: previous.credentials != next.credentials,
             engine_started,
             keys: KeysChanged::between(&previous.keys, &next.keys),
             apps: previous.app_inputs != next.app_inputs,
-            subscriptions_changed: previous.subscriptions != next.subscriptions,
-        })
+        }
     }
 
     /// Builds the engine into the slot when it is empty and the file has an enabled server.

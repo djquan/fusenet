@@ -116,13 +116,6 @@ impl Notify {
         let mut waiting = self.app.store().backlogs().await?;
         if !waiting.is_empty() {
             let snap = self.app.snapshot();
-            if self.pruned.is_none() {
-                // The file may have changed while the server was down.
-                self.app
-                    .store()
-                    .cancel_unwanted(snap.subscriptions.clone())
-                    .await?;
-            }
             let since = wanting(&snap)
                 .map(|to| oldest(to, now))
                 .min()
@@ -223,11 +216,18 @@ impl Notify {
             Event::DownloadsFailed { .. } if to.unresolved_only => {
                 return store.unresolved(message).await;
             }
-            Event::Attention {
-                about: Matter::Library,
-                text,
-            } => {
-                let Some(current) = crate::collect::maintenance::attention(&self.app, snap).await?
+            Event::Attention { about, text }
+                if *about == Matter::Library
+                    || to.delivery != Default::default()
+                    || to
+                        .snooze_until
+                        .is_some_and(|until| until > message.at.secs())
+                    || message.tries > 1 =>
+            {
+                let current = health::current(&self.app, snap, about).await?;
+                // A newer library summary has its own event and delivery window.
+                let Some(current) =
+                    current.filter(|fresh| *about != Matter::Library || fresh == text)
                 else {
                     store.discard_message(message.id).await?;
                     return Ok(None);

@@ -918,3 +918,53 @@ async fn the_library_notifies_on_a_changed_summary_and_shows_it_once_in_the_dige
     assert_eq!(said(&sent[2]), ("Library check", "1 unavailable"));
     assert_eq!(phone.waiting().await, 0);
 }
+
+#[tokio::test]
+async fn a_disconnected_settings_request_still_retires_both_stages_of_the_outbox() {
+    let to = destination("Phone", &format!("{FINISHED}\ndigest_at = \"07:00\""));
+    let mut phone = phone(&to).await;
+    move_to(&phone, 6, 0);
+    phone.finishes(1).await;
+    phone.told().await;
+    phone.finishes(2).await;
+    let writer = phone.world.app.writer().clone();
+    let (started, entered) = tokio::sync::oneshot::channel();
+    let (resume, held) = std::sync::mpsc::channel();
+    let request = tokio::spawn(async move {
+        writer
+            .run(move |file| {
+                started.send(()).unwrap();
+                held.recv().unwrap();
+                file.edit(|doc| {
+                    let notify = doc["notify"].as_array_of_tables_mut().unwrap();
+                    notify.get_mut(0).unwrap()["enabled"] = fusenet_config::toml_edit::value(false);
+                })
+            })
+            .await
+    });
+    tokio::time::timeout(crate::dispatch_kit::PATIENCE, entered)
+        .await
+        .unwrap()
+        .unwrap();
+    request.abort();
+    assert!(request.await.unwrap_err().is_cancelled());
+    resume.send(()).unwrap();
+    // Queue a read behind the edit instead of waiting for an HTTP reply.
+    let enabled = phone
+        .world
+        .app
+        .writer()
+        .inspect(|file| file.settings().notify[0].enabled)
+        .await
+        .unwrap();
+    assert!(!enabled);
+    assert_eq!(phone.waiting().await, 0);
+    phone.tell(&to).await;
+    phone.finishes(3).await;
+    phone.told().await;
+    move_to(&phone, 7, 0);
+    phone.step().await;
+    let sent = phone.messages();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(said(&sent[0]).1, "Job 3");
+}
