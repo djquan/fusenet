@@ -287,3 +287,52 @@ async fn a_check_uses_connections_of_its_own_and_leaves_a_running_job_alone() {
         "the job's two connections and the check's"
     );
 }
+
+#[tokio::test]
+async fn sampling_asks_once_per_id_on_one_connection_without_downloading() {
+    let (farm, id) = farm_of_every_shape().await;
+    let ids = [
+        id,
+        farm.source.message_id(0, 2),
+        farm.source.message_id(0, 3),
+    ];
+    for (i, expected) in [vec![true; 3], vec![false, true, true], vec![]]
+        .iter()
+        .enumerate()
+    {
+        let check = farm
+            .engine
+            .check_availability(&farm.config.servers[i], &ids)
+            .await
+            .unwrap();
+        assert_eq!(&check.answers, expected);
+        if i == 2 {
+            assert!(matches!(check.failure, Some(ServerFailure::AuthFailed(_))));
+        } else {
+            assert_eq!(check.failure, None);
+        }
+        let stats = farm.servers[i].stats();
+        assert_eq!(stats.connections_opened, 1);
+        assert_eq!(stats.bodies_read, 0);
+        assert_eq!(stats.stats.len(), expected.len());
+        assert!(stats.stats.values().all(|&count| count == 1));
+    }
+}
+
+#[tokio::test]
+async fn sampling_refuses_an_invalid_or_oversized_list_before_connecting() {
+    let (farm, id) = farm_of_every_shape().await;
+    for ids in [
+        vec![],
+        vec![id.clone(), "x\r\nQUIT".to_owned()],
+        vec![id; 13],
+    ] {
+        let check = farm
+            .engine
+            .check_availability(&farm.config.servers[0], &ids)
+            .await
+            .unwrap();
+        assert!(check.answers.is_empty());
+    }
+    assert_eq!(farm.servers[0].stats().connections_opened, 0);
+}
