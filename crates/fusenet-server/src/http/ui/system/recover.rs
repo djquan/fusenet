@@ -51,6 +51,13 @@ struct Preview {
     request: Request,
 }
 
+struct Pending {
+    job: NzoId,
+    root: String,
+    path: String,
+    check: String,
+}
+
 struct Jobs {
     rows: Vec<(String, String)>,
     page: usize,
@@ -61,7 +68,7 @@ enum View {
     Pick(Pick),
     Preview(Preview),
     Jobs(Jobs),
-    Pending(NzoId),
+    Pending(Pending),
     Changed(Option<NzoId>),
 }
 
@@ -134,8 +141,13 @@ async fn read(v: &Visit) -> Result<View, StoreError> {
     let Some(offer) = store.unfiled_job(job.clone()).await? else {
         return Ok(View::Changed(None));
     };
-    if offer.pending {
-        return Ok(View::Pending(job));
+    if let Some(claim) = offer.pending {
+        return Ok(View::Pending(Pending {
+            job,
+            root: claim.root.display().to_string(),
+            path: claim.path,
+            check: claim.request.check,
+        }));
     }
     let from = offer.source;
     let video = v.params.get("video").and_then(|value| value.parse().ok());
@@ -164,8 +176,8 @@ async fn read(v: &Visit) -> Result<View, StoreError> {
             video: show(&plan.chosen().path, plan.chosen().size),
             destination: label(&plan.to),
             root: plan.library.root().display().to_string(),
-            path: plan.path,
-            request: plan.request,
+            path: plan.claim.path,
+            request: plan.claim.request,
         }));
     }
     let search = if v.params.has("find") || v.params.has("search") {
@@ -215,7 +227,7 @@ pub async fn run(
         Action::Dismiss => v
             .app
             .store()
-            .dismiss_import(job.clone())
+            .dismiss_import(job.clone(), field(fields, "check").to_owned())
             .await
             .map(|ok| ok.then(|| "/system/status#health".to_owned())),
         Action::Import => {
@@ -226,7 +238,6 @@ pub async fn run(
                 video,
                 target: field(fields, "target").to_owned(),
                 check: field(fields, "check").to_owned(),
-                copied: None,
             };
             manual::apply(v.app.clone(), job.clone(), request)
                 .await

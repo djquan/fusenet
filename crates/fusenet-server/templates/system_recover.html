@@ -70,11 +70,20 @@
 <a class="btn" href="?job={{ preview.job }}&amp;video={{ preview.request.video }}">Change selection</a>
 </form>
 </section>
-{% when View::Pending with (job) %}
+{% when View::Pending with (pending) %}
 <section class="panel">
 <h2 role="status">Import pending</h2>
-<a class="btn" href="{{ chrome.base }}/history?job={{ job }}#job-{{ job }}">Job details</a>
+<dl class="facts">
+<div><dt>Library</dt><dd class="root-path" translate="no">{{ pending.root }}</dd></div>
+<div><dt>Confirmed path</dt><dd class="root-path" translate="no">{{ pending.path }}</dd></div>
+</dl>
+<a class="btn" href="{{ chrome.base }}/history?job={{ pending.job }}#job-{{ pending.job }}">Job details</a>
 </section>
+<form class="actions" method="post" action="{{ chrome.base }}/system/recover/dismiss">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}"><input type="hidden" name="job" value="{{ pending.job }}">
+<input type="hidden" name="check" value="{{ pending.check }}">
+<button class="btn btn--quiet" type="submit">Stop recovery</button><span class="hint">Files stay in place</span>
+</form>
 {% when View::Changed with (id) %}
 <section class="panel">
 <h2 role="alert">Video or destination unavailable</h2>

@@ -22,7 +22,7 @@ use super::step::{Reach, Stopped};
 use super::{INCOMING, Library, REPLACED};
 use crate::app::AppState;
 use crate::domain::NzoId;
-use crate::store::manual::{Candidate, Request, Source, Target};
+use crate::store::manual::{Candidate, Claim, Request, Source, Target};
 use crate::store::{LibraryKind, Store, StoreError};
 
 const MAX_CANDIDATES: usize = 512;
@@ -95,10 +95,8 @@ fn open_root(root: &Path) -> io::Result<(OwnedFd, RootId)> {
 pub(crate) struct Plan {
     pub from: Source,
     pub to: Target,
-    pub request: Request,
-    pub path: String,
+    pub claim: Claim,
     pub library: Library,
-    root_id: Option<RootId>,
 }
 
 fn file_name(app: &AppState, from: &Source, to: &Target, video: &Candidate) -> Option<String> {
@@ -164,10 +162,7 @@ pub(crate) async fn plan(
         return Ok(None);
     }
     let store = app.store();
-    let Some(to) = store
-        .import_target(from.job.clone(), target.clone())
-        .await?
-    else {
+    let Some(to) = store.import_target(from.job.clone(), target).await? else {
         return Ok(None);
     };
     let Some(path) = file_name(app, &from, &to, candidate) else {
@@ -183,6 +178,31 @@ pub(crate) async fn plan(
     let root_id = tokio::task::spawn_blocking(move || open_root(&root).ok().map(|(_, id)| id))
         .await
         .map_err(io::Error::other)?;
+    let Some(root_id) = root_id else {
+        return Ok(None);
+    };
+    let mut claim = Claim {
+        request: Request {
+            video,
+            target: to.key(),
+            check: String::new(),
+        },
+        owner: to.clone(),
+        root: library.root().to_owned(),
+        root_id,
+        path,
+        copied: None,
+    };
+    claim.request.check = fingerprint(&from, candidate, &claim)?;
+    Ok(Some(Plan {
+        from,
+        to,
+        claim,
+        library,
+    }))
+}
+
+fn fingerprint(from: &Source, candidate: &Candidate, claim: &Claim) -> Result<String, StoreError> {
     let bytes = serde_json::to_vec(&(
         from.job.as_str(),
         &from.storage,
@@ -190,34 +210,47 @@ pub(crate) async fn plan(
         &from.release,
         &from.quality,
         from.revision,
-        &to,
-        library.root(),
-        root_id,
-        &path,
+        &claim.owner,
+        &claim.root,
+        claim.root_id,
+        &claim.path,
     ))
     .map_err(io::Error::other)?;
-    let check = Sha256::digest(bytes)
+    Ok(Sha256::digest(bytes)
         .iter()
         .map(|n| format!("{n:02x}"))
-        .collect();
-    Ok(Some(Plan {
-        from,
-        to,
-        path,
-        library,
-        root_id,
-        request: Request {
-            video,
-            target,
-            check,
-            copied: None,
-        },
-    }))
+        .collect())
 }
 
 impl Plan {
+    /// A title refresh or a new naming rule can change the filename, never
+    /// the confirmed owner, library or season. Check the original preview
+    /// against the observed source, then use exactly its relative name.
+    fn reopen(&mut self, saved: Claim) -> Result<bool, StoreError> {
+        let current = &self.claim;
+        let original = Path::new(&saved.path);
+        let proposed = Path::new(&current.path);
+        if saved.request.target != current.request.target
+            || saved.owner.id != self.to.id
+            || saved.owner.key() != self.to.key()
+            || saved.owner.root != self.to.root
+            || saved.owner.folder != self.to.folder
+            || saved.owner.episode.as_ref().map(|e| (e.season, e.number))
+                != self.to.episode.as_ref().map(|e| (e.season, e.number))
+            || saved.root != current.root
+            || saved.root_id != current.root_id
+            || original.parent() != proposed.parent()
+            || original.extension() != proposed.extension()
+            || saved.request.check != fingerprint(&self.from, self.chosen(), &saved)?
+        {
+            return Ok(false);
+        }
+        self.claim = saved;
+        Ok(true)
+    }
+
     pub(crate) fn chosen(&self) -> &Candidate {
-        &self.from.videos[self.request.video]
+        &self.from.videos[self.claim.request.video]
     }
 
     fn source(&self) -> io::Result<Entry<'_>> {
@@ -227,10 +260,10 @@ impl Plan {
 
     fn destination(&self, make: bool) -> io::Result<Entry<'_>> {
         let (folder, id) = open_root(self.library.root())?;
-        if Some(id) != self.root_id {
+        if id != self.claim.root_id {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        Entry::at(folder, Path::new(&self.path), make)
+        Entry::at(folder, Path::new(&self.claim.path), make)
     }
 
     /// No directory creation and no following links on a preview.
@@ -251,7 +284,7 @@ impl Plan {
     }
 
     pub(crate) async fn available(&self, store: &Store) -> Result<bool, StoreError> {
-        if self.root_id.is_none() || !self.library.can_scan(store, self.to.root).await? {
+        if !self.library.can_scan(store, self.to.root).await? {
             return Ok(false);
         }
         let check = self.clone();
@@ -268,7 +301,7 @@ impl Plan {
 
     fn place(&self, resume: bool) -> io::Result<bool> {
         let to = self.destination(true)?;
-        if let Some(copy) = &self.request.copied {
+        if let Some(copy) = &self.claim.copied {
             if resume && to.moved_here(copy) {
                 to.sync_folder()?;
                 return self.published(copy);
@@ -312,31 +345,25 @@ pub(crate) async fn apply(
         let Some(original) = store.unfiled_job(job.clone()).await? else {
             return Ok(None);
         };
-        if original.pending {
+        if original.pending.is_some() {
             return Ok(None);
         }
         let _alone = store.filing(original.source.kind).await;
         let Some(current) = store.unfiled_job(job).await? else {
             return Ok(None);
         };
-        if current.pending {
+        if current.pending.is_some() {
             return Ok(None);
         }
         let Some(plan) = plan(&app, current.source, request.video, request.target.clone()).await?
         else {
             return Ok(None);
         };
-        if plan.request != request || !plan.available(store).await? {
+        if plan.claim.request != request || !plan.available(store).await? {
             return Ok(None);
         }
         if !store
-            .claim_import(
-                plan.from.clone(),
-                plan.to.clone(),
-                plan.path.clone(),
-                request,
-                None,
-            )
+            .claim_import(plan.from.clone(), plan.to.clone(), plan.claim.clone(), None)
             .await?
         {
             return Ok(None);
@@ -373,18 +400,12 @@ async fn commit(app: &AppState, plan: Plan, resume: bool) -> Result<Option<Targe
             plan.library.note(store).await?;
             let now = app.indexers().clock().now();
             if store
-                .finish_import(
-                    plan.from.clone(),
-                    plan.to.clone(),
-                    plan.path.clone(),
-                    plan.request.clone(),
-                    now,
-                )
+                .finish_import(plan.from.clone(), plan.to.clone(), plan.claim.clone(), now)
                 .await?
             {
                 let target = plan.to.clone();
                 #[cfg(target_os = "linux")]
-                if plan.request.copied.is_some() {
+                if plan.claim.copied.is_some() {
                     copy::cleanup(plan).await;
                 }
                 return Ok(Some(target));
@@ -393,7 +414,11 @@ async fn commit(app: &AppState, plan: Plan, resume: bool) -> Result<Option<Targe
         Ok(false) => {}
         Err(error) => tracing::warn!(%job, %error,"could not place the selected video"),
     }
-    store.cancel_import(job).await?;
+    // Only abandon a claim if the exact source is still available and
+    // nothing has appeared at the destination. Otherwise keep it visible.
+    if plan.available(store).await? {
+        store.cancel_import(job).await?;
+    }
     Ok(None)
 }
 
@@ -405,24 +430,25 @@ pub(crate) async fn resume(
 ) -> Result<HashSet<NzoId>, StoreError> {
     let store = app.store();
     let mut waiting = HashSet::new();
-    for (job, request) in store.pending_imports(kind).await? {
+    for job in store.pending_imports(kind).await? {
         if let Some(offer) = store.unfiled_job(job.clone()).await?
-            && let Some(mut plan) =
-                plan(app, offer.source, request.video, request.target.clone()).await?
+            && let Some(claim) = offer.pending
+            && let Some(mut plan) = plan(
+                app,
+                offer.source,
+                claim.request.video,
+                claim.request.target.clone(),
+            )
+            .await?
+            && plan.reopen(claim)?
+            && plan.library.can_scan(store, plan.to.root).await?
+            && commit(app, plan, true).await?.is_some()
         {
-            if plan.root_id.is_none() || !plan.library.can_scan(store, plan.to.root).await? {
-                // Its file might already be on the absent disk. Never retry
-                // an automatic import over this claim.
-                waiting.insert(job);
-                continue;
-            }
-            if plan.request.check == request.check {
-                plan.request.copied = request.copied;
-                commit(app, plan, true).await?;
-                continue;
-            }
+            continue;
         }
-        store.cancel_import(job).await?;
+        // The target may be on a missing disk or its owner may have
+        // changed. Never let an automatic retry race a confirmed move.
+        waiting.insert(job);
     }
     Ok(waiting)
 }

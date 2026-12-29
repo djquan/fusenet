@@ -33,22 +33,30 @@ pub(crate) struct Source {
 
 pub(crate) struct Offer {
     pub source: Source,
-    pub pending: bool,
+    pub pending: Option<Claim>,
 }
 
-/// Only these identifiers and the preview checksum cross a restart.
-/// Paths are always rebuilt from the job, the title and current settings.
+/// Only these identifiers and the preview checksum come from the browser.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Request {
     pub video: usize,
     pub target: String,
     pub check: String,
-    /// Set only by the server before publishing a copy to another disk.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+}
+
+/// The exact destination the operator confirmed. A metadata refresh or
+/// naming rule change must not redirect a move that is already under way.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Claim {
+    pub request: Request,
+    pub owner: Target,
+    pub root: PathBuf,
+    pub root_id: (u64, u64),
+    pub path: String,
     pub copied: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Target {
     pub id: i64,
     pub title: String,
@@ -59,7 +67,7 @@ pub(crate) struct Target {
     pub tmdb: Option<u32>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Episode {
     pub id: i64,
     pub season: u16,
@@ -94,7 +102,7 @@ const AVAILABLE: &str = "FROM manual_import r
     CROSS JOIN job j ON j.nzo_id=r.nzo_id
     LEFT JOIN movie_grab m ON m.nzo_id=r.nzo_id
     LEFT JOIN series_grab s ON s.nzo_id=r.nzo_id
-    WHERE j.outcome='completed' AND j.storage=j.output_dir||'/'||j.folder AND NOT r.dismissed AND (
+    WHERE j.outcome='completed' AND j.storage=j.output_dir||'/'||j.folder AND NOT r.dismissed AND (r.pending IS NOT NULL OR
       ((m.settled IS NULL AND m.tries>0 OR m.outcome LIKE 'no video for %')
         AND EXISTS(SELECT 1 FROM movie WHERE id=m.movie AND file IS NULL))
       OR ((s.settled IS NULL AND s.tries>0 OR s.outcome LIKE 'no video for %')
@@ -104,7 +112,7 @@ const AVAILABLE: &str = "FROM manual_import r
 fn offer(conn: &Connection, job: &NzoId) -> Result<Option<Offer>, StoreError> {
     let sql = format!(
         "SELECT j.storage, r.videos, coalesce(s.title,m.title), coalesce(s.quality,m.quality),
-                coalesce(s.revision,m.revision), s.series IS NOT NULL, r.pending IS NOT NULL
+                coalesce(s.revision,m.revision), s.series IS NOT NULL, r.pending
          {AVAILABLE} AND j.nzo_id=?1"
     );
     let mut query = conn.prepare(&sql)?;
@@ -127,7 +135,12 @@ fn offer(conn: &Connection, job: &NzoId) -> Result<Option<Offer>, StoreError> {
     };
     Ok(Some(Offer {
         source,
-        pending: row.get(6)?,
+        pending: row
+            .get::<_, Option<String>>(6)?
+            .as_deref()
+            .map(serde_json::from_str)
+            .transpose()
+            .map_err(io::Error::other)?,
     }))
 }
 
@@ -233,11 +246,30 @@ impl Store {
         self.inner.readers.read(move |conn| offer(conn, &job)).await
     }
 
-    pub(crate) async fn dismiss_import(&self, job: NzoId) -> Result<bool, StoreError> {
+    pub(crate) async fn dismiss_import(
+        &self,
+        job: NzoId,
+        check: String,
+    ) -> Result<bool, StoreError> {
+        let Some(row) = self.unfiled_job(job.clone()).await? else {
+            return Ok(false);
+        };
+        // A long copy may just be finishing. Never dismiss or release the
+        // claim under a write, or apply an old form to the next selection.
+        let _alone = self.filing(row.source.kind).await;
         self.sql(move |conn| {
+            let Some(row) = offer(conn, &job)? else {
+                return Ok(false);
+            };
+            let expected = row
+                .pending
+                .as_ref()
+                .map_or("", |claim| &claim.request.check);
+            if check != expected {
+                return Ok(false);
+            }
             Ok(conn.execute(
-                "UPDATE manual_import SET dismissed=1,videos='[]'
-                WHERE nzo_id=?1 AND pending IS NULL AND NOT dismissed",
+                "UPDATE manual_import SET dismissed=1,videos='[]',pending=NULL WHERE nzo_id=?1",
                 [job.as_str()],
             )? == 1)
         })
@@ -280,19 +312,18 @@ impl Store {
         &self,
         from: Source,
         to: Target,
-        path: String,
-        request: Request,
-        previous: Option<Request>,
+        claim: Claim,
+        previous: Option<Claim>,
     ) -> Result<bool, StoreError> {
         self.sql(move |conn| {
-            if !allowed(conn, &from, &to, &path)? {
+            if !allowed(conn, &from, &to, &claim.path)? {
                 return Ok(false);
             }
             Ok(conn.execute(
                 "UPDATE manual_import SET pending=?2 WHERE nzo_id=?1 AND pending IS ?3",
                 params![
                     from.job.as_str(),
-                    encode(&request)?,
+                    encode(&claim)?,
                     previous.as_ref().map(encode).transpose()?
                 ],
             )? == 1)
@@ -303,12 +334,12 @@ impl Store {
     pub(crate) async fn pending_imports(
         &self,
         kind: LibraryKind,
-    ) -> Result<Vec<(NzoId, Request)>, StoreError> {
+    ) -> Result<Vec<NzoId>, StoreError> {
         self.inner
             .readers
             .read(move |conn| {
                 let mut stmt = conn.prepare(&format!(
-                    "SELECT r.nzo_id,r.pending FROM manual_import r
+                    "SELECT r.nzo_id FROM manual_import r
                 JOIN {}_grab g USING(nzo_id) WHERE r.pending IS NOT NULL",
                     kind.table()
                 ))?;
@@ -316,9 +347,7 @@ impl Store {
                 let mut found = Vec::new();
                 while let Some(row) = rows.next()? {
                     if let Some(job) = NzoId::parse(&row.get::<_, String>(0)?) {
-                        let request = serde_json::from_str(&row.get::<_, String>(1)?)
-                            .map_err(io::Error::other)?;
-                        found.push((job, request));
+                        found.push(job);
                     }
                 }
                 Ok(found)
@@ -341,20 +370,22 @@ impl Store {
         &self,
         mut from: Source,
         to: Target,
-        path: String,
-        request: Request,
+        claim: Claim,
         now: Timestamp,
     ) -> Result<bool, StoreError> {
         self.sql(move |conn| {
             let job = from.job.as_str();
             let ours = conn
                 .prepare("SELECT 1 FROM manual_import WHERE nzo_id=?1 AND pending=?2")?
-                .exists(params![job, encode(&request)?])?;
-            if !ours || request.video >= from.videos.len() || !allowed(conn, &from, &to, &path)? {
+                .exists(params![job, encode(&claim)?])?;
+            if !ours
+                || claim.request.video >= from.videos.len()
+                || !allowed(conn, &from, &to, &claim.path)?
+            {
                 return Ok(false);
             }
-            let video = from.videos.remove(request.video);
-            record(conn, &from, &to, &path, video.size, now)?;
+            let video = from.videos.remove(claim.request.video);
+            record(conn, &from, &to, &claim.path, video.size, now)?;
             if settle(conn, &from, now)? || from.videos.is_empty() {
                 conn.execute("DELETE FROM manual_import WHERE nzo_id=?1", [job])?;
             } else {

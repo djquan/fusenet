@@ -50,15 +50,14 @@ pub(super) async fn run(store: &Store, plan: &mut Plan) -> Result<bool, StoreErr
     })
     .await
     .map_err(io::Error::other)??;
-    let previous = plan.request.clone();
-    plan.request.copied = Some(stamp.clone());
+    let previous = plan.claim.clone();
+    plan.claim.copied = Some(stamp.clone());
     if !plan.library.can_scan(store, plan.to.root).await?
         || !store
             .claim_import(
                 plan.from.clone(),
                 plan.to.clone(),
-                plan.path.clone(),
-                plan.request.clone(),
+                plan.claim.clone(),
                 Some(previous),
             )
             .await?
@@ -87,7 +86,7 @@ pub(super) async fn run(store: &Store, plan: &mut Plan) -> Result<bool, StoreErr
 pub(super) async fn cleanup(plan: Plan) {
     let job = plan.from.job.clone();
     let result = tokio::task::spawn_blocking(move || -> io::Result<()> {
-        let Some(stamp) = &plan.request.copied else {
+        let Some(stamp) = &plan.claim.copied else {
             return Ok(());
         };
         let from = plan.source()?;
