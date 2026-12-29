@@ -1,0 +1,308 @@
+//! The backup browser and recovery through a real server, including its fresh start.
+use crate::support::{
+    browser::{Browser, FACES},
+    eventually,
+    markup::attr,
+    serve::{Req, Resp},
+    stack::Stack,
+    ui::{PASSWORD, Visit, stack},
+};
+use fusenet_server::backup::verify;
+use std::fs;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+
+const LIST: &str = "/settings/downloads/backups";
+const CHECK: &str = "/settings/downloads/backups/verify";
+const RESTORE: &str = "/settings/downloads/backups/restore";
+
+async fn post(stack: &Stack, user: &Visit, path: &str, fields: &[(&str, &str)]) -> Resp {
+    stack
+        .serve
+        .send(
+            &Req::post(path)
+                .cookie(&user.session)
+                .header("Origin", &format!("http://{}", stack.serve.addr))
+                .header("X-CSRF-Token", &user.token)
+                .form(fields),
+        )
+        .await
+}
+
+async fn backup(stack: &Stack) -> PathBuf {
+    let answer = stack.call("mode=config&name=create_backup").await;
+    let value = answer.get("value");
+    assert!(value.get("result").bool(), "{answer:?}");
+    PathBuf::from(value.get("message").str())
+}
+
+fn name(path: &Path) -> &str {
+    path.file_name().unwrap().to_str().unwrap()
+}
+
+async fn preview(stack: &Stack, user: &Visit, copy: &Path) -> String {
+    let response = post(stack, user, CHECK, &[("copy", name(copy))]).await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    let page = response.text();
+    assert!(
+        page.contains("Verified") && page.contains(RESTORE),
+        "{page}"
+    );
+    assert!(!page.contains(&stack.key()) && !page.contains(PASSWORD));
+    assert!(!page.contains(&stack.serve.data_dir().display().to_string()));
+    attr(page.split_once("name=\"preview\"").unwrap().1, "value").unwrap()
+}
+
+async fn restore(
+    stack: &Stack,
+    user: &Visit,
+    copy: &Path,
+    stamp: &str,
+    password: &str,
+    confirm: &str,
+) -> Resp {
+    post(
+        stack,
+        user,
+        RESTORE,
+        &[
+            ("copy", name(copy)),
+            ("preview", stamp),
+            ("password", password),
+            ("confirm", confirm),
+        ],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn the_browser_lists_completed_copies_and_refuses_links_partial_copies_and_paths() {
+    let stack = stack("backup-list", true, "").await;
+    let user = Visit::of(&stack).await;
+    let first = backup(&stack).await;
+    let root = first.parent().unwrap();
+    let linked = root.join("fusenet-0.1.0-2025.12.05_00.00.00");
+    symlink(&first, &linked).unwrap();
+    let partial = root.join("fusenet-0.1.0-2025.12.06_00.00.00");
+    fs::create_dir(&partial).unwrap();
+    fs::write(partial.join("config.toml"), "[web]\n").unwrap();
+    fs::write(partial.join("unfinished"), "").unwrap();
+
+    assert_eq!(stack.serve.get(LIST).await.status, 303);
+    let response = stack.serve.send(&user.get(LIST)).await;
+    assert_eq!(response.status, 200);
+    assert!(response.text().contains(name(&first)));
+    for hidden in [&linked, &partial] {
+        assert!(!response.text().contains(name(hidden)));
+    }
+    assert!(!response.text().contains(&stack.key()));
+    for value in [
+        name(&linked),
+        name(&partial),
+        "../",
+        first.to_str().unwrap(),
+    ] {
+        let response = post(&stack, &user, CHECK, &[("copy", value)]).await;
+        assert_eq!(response.status, 404, "{value}");
+    }
+    let settings = first.join("config.toml");
+    let mut text = fs::read_to_string(&settings).unwrap();
+    text.push_str("\n# private edits\n");
+    fs::write(&settings, text).unwrap();
+    let bad = post(&stack, &user, CHECK, &[("copy", name(&first))]).await;
+    assert_eq!(bad.status, 422);
+    assert!(!bad.text().contains("private edits") && !bad.text().contains(RESTORE));
+    fs::remove_file(first.join("SHA256SUMS")).unwrap();
+    let legacy = post(&stack, &user, CHECK, &[("copy", name(&first))]).await;
+    assert!(legacy.text().contains("No checksums") && !legacy.text().contains(RESTORE));
+    let moved = root.with_file_name("saved-backups");
+    fs::rename(root, &moved).unwrap();
+    symlink(moved, root).unwrap();
+    assert!(
+        !stack
+            .serve
+            .send(&user.get(LIST))
+            .await
+            .text()
+            .contains(name(&first))
+    );
+    assert_ne!(
+        post(&stack, &user, CHECK, &[("copy", name(&first))])
+            .await
+            .status,
+        200
+    );
+}
+
+#[tokio::test]
+async fn restore_needs_a_fresh_preview_the_current_password_and_explicit_consent() {
+    let stack = stack("restore-guard", true, "").await;
+    let user = Visit::of(&stack).await;
+    let first = backup(&stack).await;
+    let stamp = preview(&stack, &user, &first).await;
+    let request = Req::post(RESTORE)
+        .cookie(&user.session)
+        .header("Origin", &format!("http://{}", stack.serve.addr))
+        .form(&[
+            ("copy", name(&first)),
+            ("preview", &stamp),
+            ("password", PASSWORD),
+            ("confirm", "yes"),
+        ]);
+    assert_eq!(stack.serve.send(&request).await.status, 403);
+    let wrong = restore(&stack, &user, &first, &stamp, "dont-print-this", "yes").await;
+    assert_eq!(wrong.status, 403);
+    assert!(!wrong.everything().contains("dont-print-this"));
+    assert_eq!(
+        restore(&stack, &user, &first, &stamp, PASSWORD, "")
+            .await
+            .status,
+        400
+    );
+    let second = backup(&stack).await;
+    assert_eq!(
+        restore(&stack, &user, &second, &stamp, PASSWORD, "yes")
+            .await
+            .status,
+        409
+    );
+    let id = stack.add("Never.Discard").await;
+    assert_eq!(
+        restore(&stack, &user, &first, &stamp, PASSWORD, "yes")
+            .await
+            .status,
+        409
+    );
+    assert!(stack.find(&id).await.is_some());
+    stack
+        .call(&format!("mode=queue&name=delete&value={id}"))
+        .await;
+    let stamp = preview(&stack, &user, &first).await;
+    fs::write(first.join("fusenet.db"), b"changed").unwrap();
+    let refused = restore(&stack, &user, &first, &stamp, PASSWORD, "yes").await;
+    assert!(!refused.text().contains(PASSWORD));
+    assert!(matches!(refused.status, 409 | 422));
+    assert_eq!(stack.serve.send(&user.get(LIST)).await.status, 200);
+    assert!(!stack.serve.stderr_text().contains("dont-print-this"));
+}
+
+#[tokio::test]
+async fn restoring_a_copy_restarts_once_recovers_the_queue_and_settings_and_keeps_a_verified_rollback()
+ {
+    let mut stack = stack("restore-restart", true, "").await;
+    let user = Visit::of(&stack).await;
+    let id = stack.add("A.Saved.Job").await;
+    let copy = backup(&stack).await;
+    stack
+        .call(&format!("mode=queue&name=delete&value={id}"))
+        .await;
+    let root = stack.serve.data_dir();
+    let input = fs::read_dir(copy.join("nzb"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    let live_input = root.join("nzb").join(input.file_name());
+    if live_input.exists() {
+        fs::remove_file(&live_input).unwrap();
+    }
+    let unrelated = root.join("nzb/keep.me");
+    fs::write(&unrelated, b"untouched").unwrap();
+    stack
+        .call("mode=set_config&section=misc&keyword=default_pp&value=1")
+        .await;
+    let before = fs::read(&stack.serve.config).unwrap();
+    let saved = fs::read(copy.join("config.toml")).unwrap();
+    assert_ne!(before, saved);
+    let stamp = preview(&stack, &user, &copy).await;
+    let answer = restore(&stack, &user, &copy, &stamp, PASSWORD, "yes").await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    assert!(!answer.everything().contains(PASSWORD));
+    eventually("the recovered server listens", || {
+        stack
+            .serve
+            .stderr_text()
+            .matches("fusenet_server::serve: listening listen=")
+            .count()
+            >= 2
+    })
+    .await;
+    assert_eq!(
+        stack.serve.send(&user.get(LIST)).await.status,
+        303,
+        "a saved session became valid again"
+    );
+    assert_eq!(stack.find(&id).await.unwrap().0, "queue");
+    assert!(
+        stack
+            .call("mode=queue")
+            .await
+            .get("queue")
+            .get("paused")
+            .bool()
+    );
+    assert_eq!(fs::read(&stack.serve.config).unwrap(), saved);
+    assert_eq!(
+        fs::read(&live_input).unwrap(),
+        fs::read(input.path()).unwrap()
+    );
+    assert_eq!(fs::read(&unrelated).unwrap(), b"untouched");
+    assert_eq!(
+        fs::metadata(&live_input).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    verify(&copy).unwrap();
+    let copies: Vec<_> = fs::read_dir(root.join("backups"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p != &copy)
+        .collect();
+    assert_eq!(copies.len(), 1);
+    let rollback = &copies[0];
+    assert_eq!(verify(rollback).unwrap().queued_nzbs, 0);
+    assert_eq!(fs::read(rollback.join("config.toml")).unwrap(), before);
+    let signed_in = Visit::of(&stack).await;
+    let page = stack.serve.send(&signed_in.get(LIST)).await.text();
+    assert!(page.contains("Restored") && page.contains(name(rollback)));
+    assert!(stack.serve.stop().await.success());
+    stack.serve.restart().await;
+    assert_eq!(stack.find(&id).await.unwrap().0, "queue");
+    assert_eq!(fs::read_dir(root.join("backups")).unwrap().count(), 2);
+}
+
+#[tokio::test]
+async fn the_backup_browser_and_preview_fit_a_phone_and_require_confirmation() {
+    let Some(browser) = Browser::start(344, 780, "dark").await else {
+        return;
+    };
+    let stack = stack("backup-phone", true, "").await;
+    let user = Visit::of(&stack).await;
+    backup(&stack).await;
+    let base = format!("http://{}", stack.serve.addr);
+    browser.sign_in(&base, &user.session).await;
+    browser.goto(&format!("{base}/settings/downloads")).await;
+    browser.click("a[href$='/downloads/backups']").await;
+    browser
+        .wait_for("!!document.querySelector('button[data-verify]')", 15)
+        .await;
+    for face in FACES {
+        browser.face(face).await;
+        browser.assert_on_screen("backup browser").await;
+    }
+    browser.click("button[data-verify]").await;
+    browser
+        .wait_for("!!document.querySelector('input[name=confirm]')", 15)
+        .await;
+    for face in FACES {
+        browser.face(face).await;
+        browser.assert_on_screen("restore preview").await;
+        assert_eq!(
+            browser
+                .eval("document.documentElement.scrollWidth <= innerWidth")
+                .await,
+            serde_json::json!(true)
+        );
+    }
+    assert_eq!(browser.eval("!document.querySelector('input[name=confirm]').checked && !document.querySelector('form[action$=\"/restore\"]').checkValidity()").await, serde_json::json!(true));
+    browser.assert_clean("backup preview").await;
+}

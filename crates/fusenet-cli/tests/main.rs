@@ -109,6 +109,7 @@ mod serve_ui_picked;
 mod serve_ui_prose;
 mod serve_ui_queue;
 mod serve_ui_queue_browser;
+mod serve_ui_restore;
 mod serve_ui_search;
 mod serve_ui_search_sort;
 mod serve_ui_search_sort_browser;
