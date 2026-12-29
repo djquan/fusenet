@@ -119,6 +119,23 @@ python3 -I bench/pages.py priority --base /path/to/old/fusenet --new /path/to/ne
   --examples target/release/examples --scratch ~/fusenet-bench/priority --rounds 9 --settle 150
 ```
 
+### Reusing the prepared statements in the same edit
+
+A second nine-pair comparison on the same machine and settings measured
+the cost of preparing the job read and update once per transaction. The
+one-minute load was 19.97 throughout the timed requests. CPU 0 reported
+3.04 GHz before and 3.05 GHz after the run.
+
+| Median (range), ms | 4c5493fa | 077e62ea |
+| --- | ---: | ---: |
+| HTTP request | 134.8 (84.1–146.6) | 51.0 (37.0–56.5) |
+| Server CPU | 131.1 (87.3–149.8) | 48.0 (33.2–55.1) |
+
+The ranges are apart. The same checks on all 500 jobs passed. The likely
+saving is in compiling the two SQL statements once instead of 500 times
+each. Both builds still read the current row and check its state on every
+move.
+
 ## Peak memory of offline backup verification (2026-12-28)
 
 Measured on Linux, Ryzen AI 9 HX 370, 24 logical CPUs, Rust 1.100.1 release
