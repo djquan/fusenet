@@ -99,7 +99,7 @@ struct Inner {
     setup_news_password: Mutex<Option<String>>,
     /// What `watched_now` asks the watcher of the watched folder with.
     scan_now: ScanNow,
-    library_check: tokio::sync::Notify,
+    library_check: crate::collect::maintenance::Checks,
     startup: Startup,
 }
 
@@ -199,13 +199,13 @@ impl AppState {
                 server_tests: Arc::new(Semaphore::new(AT_ONCE)),
                 setup_news_password: Mutex::new(None),
                 scan_now: ScanNow::new(),
-                library_check: tokio::sync::Notify::new(),
+                library_check: Default::default(),
                 startup,
             }),
         })
     }
 
-    pub(crate) fn library_check(&self) -> &tokio::sync::Notify {
+    pub(crate) fn library_check(&self) -> &crate::collect::maintenance::Checks {
         &self.inner.library_check
     }
 

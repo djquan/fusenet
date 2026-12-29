@@ -189,7 +189,7 @@ async fn health(app: &AppState, snap: &Snapshot) -> Health {
     if let Some(error) = app.live().engine_error() {
         health.matters.insert(Matter::Engine, error);
     }
-    if let Ok(Some(summary)) = crate::collect::maintenance::attention(app.store()).await {
+    if let Ok(Some(summary)) = crate::collect::maintenance::attention(app, snap).await {
         health.matters.insert(Matter::Library, summary);
     }
     for (name, why) in app.apps().trouble() {

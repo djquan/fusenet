@@ -200,7 +200,7 @@ pub async fn schedule(v: &Visit, fields: Option<&[(String, String)]>) -> Respons
     }
     match schedule.save(store, before).await {
         Ok(true) => {
-            v.app.library_check().notify_one();
+            v.app.library_check().changed.notify_one();
             reply::redirect(&v.at("/system/library#daily"))
         }
         Ok(false) => reply::text(StatusCode::CONFLICT, "Library check changed"),

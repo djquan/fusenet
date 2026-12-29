@@ -2,10 +2,11 @@
 //! The daily sweep has its own task. A slow share cannot delay a bandwidth or quota change.
 
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tokio::sync::Semaphore;
+use tokio::sync::{Notify, Semaphore};
 
 use super::{
     Library,
@@ -111,7 +112,9 @@ pub(crate) struct Sweep {
 pub(crate) struct Summary {
     source: String,
     id: Option<i64>,
-    path: PathBuf,
+    // Extra roots have immutable paths and SQLite never reuses their IDs.
+    // Only primary roots follow a configurable category path.
+    path: Option<PathBuf>,
     pub checked: usize,
     pub issues: usize,
     pub missing: usize,
@@ -126,7 +129,10 @@ impl Summary {
         let mut summary = Self {
             source: location.kind.source().to_owned(),
             id: location.id,
-            path: location.library.root().to_owned(),
+            path: location
+                .id
+                .is_none()
+                .then(|| location.library.root().to_owned()),
             unavailable: report.is_none(),
             ..Self::default()
         };
@@ -146,21 +152,58 @@ impl Summary {
         summary
     }
 
+    fn has_findings(&self) -> bool {
+        self.issues > 0 || self.unavailable || self.partial
+    }
+
     pub fn matches(&self, location: &Location) -> bool {
         self.source == location.kind.source()
             && self.id == location.id
-            && self.path == location.library.root()
+            && (self.id.is_some() || self.path.as_deref() == Some(location.library.root()))
     }
 }
 
 impl Sweep {
-    pub fn attention(&self) -> Option<String> {
-        let issues = self
+    async fn attention(
+        &self,
+        store: &Store,
+        snap: &Snapshot,
+    ) -> Result<Option<String>, StoreError> {
+        let extras = if self
             .roots
             .iter()
-            .fold(0usize, |sum, r| sum.saturating_add(r.issues));
-        let offline = self.roots.iter().filter(|r| r.unavailable).count();
-        let partial = self.roots.iter().filter(|r| r.partial).count();
+            .any(|r| r.id.is_some() && r.has_findings())
+        {
+            store.library_root_ids().await?
+        } else {
+            Vec::new()
+        };
+        let mut issues = 0usize;
+        let mut offline = 0usize;
+        let mut partial = 0usize;
+        for root in self.roots.iter().filter(|r| r.has_findings()) {
+            let current = match root.id {
+                Some(id) => extras.contains(&id),
+                None => {
+                    let (kind, category) = match LibraryKind::from_source(&root.source) {
+                        Some(LibraryKind::Movies) => {
+                            (LibraryKind::Movies, &snap.settings.movies.category)
+                        }
+                        Some(LibraryKind::Series) => {
+                            (LibraryKind::Series, &snap.settings.series.category)
+                        }
+                        None => continue,
+                    };
+                    let library = Library::of(snap, kind, category);
+                    library.configured() && root.path.as_deref() == Some(library.root())
+                }
+            };
+            if current {
+                issues = issues.saturating_add(root.issues);
+                offline += usize::from(root.unavailable);
+                partial += usize::from(root.partial);
+            }
+        }
         let mut parts = Vec::new();
         if issues > 0 {
             let label = if issues == 1 { "issue" } else { "issues" };
@@ -172,7 +215,7 @@ impl Sweep {
         if partial > 0 {
             parts.push(format!("{partial} incomplete"));
         }
-        (!parts.is_empty()).then(|| parts.join(" · "))
+        Ok((!parts.is_empty()).then(|| parts.join(" · ")))
     }
 }
 
@@ -207,9 +250,44 @@ impl Schedule {
     }
 }
 
-pub(crate) async fn attention(store: &Store) -> Result<Option<String>, StoreError> {
-    let (schedule, _) = Schedule::load(store).await?;
-    Ok(schedule.last.as_ref().and_then(Sweep::attention))
+/// Every navigation badge reads the current counts. Reuse the decoded report
+/// while the stored bytes match, even if a request was dropped during Save.
+#[derive(Default)]
+pub(crate) struct Checks {
+    pub changed: Notify,
+    cache: Mutex<Cached>,
+}
+
+#[derive(Default)]
+struct Cached {
+    bytes: Vec<u8>,
+    last: Option<Arc<Sweep>>,
+}
+
+impl Checks {
+    fn report(&self, bytes: Vec<u8>) -> Result<Option<Arc<Sweep>>, StoreError> {
+        let mut saved = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        if saved.bytes != bytes {
+            let schedule: Schedule = serde_json::from_slice(&bytes)
+                .map_err(|_| StoreError::Unrepresentable("library check"))?;
+            saved.last = schedule.last.map(Arc::new);
+            saved.bytes = bytes;
+        }
+        Ok(saved.last.clone())
+    }
+}
+
+pub(crate) async fn attention(
+    app: &AppState,
+    snap: &Snapshot,
+) -> Result<Option<String>, StoreError> {
+    let Some(bytes) = app.store().meta(MetaKey::LibraryCheck).await? else {
+        return Ok(None);
+    };
+    match app.library_check().report(bytes)? {
+        Some(sweep) => sweep.attention(app.store(), snap).await,
+        None => Ok(None),
+    }
 }
 
 async fn tick(app: &AppState, now: Timestamp) -> Result<(), StoreError> {
@@ -249,7 +327,7 @@ pub(crate) async fn run(app: AppState) {
         let seconds = 60 - app.indexers().clock().now().secs().rem_euclid(60) as u64;
         tokio::select! {
             _ = tokio::time::sleep(Duration::from_secs(seconds)) => {}
-            _ = app.library_check().notified() => {}
+            _ = app.library_check().changed.notified() => {}
         }
     }
 }
@@ -283,7 +361,13 @@ mod tests {
             }],
         });
         assert!(!running.save(&store, before).await.unwrap());
-        assert!(attention(&store).await.unwrap().is_none());
+        let cache = Checks::default();
+        let saved = serde_json::to_vec(&running).unwrap();
+        let first = cache.report(saved.clone()).unwrap().unwrap();
+        let again = cache.report(saved).unwrap().unwrap();
+        assert!(Arc::ptr_eq(&first, &again));
+        let disabled = store.meta(MetaKey::LibraryCheck).await.unwrap().unwrap();
+        assert!(cache.report(disabled).unwrap().is_none());
         assert!(Schedule::load(&store).await.unwrap().0.at.is_empty());
         store.shutdown().await.unwrap();
     }
