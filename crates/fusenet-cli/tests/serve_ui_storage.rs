@@ -75,6 +75,57 @@ async fn measuring_folders_counts_a_video_once_and_never_follows_links() {
     assert_eq!(fs::metadata(&video).unwrap().nlink(), 2);
 }
 
+#[tokio::test]
+async fn an_empty_mount_with_a_recorded_video_is_offline() {
+    let w = World::start("storage-empty-mount").await;
+    let folder = w.library().join("The Office (2005)");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(
+        folder.join("The Office (2005) - S01E01 - Pilot [720p].mkv"),
+        b"episode",
+    )
+    .unwrap();
+    w.add(526, "any", "none").await;
+    fs::rename(w.library(), w.library.root.join("away")).unwrap();
+    fs::create_dir(w.library()).unwrap();
+    let measured = w.get("/system/storage?folders=1").await.text();
+    assert!(
+        measured.contains("<dt>Series</dt><dd>Unavailable"),
+        "{measured}"
+    );
+    assert!(fs::read_dir(w.library()).unwrap().next().is_none());
+}
+
+#[tokio::test]
+async fn a_series_folder_below_complete_has_its_own_total() {
+    let stack = stack(
+        "storage-nested",
+        true,
+        "\n[[category]]\nname = \"series\"\ndir = \"ShowBin\"\n",
+    )
+    .await;
+    let visit = Visit::of(&stack).await;
+    let folder = stack.complete.join("ShowBin");
+    fs::create_dir_all(&folder).unwrap();
+    let top = stack.complete.join("a.bin");
+    let video = folder.join("video.mp4");
+    fs::write(&top, vec![3; 10_000]).unwrap();
+    fs::write(&video, vec![7; 20_000]).unwrap();
+    let measured = stack
+        .serve
+        .send(&visit.get("/system/storage?folders=1"))
+        .await
+        .text();
+    assert_eq!(
+        bytes(&measured, "Finished downloads"),
+        fs::metadata(top).unwrap().blocks() * 512
+    );
+    assert_eq!(
+        bytes(&measured, "Series"),
+        fs::metadata(video).unwrap().blocks() * 512
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_phone_reviews_a_real_leftover_and_shared_blocks_are_never_promised_as_free() {
     let Some(browser) = Browser::start(340, 780, "dark").await else {
@@ -106,9 +157,13 @@ async fn a_phone_reviews_a_real_leftover_and_shared_blocks_are_never_promised_as
     browser.click("a[href='/system/storage']").await;
     browser
         .wait_for(
-            "document.querySelector('#cleanup a[href$=\"/system/orphans\"]')",
+            "!!document.querySelector('#cleanup a[href$=\"/system/orphans\"]')",
             10,
         )
+        .await;
+    browser.click("#folders a[href*='folders=1']").await;
+    browser
+        .wait_for("!!document.querySelector('#folders dl')", 10)
         .await;
     for face in FACES {
         browser.face(face).await;
@@ -117,7 +172,7 @@ async fn a_phone_reviews_a_real_leftover_and_shared_blocks_are_never_promised_as
     browser.click("#cleanup a[href$='/system/orphans']").await;
     let delete = format!("button[hx-post$='/{id}/delete']");
     browser
-        .wait_for(&format!("document.querySelector(\"{delete}\")"), 10)
+        .wait_for(&format!("!!document.querySelector(\"{delete}\")"), 10)
         .await;
     browser.click(&delete).await;
     browser.decline().await;
