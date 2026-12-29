@@ -183,6 +183,19 @@ item, which its first run of the day had found changed when the feed was written
 | `sabnzbd_ini` | 211,302 | 2504 | 9858 | 1185 | 0 |
 | `prowlarr_backup` | 1,305,742 | 4121 | 15274 | 1568 | 0 |
 
+### Download and recovery checks (2026-12-28 and 29)
+
+Each target ran for 5,400 seconds on Linux with one worker, the documented
+seeds and maximum input sizes, `ASAN_OPTIONS=quarantine_size_mb=8:detect_leaks=0`
+and `-rss_limit_mb=512`. The first two runs used `-verbosity=0`. For those
+rows the execution counts come from the timed run and the coverage, features
+and corpus counts from a separate `-runs=0` replay of the resulting inputs.
+
+| Target | Execs | cov | ft | Corpus | Crashes |
+|---|---:|---:|---:|---:|---:|
+| `nzb_parse` | 10,592,554 | 2718 | 13435 | 2404 | 0 |
+| `journal_replay` | 3,567,878 | 993 | 4837 | 773 | 0 |
+
 ## rar_open
 
 Opens arbitrary bytes as a single RAR volume and extracts every entry, asserting that nothing
