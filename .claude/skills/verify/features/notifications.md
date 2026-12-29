@@ -11,7 +11,7 @@
 - `not-trouble` a refusal (a wrong key) is given up at once, and no answer or a 5xx after five tries. The destination's row and Needs attention say why, until it is changed or a message arrives.
 - `not-stopped` a news server or an indexer that stops is told of after two minutes, and once in an hour at most. No journey waits that long: `crates/fusenet-server/tests/notify_health.rs` moves the clock.
 - `not-delivery` each destination can have quiet hours, a daily delivery time in UTC and a temporary snooze. The journey saves and resumes a snooze. The clock tests in `crates/fusenet-server/tests/notify_send.rs` cross midnight, a restart and a retry.
-- `not-action` the phone opens the exact job in History. Without a browser session the same URL requires sign-in.
+- `not-action` the phone opens the exact job in History. Without a browser session it returns to that job after sign-in.
 - `not-library` a daily library check reports two copies of the episode, leaves their contents intact and links from Needs attention until turned off. The phone gets a count and the direct link without file paths.
 
 ## How to get to it (user POV)
