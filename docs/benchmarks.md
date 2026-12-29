@@ -106,6 +106,20 @@ budget in a 30 s window and excluded tasks spent mostly in garbage collection.
 | Median core clock, MHz | 2,287 (2,266–2,299) | 2,272 (2,265–2,282) |
 | Tasks over budget | 18 (13–18) | 19 (15–24) |
 | Median time per update, ms | 24.55 (20.79–27.81) | 24.43 (20.93–32.47) |
+| Tasks over budget during a one-row move | 2 (2–5) | 4 (2–6) |
+
+We repeated the five pairs when the one-minute load fell below 9 and the
+five-minute load below 12. The machine grew busy again during the run.
+One baseline trace stayed within budget during the 30 s of progress
+updates. Every trace missed the budget during the separate one-row move.
+
+| Median (range), second run | f5195044 | 1db43e5f |
+| --- | ---: | ---: |
+| One-minute load before trace | 18.98 (8.44–27.33) | 21.35 (9.23–30.11) |
+| Median core clock, MHz | 2,337 (2,292–2,735) | 2,407 (2,273–2,562) |
+| Tasks over budget | 6 (0–16) | 7 (3–12) |
+| Median time per update, ms | 18.46 (11.98–25.65) | 17.97 (14.05–21.41) |
+| Tasks over budget during a one-row move | 2 (1–4) | 1 (1–5) |
 
 The machine was a Ryzen AI 9 HX 370 with 24 logical CPUs on Linux,
 amd-pstate-epp, powersave and Rust 1.100.1. The ranges overlap. This
