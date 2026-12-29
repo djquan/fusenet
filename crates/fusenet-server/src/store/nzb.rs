@@ -9,20 +9,6 @@ use fusenet::JobId;
 
 use super::files::{self, Layout};
 
-/// Read the queue from the independent snapshot. The live queue can already have
-/// moved on by the time VACUUM finishes. Visit one content id at a time.
-pub(crate) fn backup_queue(
-    database: &Path,
-    visit: impl FnMut(JobId) -> io::Result<()>,
-) -> Result<(), super::StoreError> {
-    use rusqlite::{Connection, OpenFlags};
-    let db = Connection::open_with_flags(
-        database,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-    )?;
-    inspect_queue(&db, visit)
-}
-
 /// Check the snapshot before trusting even its list of queued files.
 pub(crate) fn inspect_queue(
     db: &rusqlite::Connection,

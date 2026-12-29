@@ -12,7 +12,23 @@ pub(super) const NAME: &str = "SHA256SUMS";
 /// Recompute the complete list from known paths. Never interpret a filename
 /// from the saved list, even when verifying a copy from another machine.
 pub(super) fn render(db: &Path, config: &str, secrets: Option<&str>) -> io::Result<String> {
-    let mut file = super::regular_file(db)?;
+    let mut sums = String::with_capacity(256);
+    let mut append = |name: &str, digest: [u8; 32]| {
+        for byte in digest {
+            let _ = write!(sums, "{byte:02x}");
+        }
+        let _ = writeln!(sums, "  {name}");
+    };
+    append("config.toml", Sha256::digest(config).into());
+    append("fusenet.db", digest(db)?);
+    if let Some(secrets) = secrets {
+        append("secrets.toml", Sha256::digest(secrets).into());
+    }
+    Ok(sums)
+}
+
+pub(super) fn digest(path: &Path) -> io::Result<[u8; 32]> {
+    let mut file = super::regular_file(path)?;
     let mut hash = Sha256::new();
     let mut buffer = [0; 32 * 1024];
     loop {
@@ -22,17 +38,5 @@ pub(super) fn render(db: &Path, config: &str, secrets: Option<&str>) -> io::Resu
         }
         hash.update(&buffer[..n]);
     }
-    let mut sums = String::with_capacity(256);
-    let mut append = |name: &str, digest: [u8; 32]| {
-        for byte in digest {
-            let _ = write!(sums, "{byte:02x}");
-        }
-        let _ = writeln!(sums, "  {name}");
-    };
-    append("config.toml", Sha256::digest(config).into());
-    append("fusenet.db", hash.finalize().into());
-    if let Some(secrets) = secrets {
-        append("secrets.toml", Sha256::digest(secrets).into());
-    }
-    Ok(sums)
+    Ok(hash.finalize().into())
 }

@@ -38,7 +38,7 @@ pub enum VerifyError {
     Checksum,
 }
 
-fn present(path: &Path) -> Result<bool, VerifyError> {
+pub(super) fn present(path: &Path) -> Result<bool, VerifyError> {
     match fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
@@ -47,7 +47,7 @@ fn present(path: &Path) -> Result<bool, VerifyError> {
 }
 
 // Read only the files in the copy, even if it came from another machine.
-fn read_text(path: &Path, limit: u64) -> io::Result<String> {
+pub(super) fn read_text(path: &Path, limit: u64) -> io::Result<String> {
     let file = super::regular_file(path)?;
     let meta = file.metadata()?;
     if meta.len() > limit {
@@ -63,7 +63,7 @@ fn read_text(path: &Path, limit: u64) -> io::Result<String> {
 
 /// A read-only open can still create a WAL index. Immutable mode forbids
 /// side files. Quote every non-path byte so filenames cannot add URI options.
-fn database(path: &Path) -> rusqlite::Result<Connection> {
+pub(super) fn database(path: &Path) -> rusqlite::Result<Connection> {
     use std::fmt::Write;
     let mut uri = String::from("file:");
     for &b in path.as_os_str().as_bytes() {
@@ -89,6 +89,10 @@ fn database(path: &Path) -> rusqlite::Result<Connection> {
 /// Verify a stationary backup directory before restoring it. The check covers
 /// the files in a directory backup, not media, external secrets or work files.
 pub fn verify(dir: &Path) -> Result<Verified, VerifyError> {
+    checked(dir).map(|(summary, _)| summary)
+}
+
+pub(super) fn checked(dir: &Path) -> Result<(Verified, Option<String>), VerifyError> {
     use VerifyError::{Database, Incomplete, Queue, Settings};
     if !dir.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
         return Err(Incomplete);
@@ -146,19 +150,24 @@ pub fn verify(dir: &Path) -> Result<Verified, VerifyError> {
     })
     .map_err(|_| failure)?;
     let manifest = dir.join(checksums::NAME);
-    let checksums = present(&manifest)?;
-    if checksums {
+    let manifest = if present(&manifest)? {
         let saved = read_text(&manifest, 256).map_err(|_| VerifyError::Checksum)?;
         let expected =
             checksums::render(&path, &config, secrets.as_deref()).map_err(|_| Database)?;
         if saved != expected {
             return Err(VerifyError::Checksum);
         }
-    }
-    Ok(Verified {
-        checksums,
-        schema,
-        queued_nzbs,
-        secrets: secrets.is_some(),
-    })
+        Some(saved)
+    } else {
+        None
+    };
+    Ok((
+        Verified {
+            checksums: manifest.is_some(),
+            schema,
+            queued_nzbs,
+            secrets: secrets.is_some(),
+        },
+        manifest,
+    ))
 }

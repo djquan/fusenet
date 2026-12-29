@@ -166,9 +166,8 @@ fn level(verbosity: u8) -> Level {
     }
 }
 
-/// Runs the server until SIGTERM, SIGINT or a request to `shutdown` or `restart`, stops it
-/// gracefully, and says which of the two ways it ended. A second signal while it stops exits at
-/// once.
+/// Runs until a signal or a request to stop, restart or restore. A second
+/// signal during the graceful stop exits at once.
 pub async fn run(options: ServeOptions) -> Result<Stopped, ServeError> {
     let started = Instant::now();
     let started_at = Timestamp::now();
@@ -190,6 +189,8 @@ pub async fn run(options: ServeOptions) -> Result<Stopped, ServeError> {
         }
         Err(error) => return Err(error.into()),
     };
+    crate::backup::restore::recover(&lock, &path)
+        .map_err(io_error("cannot roll back the interrupted backup restore"))?;
     let (mut file, created) = make_or_open(&env, &path, options.listen)?;
     let log_file = logs
         .attach_file(file.data_dir())
@@ -392,10 +393,15 @@ pub async fn run(options: ServeOptions) -> Result<Stopped, ServeError> {
     automation.abort();
     app.hub().close();
     let _ = stop.send(());
-    tokio::select! {
-        () = shut_down(serving, &dispatcher, &live, &store) => {}
+    let restoring = matches!(stopped, Stopped::Restore(_));
+    let clean = tokio::select! {
+        result = shut_down(serving, &dispatcher, &live, &store, restoring) => result,
         _ = terminate.recv() => force_exit(143),
         _ = interrupt.recv() => force_exit(130),
+    };
+    if restoring && !clean {
+        tracing::warn!("restore cancelled because the server did not stop cleanly");
+        return Ok(Stopped::Restart);
     }
     tracing::info!("stopped");
     Ok(stopped)
@@ -548,30 +554,45 @@ async fn shut_down(
     dispatcher: &Dispatcher,
     live: &Live,
     store: &Store,
-) {
-    let _ = serving.await;
+    restoring: bool,
+) -> bool {
+    let mut clean = serving.await.is_ok();
     dispatcher.stop().await;
     if let Some(engine) = live.engine().get()
         && tokio::time::timeout(ENGINE_DEADLINE, engine.shutdown())
             .await
             .is_err()
     {
+        clean = false;
         tracing::warn!("the engine did not stop in time");
     }
     if tokio::time::timeout(FOLLOWER_DEADLINE, dispatcher.stopped())
         .await
         .is_err()
     {
+        clean = false;
         tracing::warn!(
             "a job was still finishing when the server stopped; its next start finishes it"
         );
     }
+    // Only a committed replacement will have a success report on the next start.
+    if restoring
+        && store
+            .set_meta(MetaKey::LastRestore, "interrupted")
+            .await
+            .is_err()
+    {
+        clean = false;
+    }
     if let Err(error) = store.set_meta(MetaKey::CleanExit, "1").await {
+        clean = false;
         tracing::warn!(%error, "could not record the clean exit");
     }
     if let Err(error) = store.shutdown().await {
         tracing::warn!(%error, "the store did not close cleanly");
+        clean = false;
     }
+    clean
 }
 
 /// A second signal while stopping: nothing more is waited for.

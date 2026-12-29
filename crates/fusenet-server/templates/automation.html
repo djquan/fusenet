@@ -41,6 +41,7 @@
 </div>
 <div class="actions">
 <button type="button" class="btn" data-backup-now hx-post="{{ chrome.base }}/settings/downloads/backup" hx-params="none" hx-target="#backup-result" hx-disabled-elt="this">Back up now</button>
+<a class="btn" href="{{ chrome.base }}/settings/downloads/backups">Browse backups</a>
 <span id="backup-result" role="status"></span>
 </div>
 {% if let Some(day) = last_backup %}<p class="hint">Last backup · {{ day }} UTC</p>{% endif %}

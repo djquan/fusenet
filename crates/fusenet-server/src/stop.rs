@@ -3,25 +3,27 @@
 //! ```text
 //!   SIGTERM, SIGINT ─────────────────────────────────────────┐
 //!                                                            ▼
-//!   shutdown, restart, restart_repair ── ask() ──► StopRequest ──► serve::run
+//!   shutdown, restart, restore ───────── ask() ──► StopRequest ──► serve::run
 //!                                                                    │ the stop of the plan's
 //!                                                                    │ "Process model"
 //!                                                                    ▼
-//!                                                          Stopped ──► fusenet-cli: the exit code
+//!                                                          Stopped ──► fusenet-cli
 //! ```
 
 use std::sync::{Arc, OnceLock};
 
 use tokio::sync::Notify;
 
-/// How the server ended when it was told to stop, which decides the exit code of the process.
+/// What the caller should do when the server stops.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stopped {
     /// A signal, or `shutdown`: the process ends with success.
     Shutdown,
     /// `restart` or `restart_repair`: the process ends with the code that tells a supervisor to
-    /// start it again. fusenet never starts itself, so with no supervisor this is the end.
+    /// start it again. With no supervisor this is the end.
     Restart,
+    /// A confirmed backup. The caller drops the runtime before installing it and starting afresh.
+    Restore(crate::backup::restore::Approval),
 }
 
 /// One stop, which anything that holds a clone may ask for and `serve::run` waits for. The first

@@ -31,6 +31,7 @@ pub enum Page {
     Media(super::media::Resource),
     /// A page of Settings.
     Settings(Which),
+    Backups,
     /// The System page.
     System,
     /// A path that is no page and sends the visitor to one: a section's own address.
@@ -50,6 +51,7 @@ pub(super) const SYSTEM: [&str; 3] = ["status", "log", "orphans"];
 
 fn sub_page(nav: Nav, name: &str) -> Page {
     match (nav, name) {
+        (Nav::Settings, "downloads/backups") => Page::Backups,
         (Nav::Settings, name) => Which::named(name).map_or(Page::NotFound, Page::Settings),
         (Nav::System, "status") => Page::System,
         (Nav::System, "log") => Page::SystemLog,

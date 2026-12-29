@@ -393,6 +393,10 @@ async fn page(ctx: Ctx, entry: Entry) -> Response<Body> {
             let chrome = frame(&ctx, &entry, Some(Nav::Movies)).await;
             movies::page(&Visit::of(&ctx), &chrome, place).await
         }
+        Page::Backups => {
+            let chrome = frame(&ctx, &entry, Some(Nav::Settings)).await;
+            settings::backups::page(&Visit::of(&ctx), &chrome).await
+        }
         Page::Settings(which) => {
             let chrome = frame(&ctx, &entry, Some(Nav::Settings)).await;
             settings::page(which, &Visit::of(&ctx), &chrome).await

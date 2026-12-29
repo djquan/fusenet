@@ -2,7 +2,7 @@
 {% block title %}Restarting - fusenet{% endblock %}
 {% block content %}
 <h1>Restarting</h1>
-<div id="restarting" class="restarting" data-next="{{ next }}" role="status" aria-live="polite">
+<div id="restarting" class="restarting" data-next="{{ next }}"{% if restore %} data-restore{% endif %} role="status" aria-live="polite">
 <p id="restarting-text">fusenet is restarting. This page comes back by itself.</p>
 </div>
 {% endblock %}

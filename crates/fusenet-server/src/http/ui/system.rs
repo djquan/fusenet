@@ -129,9 +129,10 @@ struct Page<'a> {
 
 #[derive(Template)]
 #[template(path = "system_restarting.html")]
-struct Restarting<'a> {
-    chrome: &'a Chrome,
-    next: String,
+pub(super) struct Restarting<'a> {
+    pub chrome: &'a Chrome,
+    pub next: String,
+    pub restore: bool,
 }
 
 pub async fn page(visit: &Visit, chrome: &Chrome, notices: Notices) -> Response<Body> {
@@ -255,6 +256,7 @@ pub async fn run(visit: &Visit, chrome: &Chrome, action: Action) -> Response<Bod
                 render(&Restarting {
                     chrome,
                     next: visit.at("/system/status"),
+                    restore: false,
                 }),
             )
         }

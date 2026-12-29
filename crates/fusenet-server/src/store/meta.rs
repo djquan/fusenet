@@ -51,6 +51,8 @@ pub enum MetaKey {
     Subscriptions,
     /// The last successful automatic backup, as a UTC date.
     LastBackup,
+    /// Which backup was restored and which holds the previous state.
+    LastRestore,
 }
 
 impl MetaKey {
@@ -73,6 +75,7 @@ impl MetaKey {
             Self::Automation => "automation",
             Self::Subscriptions => "subscriptions",
             Self::LastBackup => "last_backup",
+            Self::LastRestore => "last_restore",
         }
     }
 }
