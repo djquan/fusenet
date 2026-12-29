@@ -1987,7 +1987,7 @@ async fn an_episode_says_the_word_of_its_job_and_one_poller_follows_it_until_it_
     assert_eq!(all[1].link, format!("/queue#job-{running}"));
     assert_eq!(
         all[2].link,
-        format!("/history#job-{done}"),
+        format!("/history?job={done}#job-{done}"),
         "a job that finished is in history"
     );
     let row = between(&html, &format!("id=\"episode-{diversity}\""), "</tr>").unwrap();
@@ -2176,7 +2176,7 @@ async fn a_row_says_how_its_last_grab_ended_and_where_its_file_is() {
     assert_no_prose(&html, "a show with outcomes");
     assert_eq!(
         state_cell(&html, pilot),
-        format!("Have -> /history#job-{imported} | 1080p |  WEB-DL")
+        format!("Have -> /history?job={imported}#job-{imported} | 1080p |  WEB-DL")
     );
     let row = between(&html, &format!("id=\"episode-{pilot}\""), "</tr>").unwrap();
     assert!(
@@ -2189,7 +2189,7 @@ async fn a_row_says_how_its_last_grab_ended_and_where_its_file_is() {
     );
     assert_eq!(
         state_cell(&html, diversity),
-        format!("Wanted | no video for S01E02 -> /history#job-{failed}")
+        format!("Wanted | no video for S01E02 -> /history?job={failed}#job-{failed}")
     );
     assert_eq!(
         state_cell(&html, dundies),

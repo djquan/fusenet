@@ -274,7 +274,7 @@ async fn a_job_that_ends_keeps_its_row_while_the_page_is_open() {
         rows(downloads),
         ["Harbor.Lights.S02E05 Completed", "Gone.S01E01 Failed"]
     );
-    assert!(downloads.contains(&format!("href=\"/history#job-{done}\"")));
+    assert!(downloads.contains(&format!("href=\"/history?job={done}#job-{done}\"")));
     let page = get(&stack, &visit, "/").await;
     assert_eq!(
         rows(part(&page, "downloads")).len(),

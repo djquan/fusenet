@@ -1422,3 +1422,69 @@ async fn dismissing_shown_alerts_on_a_phone_takes_a_confirmation() {
     browser.wait_for("document.querySelector('#health') && !document.querySelector('#health .failure-notice')", 30).await;
     browser.assert_clean("dismiss shown").await;
 }
+
+#[tokio::test]
+async fn an_alert_opens_its_exact_history_row_past_the_first_page_and_after_archiving() {
+    let stack = stack("history-locate", false, "").await;
+    let visit = Visit::another(&stack, "/system/status").await;
+    failed_rows(&stack, 'a', 100, 500, false);
+    failed_rows(&stack, 'b', 52, 600, true);
+    let health = stack
+        .serve
+        .send(&visit.get("/system/status?failures=5"))
+        .await
+        .text();
+    let id = "SABnzbd_nzo_a0000001";
+    assert!(health.contains(&format!("href=\"/history?job={id}#job-{id}\"")));
+    let target = format!("/history?job={id}");
+    for (archived, first) in [(false, "a50"), (true, "b2")] {
+        let page = stack.serve.send(&visit.get(&target)).await.text();
+        let focus = page
+            .split(&format!("id=\"job-{id}\""))
+            .nth(1)
+            .expect("the requested job must be on this History page")
+            .split("</li>")
+            .next()
+            .unwrap();
+        assert!(focus.contains("<details class=\"entry-panel\" open>"));
+        assert_eq!(page.matches("class=\"entry-panel\" open").count(), 1);
+        assert!(page.contains(&format!("Failed.{first}")));
+        assert_eq!(page.contains("aria-current=\"page\">Archive"), archived);
+        if !archived {
+            let path = format!("/history/{id}/archive");
+            let answer = stack.serve.send(&visit.htmx(&stack, &path)).await;
+            assert!(answer.status < 300, "{}", answer.text());
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_older_history_bookmark_finds_the_job_on_a_phone_and_stays_closed_when_requested() {
+    use support::browser::Browser;
+    let Some(browser) = Browser::start(344, 780, "light").await else {
+        return;
+    };
+    let stack = stack("history-link-phone", false, "").await;
+    let visit = Visit::another(&stack, "/history").await;
+    failed_rows(&stack, 'a', 101, 500, false);
+    let base = format!("http://{}", stack.serve.addr);
+    let id = "SABnzbd_nzo_a0000002";
+    browser.sign_in(&base, &visit.session).await;
+    browser.goto(&format!("{base}/history#job-{id}")).await;
+    let details = format!("document.querySelector('#job-{id} details.entry-panel')");
+    browser.wait_for(&format!("{details}?.open"), 20).await;
+    browser.eval(&format!("{details}.open = false")).await;
+    let new = stack
+        .add_nzb("Another", &bogus_nzb("newfail", None), "")
+        .await;
+    stack.failed(&new).await;
+    // A fresh job pushes this one from the end of page two to page three.
+    browser
+        .wait_for("!!document.getElementById('job-SABnzbd_nzo_a0000001')", 30)
+        .await;
+    assert_eq!(
+        browser.eval(&format!("{details}?.open")).await,
+        serde_json::json!(false)
+    );
+    browser.assert_clean("job link after a new failure").await;
+}

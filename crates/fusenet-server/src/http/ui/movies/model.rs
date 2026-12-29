@@ -673,7 +673,7 @@ mod tests {
         assert_eq!(notes[0].text, FailKind::Incomplete.headline());
         assert_eq!(
             notes[0].href.as_deref(),
-            Some("/history#job-SABnzbd_nzo_abcdefgh")
+            Some("/history?job=SABnzbd_nzo_abcdefgh#job-SABnzbd_nzo_abcdefgh")
         );
         assert_eq!(notes[1].text, "Not found");
         assert!(notes[1].at.is_some());

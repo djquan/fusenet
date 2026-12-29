@@ -1714,7 +1714,7 @@ mod tests {
         assert_eq!(seen.word, "Completed");
         assert_eq!(
             seen.job.as_deref(),
-            Some("/history#job-SABnzbd_nzo_bbbbbbbb")
+            Some("/history?job=SABnzbd_nzo_bbbbbbbb#job-SABnzbd_nzo_bbbbbbbb")
         );
         assert_eq!(Job::over(true).word, "Failed");
         let unlisted = at(job("SABnzbd_nzo_cccccccc"));
@@ -1772,7 +1772,7 @@ mod tests {
         );
         let why = Note {
             text: "no video for S01E08".to_owned(),
-            href: Some("/history#job-SABnzbd_nzo_cccccccc".to_owned()),
+            href: Some("/history?job=SABnzbd_nzo_cccccccc#job-SABnzbd_nzo_cccccccc".to_owned()),
             at: None,
         };
         let not_found = Note {
@@ -1825,7 +1825,7 @@ mod tests {
         let seen = shown(&have, Some(&imported), Some(SearchNote::NothingFound));
         assert_eq!(
             seen.job.as_deref(),
-            Some("/history#job-SABnzbd_nzo_cccccccc")
+            Some("/history?job=SABnzbd_nzo_cccccccc#job-SABnzbd_nzo_cccccccc")
         );
         assert_eq!(seen.notes, []);
         let pruned = settled(GrabOutcome::Imported, false);
