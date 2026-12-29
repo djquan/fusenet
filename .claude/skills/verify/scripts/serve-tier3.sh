@@ -246,6 +246,27 @@ ask backup-nzb "$(web_value nzb_key)" 'mode=config&name=create_backup'
 expect "t3-backup: the NZB key is a 403 and makes no backup" refused backup-nzb
 expect "t3-backup: there is one backup" test "$(ls "$backups" | wc -l | tr -d ' ')" = 1
 
+# Check a relocated copy before introducing damage into that copy only.
+copy=$(mktemp -d "$d/offline-copy.XXXXXXXX") || exit 1
+[ -n "$queued" ] && [ -d "$backup" ] && cp -R "$backup/." "$copy/" || exit 1
+check_copy() {
+  local label=$1 status=0
+  printf '%q ' "$FUSENET" backup verify --json "$copy" > "$d/$label.command"
+  "$FUSENET" backup verify --json "$copy" > "$d/$label.json" 2> "$d/$label.stderr" || status=$?
+  echo "$status" > "$d/$label.exit"
+}
+check_copy verified
+expect "t3-backup: the offline check verifies every distinct queued NZB" \
+  test "$(cat "$d/verified.exit")" = 0 -a ! -s "$d/verified.stderr" \
+    -a "$(jq -r .valid "$d/verified.json")" = true \
+    -a "$(jq -r .queued_nzbs "$d/verified.json")" = "$(wc -l <<< "$queued")"
+printf 'damaged' >> "$copy/nzb/${queued%%$'\n'*}"
+check_copy damaged
+expect "t3-backup: the offline check rejects a changed NZB without printing a key" \
+  test "$(cat "$d/damaged.exit")" = 2 -a ! -s "$d/damaged.stderr" \
+    -a "$(jq -r .error "$d/damaged.json")" = queue \
+    -a "$(cat "$d"/{verified,damaged}.json | grep -c "$(web_key)")" = 0
+
 # --- t3-bulk: queue delete with value=all, and the three words of history delete
 add Tier.Three.Q2 "$(variant q2)" > /dev/null
 add Tier.Three.Q3 "$(variant q3)" > /dev/null
