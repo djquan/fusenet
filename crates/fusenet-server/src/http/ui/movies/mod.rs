@@ -185,6 +185,9 @@ pub(in crate::http::ui) fn refused(error: &MovieError) -> Response<Body> {
         | MovieError::LibraryChanged
         | MovieError::Fetching => StatusCode::CONFLICT,
         MovieError::Tmdb(_) => StatusCode::BAD_GATEWAY,
+        MovieError::Store(crate::store::StoreError::ImportPending) => {
+            return reply::message(StatusCode::CONFLICT, "Manual import pending");
+        }
         MovieError::Config(_) | MovieError::Store(_) => {
             tracing::warn!(%error, "a page of Movies could not do what it was asked");
             return reply::text(

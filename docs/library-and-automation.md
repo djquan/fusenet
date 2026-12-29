@@ -180,12 +180,20 @@ The alert goes away once the original title has all its files or you have
 used all the recorded videos. **Dismiss alert** hides the offer permanently
 and leaves the files in place. Automatic import retries can still run.
 
-A restart resumes a confirmed move. **Import pending** can mean the destination
-library is offline. Reconnect it before restoring a backup. A move between
-disks requires Linux, space for the video and a destination filesystem that
-can publish an unnamed temporary file. An unsupported copy leaves the
-original in place. For an existing video outside the recorded download, use
-[Settings → Import](#bring-in-existing-files).
+A restart resumes a confirmed move under the original filename, even after
+a title refresh. While the import is pending, Fusenet reserves the movie or
+episode, keeps the job in History and protects both watched titles from
+removal. Restoring a backup also waits.
+
+If **Import pending** persists, check the confirmed path and reconnect the
+original library disk. When the destination has changed permanently, choose
+**Stop recovery** to release the reservation and dismiss the alert. This
+leaves files where they are. If the move already finished, use
+[Settings → Import](#bring-in-existing-files) to match the video in place.
+
+A move between disks requires Linux, space for the video and a destination
+filesystem that can publish an unnamed temporary file. An unsupported copy
+leaves the original in place.
 
 ## See what happened to a title
 

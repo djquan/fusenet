@@ -272,6 +272,10 @@ pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> 
     let app = &visit.app;
     let dispatcher = app.dispatcher();
     let unarchiving = matches!(action, Action::Unarchive(_));
+    let removing = match &action {
+        Action::Archive(id) | Action::Delete(id, _) => Some(id.clone()),
+        _ => None,
+    };
     let page;
     let back = match field(fields, "from") {
         "home" => "/",
@@ -324,7 +328,15 @@ pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> 
         }
     };
     match done {
-        Ok(removed) if removed.is_empty() && !unarchiving => gone(visit),
+        Ok(removed) if removed.is_empty() && !unarchiving => {
+            if let Some(id) = removing
+                && let Ok(Some(offer)) = app.store().unfiled_job(id).await
+                && offer.pending.is_some()
+            {
+                return reply::message(StatusCode::CONFLICT, "Manual import pending");
+            }
+            gone(visit)
+        }
         Ok(_) => left(visit),
         Err(error) => failed(&error),
     }

@@ -102,7 +102,8 @@ const AVAILABLE: &str = "FROM manual_import r
     CROSS JOIN job j ON j.nzo_id=r.nzo_id
     LEFT JOIN movie_grab m ON m.nzo_id=r.nzo_id
     LEFT JOIN series_grab s ON s.nzo_id=r.nzo_id
-    WHERE j.outcome='completed' AND j.storage=j.output_dir||'/'||j.folder AND NOT r.dismissed AND (r.pending IS NOT NULL OR
+    WHERE j.outcome='completed' AND j.storage=j.output_dir||'/'||j.folder AND NOT r.dismissed
+    AND (r.pending IS NOT NULL OR
       ((m.settled IS NULL AND m.tries>0 OR m.outcome LIKE 'no video for %')
         AND EXISTS(SELECT 1 FROM movie WHERE id=m.movie AND file IS NULL))
       OR ((s.settled IS NULL AND s.tries>0 OR s.outcome LIKE 'no video for %')
@@ -176,6 +177,31 @@ fn target(row: &Row<'_>) -> rusqlite::Result<Target> {
         },
         tmdb: row.get(9)?,
     })
+}
+
+/// Removing the original title cascades to its grab and its confirmation.
+/// Removing the destination would leave a moved video without an owner.
+pub(super) fn before_removing(
+    conn: &Connection,
+    kind: LibraryKind,
+    id: i64,
+) -> Result<(), StoreError> {
+    let table = kind.table();
+    let destination = match kind {
+        LibraryKind::Movies => "r.target='movie-'||?1",
+        LibraryKind::Series => {
+            "EXISTS(SELECT 1 FROM episode e WHERE e.series=?1 AND r.target='episode-'||e.id)"
+        }
+    };
+    let sql = format!(
+        "SELECT 1 FROM manual_import r WHERE r.target IS NOT NULL AND
+         (EXISTS(SELECT 1 FROM {table}_grab g WHERE g.nzo_id=r.nzo_id AND g.{table}=?1)
+          OR {destination})"
+    );
+    if conn.prepare(&sql)?.exists([id])? {
+        return Err(StoreError::ImportPending);
+    }
+    Ok(())
 }
 
 /// A search or feed can select a release before confirmation and submit it
@@ -326,19 +352,31 @@ impl Store {
         query: Option<String>,
         offset: usize,
     ) -> Result<Vec<Target>, StoreError> {
-        self.inner.readers.read(move |conn| {
-            let sql = if query.is_some() {
-                format!("{MOVIES} AND instr(lower(m.title), lower(?2))>0
-                    UNION ALL {EPISODES} AND instr(lower(s.title || ' ' || printf('S%02dE%02d',e.season,e.number) || ' ' || e.title),lower(?2))>0")
-            } else {
-                format!("{MOVIES} AND m.id=(SELECT movie FROM movie_grab WHERE nzo_id=?1)
-                    UNION ALL {EPISODES} AND e.id IN (SELECT episode FROM series_grab_episode WHERE nzo_id=?1)")
-            };
-            let sql = format!("{sql} ORDER BY 2 COLLATE NOCASE, 1, 7, 8 LIMIT ?3 OFFSET ?4");
-            let mut stmt = conn.prepare(&sql)?;
-            let rows = stmt.query_map(params![job.as_str(), query, (PAGE+1) as i64, offset as i64],target)?;
-            Ok(rows.collect::<Result<_,_>>()?)
-        }).await
+        let sql = if query.is_some() {
+            format!(
+                "{MOVIES} AND instr(lower(m.title), lower(?2))>0
+                 UNION ALL {EPISODES} AND instr(lower(s.title || ' ' ||
+                   printf('S%02dE%02d',e.season,e.number) || ' ' || e.title),lower(?2))>0"
+            )
+        } else {
+            format!(
+                "{MOVIES} AND m.id=(SELECT movie FROM movie_grab WHERE nzo_id=?1)
+                 UNION ALL {EPISODES} AND e.id IN (
+                   SELECT episode FROM series_grab_episode WHERE nzo_id=?1)"
+            )
+        };
+        self.inner
+            .readers
+            .read(move |conn| {
+                let sql = format!("{sql} ORDER BY 2 COLLATE NOCASE, 1, 7, 8 LIMIT ?3 OFFSET ?4");
+                let mut stmt = conn.prepare(&sql)?;
+                let rows = stmt.query_map(
+                    params![job.as_str(), query, (PAGE + 1) as i64, offset as i64],
+                    target,
+                )?;
+                Ok(rows.collect::<Result<_, _>>()?)
+            })
+            .await
     }
 
     pub(crate) async fn import_target(

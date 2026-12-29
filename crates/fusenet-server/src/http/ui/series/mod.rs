@@ -242,6 +242,9 @@ pub(in crate::http::ui) fn refused(error: &SeriesError) -> Response<Body> {
         SeriesError::NoCategory | SeriesError::NoSuchSeason(_) => StatusCode::UNPROCESSABLE_ENTITY,
         SeriesError::LibraryAway(_) => StatusCode::SERVICE_UNAVAILABLE,
         SeriesError::Tvmaze(_) => StatusCode::BAD_GATEWAY,
+        SeriesError::Store(crate::store::StoreError::ImportPending) => {
+            return reply::message(StatusCode::CONFLICT, "Manual import pending");
+        }
         SeriesError::Config(_) | SeriesError::Store(_) => {
             tracing::warn!(%error, "a page of Series could not do what it was asked");
             return reply::text(

@@ -4992,6 +4992,26 @@ async fn a_crash_during_manual_import_keeps_a_conflict_until_the_operator_stops_
     let pending = world.get(&open).await.text();
     assert!(pending.contains("Stop recovery") && pending.contains("Pilot"));
     let check = import_check(&pending);
+    let series: i64 = world
+        .db()
+        .query_row("SELECT series FROM episode WHERE id=?1", [episode], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let show = format!("/series/{series}/remove");
+    let history = format!("/history/{job}/delete/files");
+    assert_eq!(world.form(&show, &[]).await.status, 409);
+    assert_eq!(world.form(&history, &[]).await.status, 409);
+    for selection in [&job[..], "all"] {
+        world
+            .stack
+            .call(&format!(
+                "mode=history&name=delete&value={selection}&archive=0&del_files=1"
+            ))
+            .await;
+        assert_eq!(world.count_where("job", "nzo_id", &job), 1);
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+    }
     let dismiss = "/system/recover/dismiss";
     assert_eq!(world.form(dismiss, &[("job", &job)]).await.status, 409);
     assert_eq!(
@@ -5019,6 +5039,12 @@ async fn a_crash_during_manual_import_keeps_a_conflict_until_the_operator_stops_
         )
         .unwrap();
     assert!(target.is_none());
+    assert_eq!(world.form(&show, &[]).await.status, 303);
+    world
+        .stack
+        .call(&format!("mode=history&name=delete&value={job}&archive=0"))
+        .await;
+    assert_eq!(world.count_where("job", "nzo_id", &job), 0);
 }
 
 #[cfg(feature = "crash-points")]

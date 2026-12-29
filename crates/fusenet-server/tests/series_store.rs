@@ -1083,6 +1083,55 @@ async fn the_job_of_a_shows_grab_and_the_grab_are_written_in_one_commit() {
     assert_eq!((rig.count("job"), rig.count("series_grab")), (1, 1));
 }
 
+#[tokio::test]
+async fn a_manual_import_holds_the_source_and_destination_movies_only_while_pending() {
+    use fusenet_server::domain::MovieId;
+    use fusenet_server::store::StoreError;
+    let rig = rig();
+    let id = nzo();
+    let staged = rig.store.stage(b"an nzb".to_vec()).await.unwrap();
+    rig.store
+        .add_job(common::new_job(id.clone(), staged))
+        .await
+        .unwrap();
+    rig.sql(|conn| {
+        conn.execute_batch(
+            "INSERT INTO movie(id,tmdb,title,status,folder,resolution,monitored,added)
+              VALUES(1,603,'Film','Released','Film','1080p',1,1),
+                    (2,604,'Other','Released','Other','1080p',1,1),
+                    (3,605,'Free','Released','Free','1080p',1,1);",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO movie_grab(nzo_id,movie,indexer,guid,title,quality,grabbed)
+            VALUES(?1,1,1,'guid','Release','1080p',1)",
+            [id.as_str()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO manual_import(nzo_id,videos,pending)
+            VALUES(?1,'[]',json_object('request',json_object('target','movie-2')))",
+            [id.as_str()],
+        )
+        .unwrap();
+    });
+    for movie in [1, 2] {
+        assert!(matches!(
+            rig.store.remove_movie(MovieId::new(movie)).await,
+            Err(StoreError::ImportPending)
+        ));
+    }
+    assert!(rig.store.remove_movie(MovieId::new(3)).await.unwrap());
+    rig.sql(|conn| {
+        conn.execute("UPDATE manual_import SET pending=NULL", [])
+            .unwrap()
+    });
+    for movie in [1, 2] {
+        assert!(rig.store.remove_movie(MovieId::new(movie)).await.unwrap());
+    }
+    assert_eq!(rig.count("manual_import"), 0);
+}
+
 /// A job of the Queue or of History leads to the show that grabbed it, at its first episode.
 #[tokio::test]
 async fn the_show_of_a_job_is_the_one_whose_grab_it_is_at_the_first_episode_of_the_grab() {

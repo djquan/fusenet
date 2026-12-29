@@ -367,6 +367,7 @@ impl Store {
     /// `false` when no such movie is stored.
     pub async fn remove_movie(&self, id: MovieId) -> Result<bool, StoreError> {
         self.sql(move |conn| {
+            super::manual::before_removing(conn, super::LibraryKind::Movies, id.get())?;
             Ok(conn
                 .prepare("DELETE FROM movie WHERE id = ?1")?
                 .execute([id.get()])?
