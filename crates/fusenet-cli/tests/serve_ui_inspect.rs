@@ -56,6 +56,14 @@ async fn inspect(browser: &Browser, selector: &str) {
                 if (!selected || !panel) return 'missing selection';
                 const row = selected.getBoundingClientRect(), detail = panel.getBoundingClientRect();
                 if (document.documentElement.clientWidth < document.documentElement.scrollWidth) return 'page too wide';
+                const marked = selected.closest('[data-reading]');
+                if (getComputedStyle(marked).boxShadow.includes('inset')) {
+                    const edge = marked.getBoundingClientRect().left + 3;
+                    for (const el of marked.querySelectorAll('a, button, input, .chip')) {
+                        const b = el.getBoundingClientRect();
+                        if (b.width > 1 && b.left < edge) return ['selection covers content', el.outerHTML.slice(0, 80)];
+                    }
+                }
                 const facts = selected.closest('.job')?.querySelector('.row-facts');
                 if (facts && innerWidth >= 680) {
                     const words = [...facts.querySelectorAll('[data-f=status], [data-f=category], [data-f=priority]')]
