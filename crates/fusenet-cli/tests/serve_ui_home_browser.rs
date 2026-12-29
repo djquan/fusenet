@@ -234,7 +234,16 @@ api_key = "{key}"
         .wait_for("location.pathname === '/series/18'", 30)
         .await;
     assert_eq!(
-        db.query_row("SELECT monitored FROM series WHERE tvmaze=42", [], |row| {
+        db.query_row(
+            "SELECT monitor_new FROM series WHERE tvmaze=42",
+            [],
+            |row| { row.get::<_, i64>(0) }
+        )
+        .unwrap(),
+        0
+    );
+    assert_eq!(
+        db.query_row("SELECT monitored FROM episode WHERE series=18", [], |row| {
             row.get::<_, i64>(0)
         })
         .unwrap(),
