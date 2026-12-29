@@ -24,6 +24,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import sqlite3
 import statistics
 import subprocess
@@ -226,6 +227,15 @@ class Fakes:
         self.resources.close()
 
 
+def ports(count):
+    """Choose distinct loopback ports. A child still has to prove it bound its own."""
+    with contextlib.ExitStack() as stack:
+        sockets = [stack.enter_context(socket.socket()) for _ in range(count)]
+        for sock in sockets:
+            sock.bind(("127.0.0.1", 0))
+        return [sock.getsockname()[1] for sock in sockets]
+
+
 class App:
     """`fusenet serve` of one build in one home."""
 
@@ -280,10 +290,13 @@ class App:
             self.process = subprocess.Popen(
                 [str(self.binary), "serve", "--config", str(self.home / "config.toml")],
                 stdout=log, stderr=subprocess.STDOUT, env=dict(os.environ, **run.package_env()))
+        # Another benchmark may have taken this port before the child could
+        # bind. Never send requests until this exact process records its listener.
+        lock = self.home / "fusenet.lock"
+        expected = f"{self.process.pid}\n127.0.0.1:{self.port}\n".encode()
         while True:
             try:
-                status, _, _ = self.get("/ping", timeout=1)
-                if status == 200:
+                if lock.read_bytes() == expected and self.get("/ping", timeout=1)[0] == 200:
                     break
             except OSError:
                 pass
@@ -533,7 +546,7 @@ def visit(chrome, url):
 
 def part_phone(args, apps, results):
     out = results["phone"] = {}
-    chrome = Chrome(19222)
+    chrome = Chrome(ports(1)[0])
     try:
         for app in apps:
             app.start()
@@ -662,8 +675,9 @@ def main():
     fakes = Fakes(args.examples.resolve(), args.scratch)
     apps = []
     try:
-        apps.append(App("base", args.base, args.scratch / "base", 18301, fakes))
-        apps.append(App("new", args.new, args.scratch / "new", 18302, fakes))
+        base_port, new_port = ports(2)
+        apps.append(App("base", args.base, args.scratch / "base", base_port, fakes))
+        apps.append(App("new", args.new, args.scratch / "new", new_port, fakes))
         if not args.reuse:
             prepare(args, *apps, results)
         for app in apps:
