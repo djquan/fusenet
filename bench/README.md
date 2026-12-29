@@ -28,6 +28,24 @@ python3 -I bench/busy.py --build OLD=OLD/fusenet --build NEW=target/release/fuse
   --examples target/release/examples --scratch ~/fusenet-bench/busy --other /a/folder/on/another/disk
 ```
 
+## Peak memory of an offline backup check
+
+Use two release binaries that both support `backup verify`. On Linux with GNU time,
+run the following from the repository root.
+
+```sh
+python3 -I bench/backup.py --base OLD/fusenet --new NEW/fusenet \
+  --scratch ~/fusenet-bench/check --mib 64 --rounds 7
+```
+
+The harness makes a private backup through the API with a single padded NZB.
+It stops the server, warms both binaries, alternates whole CLI invocations and
+reports maximum resident memory in KiB per invocation. It checks that both
+versions reject a change to the last byte. Repeat with `--mib 8` to distinguish
+a fixed cost from growth with file size. Use `--profile` for a separate
+`strace` summary before the measured runs. Input generation, upload, XML parsing
+and backup creation happen outside the measurement.
+
 ## Sustained uptime and restore drills
 
 Build the release CLI and the test server's `serve` example as above. For a smoke test,
