@@ -197,7 +197,24 @@ async fn a_fold_shows_both_provider_tables_and_saves_the_release_preference() {
     fleet.stack.completed(&job).await;
     let base = format!("http://{}", fleet.stack.serve.addr);
     browser.sign_in(&base, &visit.session).await;
-    browser.goto(&format!("{base}/system/status")).await;
+    for (page, section) in [("servers", "servers"), ("indexers", "indexer-performance")] {
+        browser.goto(&format!("{base}/settings/{page}")).await;
+        browser.assert_on_screen(page).await;
+        let link = format!("a[href$='/system/status#{section}']");
+        assert_eq!(
+            browser
+                .eval(&format!(r#"document.querySelector("{link}")?.textContent"#))
+                .await,
+            "Performance"
+        );
+        browser.click(&link).await;
+        browser
+            .wait_for(
+                &format!("document.querySelector('#{section}:target .stats')"),
+                10,
+            )
+            .await;
+    }
     browser.click("#delivery summary").await;
     browser.click("#indexer-performance summary").await;
     for face in FACES {
