@@ -2440,6 +2440,19 @@ async fn navigation_and_common_actions_can_use_spanish_per_url_base_without_chan
         texts(&browser, "[data-backup-now]").await,
         ["Crear copia ahora"]
     );
+    assert_eq!(
+        texts(&browser, "a[href='/desk/settings/downloads/backups']").await,
+        ["Ver copias de seguridad"]
+    );
+    browser.goto(&format!("{origin}/desk/system/library")).await;
+    assert_eq!(
+        texts(&browser, ".tabs a[aria-current=page]").await,
+        ["Estado de la biblioteca"]
+    );
+    assert_eq!(
+        texts(&browser, ".tabs a[href='/desk/system/storage']").await,
+        ["Almacenamiento"]
+    );
     browser.eval("htmx.ajax('GET', '/desk/queue', {target:'#nav', select:'#nav', swap:'outerHTML'}); true").await;
     browser
         .wait_for(

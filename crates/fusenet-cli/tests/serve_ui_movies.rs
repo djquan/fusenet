@@ -2214,6 +2214,39 @@ async fn a_long_saved_profile_name_stays_inside_the_phone() {
 }
 
 #[tokio::test]
+async fn activity_translates_navigation_without_renaming_a_movie_called_home() {
+    let Some(browser) = Browser::start(344, 800, "dark").await else {
+        return;
+    };
+    let world = World::start("activity-language", Some(TMDB_KEY)).await;
+    let film = world.add(603).await;
+    world
+        .db()
+        .execute("UPDATE movie SET title='Home' WHERE id=1", [])
+        .unwrap();
+    let url = format!("http://{}", world.stack.serve.addr);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser.goto(&format!("{url}{film}")).await;
+    browser
+        .eval("localStorage.setItem('fusenet.language:', 'es'); true")
+        .await;
+    browser.goto(&format!("{url}{film}/activity")).await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#nav a').textContent.trim()")
+            .await,
+        "Inicio"
+    );
+    assert_eq!(
+        browser
+            .eval("document.querySelector('.page-head a').textContent.trim()")
+            .await,
+        "Home"
+    );
+    browser.assert_clean("activity in Spanish").await;
+}
+
+#[tokio::test]
 async fn movie_activity_links_grabs_to_history_and_explains_the_next_search() {
     let world = World::start("movie-activity", Some(TMDB_KEY)).await;
     world.list(&[("720p.WEB-DL.H264-ONE", 0)]);
