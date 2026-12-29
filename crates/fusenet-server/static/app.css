@@ -1850,6 +1850,7 @@ a.chip {
 }
 
 :is(.destinations-bar, .indexers-bar, .servers-bar) > .add-box {
+  min-width: 0;
   margin: 0;
 }
 

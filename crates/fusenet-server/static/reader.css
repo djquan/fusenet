@@ -41,6 +41,10 @@
   .job [data-peek] { min-height: max(44px, 2.75rem); }
 }
 
+@media (max-width: 47.5rem) {
+  .job [data-peek] { padding-inline: 0; }
+}
+
 [data-peek]:hover, [data-peek]:focus-visible {
   text-decoration: underline;
   text-underline-offset: .18em;
