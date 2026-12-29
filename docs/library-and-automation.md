@@ -9,7 +9,9 @@ This version uses database schema 34. After the upgrade, older unarchived failur
 Open **Settings → Downloads → Schedules, quotas and backups** and select **Back up now**.
 The result names a directory under `backups/` in the data folder. The button copies the
 saved settings. It leaves unsaved edits on screen and the daily schedule unchanged.
-Manual backups stay outside daily rotation. Copy the whole directory to another disk
+Manual backups stay outside daily rotation. Both `config.toml` and `secrets.toml`
+must fit within 16 MiB each, the same limit used when loading them.
+Copy the whole directory to another disk
 and protect it like the live credentials.
 
 To check the copy, use a completed directory with no process writing to it.

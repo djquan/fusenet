@@ -62,7 +62,9 @@ pub(crate) fn read(path: &Path, missing_ok: bool) -> io::Result<Option<Disk>> {
     };
     let meta = file.metadata()?;
     let mut bytes = Vec::new();
-    (&mut file).take(MAX_SETTINGS_BYTES + 1).read_to_end(&mut bytes)?;
+    (&mut file)
+        .take(MAX_SETTINGS_BYTES + 1)
+        .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_SETTINGS_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
