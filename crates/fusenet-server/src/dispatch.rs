@@ -1231,7 +1231,7 @@ impl Actor {
     ) -> Result<(), StoreError> {
         let report = attempt.map_or_else(
             || Report::failed(&row.source, &failing.message, row.bytes_done),
-            |run| run.failed(&row.source, &failing.message),
+            |run| run.failed(&row.source, failing.kind, &failing.message),
         );
         let result = self
             .store

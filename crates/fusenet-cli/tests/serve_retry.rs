@@ -78,14 +78,9 @@ async fn a_failed_download_is_retried_under_a_new_id_and_completes_in_the_folder
     assert_eq!(failed.get("downloaded").uint(), sent);
     let download = &failed.get("stage_log").arr()[1];
     assert_eq!(download.get("name").str(), "Download");
-    assert!(
-        download
-            .get("actions")
-            .arr()
-            .iter()
-            .any(|line| line.str() == "1 of 5 articles missing"),
-        "{download:?}"
-    );
+    let lines = download.get("actions").arr();
+    assert_eq!(lines.len(), 1, "the failure already explains the loss");
+    assert!(lines[0].str().starts_with("1 of 5 segment"), "{download:?}");
     mend(&stack);
 
     let answer = stack.call(&format!("mode=retry&value={old}")).await;

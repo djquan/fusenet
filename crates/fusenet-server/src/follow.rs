@@ -32,7 +32,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::dispatch::Rules;
 use crate::domain::stats::{Calendar, DayCount};
-use crate::domain::{JobRow, Report, Source, Target, Timestamp};
+use crate::domain::{FailKind, JobRow, Report, Source, Target, Timestamp};
 use crate::live::Board;
 use crate::plain;
 use crate::post::{PostError, Step};
@@ -108,11 +108,13 @@ impl Attempt {
         }
     }
 
-    pub fn failed(self, source: &Source, message: &str) -> Report {
+    pub fn failed(self, source: &Source, kind: FailKind, message: &str) -> Report {
         let mut report = Report::failed(source, message, self.fetched);
         report.download_secs = self.time.download.as_secs();
         report.postproc_secs = self.time.processing.as_secs();
-        if self.missing > 0
+        // Incomplete already names the missing segments. Unrepairable names repair blocks.
+        if kind == FailKind::Unrepairable
+            && self.missing > 0
             && let Some(download) = report.stage_log.last_mut()
         {
             download.actions.push(format!(
@@ -465,11 +467,18 @@ mod tests {
         let source = Source::Upload {
             file_name: "a.nzb".into(),
         };
-        let report = attempt.failed(&source, "not enough repair data");
+        let report = attempt.failed(&source, FailKind::Unrepairable, "not enough repair data");
         assert_eq!(report.bytes_fetched, 42_000);
         assert_eq!(report.download_secs, 6_457);
         assert_eq!(report.postproc_secs, 29);
         assert_eq!(report.stage_log[1].actions, ["not enough repair data"]);
+        attempt.missing = 4;
+        attempt.total = 5;
+        let failed = attempt.failed(&source, FailKind::Unrepairable, "not enough repair data");
+        assert_eq!(
+            failed.stage_log[1].actions,
+            ["not enough repair data", "4 of 5 articles missing"]
+        );
     }
 
     fn engine_server(host: &str, port: u16) -> ServerConfig {
