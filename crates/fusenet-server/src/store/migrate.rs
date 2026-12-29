@@ -51,6 +51,7 @@ pub(super) const MIGRATIONS: &[&str] = &[
     include_str!("migrations/036_rejected.sql"),
     include_str!("migrations/037_undo_upgrade.sql"),
     include_str!("migrations/038_undo_activity.sql"),
+    include_str!("migrations/039_server_delivery.sql"),
 ];
 
 /// Check a snapshot against the objects its recorded version needs. Build

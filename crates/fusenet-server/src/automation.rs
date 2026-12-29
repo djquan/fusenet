@@ -430,6 +430,7 @@ mod tests {
             bytes: 1_000_000,
             tried: 2,
             ok: 1,
+            contribution: Default::default(),
         }];
         let now = Timestamp::from_secs(86_400);
         let policy = plan.policy(now, &days).unwrap();

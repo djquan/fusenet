@@ -201,6 +201,7 @@ async fn the_pause_and_every_row_of_server_day_are_in_the_scrape() {
             bytes: 10,
             tried: 2,
             ok: 1,
+            contribution: Default::default(),
         },
         DayCount {
             server: "news".into(),
@@ -208,6 +209,7 @@ async fn the_pause_and_every_row_of_server_day_are_in_the_scrape() {
             bytes: 20,
             tried: 3,
             ok: 3,
+            contribution: Default::default(),
         },
         DayCount {
             server: "backup".into(),
@@ -215,6 +217,7 @@ async fn the_pause_and_every_row_of_server_day_are_in_the_scrape() {
             bytes: 5,
             tried: 1,
             ok: 0,
+            contribution: Default::default(),
         },
     ];
     store.add_server_days(rows).await.unwrap();

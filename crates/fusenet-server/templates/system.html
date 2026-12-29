@@ -49,6 +49,14 @@
 <tbody>{% for row in servers %}<tr><th scope="row">{{ row.name }} <span class="hint">{{ row.state }}</span></th><td data-label="Today">{{ row.today }}</td><td class="col-extra" data-label="This week">{{ row.week }}</td><td class="col-extra" data-label="This month">{{ row.month }}</td><td data-label="All time">{{ row.total }}</td><td data-label="Articles found today">{{ row.articles }}</td></tr>
 {% endfor %}</tbody></table></div>
 <p class="hint">All servers together: {{ totals }}. Days are in UTC.</p>
+{% if !deliveries.is_empty() %}
+<details id="delivery"><summary>Article delivery · last 30 days</summary>
+<div class="table-wrap"><table class="stats">
+<thead><tr><th scope="col">Server</th><th scope="col">Completion</th><th scope="col">Missing or damaged</th><th scope="col">Segments supplied</th><th scope="col">After another server failed</th><th scope="col">Jobs as backup</th></tr></thead>
+<tbody>{% for (name, row) in deliveries %}<tr><th scope="row">{{ name }}</th><td data-label="Completion">{{ row.completion() }}</td><td data-label="Missing or damaged">{{ row.missing() }}</td><td data-label="Segments supplied">{{ row.supplied }}</td><td data-label="After another server failed">{{ row.rescued }}</td><td data-label="Jobs as backup">{{ row.backup_jobs }}</td></tr>
+{% endfor %}</tbody></table></div>
+</details>
+{% endif %}
 {% endif %}</section>
 <section class="panel" id="warnings">
 <header class="panel-head"><h2>Warnings</h2><span class="count">{{ warnings.len() }}</span>

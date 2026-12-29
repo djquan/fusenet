@@ -31,7 +31,7 @@ use tokio::sync::Notify;
 use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::dispatch::Rules;
-use crate::domain::stats::{Calendar, DayCount};
+use crate::domain::stats::{Calendar, Contribution, DayCount};
 use crate::domain::{FailKind, JobRow, Report, Source, Target, Timestamp};
 use crate::live::Board;
 use crate::plain;
@@ -288,7 +288,7 @@ pub(crate) async fn follow(job: Follow) -> Followed {
             },
             _ = flush_clock.tick() => {
                 let latest = progress.borrow().clone();
-                counting.flush(&store, &latest).await;
+                counting.flush(&store, &latest, None).await;
             }
             changed = progress.changed(), if sampling => match changed {
                 Ok(()) => {
@@ -311,7 +311,7 @@ pub(crate) async fn follow(job: Follow) -> Followed {
         see(&event, &mut health, &mut notes, &store).await;
     }
     let latest = progress.borrow().clone();
-    counting.flush(&store, &latest).await;
+    counting.flush(&store, &latest, result.as_ref().ok()).await;
     health.progress(&latest);
     let report = match result {
         Ok(report) => report,
@@ -425,6 +425,7 @@ impl Counting {
                     bytes,
                     tried: u64::from(fetched) + u64::from(missing),
                     ok: u64::from(fetched),
+                    contribution: Default::default(),
                 })
             })
             .collect()
@@ -432,9 +433,31 @@ impl Counting {
 
     /// Writes what `latest` has beyond what is written. A store that fails leaves it to the next
     /// time, so nothing is counted twice and nothing is dropped until the process is.
-    async fn flush(&mut self, store: &Store, latest: &Progress) {
+    async fn flush(&mut self, store: &Store, latest: &Progress, done: Option<&fusenet::JobReport>) {
         let latest = Sent::of(latest);
-        let pending = self.pending(latest, &Calendar::of(Timestamp::now()).today);
+        let day = Calendar::of(Timestamp::now()).today;
+        let mut pending = self.pending(latest, &day);
+        // The last wire counters may already have been flushed. Attribute
+        // final segments exactly once even then, on the day the job finished.
+        if let Some(done) = done {
+            for (server, report) in self.names.iter().zip(&done.servers) {
+                if report.segments_supplied == 0 {
+                    continue;
+                }
+                pending.push(DayCount {
+                    server: server.clone(),
+                    day: day.clone(),
+                    bytes: 0,
+                    tried: 0,
+                    ok: 0,
+                    contribution: Contribution {
+                        supplied: u64::from(report.segments_supplied),
+                        rescued: u64::from(report.segments_rescued),
+                        backup_jobs: u64::from(report.is_backup),
+                    },
+                });
+            }
+        }
         if pending.is_empty() {
             return;
         }
@@ -609,7 +632,8 @@ mod tests {
                 day: "2026-12-05".into(),
                 bytes: 1_000,
                 tried: 10,
-                ok: 8
+                ok: 8,
+                contribution: Default::default(),
             }]
         );
         counting.written = vec![view(&first).server(0), view(&first).server(1)];

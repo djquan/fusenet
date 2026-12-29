@@ -237,7 +237,14 @@ pub fn stage_log(
                 .ok()
                 .and_then(|at| servers.get(at))
                 .map_or_else(|| format!("server {}", at + 1), Clone::clone);
-            format!("{name}: {}", human_size(server.bytes_fetched))
+            let mut line = format!("{name}: {}", human_size(server.bytes_fetched));
+            if server.is_backup && server.segments_supplied > 0 {
+                line.push_str(&format!(" · {} as backup", server.segments_supplied));
+            }
+            if server.segments_rescued > 0 {
+                line.push_str(&format!(" · {} rescued", server.segments_rescued));
+            }
+            line
         })
         .collect();
     served.extend(notes.iter().cloned());

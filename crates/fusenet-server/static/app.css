@@ -4453,6 +4453,11 @@ main:has(.form-changed) .alert--changed {
     color: var(--ink-soft);
   }
 
+  #delivery .stats td::before {
+    text-align: left;
+    flex: 1 1 auto;
+  }
+
   .stats .col-extra {
     display: none;
   }

@@ -463,6 +463,15 @@ async fn a_wrong_article_cut_off_halfway_leaves_an_article_an_earlier_run_wrote_
         let events = drain(events).await;
         assert!(report.missing.is_empty(), "{case}");
         assert_eq!(report.resumed_segments, 1, "{case}");
+        assert_eq!(
+            report
+                .servers
+                .iter()
+                .map(|row| row.segments_supplied)
+                .sum::<u32>(),
+            2,
+            "{case}: no provider gets credit again for the restored segment"
+        );
         assert_eq!(missing_events(&events), 0, "{case}");
         assert_eq!(
             farm.asked(0, &ids[0]),
@@ -995,6 +1004,19 @@ async fn servers_of_equal_priority_share_the_work_and_each_covers_for_the_other(
     let report = patiently(handle.wait()).await.unwrap();
     assert!(report.missing.is_empty());
     first.assert_identical();
+    assert!(report.servers.iter().all(|row| !row.is_backup));
+    assert_eq!(
+        report.servers[1].segments_rescued, report.servers[0].articles_missing,
+        "a peer gets credit for filling each observed gap"
+    );
+    assert_eq!(
+        report
+            .servers
+            .iter()
+            .map(|row| row.segments_supplied)
+            .sum::<u32>() as usize,
+        first.every_id().len()
+    );
     let from_first = first.servers[0].stats().total_bodies();
     let from_second = second.servers[0].stats().total_bodies();
     assert!(

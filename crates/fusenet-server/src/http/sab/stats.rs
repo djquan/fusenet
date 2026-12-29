@@ -89,6 +89,7 @@ mod tests {
             bytes: 300,
             tried: 4,
             ok: 3,
+            contribution: Default::default(),
         }];
         let stats = server_stats(&rows, &["news".to_owned(), "quiet".to_owned()], &calendar);
         assert_eq!(

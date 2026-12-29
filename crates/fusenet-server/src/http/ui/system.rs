@@ -14,6 +14,8 @@ pub mod log;
 pub mod orphans;
 pub mod storage;
 
+use std::collections::BTreeMap;
+
 use askama::Template;
 use axum::body::Body;
 use axum::http::{HeaderValue, Response, StatusCode};
@@ -97,8 +99,51 @@ pub struct ServerRow {
 fn articles(found: u64, asked: u64) -> String {
     match asked {
         0 => "0 of 0 asked".to_owned(),
-        asked => format!("{found} of {asked} asked ({}%)", found * 100 / asked),
+        asked => format!(
+            "{found} of {asked} asked ({}%)",
+            u128::from(found) * 100 / u128::from(asked)
+        ),
     }
+}
+
+#[derive(Default)]
+struct Delivery {
+    found: u64,
+    asked: u64,
+    supplied: u64,
+    rescued: u64,
+    backup_jobs: u64,
+}
+
+impl Delivery {
+    fn completion(&self) -> String {
+        articles(self.found, self.asked)
+    }
+
+    fn missing(&self) -> u64 {
+        self.asked.saturating_sub(self.found)
+    }
+}
+
+/// Include today and the preceding 29 UTC days. Even an unsuccessful job
+/// contributes the answers it got from each provider.
+fn deliveries(days: &[stats::DayCount], now: Timestamp) -> BTreeMap<&str, Delivery> {
+    let start = Calendar::of(Timestamp::from_secs(now.secs().saturating_sub(29 * 86_400))).today;
+    let end = Calendar::of(now).today;
+    let mut deliveries = BTreeMap::new();
+    for row in days.iter().filter(|row| row.day >= start && row.day <= end) {
+        let counts = deliveries
+            .entry(row.server.as_str())
+            .or_insert_with(Delivery::default);
+        counts.found = counts.found.saturating_add(row.ok);
+        counts.asked = counts.asked.saturating_add(row.tried);
+        counts.supplied = counts.supplied.saturating_add(row.contribution.supplied);
+        counts.rescued = counts.rescued.saturating_add(row.contribution.rescued);
+        counts.backup_jobs = counts
+            .backup_jobs
+            .saturating_add(row.contribution.backup_jobs);
+    }
+    deliveries
 }
 
 #[derive(Debug, Clone)]
@@ -124,6 +169,7 @@ struct Page<'a> {
     config_path: String,
     disks: Vec<Disk>,
     servers: Vec<ServerRow>,
+    deliveries: BTreeMap<&'a str, Delivery>,
     totals: String,
     notices: Notices,
     warnings: Vec<WarningRow>,
@@ -156,7 +202,8 @@ pub async fn page(visit: &Visit, chrome: &Chrome, notices: Notices) -> Response<
 
     let servers = &snap.settings.servers;
     let configured: Vec<String> = servers.iter().map(|server| server.name.clone()).collect();
-    let stats = stats::server_stats(&days.unwrap_or_default(), &configured, &calendar);
+    let days = days.unwrap_or_default();
+    let stats = stats::server_stats(&days, &configured, &calendar);
     let mut rows: Vec<ServerRow> = Vec::new();
     let mut seen = Vec::new();
     for name in configured.iter().chain(stats.servers.keys()) {
@@ -241,6 +288,7 @@ pub async fn page(visit: &Visit, chrome: &Chrome, notices: Notices) -> Response<
             ],
             totals: fmt::bytes(stats.sums.total),
             servers: rows,
+            deliveries: deliveries(&days, now),
             notices,
             warnings,
             clear: format!("{}/system/warnings/clear", visit.base),
@@ -340,6 +388,28 @@ mod tests {
         );
         assert_eq!(articles(0, 0), "0 of 0 asked");
         assert_eq!(articles(3, 3), "3 of 3 asked (100%)");
+    }
+
+    #[test]
+    fn delivery_counts_the_last_thirty_utc_days_even_when_the_clock_moves_back() {
+        let day = |at: i64, ok| stats::DayCount {
+            server: "news".to_owned(),
+            day: Calendar::of(Timestamp::from_secs(at * 86_400)).today,
+            bytes: 0,
+            tried: 10,
+            ok,
+            contribution: stats::Contribution {
+                supplied: ok,
+                rescued: ok / 2,
+                backup_jobs: 1,
+            },
+        };
+        let days = [day(-30, 1), day(-29, 2), day(0, 6), day(1, 3)];
+        let rows = deliveries(&days, Timestamp::from_secs(86_399));
+        let row = &rows["news"];
+        assert_eq!(row.completion(), "8 of 20 asked (40%)");
+        assert_eq!(row.missing(), 12);
+        assert_eq!((row.supplied, row.rescued, row.backup_jobs), (8, 4, 2));
     }
 
     #[test]
