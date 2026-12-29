@@ -153,6 +153,40 @@ pub(crate) fn percent_encode(text: &str, form: bool) -> String {
     out
 }
 
+/// `%41` as `A`, and `+` as a space, as a query reads its names.
+pub(crate) fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        match (bytes[at], escape(bytes, at)) {
+            (b'%', Some(byte)) => {
+                out.push(byte);
+                at += 3;
+            }
+            (b'+', _) => {
+                out.push(b' ');
+                at += 1;
+            }
+            (byte, _) => {
+                out.push(byte);
+                at += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// One percent escape. Inspect the marker before converting either digit.
+fn escape(bytes: &[u8], at: usize) -> Option<u8> {
+    if bytes.get(at) != Some(&b'%') {
+        return None;
+    }
+    let high = char::from(*bytes.get(at + 1)?).to_digit(16)?;
+    let low = char::from(*bytes.get(at + 2)?).to_digit(16)?;
+    u8::try_from(high * 16 + low).ok()
+}
+
 fn is_name_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')
 }
@@ -197,7 +231,14 @@ pub fn blank_named(text: &str) -> Cow<'_, str> {
             i += 1;
             continue;
         }
-        let name = &bytes[name_start..name_end];
+        let raw = &text[name_start..name_end];
+        let decoded;
+        let name = if raw.contains('%') {
+            decoded = percent_decode(raw);
+            decoded.as_bytes()
+        } else {
+            raw.as_bytes()
+        };
         let secret = NAMES
             .iter()
             .any(|known| known.as_bytes().eq_ignore_ascii_case(name))
@@ -277,9 +318,8 @@ fn encoded_value_end(bytes: &[u8], start: usize) -> usize {
         .unwrap_or(bytes.len())
 }
 
-/// The name that ends just before the separator at `at`: for `name=` and `name%3D` it is the run
-/// of name bytes before it, less the digits of a `%XX` the run starts in, and for `"name":` it is
-/// inside the closing quote.
+/// Walk backwards over name bytes, including escaped ones. Stop at both raw
+/// and escaped query separators so a nested URL never becomes part of a name.
 fn name_before(bytes: &[u8], at: usize) -> Option<(usize, usize)> {
     let mut end = at;
     if bytes[at] == b':' {
@@ -289,16 +329,22 @@ fn name_before(bytes: &[u8], at: usize) -> Option<(usize, usize)> {
         end -= 1;
     }
     let mut start = end;
-    while start > 0 && is_name_byte(bytes[start - 1]) {
-        start -= 1;
-    }
-    if start > 0
-        && bytes[start - 1] == b'%'
-        && end - start >= 2
-        && bytes[start..start + 2].iter().all(u8::is_ascii_hexdigit)
-    {
-        start += 2;
-        return (start < end).then_some((start, end));
+    while start > 0 {
+        if start >= ENCODED_LEN
+            && let Some(byte) = escape(bytes, start - ENCODED_LEN)
+        {
+            if byte == b'.' {
+                return None;
+            }
+            if !is_name_byte(byte) {
+                return (start < end).then_some((start, end));
+            }
+            start -= ENCODED_LEN;
+        } else if is_name_byte(bytes[start - 1]) {
+            start -= 1;
+        } else {
+            break;
+        }
     }
     if start == end {
         return None;
@@ -396,10 +442,19 @@ mod tests {
         for (line, expected) in [
             ("?api%6Bey=secret&cat=tv", "?api%6Bey=***&cat=tv"),
             ("%3F%74oken%3dprivate%26x%3D2", "%3F%74oken%3d***%26x%3D2"),
-            ("?%61%70%69%5f%4b%45%59=hidden", "?%61%70%69%5f%4b%45%59=***"),
+            (
+                "?%61%70%69%5f%4b%45%59=hidden",
+                "?%61%70%69%5f%4b%45%59=***",
+            ),
             ("&x%2damz%2dsignature=secret", "&x%2damz%2dsignature=***"),
-            ("?mode=set_config&val%75e=secret", "?mode=set_config&val%75e=***"),
-            ("?my%61pikey=x&other%2Etoken=y", "?my%61pikey=x&other%2Etoken=y"),
+            (
+                "?mode=set_config&val%75e=secret",
+                "?mode=set_config&val%75e=***",
+            ),
+            (
+                "?my%61pikey=x&other%2Etoken=y",
+                "?my%61pikey=x&other%2Etoken=y",
+            ),
             ("?%56=abc&%zz=x", "?%56=abc&%zz=x"),
         ] {
             assert_eq!(blank_named(line), expected, "{line}");

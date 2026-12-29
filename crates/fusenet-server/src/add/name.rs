@@ -4,6 +4,7 @@
 //! Everything here is a function of its text, so the rules that SABnzbd and the plan fix are
 //! held by tests of these functions alone.
 
+use crate::redact::percent_decode;
 use fusenet::{JobId, folder_name};
 
 /// The most bytes a job name keeps. A name is a client's text, and a long one is only cut: the
@@ -288,38 +289,6 @@ fn is_key_parameter(key: &str) -> bool {
     crate::redact::NAMES
         .iter()
         .any(|name| decoded.trim().eq_ignore_ascii_case(name))
-}
-
-/// `%41` as `A`, and `+` as a space, as a query reads its names.
-fn percent_decode(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut at = 0;
-    while at < bytes.len() {
-        let escaped = bytes
-            .get(at + 1)
-            .zip(bytes.get(at + 2))
-            .and_then(|(high, low)| {
-                let high = char::from(*high).to_digit(16)?;
-                let low = char::from(*low).to_digit(16)?;
-                u8::try_from(high * 16 + low).ok()
-            });
-        match (bytes[at], escaped) {
-            (b'%', Some(byte)) => {
-                out.push(byte);
-                at += 3;
-            }
-            (b'+', _) => {
-                out.push(b' ');
-                at += 1;
-            }
-            (byte, _) => {
-                out.push(byte);
-                at += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// `scheme://user:password@host/path` as `scheme://user@host/path`.

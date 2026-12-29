@@ -31,7 +31,12 @@ pub(crate) fn similar(title: &str) -> String {
     };
     let file = fusenet::nzb::split_filename_password(title.trim());
     let title = file.stem.trim();
-    if title.contains(['/', '\\', '?']) || title.contains("{{") {
+    // A title may be a manually entered password or a URL-encoded link. Do
+    // not send either to the indexers, even when a parser would accept it.
+    let unsafe_terms = |s: &str| s.contains(['/', '\\', '?', '=']) || s.contains("{{");
+    if unsafe_terms(title)
+        || (title.contains('%') && unsafe_terms(&crate::redact::percent_decode(title)))
+    {
         return String::new();
     }
     let mut fields = Vec::new();
