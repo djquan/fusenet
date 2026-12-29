@@ -1897,6 +1897,11 @@ async fn a_link_that_never_brought_an_nzb_is_named_by_its_file_or_id_and_where_f
     let html = page(&stack, &visit, "").await;
     assert!(!html.contains("apikey="), "{html}");
     assert!(!html.contains("s3cret"));
+    assert!(
+        !html.contains("Search similar"),
+        "a failed URL has no safe search terms"
+    );
+    assert!(html.contains("href=\"/search\">Search</a>"));
     for (id, name) in ids.iter().zip([
         format!("Dead.Link.S01E01 from {host}"),
         format!("tvdb81189s1e7 from {host}"),

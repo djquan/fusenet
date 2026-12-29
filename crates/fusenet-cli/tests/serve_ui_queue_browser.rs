@@ -89,6 +89,23 @@ async fn missing_articles_are_visible_on_home_and_queue_while_the_job_is_running
             assert_eq!(fits, true, "{path} {face}");
         }
     }
+    browser.click(&format!("#job-{id} button[data-menu]")).await;
+    let link = browser
+        .eval("document.querySelector('#row-menu a[data-similar]')?.getAttribute('href') ?? ''")
+        .await;
+    let href = link.as_str().unwrap();
+    assert!(
+        href.starts_with("/search?q=Harbor+Lights")
+            && href.contains("season=2")
+            && href.contains("ep=5"),
+        "{href}"
+    );
+    browser.click("#row-menu a[data-similar]").await;
+    browser.wait_for("location.pathname.endsWith('/search') && new URLSearchParams(location.search).get('ep') === '5'", 15).await;
+    assert_eq!(
+        stack.find(&id).await.unwrap().1.get("status").str(),
+        "Downloading"
+    );
     stack.news.set_faults(Faults::default());
 }
 
