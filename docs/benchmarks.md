@@ -90,11 +90,11 @@ python3 -I bench/run.py diff OLD.json NEW.json           # medians, ranges, and 
 - A run found wrong after the fact (the clocks dropped, the machine was busy) can be given an `invalid` field saying why; `report` and `diff` leave it out and `report` says how many it left out.
 - `diff` says "ranges apart" only when every run of one side is outside every run of the other, and "too few runs to tell" when a side has fewer than 3. For criterion rows the range is the 95% confidence interval.
 
-## Queue frames under heavy host load (2026-12-29)
+## Queue frames at different host loads (2026-12-29)
 
-Neither build met the 16.7 ms frame budget in these runs. This is a loaded
-host measurement. To check whether the branch accounted for the misses,
-we alternated five release runs per build of the same
+Both builds met the 16.7 ms frame budget on a quiet machine. Both missed
+it on a busy one. In each comparison we alternated five release runs per
+build of the same
 `serve_ui_load::the_queue_page_of_300_rows` test. Chrome 159.0.8154.112
 used 4× CPU throttling at 1280 × 900. One job downloaded from a local
 server while another 299 waited. The test counted main-thread tasks over
@@ -120,6 +120,19 @@ updates. Every trace missed the budget during the separate one-row move.
 | Tasks over budget | 6 (0–16) | 7 (3–12) |
 | Median time per update, ms | 18.46 (11.98–25.65) | 17.97 (14.05–21.41) |
 | Tasks over budget during a one-row move | 2 (1–4) | 1 (1–5) |
+
+For the last comparison we waited until the one-minute load was below
+4 and the five-minute load below 6. The same test passed on all ten runs,
+including the row moves. The task counts use the same garbage collection
+exclusion as above.
+
+| Median (range), quiet host | f5195044 | 94745c23 |
+| --- | ---: | ---: |
+| One-minute load before trace | 2.01 (1.89–2.21) | 1.97 (1.90–2.14) |
+| Median core clock, MHz | 2,339 (1,402–2,355) | 2,347 (1,416–2,364) |
+| Tasks over budget | 0 (0–0) | 0 (0–0) |
+| Median time per update, ms | 7.43 (7.33–7.54) | 7.27 (7.07–7.66) |
+| Tasks over budget during a one-row move | 0 (0–0) | 0 (0–0) |
 
 The machine was a Ryzen AI 9 HX 370 with 24 logical CPUs on Linux,
 amd-pstate-epp, powersave and Rust 1.100.1. The ranges overlap. This
