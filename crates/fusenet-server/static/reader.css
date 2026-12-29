@@ -83,7 +83,7 @@
   border-radius: 0.65rem;
 }
 
-.browse-list:has(> #reader[data-side]) {
+.browse-list[data-reader="side"] {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 46%);
   gap: var(--space-4);
@@ -91,7 +91,7 @@
   min-height: calc(100dvh - var(--tab-bar, 0px) - 1.5rem);
 }
 
-#reader:not([data-side]) {
+.browse-list[data-reader="tray"] > #reader {
   position: fixed;
   z-index: 7;
   inset: auto var(--space-2) calc(var(--tab-bar, 0px) + var(--space-2));
@@ -99,7 +99,7 @@
   box-shadow: 0 -.2rem 1.25rem rgb(0 0 0 / 15%);
 }
 
-.browse-list:has(> #reader:not([data-side])) {
+.browse-list[data-reader="tray"] {
   padding-bottom: 50dvh;
 }
 
@@ -157,7 +157,7 @@
 .reader-content dt:empty { display: none; }
 .reader-content dt:empty + dd { grid-column: 1 / -1; }
 
-.browse-list:has(> #reader[data-side]) {
+.browse-list[data-reader="side"] {
   & #queue .job {
     grid-template-areas: "pick id id" ". wire actions";
     grid-template-columns: 1.5rem minmax(0, 1fr) auto;

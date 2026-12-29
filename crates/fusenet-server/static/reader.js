@@ -149,7 +149,10 @@
       if (delta) scrollBy({ top: delta, behavior: 'instant' });
     };
     const fit = () => {
-      pane.toggleAttribute('data-side', side.matches);
+      // A :has() rule on the list makes Chrome restyle every job on a
+      // progress tick, even with the pane closed.
+      const mode = side.matches ? 'side' : 'tray';
+      if (layout.dataset.reader !== mode) layout.dataset.reader = mode;
       reveal();
       // Off-screen rows have estimated sizes until Chrome lays them out
       // at the new width. Correct once when those sizes have settled.
@@ -168,6 +171,7 @@
       window.removeEventListener('resize', fit);
       reset();
       pane.remove();
+      delete layout.dataset.reader;
       current = null;
       if (focus && active.isConnected) {
         active.focus({ preventScroll: true });
