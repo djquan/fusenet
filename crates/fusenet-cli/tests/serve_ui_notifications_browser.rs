@@ -88,6 +88,15 @@ async fn a_destination_is_added_tested_edited_turned_off_and_deleted() {
         assert_eq!(world.pushover.messages().len(), 2);
         shot(&browser, &format!("row-{size}")).await;
         fits(&browser, "the row").await;
+        if size == "desktop" {
+            assert_eq!(
+                browser
+                    .eval("new Set([...document.querySelectorAll('.add-box > summary')].map(s => s.offsetTop)).size")
+                    .await,
+                1,
+                "the service choices fit on one line"
+            );
+        }
         browser.click("#edit-destination-0 > summary").await;
         browser
             .wait_for(
@@ -190,6 +199,16 @@ async fn a_phone_can_schedule_snooze_and_resume_one_destination() {
             10,
         )
         .await;
+    for face in support::browser::FACES {
+        browser.face(face).await;
+        assert_eq!(
+            browser
+                .eval("document.querySelector('#destination-0 [name=hours]').getBoundingClientRect().bottom > document.querySelector('#destination-0 [data-act=snooze]').getBoundingClientRect().top")
+                .await,
+            true,
+            "{face}: the duration stays beside Snooze"
+        );
+    }
     browser.click("#destination-0 [data-act=snooze]").await;
     browser
         .wait_for(
