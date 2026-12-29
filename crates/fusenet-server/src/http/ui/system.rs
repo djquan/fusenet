@@ -120,7 +120,11 @@ struct Delivery {
 
 impl Delivery {
     fn completion(&self) -> String {
-        articles(self.found, self.asked)
+        if self.asked == 0 {
+            "—".to_owned()
+        } else {
+            articles(self.found, self.asked)
+        }
     }
 
     fn missing(&self) -> u64 {
@@ -209,6 +213,14 @@ pub async fn page(visit: &Visit, chrome: &Chrome, notices: Notices) -> Response<
     let configured: Vec<String> = servers.iter().map(|server| server.name.clone()).collect();
     let days = days.unwrap_or_default();
     let stats = stats::server_stats(&days, &configured, &calendar);
+    let mut deliveries = deliveries(&days, now);
+    // Keep quiet backups visible beside active servers. A refused login or
+    // an idle provider has no completion rate, even when a job failed.
+    if !deliveries.is_empty() {
+        for name in &configured {
+            deliveries.entry(name).or_default();
+        }
+    }
     let mut rows: Vec<ServerRow> = Vec::new();
     let mut seen = Vec::new();
     for name in configured.iter().chain(stats.servers.keys()) {
@@ -293,7 +305,7 @@ pub async fn page(visit: &Visit, chrome: &Chrome, notices: Notices) -> Response<
             ],
             totals: fmt::bytes(stats.sums.total),
             servers: rows,
-            deliveries: deliveries(&days, now),
+            deliveries,
             indexers,
             notices,
             warnings,
