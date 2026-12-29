@@ -538,3 +538,70 @@ async fn unresolved_alerts_are_optional_for_each_destination() {
     assert!(!world.config().contains("unresolved_only = true"));
     assert!(!row(&world.page().await).contains("name=\"unresolved_only\" value=\"on\" checked"));
 }
+
+#[tokio::test]
+async fn timing_is_optional_and_snooze_changes_only_the_selected_destination() {
+    let world = World::start("notify-timing", &destination("First", "")).await;
+    let mut add = NEW.to_vec();
+    add.extend([
+        ("quiet_start", "21:30"),
+        ("quiet_end", "06:00"),
+        ("digest_at", "07:45"),
+    ]);
+    let before = world.config();
+    for (field, value) in [
+        ("quiet_start", ""),
+        ("quiet_end", "21:30"),
+        ("quiet_start", "7:00"),
+        ("digest_at", "24:00"),
+    ] {
+        let mut bad = add.clone();
+        bad.iter_mut().find(|(key, _)| *key == field).unwrap().1 = value;
+        let reply = world.post("add", &bad).await;
+        assert_eq!(reply.status, 422, "{field}");
+        assert_eq!(world.config(), before);
+    }
+    let reply = world.post("add", &add).await;
+    assert_eq!(reply.status, 303, "{}", reply.text());
+    let saved = world.config();
+    let page = world.page().await;
+    for key in ["quiet_start", "quiet_end", "digest_at"] {
+        assert!(saved.contains(&format!("{key} = ")));
+        assert!(
+            page.contains(&format!("type=\"time\" name=\"{key}\"")),
+            "{key}"
+        );
+    }
+    let snooze = [("was", "Phone"), ("hours", "8")];
+    assert_eq!(world.post("0/snooze", &snooze).await.status, 409);
+    assert_eq!(
+        world
+            .post("1/snooze", &[("was", "Phone"), ("hours", "-1")])
+            .await
+            .status,
+        400
+    );
+    assert_eq!(world.config(), saved);
+    assert_eq!(world.post("1/snooze", &snooze).await.status, 303);
+    let snoozed = world.config();
+    assert!(snoozed.starts_with(&before));
+    assert!(snoozed.contains("snooze_until = "));
+    let page = world.page().await;
+    assert!(page.contains("Snoozed until"));
+    assert!(!page.contains(USER) && !page.contains(TOKEN));
+    assert_eq!(
+        world
+            .post("1/snooze", &[("was", "Phone"), ("hours", "0")])
+            .await
+            .status,
+        303
+    );
+    assert_eq!(world.config(), saved);
+    assert!(!world.page().await.contains("Snoozed until"));
+    let mut remove = NEW.to_vec();
+    remove.push(("was", "Phone"));
+    assert_eq!(world.post("1/save", &remove).await.status, 303);
+    for key in ["quiet_start", "quiet_end", "digest_at"] {
+        assert!(!world.config().contains(key), "{key}");
+    }
+}

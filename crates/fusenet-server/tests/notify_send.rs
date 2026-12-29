@@ -343,3 +343,154 @@ async fn what_waits_since_a_clock_that_was_ahead_is_sent_once_it_is_set_right() 
     phone.step().await;
     assert_eq!(phone.messages().len(), 2);
 }
+
+fn move_to(phone: &Phone, hour: i64, minute: i64) {
+    let day = phone.world.now().rem_euclid(DAY);
+    phone
+        .world
+        .advance(((hour * 60 + minute) * 60 - day).rem_euclid(DAY));
+}
+
+#[tokio::test]
+async fn one_destination_waits_out_quiet_hours_while_another_gets_the_exact_job() {
+    let night = destination(
+        "Night",
+        "events = [\"failed\"]\nquiet_start = \"22:00\"\nquiet_end = \"06:30\"",
+    );
+    let immediate = destination("Immediate", "events = [\"failed\"]\ndevice = \"tablet\"");
+    let mut phone = phone(&[night, immediate].concat()).await;
+    move_to(&phone, 22, 0);
+    let id = nzo(8);
+    phone
+        .happens(Event::download_failed(&id, "One", FailKind::Incomplete))
+        .await;
+    phone.told().await;
+    let sent = phone.messages();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].field("device"), Some("tablet"));
+    assert_eq!(sent[0].field("url_title"), Some("Review download"));
+    let expected = format!("https://fusenet.example/history?job={id}#job-{id}");
+    assert_eq!(sent[0].field("url"), Some(expected.as_str()));
+    assert_eq!(phone.waiting().await, 1);
+    phone.notify = Notify::new(phone.world.app.clone());
+    move_to(&phone, 6, 29);
+    phone.world.advance(59);
+    for _ in 0..6 {
+        phone.step().await;
+    }
+    assert_eq!(phone.asked(), 1);
+    phone.world.advance(1);
+    phone.step().await;
+    assert_eq!(phone.asked(), 2);
+    assert_eq!(phone.messages()[1].field("url"), Some(expected.as_str()));
+    assert_eq!(phone.waiting().await, 0);
+}
+
+#[tokio::test]
+async fn a_daily_digest_survives_midnight_quiet_hours_and_a_retry() {
+    let to = destination(
+        "Day",
+        "events = [\"movie\", \"finished\"]\ndigest_at = \"06:00\"\nquiet_start = \"21:00\"\nquiet_end = \"07:00\"",
+    );
+    let mut phone = phone(&to).await;
+    move_to(&phone, 6, 15);
+    phone.finishes(1).await;
+    phone.told().await;
+    move_to(&phone, 13, 15);
+    phone
+        .happens(Event::movie_ready(
+            MovieId::new(7),
+            &format!("Film {TOKEN}"),
+            None,
+        ))
+        .await;
+    phone
+        .happens(Event::download_failed(
+            &nzo(4),
+            "Unticked",
+            FailKind::Incomplete,
+        ))
+        .await;
+    phone.told().await;
+    assert_eq!(phone.asked(), 0);
+    assert_eq!(
+        phone.world.store.waiting_messages().await.unwrap()["Day"],
+        2
+    );
+    phone.notify = Notify::new(phone.world.app.clone());
+    move_to(&phone, 6, 0);
+    phone.step().await;
+    assert_eq!(phone.asked(), 0);
+    // The latest event belongs to the following digest.
+    phone.finishes(5).await;
+    phone.told().await;
+    move_to(&phone, 7, 0);
+    phone.faults(failing());
+    phone.step().await;
+    assert_eq!(phone.asked(), 1);
+    phone.faults(Default::default());
+    phone.notify = Notify::new(phone.world.app.clone());
+    phone.world.advance(59);
+    phone.step().await;
+    assert_eq!(phone.asked(), 1);
+    phone.world.advance(1);
+    phone.step().await;
+    let messages = phone.messages();
+    assert_eq!(messages.len(), 1);
+    let (title, body) = said(&messages[0]);
+    assert!(title.contains("Digest") && title.contains('2'), "{title}");
+    assert!(body.contains("Job 1") && body.contains("Film"), "{body}");
+    for unexpected in ["Unticked", "Job 5", TOKEN] {
+        assert!(!body.contains(unexpected), "{body}");
+    }
+    assert_eq!(
+        phone.world.store.waiting_messages().await.unwrap()["Day"],
+        1
+    );
+    phone.world.advance(DAY);
+    phone.step().await;
+    assert_eq!(phone.messages().len(), 2);
+    assert!(said(&phone.messages()[1]).1.contains("Job 5"));
+    assert_eq!(phone.waiting().await, 0);
+}
+
+#[tokio::test]
+async fn a_snooze_never_spends_a_try_or_resurrects_a_deselected_event() {
+    let mut phone = phone(&destination("Phone", FINISHED)).await;
+    let until = phone.world.now() + 3_600;
+    let paused = |events: &str| destination("Phone", &format!("{events}\nsnooze_until = {until}"));
+    phone.tell(&paused(FINISHED)).await;
+    phone.finishes(1).await;
+    phone.told().await;
+    assert_eq!(phone.asked(), 0);
+    phone.tell(&paused("events = [\"failed\"]")).await;
+    phone.step().await;
+    assert_eq!(phone.waiting().await, 0);
+    phone.tell(&paused(FINISHED)).await;
+    phone.finishes(2).await;
+    phone.told().await;
+    phone.notify = Notify::new(phone.world.app.clone());
+    phone.world.advance(until - phone.world.now() - 1);
+    phone.step().await;
+    assert_eq!(phone.asked(), 0);
+    phone.world.advance(1);
+    phone.step().await;
+    assert_eq!(phone.asked(), 1);
+    assert_eq!(said(&phone.messages()[0]).1, "Job 2");
+    assert_eq!(phone.waiting().await, 0);
+}
+
+#[tokio::test]
+async fn a_failed_release_does_not_put_an_archive_password_on_the_phone() {
+    let mut phone = phone(&destination("Phone", "events = [\"failed\"]")).await;
+    let failure = Event::download_failed(
+        &nzo(7),
+        "Release{{archive-passphrase}}",
+        FailKind::Incomplete,
+    );
+    phone.happens(failure).await;
+    phone.told().await;
+    let sent = phone.messages();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(said(&sent[0]).1, "Release: Missing articles");
+}

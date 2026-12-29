@@ -1465,3 +1465,23 @@ plex_token = "plex-secret"
             .is_err()
     );
 }
+
+#[test]
+fn destination_times_need_a_quiet_interval_or_a_daily_utc_minute() {
+    parse(&pushover(
+        "quiet_start = \"22:45\"\nquiet_end = \"06:30\"\ndigest_at = \"09:00\"\nsnooze_until = 1700000000\n",
+    ));
+    for invalid in [
+        "quiet_start = \"06:00\"",
+        "quiet_end = \"00:00\"",
+        "quiet_start = \"00:00\"\nquiet_end = \"00:00\"",
+        "quiet_start = \"23:60\"\nquiet_end = \"00:00\"",
+        "digest_at = \"08:10:00\"",
+        "digest_at = \"24:00\"",
+        "digest_at = \"8:30\"",
+        "snooze_until = -1",
+    ] {
+        let reason = refusal(&pushover(invalid));
+        assert!(reason.contains("[[notify]] number 1"), "{reason}");
+    }
+}
