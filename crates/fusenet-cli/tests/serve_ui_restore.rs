@@ -166,6 +166,16 @@ async fn restore_needs_a_fresh_preview_the_current_password_and_explicit_consent
             .status,
         409
     );
+    stack
+        .call("mode=set_config&section=misc&keyword=default_pp&value=1")
+        .await;
+    assert_eq!(
+        restore(&stack, &user, &first, &stamp, PASSWORD, "yes")
+            .await
+            .status,
+        409
+    );
+    let stamp = preview(&stack, &user, &first).await;
     let id = stack.add("Never.Discard").await;
     assert_eq!(
         restore(&stack, &user, &first, &stamp, PASSWORD, "yes")
@@ -191,7 +201,9 @@ async fn restoring_a_copy_restarts_once_recovers_the_queue_and_settings_and_keep
  {
     let mut stack = stack("restore-restart", true, "").await;
     let user = Visit::of(&stack).await;
-    let id = stack.add("A.Saved.Job").await;
+    let id = stack
+        .add_nzb("A.Saved.Job", stack.nzb.as_bytes(), "&priority=2")
+        .await;
     let copy = backup(&stack).await;
     stack
         .call(&format!("mode=queue&name=delete&value={id}"))
@@ -232,7 +244,13 @@ async fn restoring_a_copy_restarts_once_recovers_the_queue_and_settings_and_keep
         303,
         "a saved session became valid again"
     );
-    assert_eq!(stack.find(&id).await.unwrap().0, "queue");
+    let (list, slot) = stack.find(&id).await.unwrap();
+    assert_eq!(list, "queue");
+    assert_eq!(
+        slot.get("status").str(),
+        "Paused",
+        "Force overrides a global pause"
+    );
     assert!(
         stack
             .call("mode=queue")
@@ -305,4 +323,84 @@ async fn the_backup_browser_and_preview_fit_a_phone_and_require_confirmation() {
     }
     assert_eq!(browser.eval("!document.querySelector('input[name=confirm]').checked && !document.querySelector('form[action$=\"/restore\"]').checkValidity()").await, serde_json::json!(true));
     browser.assert_clean("backup preview").await;
+    browser
+        .eval(&format!(
+            "document.querySelector('input[name=password]').value={PASSWORD:?}"
+        ))
+        .await;
+    browser.click("input[name=confirm]").await;
+    browser.click("form[action$='/restore'] button").await;
+    browser
+        .wait_for("!!document.querySelector('form[action$=\"/login\"]')", 35)
+        .await;
+    browser
+        .eval(&format!(
+            "document.getElementById('password').value={PASSWORD:?}"
+        ))
+        .await;
+    browser.click("form[action$='/login'] button").await;
+    browser
+        .wait_for("document.body.innerText.includes('Rollback copy')", 15)
+        .await;
+    assert_eq!(
+        browser.eval("location.pathname").await,
+        serde_json::json!(LIST)
+    );
+}
+
+#[cfg(feature = "crash-points")]
+#[tokio::test]
+async fn a_crash_during_a_restore_puts_the_original_settings_and_database_back_at_startup() {
+    use crate::support::stack::Make;
+    use crate::support::ui::set_password;
+    use std::os::unix::process::ExitStatusExt;
+    for point in ["mid_restore", "before_restore_commit"] {
+        let mut stack = Stack::start(
+            "restore-interrupted",
+            Make {
+                no_server: true,
+                files: vec![("a.bin", 1000)],
+                env: vec![("FUSENET_CRASH_AT".to_owned(), point.to_owned())],
+                ..Make::default()
+            },
+        )
+        .await;
+        set_password(&stack);
+        let user = Visit::of(&stack).await;
+        let copy = backup(&stack).await;
+        stack
+            .call("mode=set_config&section=misc&keyword=default_pp&value=1")
+            .await;
+        let before = fs::read(&stack.serve.config).unwrap();
+        let stamp = preview(&stack, &user, &copy).await;
+        assert_eq!(
+            restore(&stack, &user, &copy, &stamp, PASSWORD, "yes")
+                .await
+                .status,
+            200
+        );
+        assert_eq!(stack.serve.exit_status().await.signal(), Some(6));
+        assert_ne!(fs::read(&stack.serve.config).unwrap(), before);
+        stack.serve.set_env("FUSENET_CRASH_AT", "");
+        stack.serve.restart().await;
+        assert_eq!(fs::read(&stack.serve.config).unwrap(), before);
+        let response = stack.serve.send(&user.get(LIST)).await;
+        assert_eq!(response.status, 200);
+        assert!(response.text().contains("Restore interrupted"));
+        assert!(
+            !stack
+                .call("mode=queue")
+                .await
+                .get("queue")
+                .get("paused")
+                .bool()
+        );
+        verify(&copy).unwrap();
+        assert!(!fs::read_dir(stack.serve.data_dir()).unwrap().any(|item| {
+            item.unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".fusenet-restore")
+        }));
+    }
 }
