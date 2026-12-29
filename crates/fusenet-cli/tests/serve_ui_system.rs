@@ -1303,3 +1303,117 @@ async fn a_disk_hold_is_said_with_the_folder_its_room_and_keep_disk_free() {
     );
     support::ui::assert_edit_limit_lands_on_keep_disk_free(&stack, &visit, &html).await;
 }
+
+#[tokio::test]
+async fn dismiss_shown_only_takes_the_failure_occurrences_the_page_actually_listed() {
+    let stack = stack("system-dismiss-shown", false, "").await;
+    let visit = Visit::another(&stack, "/system/status").await;
+    failed_rows(&stack, 'a', 22, 500, false);
+    failed_rows(&stack, 'c', 1, 500, true);
+    let html = system(&stack, &visit).await;
+    let path = "/history/bulk/dismiss";
+    assert!(html.contains(&format!("action=\"{path}\"")));
+    let shown: Vec<_> = section(&html, "health")
+        .split("name=\"occurrence\" value=\"")
+        .skip(1)
+        .map(|value| value.split_once('"').unwrap().0)
+        .collect();
+    assert_eq!(shown.len(), 20);
+    let send = |occurrences: &[&str]| {
+        let mut fields = vec![("csrf", visit.token.as_str()), ("from", "system")];
+        fields.extend(occurrences.iter().map(|value| ("occurrence", *value)));
+        Req::post(path)
+            .cookie(&visit.session)
+            .header("Origin", &format!("http://{}", stack.serve.addr))
+            .form(&fields)
+    };
+    let mut invalid = shown.clone();
+    invalid[19] = "bad";
+    assert_eq!(stack.serve.send(&send(&invalid)).await.status, 400);
+    let mut excessive = shown.clone();
+    excessive.push("SABnzbd_nzo_a0000002:500");
+    assert_eq!(stack.serve.send(&send(&excessive)).await.status, 400);
+    assert_eq!(stack.serve.send(&send(&[])).await.status, 400);
+    let db = rusqlite::Connection::open(stack.serve.data_dir().join("fusenet.db")).unwrap();
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    let dismissed = || {
+        db.query_row(
+            "SELECT count(*) FROM job WHERE dismissed_failure IS NOT NULL",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(dismissed(), 0);
+
+    // A new failure and another failure of a job we saw both stay visible.
+    failed_rows(&stack, 'b', 1, 600, false);
+    db.execute(
+        "UPDATE job SET finished=601 WHERE nzo_id='SABnzbd_nzo_a0000022'",
+        [],
+    )
+    .unwrap();
+    let request = send(&shown);
+    for _ in 0..2 {
+        let response = stack.serve.send(&request).await;
+        assert_eq!(response.status, 303, "{}", response.text());
+        assert_eq!(response.header("location"), Some("/system/status#health"));
+        assert_eq!(dismissed(), 19);
+    }
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM job", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        24
+    );
+    let html = system(&stack, &visit).await;
+    let health = section(&html, "health");
+    for name in ["a1", "a2", "a22", "b1"] {
+        assert!(
+            health.contains(&format!("Failed.{name}</strong>")),
+            "{health}"
+        );
+    }
+    assert!(!health.contains("Failed.c"));
+}
+
+#[tokio::test]
+async fn dismissing_shown_alerts_on_a_phone_takes_a_confirmation() {
+    use support::browser::{Browser, FACES};
+    let Some(browser) = Browser::start(344, 780, "dark").await else {
+        return;
+    };
+    let stack = stack("system-dismiss-mobile", false, "").await;
+    let visit = Visit::another(&stack, "/system/status").await;
+    failed_rows(&stack, 'a', 3, 500, false);
+    let base = format!("http://{}", stack.serve.addr);
+    browser.sign_in(&base, &visit.session).await;
+    browser.goto(&format!("{base}/system/status")).await;
+    let click = "document.querySelector('#dismiss-shown button').click()";
+    for face in FACES {
+        browser.face(face).await;
+        browser.eval(click).await;
+        browser
+            .wait_for(
+                "document.querySelector('#confirm[open] #confirm-text')?.textContent.includes('3')",
+                10,
+            )
+            .await;
+        assert_eq!(
+            browser
+                .eval("document.documentElement.scrollWidth <= innerWidth")
+                .await,
+            serde_json::json!(true)
+        );
+        browser.click("#confirm [value=no]").await;
+        assert_eq!(
+            browser
+                .eval("document.querySelectorAll('#health .failure-notice').length")
+                .await,
+            serde_json::json!(3)
+        );
+    }
+    browser.eval(click).await;
+    browser.click("#confirm-yes").await;
+    browser.wait_for("document.querySelector('#health') && !document.querySelector('#health .failure-notice')", 30).await;
+    browser.assert_clean("dismiss shown").await;
+}
