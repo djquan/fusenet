@@ -219,9 +219,10 @@ expect "a new feed key (the page's dialog says yes) is shown, and the browser is
   b_wait "!document.querySelector('#keys').textContent.includes('$feed') && location.pathname === '/settings/security'" 15
 expect "config.toml has another feed key" test "$(web_value feed_key)" != "$feed"
 expect "the old session of curl ended with it" test "$(curl -s -m 20 -o /dev/null -w '%{http_code}' -b "fusenet_session=$session" "$WEB_URL/queue")" = 303
+# The key rotation already shows Saved. Only the new page has a blank password field.
 new_password='a brand new password 7'
 b_eval "document.querySelector('#pw-current').value = '$password'; document.querySelector('#pw-new').value = '$new_password'; document.querySelector('#pw-confirm').value = '$new_password'; document.querySelector('#password form').requestSubmit(); true" > /dev/null
-expect "the password form is saved and the browser stays in" b_wait "document.querySelector('[data-done]') !== null && document.querySelector('#pw-new') !== null" 20
+expect "the password form is saved and the browser stays in" b_wait "document.querySelector('[data-done]') !== null && document.querySelector('#pw-new')?.value === ''" 20
 expect "the old password no longer logs in" test -z "$(login "$password")"
 session=$(login "$new_password")
 expect "the new password does" test -n "$session"

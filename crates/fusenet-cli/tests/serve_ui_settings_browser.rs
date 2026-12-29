@@ -334,7 +334,7 @@ async fn the_buttons_of_the_settings_pages_work_with_htmx_its_confirmations_and_
         "the page is made again, with the note that it was saved: a new key adds no restart cause, whatever else waits for one"
     );
 
-    // A new password through the form, and the browser is still signed in.
+    // The previous save already shows a notice. The new page also has an empty password field.
     browser
         .eval(&format!(
             "document.querySelector('#pw-current').value = {PASSWORD:?}; \
@@ -345,7 +345,7 @@ async fn the_buttons_of_the_settings_pages_work_with_htmx_its_confirmations_and_
         .await;
     browser
         .wait_for(
-            "document.querySelector('[data-done]') !== null && document.querySelector('#pw-new') !== null",
+            "document.querySelector('[data-done]') !== null && document.querySelector('#pw-new')?.value === ''",
             20,
         )
         .await;
