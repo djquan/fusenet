@@ -836,11 +836,12 @@ def text_file(path, size, seed):
 
 
 # name: the payload's files (name, bytes, kind, seed), and how it is packed
+# Keep the recipes in JSON types so the next run can match the saved manifest.
 POSTS = {
-    "stored": {"files": [("feature.mkv", 9_600_000_000, "random", 1),
-                         ("extras.mkv", 400_000_000, "random", 2)],
+    "stored": {"files": [["feature.mkv", 9_600_000_000, "random", 1],
+                         ["extras.mkv", 400_000_000, "random", 2]],
                "rar": ["-ma5", "-m0", "-v500m"], "recovery_percent": 8},
-    "compressed": {"files": [("logs.txt", 4_000_000_000, "text", 3)],
+    "compressed": {"files": [["logs.txt", 4_000_000_000, "text", 3]],
                    "rar": ["-ma5", "-m3", "-v200m"], "recovery_percent": 8},
 }
 
