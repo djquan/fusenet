@@ -569,8 +569,7 @@ async fn the_password_dialog_names_its_job_and_opens_with_the_password_that_was_
     browser.assert_clean("the password dialog").await;
 }
 
-/// The page holds the password a job was tried with, and htmx kept a copy of the page in the web
-/// storage of the tab, where it stayed after the log out.
+/// Back and Forward restore a position without copying the page or the filter into storage.
 #[tokio::test]
 async fn no_password_is_left_in_the_browser_and_back_returns_to_the_list_and_its_place() {
     let Some(browser) = Browser::start(PHONE.0, 500, "light").await else {
@@ -650,6 +649,11 @@ async fn no_password_is_left_in_the_browser_and_back_returns_to_the_list_and_its
         "E03"
     );
 
+    let after = browser.eval(stored).await;
+    assert!(
+        !after.as_str().unwrap().contains("search=E03"),
+        "tab storage must not keep the search query: {after}"
+    );
     browser.assert_clean("Back over the filters").await;
     browser
         .eval("document.querySelector('form[action$=\"/logout\"]').requestSubmit(); true")
