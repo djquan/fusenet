@@ -32,7 +32,9 @@ when you save or when the server next starts that day. A restart keeps a complet
 The daily check reads all configured roots in turn with the same limits as **Check files**.
 **Last check** shows the time and counts for each folder. **Needs attention** links here if
 the check found an issue, an incomplete scan or an unavailable root. Destinations subscribed
-to **Needs attention** can also receive this summary. It includes no filenames.
+to **Needs attention** get an alert when the summary changes. Repeated checks with
+the same counts stay quiet. A delayed alert includes only the latest unresolved summary,
+without filenames.
 
 Choose **Review files** to read the current findings for a folder. After a repair, use
 **Check all again** to refresh the summary. A manual folder view leaves the last daily report
