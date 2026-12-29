@@ -58,6 +58,9 @@ pub(crate) fn prepare(path: &Path, report: &[u8]) -> Result<(), StoreError> {
     db.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;")?;
     let tx = db.transaction()?;
     tx.execute("DELETE FROM session", [])?;
+    // The running server may already have sent them since the backup.
+    tx.execute("DELETE FROM notice_event WHERE routed IS NULL", [])?;
+    tx.execute("DELETE FROM notice_message WHERE ended IS NULL", [])?;
     tx.execute(
         "UPDATE job SET phase='waiting' WHERE phase='active' AND post_step IS NULL",
         [],
