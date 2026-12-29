@@ -9,8 +9,10 @@
 //! The page answers when the system is unwell: a disk or a database that cannot be read shows as
 //! empty, as it does in `fullstatus`. Nothing here prints a secret.
 
+pub mod library;
 pub mod log;
 pub mod orphans;
+pub mod storage;
 
 use askama::Template;
 use axum::body::Body;
@@ -60,19 +62,22 @@ pub struct Disk {
     pub used: u8,
 }
 
-fn disk(label: &'static str, path: &std::path::Path, space: DiskSpace) -> Disk {
-    let used = if space.total == 0 {
+fn used_percent(space: DiskSpace) -> u8 {
+    if space.total == 0 {
         0
     } else {
         let used = space.total.saturating_sub(space.free);
         u8::try_from(u128::from(used) * 100 / u128::from(space.total)).unwrap_or(100)
-    };
+    }
+}
+
+fn disk(label: &'static str, path: &std::path::Path, space: DiskSpace) -> Disk {
     Disk {
         label,
         path: fmt::path_breaks(&path.display().to_string()).to_string(),
         free: fmt::bytes(space.free),
         total: fmt::bytes(space.total),
-        used,
+        used: used_percent(space),
     }
 }
 

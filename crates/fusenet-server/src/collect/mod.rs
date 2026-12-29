@@ -14,6 +14,8 @@
 
 pub(crate) mod decisions;
 pub mod files;
+pub(crate) mod health;
+pub(crate) mod inventory;
 mod library;
 pub mod offers;
 pub mod replaced;
