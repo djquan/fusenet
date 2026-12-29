@@ -4047,7 +4047,8 @@ async fn undo_upgrade_returns_an_adopted_episode_to_its_original_name_and_owners
     let base = format!("/series/{id}/episode/{pilot}");
     let answer = world.htmx(&format!("{base}/replace"), &[]).await;
     assert_eq!(answer.status, 200, "{}", answer.text());
-    tokio::time::timeout(Duration::from_secs(90), async {
+    const PATIENCE: Duration = Duration::from_secs(90);
+    tokio::time::timeout(PATIENCE, async {
         while !world
             .db()
             .query_row(

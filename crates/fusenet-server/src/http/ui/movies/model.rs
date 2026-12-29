@@ -13,8 +13,8 @@ use crate::domain::{
 };
 use crate::http::ui::fmt::{PathBreaks, path_breaks};
 use crate::http::ui::series::model::{
-    Choice, Header, Jobs, Next, Note, RESOLUTIONS, SearchButton, State, When, heading, job_of,
-    sort_title,
+    Choice, Header, Jobs, Next, Note, RESOLUTIONS, SearchButton, State, Undo, When, heading,
+    job_of, sort_title,
 };
 use crate::movies::MovieView;
 use crate::store::{LastSearch, SearchResult};
@@ -79,6 +79,7 @@ pub struct Movie {
     /// Whether another file is asked for in the place of the one it has: what Replace turns to Keep.
     /// None for one with no file, or whose file is being replaced as it is.
     pub replacing: Option<bool>,
+    pub undo: Option<Undo>,
     /// Whether the row can change by itself, now or later, so that the page's poller names it.
     pub may_change: bool,
     pub tmdb: u32,
@@ -128,6 +129,7 @@ impl Movie {
             resolution: row.wish.resolution,
             upgrade: row.wish.upgrade,
             replacing: (has && (!coming || replacing)).then_some(replacing),
+            undo: None,
             may_change,
             search: (sought && !coming).then(|| SearchButton {
                 path: format!("/movies/{}/search", row.id),
@@ -173,7 +175,7 @@ impl Movie {
             self.search.is_some(),
             self.replacing,
         );
-        (&self.state, buttons, &self.file).hash(&mut hasher);
+        (&self.state, buttons, &self.file, &self.undo).hash(&mut hasher);
         let [a, b, c, d, ..] = hasher.finish().to_be_bytes();
         Shown {
             id: self.id,

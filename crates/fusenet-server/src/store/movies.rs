@@ -19,7 +19,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use super::library::{
     MAX_WINDOW, Placing, SEARCH_AFTER_FILE, below_sql, due_sql, rename_grab, window_sql,
 };
-use super::replaced::{GaveWay, gave_way};
+use super::replaced::{GaveWay, Previous, gave_way};
 use super::{FileAge, LastSearch, SearchResult, SettledGrab, Store, StoreError, notices};
 use crate::domain::notice::Event;
 use crate::domain::{
@@ -1251,6 +1251,10 @@ fn settle(
     match end {
         MovieEnd::Filed { file, replaced } => {
             let (path, size, quality) = file_columns(&file)?;
+            let before = match &replaced {
+                Some(old) => Previous::read(conn, old, super::LibraryKind::Movies, of.movie.get())?,
+                None => None,
+            };
             conn.prepare(
                 "UPDATE movie SET file_first = CASE WHEN file IS NULL THEN ?5 ELSE file_first END, \
                    file = ?2, file_size = ?3, file_quality = ?4, file_at = ?5, file_release = ?6, \
@@ -1268,7 +1272,7 @@ fn settle(
                 nzo.as_str(),
             ])?;
             if let Some(old) = replaced {
-                gave_way(conn, &old, now)?;
+                gave_way(conn, &old, now, before)?;
             }
             ready(conn)?;
         }

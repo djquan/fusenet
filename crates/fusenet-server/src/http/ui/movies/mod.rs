@@ -8,7 +8,7 @@
 //!   GET  /movies/{id}                    a movie
 //!   GET  /movies/live?rows= | /movies/{id}/live?rows=   the poller of a page: what differs now
 //!   POST /movies/add/{tmdb}              Movies::add ──► /movies/{id}
-//!   POST /movies/{id}/remove | search | monitor | unmonitor | wish | replace | keep
+//!   POST /movies/{id}/remove | search | monitor | unmonitor | wish | replace | keep | undo/{replaced}
 //! ```
 //!
 //! With no key of TMDB, Add goes to Settings, Movies, and a save from there comes back.
@@ -119,6 +119,8 @@ pub enum Action {
     Availability(MovieId),
     /// Ask for another file in the place of the one it has, or keep that one.
     Replace(MovieId, bool),
+    /// Put the previous video back during its week in retention.
+    Undo(MovieId, i64),
     Media(MovieId),
 }
 
@@ -127,6 +129,7 @@ pub fn parse(path: &str) -> Option<Action> {
     let parts: Vec<&str> = path.strip_prefix("/movies/")?.split('/').collect();
     match parts.as_slice() {
         ["add", tmdb] => plain_number(tmdb).map(Action::Add),
+        [id, "undo", replaced] => Some(Action::Undo(movie_id(id)?, plain_number(replaced)?)),
         ["discover", "import"] => Some(Action::ImportWatchlist),
         ["discover", "clear"] => Some(Action::ClearWatchlist),
         ["discover", kind, id, verb @ ("follow" | "unfollow")] => {
@@ -390,7 +393,28 @@ async fn movie_page(
 
 async fn open(visit: &Visit, id: MovieId) -> Result<Option<Movie>, MovieError> {
     let view = visit.app.movies().detail(id).await?;
-    Ok(draw(visit, view.into_iter().collect()).await?.pop())
+    let mut movie = draw(visit, view.into_iter().collect()).await?.pop();
+    if let Some(movie) = &mut movie {
+        previous(visit, movie).await?;
+    }
+    Ok(movie)
+}
+
+async fn previous(visit: &Visit, movie: &mut Movie) -> Result<(), MovieError> {
+    if movie.replacing == Some(false) {
+        let since = now(visit)
+            .secs()
+            .saturating_sub(crate::collect::replaced::KEPT_SECS);
+        movie.undo = visit
+            .app
+            .store()
+            .upgrades(crate::store::LibraryKind::Movies, movie.id.get(), since)
+            .await?
+            .into_iter()
+            .next()
+            .map(super::series::model::Undo::of);
+    }
+    Ok(())
 }
 
 /// What the poller of `page` asks: the rows of the page that may change (`Movie::may_change`), and
@@ -419,7 +443,12 @@ async fn live(visit: &Visit, page: Polled) -> Result<Response<Body>, MovieError>
     let wanted = (page == Polled::Wanted).then(|| wanted_text(&views));
     let find = |id: MovieId| shown.iter().find(|row| row.id == id);
     views.retain(|view| find(view.movie.id).is_some());
-    let known = draw(visit, views).await?;
+    let mut known = draw(visit, views).await?;
+    if let Polled::Movie(_) = page
+        && let Some(movie) = known.first_mut()
+    {
+        previous(visit, movie).await?;
+    }
     let rows: Vec<&Movie> = known
         .iter()
         .filter(|movie| find(movie.id).is_none_or(|row| *row != movie.shown()))
@@ -554,6 +583,11 @@ pub async fn run(
             return super::tracks::details(visit, movies.library(), id.get(), path).await;
         }
         Action::Replace(id, on) => replace(visit, id, on).await,
+        Action::Undo(id, replaced) => match movies.undo_upgrade(id, replaced).await {
+            Ok(true) => file_reply(visit, id, None).await,
+            Ok(false) => return super::series::unavailable(),
+            Err(error) => Err(error),
+        },
     };
     done.unwrap_or_else(|error| refused(&error))
 }
@@ -634,10 +668,19 @@ async fn replace(visit: &Visit, id: MovieId, on: bool) -> Result<Response<Body>,
         movies.keep(id).await?;
         None
     };
+    file_reply(visit, id, search).await
+}
+
+async fn file_reply(
+    visit: &Visit,
+    id: MovieId,
+    search: Option<SearchId>,
+) -> Result<Response<Body>, MovieError> {
     if !visit.htmx {
         return Ok(go(visit, &format!("/movies/{id}")));
     }
     let movie = open(visit, id).await?.ok_or(MovieError::NotFound)?;
+    let on = search.is_some();
     let search = search.map(|search| format!("{id}.{search}"));
     let mut answer = fragment(&view::ReplaceFragment {
         base: &visit.base,

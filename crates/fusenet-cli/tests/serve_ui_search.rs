@@ -612,6 +612,11 @@ async fn a_release_that_cannot_be_had_says_why_adds_no_job_and_keeps_its_button(
 /// with what undoes it.
 const UNDO_AFTER_VERSION_5: &[(&str, &str)] = &[
     (
+        "035_undo_upgrade.sql",
+        "DROP INDEX episode_file; DROP INDEX movie_file; DROP TABLE upgrade; \
+         ALTER TABLE replaced_file DROP COLUMN after_undo; ALTER TABLE replaced_file DROP COLUMN identity;",
+    ),
+    (
         "034_failure_attention.sql",
         "DROP TRIGGER resolve_movie_failure; DROP TRIGGER resolve_episode_failure; \
          DROP TRIGGER reset_failure; DROP VIEW replaced_failure; DROP INDEX job_attention; \

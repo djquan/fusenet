@@ -1070,11 +1070,7 @@ async fn two_watchers_that_retire_at_once_move_each_file_once() {
                 size,
                 quality: "720p WEB-DL".parse().unwrap(),
             },
-            replaced: Some(GaveWay {
-                library: w.library.clone(),
-                path: had.0,
-                size: had.1,
-            }),
+            replaced: Some(GaveWay::new(w.library.clone(), had.0, had.1)),
         };
         let now = w.clock.now();
         assert!(w.store.settle_movie_grab(&job, now, end).await.unwrap());

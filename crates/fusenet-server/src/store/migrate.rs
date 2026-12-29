@@ -47,6 +47,7 @@ pub(super) const MIGRATIONS: &[&str] = &[
     include_str!("migrations/032_library_choices.sql"),
     include_str!("migrations/033_quota_days.sql"),
     include_str!("migrations/034_failure_attention.sql"),
+    include_str!("migrations/035_undo_upgrade.sql"),
 ];
 
 /// Check a snapshot against the objects its recorded version needs. Build
@@ -311,6 +312,7 @@ mod tests {
                 "server_day",
                 "session",
                 "sqlite_sequence",
+                "upgrade",
                 "warning"
             ]
         );
@@ -319,6 +321,7 @@ mod tests {
             [
                 "episode_airs",
                 "episode_arrived",
+                "episode_file",
                 "episode_missing",
                 "episode_replace",
                 "grab_at",
@@ -335,6 +338,7 @@ mod tests {
                 "job_release",
                 "job_target",
                 "movie_arrived",
+                "movie_file",
                 "movie_folder",
                 "movie_grab_live",
                 "movie_grab_movie",
@@ -353,7 +357,9 @@ mod tests {
                 "series_search_episode",
                 "series_search_once",
                 "series_search_series",
-                "server_day_period"
+                "server_day_period",
+                "upgrade_episode",
+                "upgrade_movie"
             ]
         );
         assert!(

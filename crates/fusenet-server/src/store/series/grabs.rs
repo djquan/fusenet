@@ -10,7 +10,7 @@ use super::super::library::{
     MAX_WINDOW, Placing, SEARCH_AFTER_FILE, below_sql, due_sql, rename_grab, window_sql,
 };
 use super::super::notices;
-use super::super::replaced::{GaveWay, gave_way};
+use super::super::replaced::{GaveWay, Previous, gave_way};
 use super::{
     EpisodeFile, Store, StoreError, column_error, file_columns, nzo_id, parsed, series_by_id, time,
     time_opt,
@@ -800,14 +800,19 @@ fn settle(
     else {
         return Ok(false);
     };
+    let before = settlement
+        .replaced
+        .iter()
+        .map(|old| Previous::read(conn, old, super::super::LibraryKind::Series, series.get()))
+        .collect::<Result<Vec<_>, _>>()?;
     let mut ready = place(conn, nzo, &title, now, &settlement.files)?;
     ready.extend(take_found(conn, now, &settlement.found)?);
     if !ready.is_empty() {
         notices::record(conn, &Event::episodes_ready(series, &show, ready), now)?;
     }
     changed_by_hand(conn, &settlement.changed)?;
-    for old in &settlement.replaced {
-        gave_way(conn, old, now)?;
+    for (old, previous) in settlement.replaced.iter().zip(before) {
+        gave_way(conn, old, now, previous)?;
     }
     let why = settlement.block;
     let reason = why.as_ref().map(ToString::to_string);
