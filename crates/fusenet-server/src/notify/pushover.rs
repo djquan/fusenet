@@ -169,7 +169,7 @@ fn fields_of(message: &Outgoing) -> Vec<(&'static str, String)> {
     let link = message.link.as_ref();
     if let Some(link) = link.filter(|link| link.chars().count() <= LINK) {
         fields.push(("url", link.clone()));
-        fields.push(("url_title", "Open fusenet".to_owned()));
+        fields.push(("url_title", message.action.to_owned()));
     }
     fields
 }
@@ -234,6 +234,7 @@ mod tests {
     fn message(title: &str, body: &str, link: Option<String>) -> Outgoing {
         Outgoing {
             kind: "test",
+            action: "Open fusenet",
             title: title.to_owned(),
             body: body.to_owned(),
             link,

@@ -42,6 +42,7 @@ use axum::body::Body;
 use axum::http::{HeaderValue, Response, StatusCode};
 
 pub use chrome::{Chrome, Nav};
+pub(crate) use history::job_link;
 pub use hub::Hub;
 
 use std::sync::Arc;

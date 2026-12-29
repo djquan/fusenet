@@ -38,6 +38,7 @@
 <div class="fields">
 <label>Automatic alternatives per movie or episode · 7 days<input type="number" id="replacements" name="replacements" min="0" max="4" required value="{{ plan.replacements() }}"></label>
 </div></fieldset>
+<div class="actions"><a class="btn" href="{{ chrome.base }}/system/library#daily">Daily library check</a></div>
 <fieldset class="group"><legend>Daily backup</legend>
 <div class="fields">
 <label>Time · UTC<input type="time" name="backup" value="{{ plan.backup }}"></label>

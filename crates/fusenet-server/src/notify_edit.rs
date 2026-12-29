@@ -5,7 +5,7 @@
 //! is replaced, so a change that makes the file invalid writes nothing.
 
 use fusenet_config::toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, Value};
-use fusenet_config::{NoticeKind, TransportKind};
+use fusenet_config::{Delivery, NoticeKind, TransportKind};
 
 use crate::config_edit::{put, put_secret, tables};
 
@@ -18,6 +18,8 @@ pub struct Fields {
     pub events: Vec<NoticeKind>,
     /// Whether to wait for unresolved failures.
     pub unresolved_only: bool,
+    /// Daily timing of messages.
+    pub delivery: Delivery,
     /// What its service needs.
     pub service: Service,
 }
@@ -125,6 +127,8 @@ pub enum Change {
     Update { name: String, fields: Fields },
     /// Turns one on or off.
     Enable(String, bool),
+    /// Hold automatic delivery until a Unix timestamp, or resume now.
+    Snooze(String, Option<i64>),
     /// Takes one out of the file.
     Delete(String),
 }
@@ -153,9 +157,10 @@ fn table_of<'a>(tables: &'a mut ArrayOfTables, name: &str) -> Result<&'a mut Tab
 pub fn apply(document: &mut DocumentMut, change: &Change) -> Result<(), Missing> {
     let (name, create) = match change {
         Change::Add(fields) => (&fields.name, true),
-        Change::Update { name, .. } | Change::Enable(name, _) | Change::Delete(name) => {
-            (name, false)
-        }
+        Change::Update { name, .. }
+        | Change::Enable(name, _)
+        | Change::Snooze(name, _)
+        | Change::Delete(name) => (name, false),
     };
     let tables = tables(document, "notify", create).ok_or_else(|| Missing(name.clone()))?;
     match change {
@@ -171,6 +176,14 @@ pub fn apply(document: &mut DocumentMut, change: &Change) -> Result<(), Missing>
                 table.remove("enabled");
             } else {
                 put(table, "enabled", Value::from(false));
+            }
+        }
+        Change::Snooze(_, until) => {
+            let table = table_of(tables, name)?;
+            if let Some(until) = until {
+                put(table, "snooze_until", Value::from(*until));
+            } else {
+                table.remove("snooze_until");
             }
         }
         Change::Delete(_) => {
@@ -221,6 +234,18 @@ fn write_fields(table: &mut Table, fields: &Fields) {
             put_secret(table, "plex_token", plex_token.as_deref());
         }
     }
+    let quiet = fields.delivery.quiet;
+    for (key, time) in [
+        ("quiet_start", quiet.map(|(start, _)| start)),
+        ("quiet_end", quiet.map(|(_, end)| end)),
+        ("digest_at", fields.delivery.digest_at),
+    ] {
+        if let Some(time) = time {
+            put(table, key, Value::from(time.to_string()));
+        } else {
+            table.remove(key);
+        }
+    }
     if fields.unresolved_only {
         put(table, "unresolved_only", Value::from(true));
     } else {
@@ -260,6 +285,7 @@ app_token = "old"
             name: name.to_owned(),
             events: NoticeKind::DEFAULT.to_vec(),
             unresolved_only: false,
+            delivery: Delivery::default(),
             service: Service::Pushover {
                 user_key: None,
                 app_token: None,

@@ -263,6 +263,7 @@ pub struct Snapshot {
     /// The secrets of each `[[notify]]` by its name and their keys (`user_key`), wherever their
     /// sources put them. One whose source gives nothing has none.
     pub notify_secrets: BTreeMap<(String, &'static str), Secret>,
+    pub(crate) subscriptions: BTreeMap<String, crate::store::NoticeSubscription>,
     /// Each `[[server]]`'s password by its position in the file, wherever its source puts it. A
     /// server with no password, or one whose source gives nothing, has none. A test of a server
     /// with a masked password reads it through [`Snapshot::kept`].
@@ -341,6 +342,21 @@ impl Snapshot {
                 Some(((to.name.clone(), key), secret))
             })
             .collect();
+        let subscriptions = settings
+            .notify
+            .iter()
+            .filter(|to| to.enabled)
+            .map(|to| {
+                let recipient = crate::notify::transport::recipient(&settings, &notify_secrets, to);
+                (
+                    to.name.clone(),
+                    crate::store::NoticeSubscription {
+                        kinds: to.events.clone(),
+                        recipient,
+                    },
+                )
+            })
+            .collect();
         let server_passwords = settings
             .servers
             .iter()
@@ -365,6 +381,7 @@ impl Snapshot {
             app_inputs,
             movies_key,
             notify_secrets,
+            subscriptions,
             server_passwords,
             credentials: digest.finalize().into(),
             generation: 0,
@@ -515,6 +532,8 @@ pub struct Applied {
     /// Something an `[[app]]` is synced from changed: an app, its key, the full or feed key, or
     /// an indexer's number, name, state or priority.
     pub apps: bool,
+    /// The enabled notification destinations or the events they accept changed.
+    pub subscriptions_changed: bool,
 }
 
 /// The live settings: the snapshot, the redactor it feeds, the engine slot, and the status of the
@@ -692,6 +711,7 @@ impl Live {
             engine_started,
             keys: KeysChanged::between(&previous.keys, &next.keys),
             apps: previous.app_inputs != next.app_inputs,
+            subscriptions_changed: previous.subscriptions != next.subscriptions,
         })
     }
 

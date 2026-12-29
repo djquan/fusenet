@@ -1253,7 +1253,7 @@ What a message holds:
 
 - **Names are hostile.** `Told::new` is the one way to make a message. It puts each line on one line and takes out control characters, marks that turn the direction of text and characters with no width. A listed name is cut to 140 characters, so that five of them leave room for "and 35 more".
 - **A service counts for itself.** Pushover takes 250 characters of title, 1,024 of message and 512 of link, and counts characters, not bytes. A text is cut with `…`. A link that is too long is left out.
-- **No key.** The title and the body go through the redactor of the log. The notification clients omit sensitive URLs and request bodies from logs and refuse redirects. The link is `[web] public_url` and a path of numbers.
+- **No key.** The title and the body go through the redactor of the log. The notification clients omit sensitive URLs and request bodies from logs and refuse redirects. Archive passwords are stripped from release names before storage and again when reading older messages. An action links to an authenticated page under `[web] public_url` using a fixed path and validated IDs. Opening it never approves a retry or changes files.
 
 What is sent again, and what is not:
 
@@ -1261,7 +1261,9 @@ What is sent again, and what is not:
 - Pushover gives up a 4xx at once, a used-up month (429) included: Pushover blocks an address that repeats them. A 5xx, no answer, and an answer that is not Pushover's are tried again after 1 minute, 5, 30 and 2 hours.
 - A destination that does not answer is left until the next step. The others are not kept waiting, and its other messages spend no try.
 - A destination with `unresolved_only = true` waits another five minutes for failures. The deadline is stored in the outbox. Each attempt checks pending failures and no-video holds again. Discarding a stale message leaves the previous transport status alone.
-- The sender checks the selected events again before delivery. A destination is sent what is routed while it is on. What waits for it when it is turned off is forgotten, and so is a message about something more than a day ago, which waits only when fusenet did not run. So a destination that is turned on after a week is not sent the week.
+- The sender checks the selected events again before delivery. Turning a destination off or withdrawing an event cancels queued messages. Delivery holds survive restarts and spend no attempts. Unsent messages expire after one day, extended to three days for a schedule or recent snooze.
+- [Delivery times](../../docs/library-and-automation.md#delivery-times) use UTC. A daily digest claims at most 100 eligible messages per transaction. First attempts wait for the most recent cutoff. Retries keep their normal delays. Quiet hours and snoozes apply to both. The sender checks the current report again before sending a library alert.
+- A queued message records a SHA-256 fingerprint of its transport, address and resolved credentials. The sender checks that identity after reload, after restart and before delivery. A pending row from before this migration has no recipient fingerprint and is discarded. Completed delivery history is unchanged.
 - A message that was given up shows on the destination's row and under Needs attention, until one arrives, a row's Test arrives, or the destination is changed.
 
 What counts as stopped:

@@ -42,14 +42,8 @@ pub(crate) struct Plan {
     pub replacements: Option<u8>,
 }
 
-fn minute(text: &str) -> Option<i64> {
-    let (h, m) = text.split_once(':')?;
-    if h.len() != 2 || m.len() != 2 || !h.bytes().chain(m.bytes()).all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let h = h.parse::<i64>().ok()?;
-    let m = m.parse::<i64>().ok()?;
-    (h < 24 && m < 60).then_some(h * 60 + m)
+pub(crate) fn minute(text: &str) -> Option<i64> {
+    fusenet_config::UtcTime::parse(text).map(fusenet_config::UtcTime::minutes)
 }
 
 impl Window {

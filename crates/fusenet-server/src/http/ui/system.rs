@@ -42,6 +42,8 @@ const WARNINGS: u32 = 100;
 pub enum Action {
     ClearWarnings,
     ReleaseHistory,
+    ScheduleCheck,
+    Recheck,
     Reload,
     Orphans(orphans::Action),
     Restart,
@@ -52,6 +54,8 @@ pub fn parse(path: &str) -> Option<Action> {
     match path.strip_prefix("/system/")? {
         "warnings/clear" => Some(Action::ClearWarnings),
         "release-history" => Some(Action::ReleaseHistory),
+        "library/schedule" => Some(Action::ScheduleCheck),
+        "library/recheck" => Some(Action::Recheck),
         "reload" => Some(Action::Reload),
         "restart" => Some(Action::Restart),
         other => orphans::parse(other.strip_prefix("orphans/")?).map(Action::Orphans),
@@ -326,6 +330,8 @@ pub async fn run(
     match action {
         Action::ReleaseHistory => indexers::save(visit, fields).await,
         Action::Orphans(action) => orphans::run(visit, chrome, action).await,
+        Action::ScheduleCheck => library::schedule(visit, Some(fields)).await,
+        Action::Recheck => library::schedule(visit, None).await,
         Action::Restart => {
             tracing::info!("a restart was asked for from the System page");
             visit.app.startup().stop.ask(Stopped::Restart);

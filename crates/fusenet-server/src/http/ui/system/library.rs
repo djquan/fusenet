@@ -7,25 +7,16 @@ use axum::{
     body::Body,
     http::{Response, StatusCode},
 };
-use tokio::sync::Semaphore;
 
 use super::{Chrome, SYSTEM, Tab, Visit, fmt, render, reply, tabs};
 use crate::add::name::display_release;
 use crate::collect::{
-    Library,
     health::{self, Problem, Report},
-    inventory,
+    maintenance::{self, Location, Schedule},
 };
 use crate::store::{LibraryKind, StoreError};
 
 const PAGE: usize = 50;
-static CHECKS: Semaphore = Semaphore::const_new(2);
-
-pub(super) struct Location {
-    pub kind: LibraryKind,
-    pub id: Option<i64>,
-    pub library: Library,
-}
 
 impl Location {
     pub fn label(&self) -> &'static str {
@@ -45,29 +36,7 @@ impl Location {
 }
 
 pub(super) async fn locations(v: &Visit) -> Result<Vec<Location>, StoreError> {
-    let roots = v.app.store().library_roots().await?;
-    let mut locations = Vec::new();
-    for (kind, category) in [
-        (LibraryKind::Series, &v.snap.settings.series.category),
-        (LibraryKind::Movies, &v.snap.settings.movies.category),
-    ] {
-        let library = Library::of(&v.snap, kind, category);
-        if library.configured() {
-            locations.push(Location {
-                kind,
-                id: None,
-                library: library.clone(),
-            });
-        }
-        for root in roots.iter().filter(|r| r.kind == kind) {
-            locations.push(Location {
-                kind,
-                id: Some(root.id),
-                library: library.clone().at(Some(&root.path)),
-            });
-        }
-    }
-    Ok(locations)
+    maintenance::locations(v.app.store(), &v.snap).await
 }
 
 struct Row {
@@ -190,47 +159,53 @@ struct Page<'a> {
     locations: &'a [Location],
     selected: Option<&'a Location>,
     results: Option<Results>,
+    schedule: &'a Schedule,
+    last: Option<super::Stamp>,
+    pending: bool,
 }
 
-async fn check(
-    v: &Visit,
-    location: &Location,
-    locations: &[Location],
-) -> Result<Option<Report>, StoreError> {
+impl Page<'_> {
+    fn result(&self, location: &Location) -> Option<&maintenance::Summary> {
+        self.schedule
+            .last
+            .as_ref()?
+            .roots
+            .iter()
+            .find(|r| r.matches(location))
+    }
+}
+
+/// A blank time disables the schedule. A recheck can only run an enabled schedule.
+pub async fn schedule(v: &Visit, fields: Option<&[(String, String)]>) -> Response<Body> {
+    let busy = || reply::text(StatusCode::SERVICE_UNAVAILABLE, "Library busy");
     let store = v.app.store();
-    let Ok(permit) = CHECKS.acquire().await else {
-        return Ok(None);
+    let Ok((mut schedule, before)) = Schedule::load(store).await else {
+        return busy();
     };
-    if !location.library.can_scan(store, location.id).await? {
-        return Ok(None);
-    }
-    let kind = location.kind;
-    let root = location.library.root().to_owned();
-    let shared = locations
-        .iter()
-        .filter(|l| l.library.root() == root && (l.kind, l.id) != (kind, location.id))
-        .map(|l| (l.kind, l.id))
-        .collect();
-    let mut catalogue = store
-        .audit(kind, location.id, shared, inventory::ENTRIES)
-        .await?;
-    // A category may sit below another one. It has its own check.
-    for other in locations {
-        if let Ok(path) = other.library.root().strip_prefix(&root)
-            && !path.as_os_str().is_empty()
-        {
-            catalogue.other_folders.insert(path.to_owned());
+    if let Some(fields) = fields {
+        let Some((_, at)) = fields.iter().find(|(key, _)| key == "at") else {
+            return reply::text(StatusCode::BAD_REQUEST, "Missing check time");
+        };
+        if at.is_empty() || crate::http::ctx::field(fields, "disable") == "yes" {
+            schedule = Schedule::default();
+        } else if crate::automation::minute(at).is_some() {
+            schedule.at = at.clone();
+        } else {
+            return reply::text(StatusCode::BAD_REQUEST, "Invalid check time");
         }
+    } else if schedule.at.is_empty() {
+        return reply::text(StatusCode::CONFLICT, "Daily check off");
+    } else {
+        schedule.requested = true;
     }
-    Ok(tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        if !Library::valid_root(&root) {
-            return None;
+    match schedule.save(store, before).await {
+        Ok(true) => {
+            v.app.library_check().changed.notify_one();
+            reply::redirect(&v.at("/system/library#daily"))
         }
-        health::check(&root, kind, catalogue).ok()
-    })
-    .await
-    .unwrap_or_default())
+        Ok(false) => reply::text(StatusCode::CONFLICT, "Library check changed"),
+        Err(_) => busy(),
+    }
 }
 
 pub async fn page(v: &Visit, chrome: &Chrome) -> Response<Body> {
@@ -238,7 +213,16 @@ pub async fn page(v: &Visit, chrome: &Chrome) -> Response<Body> {
     let Ok(locations) = locations(v).await else {
         return busy();
     };
+    let Ok((schedule, _)) = Schedule::load(v.app.store()).await else {
+        return busy();
+    };
     let mut view = Page {
+        schedule: &schedule,
+        pending: schedule.due(v.app.indexers().clock().now()),
+        last: schedule
+            .last
+            .as_ref()
+            .map(|sweep| super::Stamp::of(crate::domain::Timestamp::from_secs(sweep.started))),
         chrome,
         tabs: tabs(&v.base, "system", &SYSTEM, "library"),
         locations: &locations,
@@ -259,7 +243,7 @@ pub async fn page(v: &Visit, chrome: &Chrome) -> Response<Body> {
             .get("page")
             .and_then(|p| p.parse().ok())
             .unwrap_or(1);
-        let Ok(report) = check(v, selected, &locations).await else {
+        let Ok(report) = maintenance::check(v.app.store(), selected, &locations).await else {
             return busy();
         };
         view.selected = Some(selected);

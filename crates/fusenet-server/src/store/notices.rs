@@ -12,6 +12,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use fusenet_config::NoticeKind;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::{Store, StoreError, library};
@@ -45,6 +46,44 @@ pub struct NoticeTopic {
     pub stops: Vec<Timestamp>,
 }
 
+/// The kinds an enabled destination receives and the fingerprint of who receives them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct NoticeSubscription {
+    pub kinds: Vec<NoticeKind>,
+    pub recipient: [u8; 32],
+}
+
+impl NoticeSubscription {
+    pub fn accepts(&self, event: &Event, recipient: Option<[u8; 32]>) -> bool {
+        recipient == Some(self.recipient) && self.kinds.contains(&event.kind())
+    }
+}
+
+pub(crate) struct NoticeTarget {
+    pub name: String,
+    pub due: Timestamp,
+    pub recipient: Option<[u8; 32]>,
+}
+
+/// Deadlines for one destination, read without locking the writer. The claim
+/// still checks individual deadlines and records each attempt atomically.
+pub(crate) struct Backlog {
+    pub count: u32,
+    pub oldest: i64,
+    first: i64,
+    last: i64,
+    retry: Option<i64>,
+}
+
+impl Backlog {
+    pub fn ready(&self, now: Timestamp, cutoff: Timestamp, max_wait: i64) -> bool {
+        self.first <= cutoff.secs()
+            || self.retry.is_some_and(|due| due <= now.secs())
+            // As in claim(), recover after the clock is set back.
+            || self.last > now.secs().saturating_add(max_wait)
+    }
+}
+
 /// A message to send now. This try of it is counted already.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClaimedMessage {
@@ -52,6 +91,8 @@ pub struct ClaimedMessage {
     pub id: i64,
     /// The name of its destination.
     pub destination: String,
+    /// Absent on a legacy message, whose intended recipient cannot be verified.
+    pub(crate) recipient: Option<[u8; 32]>,
     /// What it tells of.
     pub event: Event,
     /// When that happened.
@@ -164,7 +205,14 @@ impl Store {
         destinations: Vec<String>,
         now: Timestamp,
     ) -> Result<bool, StoreError> {
-        let scheduled = destinations.into_iter().map(|name| (name, now)).collect();
+        let scheduled = destinations
+            .into_iter()
+            .map(|name| NoticeTarget {
+                name,
+                due: now,
+                recipient: None,
+            })
+            .collect();
         self.schedule_notices(ids, told, scheduled, now).await
     }
 
@@ -173,7 +221,7 @@ impl Store {
         &self,
         ids: Vec<i64>,
         told: Option<Event>,
-        destinations: Vec<(String, Timestamp)>,
+        destinations: Vec<NoticeTarget>,
         now: Timestamp,
     ) -> Result<bool, StoreError> {
         self.sql(move |conn| route(conn, &ids, told.as_ref(), &destinations, now))
@@ -191,8 +239,53 @@ impl Store {
         most: u32,
         wait: fn(u32) -> i64,
     ) -> Result<Option<ClaimedMessage>, StoreError> {
-        self.sql(move |conn| claim(conn, &destinations, now, most, wait))
+        self.sql(move |conn| Ok(claim(conn, &destinations, now, most, wait, None)?.pop()))
             .await
+    }
+
+    /// Claim a message, or a batch for a daily digest, in a single transaction.
+    /// Only first attempts wait for the digest cutoff. Retries use normal deadlines.
+    pub(crate) async fn claim_delivery(
+        &self,
+        destination: String,
+        now: Timestamp,
+        most: u32,
+        wait: fn(u32) -> i64,
+        cutoff: Option<Timestamp>,
+    ) -> Result<Vec<ClaimedMessage>, StoreError> {
+        self.sql(move |conn| claim(conn, &[destination], now, most, wait, cutoff))
+            .await
+    }
+
+    /// On a settings change, forget disabled kinds even when the destination
+    /// is asleep. Re-enabling a kind later should only deliver new events.
+    pub(crate) async fn cancel_unwanted(
+        &self,
+        wanted: BTreeMap<String, NoticeSubscription>,
+    ) -> Result<(), StoreError> {
+        self.sql(move |conn| {
+            let mut remove = Vec::new();
+            let mut query = conn.prepare(
+                "SELECT id, destination, data, recipient FROM notice_message WHERE ended IS NULL",
+            )?;
+            let mut rows = query.query([])?;
+            while let Some(row) = rows.next()? {
+                let destination: String = row.get(1)?;
+                let recipient = row.get(3)?;
+                let event = event_at(row, 2)?;
+                if !wanted
+                    .get(&destination)
+                    .is_some_and(|to| event.is_some_and(|event| to.accepts(&event, recipient)))
+                {
+                    remove.push(row.get::<_, i64>(0)?);
+                }
+            }
+            for id in remove {
+                discard(conn, id)?;
+            }
+            Ok(())
+        })
+        .await
     }
 
     /// Revalidate before each attempt. Dropping a message must not mark an
@@ -249,11 +342,22 @@ impl Store {
         now: Timestamp,
         error: Option<String>,
     ) -> Result<(), StoreError> {
+        self.end_messages(vec![id], now, error).await
+    }
+
+    /// End every part of one delivery together, even if the server is stopped.
+    pub(crate) async fn end_messages(
+        &self,
+        ids: Vec<i64>,
+        now: Timestamp,
+        error: Option<String>,
+    ) -> Result<(), StoreError> {
         self.sql(move |conn| {
+            let ids = serde_json::Value::from(ids).to_string();
             conn.prepare(
-                "UPDATE notice_message SET ended = ?2, error = ?3 WHERE id = ?1 AND ended IS NULL",
+                "UPDATE notice_message SET ended = ?2, error = ?3 WHERE id IN (SELECT value FROM json_each(?1)) AND ended IS NULL",
             )?
-            .execute(params![id, now.secs(), error])?;
+            .execute(params![ids, now.secs(), error])?;
             Ok(())
         })
         .await
@@ -292,14 +396,35 @@ impl Store {
 
     /// How many messages wait for each destination.
     pub async fn waiting_messages(&self) -> Result<HashMap<String, u32>, StoreError> {
+        Ok(self
+            .backlogs()
+            .await?
+            .into_iter()
+            .map(|(name, queued)| (name, queued.count))
+            .collect())
+    }
+
+    pub(crate) async fn backlogs(&self) -> Result<HashMap<String, Backlog>, StoreError> {
         self.inner
             .readers
             .read(|conn| {
                 let mut statement = conn.prepare(
-                    "SELECT destination, count(*) FROM notice_message WHERE ended IS NULL \
-                     GROUP BY destination",
+                    "SELECT destination, count(*), min(at), min(due), max(due), \
+                        min(due) FILTER (WHERE tries > 0) FROM notice_message \
+                     WHERE ended IS NULL GROUP BY destination",
                 )?;
-                let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+                let rows = statement.query_map([], |row| {
+                    Ok((
+                        row.get(0)?,
+                        Backlog {
+                            count: row.get(1)?,
+                            oldest: row.get(2)?,
+                            first: row.get(3)?,
+                            last: row.get(4)?,
+                            retry: row.get(5)?,
+                        },
+                    ))
+                })?;
                 Ok(rows.collect::<Result<_, _>>()?)
             })
             .await
@@ -346,7 +471,7 @@ fn route(
     conn: &Connection,
     ids: &[i64],
     told: Option<&Event>,
-    destinations: &[(String, Timestamp)],
+    destinations: &[NoticeTarget],
     now: Timestamp,
 ) -> Result<bool, StoreError> {
     let Some(last) = ids.iter().max() else {
@@ -373,10 +498,10 @@ fn route(
     conn.prepare("UPDATE notice_event SET told = 1, data = ?2 WHERE id = ?1")?
         .execute(params![last, data])?;
     let mut insert = conn.prepare(
-        "INSERT INTO notice_message (destination, data, at, due) VALUES (?1, ?2, ?3, ?4)",
+        "INSERT INTO notice_message (destination, data, at, due, recipient) VALUES (?1, ?2, ?3, ?4, ?5)",
     )?;
-    for (destination, due) in destinations {
-        insert.execute(params![destination, data, at, due.secs()])?;
+    for to in destinations {
+        insert.execute(params![to.name, data, at, to.due.secs(), to.recipient])?;
     }
     Ok(true)
 }
@@ -387,47 +512,60 @@ fn claim(
     now: Timestamp,
     most: u32,
     wait: fn(u32) -> i64,
-) -> Result<Option<ClaimedMessage>, StoreError> {
+    cutoff: Option<Timestamp>,
+) -> Result<Vec<ClaimedMessage>, StoreError> {
     let latest = now.secs().saturating_add(wait(most));
     conn.prepare(
         "UPDATE notice_message SET ended = ?1, error = 'fusenet stopped while it was sent.' \
          WHERE ended IS NULL AND (due <= ?1 OR due > ?3) AND tries >= ?2",
     )?
     .execute(params![now.secs(), most, latest])?;
-    let found = conn
-        .prepare(
-            "SELECT id, destination, data, at, tries FROM notice_message \
-             WHERE ended IS NULL AND (due <= ?1 OR due > ?3) \
-               AND destination IN (SELECT value FROM json_each(?2)) \
-             ORDER BY due, id LIMIT 1",
-        )?
-        .query_row(params![now.secs(), names(destinations), latest], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, String>(1)?,
-                event_at(row, 2)?,
-                Timestamp::from_secs(row.get(3)?),
-                row.get::<_, u32>(4)? + 1,
-            ))
-        })
-        .optional()?;
-    let Some((id, destination, event, at, tries)) = found else {
-        return Ok(None);
-    };
-    let Some(event) = event else {
-        conn.prepare("DELETE FROM notice_message WHERE id = ?1")?
-            .execute([id])?;
-        return Ok(None);
-    };
-    conn.prepare("UPDATE notice_message SET tries = ?2, due = ?3 WHERE id = ?1")?
-        .execute(params![id, tries, now.secs().saturating_add(wait(tries))])?;
-    Ok(Some(ClaimedMessage {
-        id,
-        destination,
-        event,
-        at,
-        tries,
-    }))
+    // Bound a digest so one busy service cannot monopolize the writer.
+    let limit = if cutoff.is_some() { 100 } else { 1 };
+    let mut select = conn.prepare(
+        "SELECT id, destination, data, at, tries, recipient FROM notice_message \
+         WHERE ended IS NULL AND (due <= ?1 OR due > ?3) \
+           AND (tries > 0 OR due <= ?4 OR due > ?3) \
+           AND destination IN (SELECT value FROM json_each(?2)) \
+         ORDER BY due, id LIMIT ?5",
+    )?;
+    let mut rows = select.query(params![
+        now.secs(),
+        names(destinations),
+        latest,
+        cutoff.unwrap_or(now).secs(),
+        limit,
+    ])?;
+    let mut messages = Vec::new();
+    let mut invalid = Vec::new();
+    while let Some(row) = rows.next()? {
+        let id = row.get(0)?;
+        if let Some(event) = event_at(row, 2)? {
+            messages.push(ClaimedMessage {
+                id,
+                destination: row.get(1)?,
+                event,
+                at: Timestamp::from_secs(row.get(3)?),
+                tries: row.get::<_, u32>(4)? + 1,
+                recipient: row.get(5)?,
+            });
+        } else {
+            invalid.push(id);
+        }
+    }
+    for id in invalid {
+        discard(conn, id)?;
+    }
+    let mut update =
+        conn.prepare("UPDATE notice_message SET tries = ?2, due = ?3 WHERE id = ?1")?;
+    for message in &messages {
+        update.execute(params![
+            message.id,
+            message.tries,
+            now.secs().saturating_add(wait(message.tries))
+        ])?;
+    }
+    Ok(messages)
 }
 
 fn names(destinations: &[String]) -> String {

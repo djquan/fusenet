@@ -751,6 +751,10 @@ async fn a_release_that_cannot_be_had_says_why_adds_no_job_and_keeps_its_button(
 /// with what undoes it.
 const UNDO_AFTER_VERSION_5: &[(&str, &str)] = &[
     (
+        "041_recipient.sql",
+        "ALTER TABLE notice_message DROP COLUMN recipient;",
+    ),
+    (
         "040_manual_import.sql",
         "DROP TRIGGER forget_series_import; DROP TRIGGER forget_movie_import; DROP TABLE manual_import;",
     ),

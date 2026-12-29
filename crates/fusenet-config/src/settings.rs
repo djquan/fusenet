@@ -447,6 +447,73 @@ impl Default for Movies {
     }
 }
 
+/// A wall-clock minute in UTC, written HH:MM.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct UtcTime(i64);
+
+impl UtcTime {
+    /// Reads exactly two decimal digits each for the hour and minute.
+    pub fn parse(text: &str) -> Option<Self> {
+        let (hour, minute) = text.split_once(':')?;
+        if hour.len() != 2
+            || minute.len() != 2
+            || !hour
+                .bytes()
+                .chain(minute.bytes())
+                .all(|b| b.is_ascii_digit())
+        {
+            return None;
+        }
+        let hour = hour.parse::<i64>().ok()?;
+        let minute = minute.parse::<i64>().ok()?;
+        (hour < 24 && minute < 60).then_some(Self(hour * 60 + minute))
+    }
+
+    /// Minutes since midnight.
+    pub fn minutes(self) -> i64 {
+        self.0
+    }
+}
+
+impl std::fmt::Display for UtcTime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:02}:{:02}", self.0 / 60, self.0 % 60)
+    }
+}
+
+/// Recurring delivery preferences of a notification destination, all in UTC.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Delivery {
+    /// Messages wait from the first minute up to (but excluding) the second.
+    pub quiet: Option<(UtcTime, UtcTime)>,
+    /// Collect eligible messages into one daily delivery at this minute.
+    pub digest_at: Option<UtcTime>,
+}
+
+impl Delivery {
+    /// Validates the form or file's optional times before either is saved.
+    pub fn parse(start: &str, end: &str, digest: &str) -> Result<Self, &'static str> {
+        let quiet = match (start, end) {
+            ("", "") => None,
+            _ => {
+                let start =
+                    UtcTime::parse(start).ok_or("Quiet hours start · HH:MM UTC required")?;
+                let end = UtcTime::parse(end).ok_or("Quiet hours end · HH:MM UTC required")?;
+                if start == end {
+                    return Err("Quiet hours need different start and end times");
+                }
+                Some((start, end))
+            }
+        };
+        let digest_at = if digest.is_empty() {
+            None
+        } else {
+            Some(UtcTime::parse(digest).ok_or("Daily digest · HH:MM UTC required")?)
+        };
+        Ok(Self { quiet, digest_at })
+    }
+}
+
 /// One `[[notify]]`: where notifications go, and which.
 #[derive(Debug, Clone)]
 pub struct Destination {
@@ -458,6 +525,10 @@ pub struct Destination {
     pub events: Vec<NoticeKind>,
     /// Wait five more minutes for failed downloads and omit those since resolved.
     pub unresolved_only: bool,
+    /// Recurring quiet hours and optional daily digest.
+    pub delivery: Delivery,
+    /// Hold messages until this Unix timestamp, if present.
+    pub snooze_until: Option<i64>,
     /// How it is reached.
     pub transport: Transport,
 }

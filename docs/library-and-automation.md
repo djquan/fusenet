@@ -2,7 +2,12 @@
 
 ## Upgrade an existing server
 
-This version uses database schema 40. After the upgrade, older unarchived failures can appear in **Needs attention** even if you already viewed History. On the first start with an older, populated database, the server saves a copy of the database and its settings under `backups/` in the data directory before it migrates. The startup log gives the backup path. Protect these copies because they can contain credentials. Use a real directory for `backups/`. If that path is a symlink, backups and upgrades stop before writing through it.
+This version uses database schema 41. After the upgrade, older unarchived failures can appear in **Needs attention** even if you already viewed History. On the first start with an older, populated database, the server saves a copy of the database and its settings under `backups/` in the data directory before it migrates. The startup log gives the backup path. Protect these copies because they can contain credentials. Use a real directory for `backups/`. If that path is a symlink, backups and upgrades stop before writing through it.
+
+**Upgrades from schema 41 or earlier skip pending notifications.** Those messages
+record only the destination name, so Fusenet cannot confirm who would receive
+them. Delivery history stays available. See [Delivery times](#delivery-times)
+for how later changes affect queued messages.
 
 ## Make and check a backup
 
@@ -285,6 +290,38 @@ On Linux, [extended unpacking](../crates/fusenet-cli/README.md#extended-unpackin
 
 In **Settings → Notifications**, choose events for each Pushover, Discord, Telegram or webhook destination. For Plex, add one destination per library section and select the corresponding media type. A test reads the section. Filing a matching movie or episode requests a refresh.
 
+### Delivery times
+
+Open **Edit → Delivery times** on a destination. Leave the times blank for normal delivery.
+Times use UTC. **Send a test** always sends immediately.
+
+- **Quiet from** and **Quiet until** hold deliveries overnight or during a meeting.
+  For example, `22:30` to `06:00` allows delivery again at 06:00.
+- **Daily digest** groups updates ready by that time. If you choose `05:00` with
+  the quiet hours above, the digest goes out at 06:00. Updates ready after 05:00
+  go into the next digest. A single update keeps its usual title and link.
+  Larger digests show up to five entries, with problems first, and count the rest.
+  Each delivery covers at most 100 updates. Plex uses **Daily refresh** instead.
+- **Snooze** a destination for 1, 8 or 24 hours. **Resume** lifts the snooze early
+  and keeps any daily schedule. A restart preserves the snooze and pending messages.
+  Turning the destination off cancels pending deliveries. Unticking an event cancels
+  its queued messages.
+
+Quiet hours and snoozes hold retries too. Fusenet discards undelivered updates after
+one day, or up to three days when a schedule or snooze can delay them.
+
+Changing a webhook URL, token, chat, device, server or library section cancels
+messages waiting for that recipient, even if the name stays the same. This
+includes changes to a secret file while Fusenet is stopped. Changing just the
+delivery times or sound keeps queued messages and retry deadlines.
+
+Set `[web] public_url` to the address you use to open Fusenet to include links.
+A single download opens its History details. From there you can review the error
+and choose an action after signing in. A [daily library check](library-health.md#schedule-a-daily-check)
+opens the latest report. A digest links to the first problem it shows, or to Home.
+Webhook deliveries include the link label in `action` and use `kind = "digest"`
+for grouped updates.
+
 ### Quiet failure notifications
 
 For any destination that receives **Failed downloads**, turn on **Only failures
@@ -293,8 +330,9 @@ table). Fusenet first groups nearby failures, then waits five more minutes
 for that destination. It checks again before every delivery attempt, even after
 a restart. Dismissed, archived, removed and recovered jobs drop out. When
 nothing remains, no message goes out. Otherwise the alert groups names by
-cause and links to **Needs attention** when a public URL is configured.
-A movie with no usable video links to **Wanted** if it still needs a file.
+cause. With a public URL, one failed download links to its details and several
+link to **Needs attention**. A movie with no usable video links to **Wanted** if
+it still needs a file.
 
 Leave this off on a logging destination to retain the usual delivery timing.
 The setting does not delay successful imports, service alerts or Plex refreshes.
