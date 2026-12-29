@@ -343,6 +343,7 @@ mod tests {
                 "job_queue",
                 "job_release",
                 "job_target",
+                "manual_pending",
                 "movie_arrived",
                 "movie_file",
                 "movie_folder",

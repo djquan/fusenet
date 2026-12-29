@@ -8,6 +8,7 @@ mod copy;
 use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::io;
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -45,7 +46,7 @@ fn candidates(folder: &Path) -> io::Result<Vec<Candidate>> {
         if path.to_str().is_none() || video.size == 0 {
             continue;
         }
-        let Ok(entry) = Entry::checked(folder, path, false) else {
+        let Ok(entry) = Entry::at(directory.try_clone()?, path, false) else {
             continue;
         };
         let Ok(meta) = entry.info() else { continue };
@@ -81,6 +82,15 @@ pub(crate) async fn offer(store: &Store, job: &NzoId, folder: &Path) -> Result<(
     Ok(())
 }
 
+/// A path alone would accept the empty mount point left by a departed disk.
+type RootId = (u64, u64);
+
+fn open_root(root: &Path) -> io::Result<(OwnedFd, RootId)> {
+    let file = std::fs::File::from(super::inventory::directory(root)?);
+    let info = file.metadata()?;
+    Ok((file.into(), (info.dev(), info.ino())))
+}
+
 #[derive(Clone)]
 pub(crate) struct Plan {
     pub from: Source,
@@ -88,6 +98,7 @@ pub(crate) struct Plan {
     pub request: Request,
     pub path: String,
     pub library: Library,
+    root_id: Option<RootId>,
 }
 
 fn file_name(app: &AppState, from: &Source, to: &Target, video: &Candidate) -> Option<String> {
@@ -168,6 +179,10 @@ pub(crate) async fn plan(
     }
     .for_title(store, to.id)
     .await?;
+    let root = library.root().to_owned();
+    let root_id = tokio::task::spawn_blocking(move || open_root(&root).ok().map(|(_, id)| id))
+        .await
+        .map_err(io::Error::other)?;
     let bytes = serde_json::to_vec(&(
         from.job.as_str(),
         &from.storage,
@@ -177,6 +192,7 @@ pub(crate) async fn plan(
         from.revision,
         &to,
         library.root(),
+        root_id,
         &path,
     ))
     .map_err(io::Error::other)?;
@@ -189,6 +205,7 @@ pub(crate) async fn plan(
         to,
         path,
         library,
+        root_id,
         request: Request {
             video,
             target,
@@ -204,11 +221,16 @@ impl Plan {
     }
 
     fn source(&self) -> io::Result<Entry<'_>> {
-        Entry::checked(&self.from.storage, &self.chosen().path, false)
+        let folder = super::inventory::directory(&self.from.storage)?;
+        Entry::at(folder, &self.chosen().path, false)
     }
 
     fn destination(&self, make: bool) -> io::Result<Entry<'_>> {
-        Entry::checked(self.library.root(), Path::new(&self.path), make)
+        let (folder, id) = open_root(self.library.root())?;
+        if Some(id) != self.root_id {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Entry::at(folder, Path::new(&self.path), make)
     }
 
     /// No directory creation and no following links on a preview.
@@ -229,7 +251,7 @@ impl Plan {
     }
 
     pub(crate) async fn available(&self, store: &Store) -> Result<bool, StoreError> {
-        if !self.library.can_scan(store, self.to.root).await? {
+        if self.root_id.is_none() || !self.library.can_scan(store, self.to.root).await? {
             return Ok(false);
         }
         let check = self.clone();
@@ -381,19 +403,20 @@ pub(crate) async fn resume(
         if let Some(offer) = store.unfiled_job(job.clone()).await?
             && let Some(mut plan) =
                 plan(app, offer.source, request.video, request.target.clone()).await?
-            && plan.request.check == request.check
         {
-            if !plan.library.can_scan(store, plan.to.root).await? {
+            if plan.root_id.is_none() || !plan.library.can_scan(store, plan.to.root).await? {
                 // Its file might already be on the absent disk. Never retry
                 // an automatic import over this claim.
                 waiting.insert(job);
                 continue;
             }
-            plan.request.copied = request.copied;
-            commit(app, plan, true).await?;
-        } else {
-            store.cancel_import(job).await?;
+            if plan.request.check == request.check {
+                plan.request.copied = request.copied;
+                commit(app, plan, true).await?;
+                continue;
+            }
         }
+        store.cancel_import(job).await?;
     }
     Ok(waiting)
 }

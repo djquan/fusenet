@@ -3,6 +3,7 @@
 use std::ffi::OsStr;
 use std::fs::{File, Metadata};
 use std::io;
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path};
 
@@ -44,18 +45,7 @@ pub(crate) struct Entry<'a> {
 
 impl<'a> Entry<'a> {
     pub(crate) fn below(root: &Path, path: &'a Path) -> io::Result<Self> {
-        let invalid = io::ErrorKind::InvalidInput;
-        let mut folder = open(root, FOLDER, Mode::empty())?;
-        for part in path.parent().ok_or(invalid)?.components() {
-            let Component::Normal(name) = part else {
-                return Err(invalid.into());
-            };
-            folder = openat(&folder, name, FOLDER, Mode::empty())?;
-        }
-        Ok(Self {
-            folder: File::from(folder),
-            name: path.file_name().ok_or(invalid)?,
-        })
+        Self::at(open(root, FOLDER, Mode::empty())?, path, false)
     }
 
     pub(crate) fn file(&self) -> io::Result<File> {
@@ -101,15 +91,11 @@ impl<'a> Entry<'a> {
         }
         Ok(())
     }
-}
 
-impl<'a> Entry<'a> {
-    /// A recovery source or destination. No component, even in the
-    /// original download's absolute path, may redirect through a link.
+    /// Walk down from a checked, held library or incoming folder.
     /// Only the destination below the existing library root can be made.
-    pub(crate) fn checked(root: &Path, path: &'a Path, create: bool) -> io::Result<Self> {
+    pub(crate) fn at(mut folder: OwnedFd, path: &'a Path, create: bool) -> io::Result<Self> {
         let invalid = io::ErrorKind::InvalidInput;
-        let mut folder = crate::collect::inventory::directory(root)?;
         for part in path.parent().ok_or(invalid)?.components() {
             let Component::Normal(name) = part else {
                 return Err(invalid.into());
