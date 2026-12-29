@@ -16,6 +16,8 @@ pub struct Fields {
     pub name: String,
     /// What it is told of.
     pub events: Vec<NoticeKind>,
+    /// Whether to wait for unresolved failures.
+    pub unresolved_only: bool,
     /// What its service needs.
     pub service: Service,
 }
@@ -219,6 +221,11 @@ fn write_fields(table: &mut Table, fields: &Fields) {
             put_secret(table, "plex_token", plex_token.as_deref());
         }
     }
+    if fields.unresolved_only {
+        put(table, "unresolved_only", Value::from(true));
+    } else {
+        table.remove("unresolved_only");
+    }
     if fields.events == NoticeKind::DEFAULT && !table.contains_key("events") {
         return;
     }
@@ -252,6 +259,7 @@ app_token = "old"
         Fields {
             name: name.to_owned(),
             events: NoticeKind::DEFAULT.to_vec(),
+            unresolved_only: false,
             service: Service::Pushover {
                 user_key: None,
                 app_token: None,

@@ -456,6 +456,8 @@ pub struct Destination {
     pub enabled: bool,
     /// What it is told of, each once and in the order of [`NoticeKind::ALL`].
     pub events: Vec<NoticeKind>,
+    /// Wait five more minutes for failed downloads and omit those since resolved.
+    pub unresolved_only: bool,
     /// How it is reached.
     pub transport: Transport,
 }

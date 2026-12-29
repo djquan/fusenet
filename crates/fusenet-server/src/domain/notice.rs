@@ -315,6 +315,39 @@ impl Event {
         }
     }
 
+    /// Give each cause once, with a short list of the downloads it affects.
+    pub(crate) fn grouped(&self) -> Told {
+        let Self::DownloadsFailed { jobs } = self else {
+            return self.told();
+        };
+        let mut groups = std::collections::BTreeMap::<_, Vec<_>>::new();
+        for job in jobs.iter().take(NAMES) {
+            let why = job
+                .why
+                .as_deref()
+                .and_then(FailKind::parse)
+                .map(FailKind::headline)
+                .unwrap_or("No matching video");
+            groups
+                .entry(why)
+                .or_default()
+                .push(cut(&plain(&job.name), NAME));
+        }
+        let mut lines: Vec<_> = groups
+            .into_iter()
+            .map(|(cause, names)| format!("{cause} · {}", names.join(", ")))
+            .collect();
+        if jobs.len() > NAMES {
+            lines.push(format!("and {} more", jobs.len() - NAMES));
+        }
+        let path = if jobs.iter().all(|job| job.why.is_none()) {
+            "/movies/wanted"
+        } else {
+            "/system/status#health"
+        };
+        Told::new(&counted(jobs.len(), "failed"), lines, path)
+    }
+
     /// What a message of it says.
     pub fn told(&self) -> Told {
         match self {

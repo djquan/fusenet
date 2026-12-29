@@ -6158,6 +6158,10 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   text-overflow: ellipsis;
 }
 
+.notify-kinds:not(:has(input[name="failed"]:checked)) label:has(input[name="unresolved_only"]) {
+  display: none;
+}
+
 .activity-list {
   list-style: none;
   padding: 0;

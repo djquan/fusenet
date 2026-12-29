@@ -191,6 +191,20 @@ On Linux, [extended unpacking](../crates/fusenet-cli/README.md#extended-unpackin
 
 In **Settings → Notifications**, choose events for each Pushover, Discord, Telegram or webhook destination. For Plex, add one destination per library section and select the corresponding media type. A test reads the section. Filing a matching movie or episode requests a refresh.
 
+### Quiet failure notifications
+
+For any destination that receives **Failed downloads**, turn on **Only failures
+still unresolved after 5 min** (`unresolved_only = true` in its `[[notify]]`
+table). Fusenet first groups nearby failures, then waits five more minutes
+for that destination. It checks again before every delivery attempt, even after
+a restart. Dismissed, archived, removed and recovered jobs drop out. When
+nothing remains, no message goes out. Otherwise the alert groups names by
+cause and links to **Needs attention** when a public URL is configured.
+A movie with no usable video links to **Wanted** if it still needs a file.
+
+Leave this off on a logging destination to retain the usual delivery timing.
+The setting does not delay successful imports, service alerts or Plex refreshes.
+
 ## Subscribe to an indexer feed
 
 Go to **Settings → Downloads → RSS rules**. Enable at least one Newznab indexer before subscribing. Choose one indexer or use all enabled indexers. Enter a search or at least one required term. Separate terms with commas. Every included term must occur in the title, and any excluded term rules it out. Matching ignores case. Optional size limits require a known release size.

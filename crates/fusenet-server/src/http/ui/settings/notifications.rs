@@ -115,6 +115,7 @@ struct Values {
     device: String,
     sound: String,
     events: Vec<NoticeKind>,
+    unresolved_only: bool,
 }
 
 impl Values {
@@ -134,6 +135,7 @@ impl Values {
             app_token: Some(String::new()),
             device: String::new(),
             sound: String::new(),
+            unresolved_only: false,
             events: if kind == TransportKind::Plex {
                 vec![NoticeKind::Episode, NoticeKind::Movie]
             } else {
@@ -149,6 +151,7 @@ impl Values {
         let mut values = Self::blank(destination.transport.kind());
         values.name = destination.name.clone();
         values.events = destination.events.clone();
+        values.unresolved_only = destination.unresolved_only;
         match &destination.transport {
             Transport::Pushover(to) => {
                 values.user_key = shown(&to.user_key);
@@ -208,6 +211,7 @@ impl Values {
             server_url: typed("server_url"),
             section: typed("section"),
             allow_private: has("allow_private"),
+            unresolved_only: has("unresolved_only") && has("failed"),
             user_key: has("user_key").then(|| typed("user_key")),
             app_token: has("app_token").then(|| typed("app_token")),
             device: typed("device").replace(' ', ""),
@@ -303,6 +307,7 @@ impl Values {
         Ok(Fields {
             name: self.name.clone(),
             events: self.events.clone(),
+            unresolved_only: self.unresolved_only,
             service,
         })
     }
@@ -495,7 +500,7 @@ fn card(
         ),
     };
     fields.push(Field::text(&prefix, "name", "Name", &values.name));
-    let ticks = NoticeKind::ALL
+    let mut ticks: Vec<_> = NoticeKind::ALL
         .iter()
         .filter(|kind| {
             values.kind != TransportKind::Plex
@@ -508,7 +513,16 @@ fn card(
                 label(*kind),
                 values.events.contains(kind),
             )
-        });
+        })
+        .collect();
+    if values.kind != TransportKind::Plex {
+        ticks.push(Field::check(
+            &prefix,
+            "unresolved_only",
+            "Only failures still unresolved after 5 min",
+            values.unresolved_only,
+        ));
+    }
     Card {
         place,
         anchor: format!("destination-{number}"),
@@ -517,7 +531,7 @@ fn card(
         kind: values.kind.name(),
         enabled: saved.is_none_or(|(_, to)| to.enabled),
         fields: fields.into_iter().map(|f| f.with_error(errors)).collect(),
-        kinds: ticks.collect(),
+        kinds: ticks,
         errors: errors.general.clone(),
         changed: errors.changed,
         open: false,
@@ -530,7 +544,17 @@ fn card(
 
 /// What the row says without the form: what it is sent, and the devices when not every one.
 fn facts(destination: &Destination) -> Vec<Fact> {
-    let kinds: Vec<&str> = destination.events.iter().map(|kind| label(*kind)).collect();
+    let kinds: Vec<&str> = destination
+        .events
+        .iter()
+        .map(|kind| {
+            if *kind == NoticeKind::Failed && destination.unresolved_only {
+                "Unresolved failures"
+            } else {
+                label(*kind)
+            }
+        })
+        .collect();
     let sent = if kinds.is_empty() {
         "Nothing".to_owned()
     } else {
