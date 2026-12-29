@@ -1305,6 +1305,15 @@
   };
   const nameRow = () => {
     const id = location.hash.slice(1);
+    // Earlier releases linked to History with just a fragment. Recover the
+    // page and archive tab once, even if that job has since been removed.
+    if (document.getElementById('history') && /^job-SABnzbd_nzo_[a-z0-9_]{8}$/.test(id)
+        && !location.search) {
+      const panel = document.getElementById(id)?.querySelector('.entry-panel');
+      if (panel) panel.open = true;
+      else location.replace(`${base}/history?job=${id.slice(4)}#${id}`);
+      return;
+    }
     named = id && !history.state?.told ? { id } : null;
     goToNamed();
   };

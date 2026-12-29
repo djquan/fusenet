@@ -196,8 +196,50 @@ pub(super) fn page(
     kept: &Mutex<Kept>,
 ) -> Result<HistoryPage, StoreError> {
     let tx = conn.unchecked_transaction()?;
+    read_page(&tx, query, kept)
+}
+
+/// Locate and read a job in one snapshot. Equal finish times have the same
+/// tie-breaker here as in the listing, including on the archive tab.
+pub(super) fn containing(
+    conn: &Connection,
+    id: &NzoId,
+    limit: u32,
+    kept: &Mutex<Kept>,
+) -> Result<Option<(u32, bool, HistoryPage)>, StoreError> {
+    use rusqlite::OptionalExtension;
+    let tx = conn.unchecked_transaction()?;
+    let rank = tx
+        .query_row(
+            "SELECT j.archived, (SELECT count(*) FROM job newer
+         WHERE newer.phase = 'finished' AND newer.archived = j.archived
+         AND (newer.finished, newer.id) > (j.finished, j.id))
+         FROM job j WHERE j.nzo_id = ? AND j.phase = 'finished'",
+            [id.as_str()],
+            |row| Ok((row.get::<_, bool>(0)?, row.get::<_, u32>(1)?)),
+        )
+        .optional()?;
+    let Some((archived, rank)) = rank else {
+        return Ok(None);
+    };
+    let limit = limit.clamp(1, HISTORY_LIMIT);
+    let query = HistoryQuery {
+        archived,
+        start: rank - rank % limit,
+        limit,
+        ..HistoryQuery::default()
+    };
+    let page = read_page(&tx, &query, kept)?;
+    Ok(Some(((rank / limit).saturating_add(1), archived, page)))
+}
+
+fn read_page(
+    conn: &Connection,
+    query: &HistoryQuery,
+    kept: &Mutex<Kept>,
+) -> Result<HistoryPage, StoreError> {
     let (conditions, args) = filter(query);
-    let total = Kept::total(kept, &tx, &conditions, &args)?;
+    let total = Kept::total(kept, conn, &conditions, &args)?;
     let limit = match query.limit {
         0 => HISTORY_LIMIT,
         limit => limit.min(HISTORY_LIMIT),
@@ -206,11 +248,11 @@ pub(super) fn page(
     args.push(Value::from(i64::from(limit)));
     args.push(Value::from(i64::from(query.start)));
     let jobs = job::rows_where(
-        &tx,
+        conn,
         &format!("{conditions} ORDER BY finished DESC, id DESC LIMIT ? OFFSET ?"),
         args,
     )?;
-    let active = job::in_phases(&tx, &[PhaseKind::Active])?;
+    let active = job::in_phases(conn, &[PhaseKind::Active])?;
     Ok(HistoryPage {
         total,
         jobs,

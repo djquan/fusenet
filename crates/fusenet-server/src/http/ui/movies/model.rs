@@ -13,7 +13,8 @@ use crate::domain::{
 };
 use crate::http::ui::fmt::{PathBreaks, path_breaks};
 use crate::http::ui::series::model::{
-    Choice, Header, Jobs, Next, Note, RESOLUTIONS, SearchButton, State, When, heading, sort_title,
+    Choice, Header, Jobs, Next, Note, RESOLUTIONS, SearchButton, State, When, heading, job_of,
+    sort_title,
 };
 use crate::movies::MovieView;
 use crate::store::{LastSearch, SearchResult};
@@ -228,7 +229,7 @@ fn state(view: &MovieView, jobs: &Jobs) -> State {
     };
     let history = view.last.as_ref().and_then(|last| {
         last.in_history
-            .then(|| format!("/history#job-{}", last.nzo_id))
+            .then(|| crate::http::ui::history::job_link(&last.nzo_id))
     });
     let missing = || notes(view, history.clone());
     match &view.state {
@@ -289,24 +290,13 @@ fn state(view: &MovieView, jobs: &Jobs) -> State {
 /// The job `id` that fetches a movie, in the word of the page that lists it, and why it stands
 /// still. A job that is over is in History, and every other in the Queue.
 fn job(id: &NzoId, jobs: &Jobs) -> (Next, Vec<Note>) {
-    let job = jobs.get(id);
-    let word = job.map_or("Queued", |job| job.word);
-    let page = match word {
-        "Completed" | "Failed" => "/history",
-        _ => "/queue",
-    };
+    let job = job_of(jobs, id);
     let next = Next {
-        word,
-        chip: job.map_or("wait", |job| job.look),
-        job: Some(format!("{page}#job-{id}")),
+        word: job.word,
+        chip: job.look,
+        job: Some(job.row(id)),
     };
-    let note = job.filter(|job| !job.note.is_empty());
-    (
-        next,
-        note.map(|job| plain(job.note.clone()))
-            .into_iter()
-            .collect(),
-    )
+    (next, job.notes())
 }
 
 /// What brings another file to a movie that has one: the job that fetches it, or a person's ask, with

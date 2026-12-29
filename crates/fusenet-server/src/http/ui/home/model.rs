@@ -87,7 +87,7 @@ impl Download {
             name: row.name.clone(),
             status,
             look,
-            path: format!("/history#job-{}", row.nzo_id),
+            path: crate::http::ui::history::job_link(&row.nzo_id),
             live: None,
         })
     }

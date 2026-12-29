@@ -45,6 +45,7 @@ pub struct Failure {
     pub reason: &'static str,
     pub finished: i64,
     pub similar: String,
+    pub history: String,
     pub redo: Redo,
 }
 
@@ -259,6 +260,7 @@ pub async fn notices(visit: &Visit, size: usize) -> Notices {
         };
         failures.push(Failure {
             reason: kind.headline(),
+            history: super::history::job_link(&job.nzo_id),
             id: job.nzo_id,
             name,
             finished: finished.secs(),

@@ -363,6 +363,19 @@ impl Store {
             .await
     }
 
+    /// The page and archive tab holding a finished job, from one store read.
+    pub(crate) async fn history_containing(
+        &self,
+        id: NzoId,
+        size: u32,
+    ) -> Result<Option<(u32, bool, HistoryPage)>, StoreError> {
+        let kept = Arc::clone(&self.inner.kept);
+        self.inner
+            .readers
+            .read(move |conn| history::containing(conn, &id, size, &kept))
+            .await
+    }
+
     /// What a bulk act of the History page would take of the jobs that match `query`, whatever
     /// its page.
     pub async fn count_history(
