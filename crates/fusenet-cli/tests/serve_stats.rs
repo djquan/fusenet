@@ -163,6 +163,71 @@ async fn a_job_paused_midway_and_resumed_counts_both_runs_and_a_restart_keeps_th
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_failed_job_distinguishes_an_article_miss_from_a_refused_backup_login() {
+    let post = files_source(&[("a.bin", 10_000)], 50_000);
+    let backup = TestServer::start(ServerConfig {
+        credentials: Some((USER.into(), PASSWORD.into())),
+        faults: Faults {
+            auth_fail: true,
+            ..Faults::default()
+        },
+        ..ServerConfig::new(post)
+    })
+    .await
+    .unwrap();
+    let backup_config = support::stack::server_table(backup.addr().port())
+        .replace("name = \"news\"", "name = \"backup\"");
+    let stack = Stack::start(
+        "stats-no-copy",
+        Make {
+            files: vec![("a.bin", 10_000)],
+            part_size: 50_000,
+            downloads: format!("\n{backup_config}priority = 1\n"),
+            ..Make::default()
+        },
+    )
+    .await;
+    support::ui::set_password(&stack);
+    let visit = support::ui::Visit::of(&stack).await;
+    stack.news.set_faults(Faults {
+        missing: HashSet::from([stack.source.message_id(0, 1)]),
+        ..Faults::default()
+    });
+    let id = stack.add("No.Copy").await;
+    stack.failed(&id).await;
+    assert_eq!(stack.news.stats().total_bodies(), 1);
+    assert!(backup.stats().auth_attempts > 0);
+    assert_eq!(backup.stats().total_bodies(), 0);
+
+    let page = stack.serve.send(&visit.get("/system/status")).await.text();
+    let delivery = page.split_once("id=\"delivery\"").unwrap().1;
+    for (name, completion, missing) in [("news", "0 of 1 asked (0%)", 1), ("backup", "—", 0)] {
+        let row = delivery
+            .split_once(&format!("scope=\"row\">{name}</th>"))
+            .unwrap_or_else(|| panic!("missing {name} in delivery"))
+            .1
+            .split("</tr>")
+            .next()
+            .unwrap();
+        assert!(
+            row.contains(&format!("data-label=\"Completion\">{completion}<")),
+            "{row}"
+        );
+        assert!(
+            row.contains(&format!("data-label=\"Missing or damaged\">{missing}<")),
+            "{row}"
+        );
+        for label in [
+            "Segments supplied",
+            "After another server failed",
+            "Jobs as backup",
+        ] {
+            assert!(row.contains(&format!("data-label=\"{label}\">0<")), "{row}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn each_of_two_servers_is_counted_under_its_own_name_and_the_article_counts_split_between_them()
  {
     let post = files_source(&[("a.bin", 300_000)], 50_000);
