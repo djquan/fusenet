@@ -4392,3 +4392,79 @@ async fn the_sab_api_reports_the_effective_schedule_and_exhausted_provider_until
             .bool()
     );
 }
+
+#[tokio::test]
+async fn a_manual_backup_is_private_and_independent_of_the_schedule() {
+    let (stack, visit) = signed_in("manual-backup", false, "").await;
+    let path = "/settings/downloads/backup";
+    let backups = stack.serve.data_dir().join("backups");
+    let request = Req::post(path)
+        .cookie(&visit.session)
+        .header("Origin", &format!("http://{}", stack.serve.addr));
+    assert_eq!(stack.serve.send(&request).await.status, 403);
+    assert!(!backups.exists() || backups.read_dir().unwrap().next().is_none());
+    let response = press(
+        &stack,
+        &visit,
+        path,
+        &[("backup", "00:00"), ("keep", "123")],
+    )
+    .await;
+    assert_eq!(response.status, 200);
+    let copies = backups
+        .read_dir()
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(copies.len(), 1);
+    let copy = copies[0].path();
+    assert!(!copy.join(".daily").exists());
+    assert!(
+        response
+            .text()
+            .contains(copy.file_name().unwrap().to_str().unwrap())
+    );
+    assert!(!response.text().contains(&stack.key()));
+    assert!(
+        !response
+            .text()
+            .contains(&stack.serve.data_dir().display().to_string())
+    );
+    fusenet_server::backup::verify(&copy).unwrap();
+    let schedule = post(&stack, &visit, "/settings/downloads/automation", &[]).await;
+    assert_eq!(input_value(&schedule.text(), "keep"), "7");
+    assert!(!schedule.text().contains("Last backup"));
+}
+
+#[tokio::test]
+async fn a_phone_can_back_up_without_saving_or_losing_edits() {
+    use support::browser::{Browser, FACES};
+    let Some(browser) = Browser::start(344, 780, "light").await else {
+        return;
+    };
+    let (stack, visit) = signed_in("manual-backup-phone", false, "").await;
+    let base = format!("http://{}", stack.serve.addr);
+    browser.sign_in(&base, &visit.session).await;
+    browser.goto(&format!("{base}/settings/downloads")).await;
+    browser.click("#automation button:not([formaction])").await;
+    browser
+        .wait_for("!!document.querySelector('#keep')", 15)
+        .await;
+    browser
+        .eval("document.querySelector('#keep').value = '0'")
+        .await;
+    browser
+        .eval("document.querySelector('[data-backup-now]').click()")
+        .await;
+    browser
+        .wait_for(
+            "document.querySelector('#backup-result').textContent.includes('backups/fusenet-')",
+            30,
+        )
+        .await;
+    for face in FACES {
+        browser.face(face).await;
+        assert_eq!(browser.eval("document.querySelector('#keep').value === '0' && document.documentElement.scrollWidth <= innerWidth").await, serde_json::json!(true));
+    }
+    browser.assert_clean("manual backup").await;
+}
