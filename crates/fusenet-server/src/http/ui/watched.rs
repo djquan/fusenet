@@ -22,6 +22,14 @@ impl Watched {
         }
     }
 
+    /// The timeline is for the whole show, even when a grab was a pack.
+    pub fn activity(&self) -> String {
+        match self {
+            Self::Show(show) => format!("/series/{}/activity", show.series),
+            Self::Movie(movie) => format!("/movies/{}/activity", movie.movie),
+        }
+    }
+
     pub fn title(&self) -> &str {
         match self {
             Self::Show(show) => &show.title,

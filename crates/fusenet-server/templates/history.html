@@ -41,7 +41,7 @@
 <div class="entry-detail">
 <dl class="facts">
 <div><dt>Name</dt><dd>{{ entry.name_breaks() }}</dd></div>
-<div><dt>Category</dt><dd>{% call q::category(entry.category_label(), entry.watched, chrome.base) %}{% endcall %}</dd></div>
+<div><dt>Category</dt><dd>{% call q::category(entry.category_label(), entry.watched, chrome.base) %}{% endcall %}{% if let Some(title) = entry.watched %} · <a href="{{ chrome.base }}{{ title.activity() }}">Activity</a>{% endif %}</dd></div>
 <div><dt>Priority</dt><dd>{{ entry.priority }}</dd></div>
 <div><dt>Size</dt><dd>{{ entry.size_text() }}</dd></div>
 <div><dt>Finished</dt><dd><time datetime="{{ entry.iso() }}" data-ts="{{ entry.finished }}">{{ entry.when_text() }}</time></dd></div>

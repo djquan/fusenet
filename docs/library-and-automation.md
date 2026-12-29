@@ -127,7 +127,8 @@ returns focus to the job. Several entries opened on a desktop stay inline.
 
 ## See what happened to a title
 
-Open a movie or series and choose **Activity**. The newest 50 events include
+Open a movie or series and choose **Activity**. A watched download also links
+there from **Needs attention** and **History → Details**. The newest 50 events include
 searches, grabs and import decisions. Expand **Rejected** on a search to see up
 to three example releases and the rules they missed at that time. Examples
 come from the first 24 offers examined for the search. Search records expire
