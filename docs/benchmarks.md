@@ -169,6 +169,24 @@ python3 -I bench/backup.py --base /path/to/old/fusenet --new /path/to/new/fusene
   --scratch ~/fusenet-bench/backup --mib 64 --rounds 7 --profile
 ```
 
+### With the schema and checksum checks enabled
+
+On 2026-12-28 the same machine, profile and governor ran nine pairs at
+64 MiB. CPU 0 reported 3.05 GHz before and after. One-minute load went
+from 22.61 to 22.88. The benchmark creates its snapshot with the first
+binary, so this time `--base` was the later version, 9411c429, and `--new`
+was 495b0ad9. This gave both builds the same backup with `SHA256SUMS`.
+
+| Build | Measured median peak RSS in KiB (range) |
+| --- | ---: |
+| 495b0ad9, whole file | 76,428 (76,340–76,480) |
+| 9411c429, streaming with schema and checksum checks | 12,340 (11,332–12,564) |
+
+The ranges are apart. Both builds detected the damaged final byte. Only
+the later build verifies the checksum list. It also streams the database
+to calculate its digest. Separate diagnostic runs recorded 17 reads for
+495b0ad9 and 2,082 for 9411c429.
+
 ## Two and three queued posts after the M13 review's fixes (2026-12-06)
 
 `suite --only overlap --base-rev 8c7781a`, then `suite --only overlap --overlap-jobs 3 --base-rev 49cae86`, on `web-m13` at `57c28dc` (the harness's `--overlap-jobs` uncommitted then, which is in no binary). `8c7781a` is main before M13, which runs the jobs one after another; `49cae86` is `web-m13` before the review's fixes. Raw results, kept outside the repository: `m13-review-overlap2.json` and `m13-review-overlap3.json`, with their `.log` files and `m13-review-conditions.log` (battery and load every 30 s). Every number is measured unless it says inferred.
