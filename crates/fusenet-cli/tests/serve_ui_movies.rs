@@ -688,6 +688,13 @@ async fn undo_upgrade_restores_the_movie_after_a_restart_and_rejects_a_second_cl
     let current = world.library.root.join(world.stored("file"));
     let upgrade = std::fs::read(&current).unwrap();
     assert!(world.stack.serve.stop().await.success());
+    // The release is also the key used when blocking another grab. Keep it
+    // intact in the database but hide any password in the page and dialogue.
+    let stored = format!("{release}{{{{retained-secret}}}}");
+    world
+        .db()
+        .execute("UPDATE upgrade SET release=?1 WHERE movie=1", [&stored])
+        .unwrap();
     world.stack.serve.restart().await;
 
     let html = world
@@ -695,6 +702,7 @@ async fn undo_upgrade_restores_the_movie_after_a_restart_and_rejects_a_second_cl
         .await;
     let path = "/movies/1/undo/1";
     assert!(html.contains(path) && html.contains(&release));
+    assert!(!html.contains("retained-secret"));
     assert_eq!(world.htmx("/movies/2/undo/1", &[]).await.status, 409);
     let url = format!("http://{}", world.stack.serve.addr);
     browser.sign_in(&url, &world.visit.session).await;
@@ -723,10 +731,11 @@ async fn undo_upgrade_restores_the_movie_after_a_restart_and_rejects_a_second_cl
     let activity = world.page("/movies/1/activity").await;
     assert_eq!(activity.matches("Upgrade undone").count(), 1);
     assert!(activity.contains(&release));
+    assert!(!activity.contains("retained-secret"));
     assert!(activity.contains("None scheduled"));
     assert_eq!(world.stored("file"), original);
     assert_eq!(world.stored("file_at"), arrived);
-    assert_eq!(world.stored("file_release"), release);
+    assert_eq!(world.stored("file_release"), stored);
     assert_eq!(world.stored("file_first"), "");
     assert_eq!(world.stored("file_placed"), "1");
     assert_eq!(world.stored("file_quality"), "720p WEB-DL");

@@ -76,7 +76,14 @@ async fn a_check_compares_recorded_files_without_changing_the_library() {
     assert!(changed.contains("Size changed") && changed.contains("5 B") && changed.contains("9 B"));
     let missing = w.episode(id, 2, 1);
     w.settled_grab(id, missing, "SABnzbd_nzo_abc12345", "no video for S02E01");
+    w.db()
+        .execute(
+            "UPDATE series_grab SET title='Office.S02E01{{import-secret}}' WHERE nzo_id='SABnzbd_nzo_abc12345'",
+            [],
+        )
+        .unwrap();
     let broken = w.get(CHECK).await.text();
+    assert!(broken.contains("Office.S02E01") && !broken.contains("import-secret"));
     assert!(
         broken.contains("Broken import") && broken.contains("no video for S02E01"),
         "{broken}"
