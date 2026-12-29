@@ -4,7 +4,7 @@
 
 This version uses database schema 41. After the upgrade, older unarchived failures can appear in **Needs attention** even if you already viewed History. On the first start with an older, populated database, the server saves a copy of the database and its settings under `backups/` in the data directory before it migrates. The startup log gives the backup path. Protect these copies because they can contain credentials. Use a real directory for `backups/`. If that path is a symlink, backups and upgrades stop before writing through it.
 
-**Upgrades from schema 41 or earlier skip pending notifications.** Those messages
+**Upgrading from a schema before 41 skips pending notifications.** Those messages
 record only the destination name, so Fusenet cannot confirm who would receive
 them. Delivery history stays available. See [Delivery times](#delivery-times)
 for how later changes affect queued messages.
@@ -146,10 +146,10 @@ Reading History leaves alerts in place. A retry, archiving or deleting the job, 
 ### Review jobs on a folding phone
 
 Select a release name in **Search**, a job name in **Queue**, an episode
-title in **Wanted**, or **Details** on a movie, cutoff file or **Home →
-Needs attention** item. The same controls appear in **System**. Its details open alongside the list on the inner
-screen and below it on the cover. **Previous** and **Next** move through
-the visible entries. Folding keeps the same selection. If a download leaves
+title in **Wanted**, or **Details** on a movie or cutoff file. You can also
+open a failure from **Needs attention** on Home or in System. The details
+appear alongside the list on the inner screen and in a tray on the cover.
+**Previous** and **Next** move through the visible entries. Folding keeps the same selection. If a download leaves
 the queue, its details close.
 
 Open **History → Details**. On an inner screen with room for both panes, the

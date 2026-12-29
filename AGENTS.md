@@ -175,6 +175,7 @@ The prefixes in use are `Tests:`, `Benchmarks:`, `Docs:` and `Journeys:` (the `v
 | [`crates/fusenet-server/docs/sabnzbd-tier2.md`](crates/fusenet-server/docs/sabnzbd-tier2.md) | The SABnzbd Tier 2 modes of `fusenet serve` (M9): what each answers, what the plan left open, and the tests that hold it |
 | [`docs/seerr.md`](docs/seerr.md) | Connecting Seerr to `fusenet serve`: what goes in each field, what a request does, and why one fails |
 | [`docs/benchmarks.md`](docs/benchmarks.md) | How to run the benchmark suite, the current baseline, the history |
+| [`docs/provider-insights.md`](docs/provider-insights.md) | Article completion, backup contributions, indexer reports and optional release ranking from local history |
 | [`docs/library-and-automation.md`](docs/library-and-automation.md) | Library migration, monitoring, discovery, profiles, RSS subscriptions, scheduled limits and backups |
 | [`docs/backup-restore.md`](docs/backup-restore.md) | Browser restore, checks and rollback |
 | [`docs/library-health.md`](docs/library-health.md) | Library checks, repair previews, disk estimates and cleanup |
