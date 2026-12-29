@@ -1021,15 +1021,18 @@ async fn folding_history_keeps_the_selected_download_and_its_neighbors_in_reach(
               const detail = content.getBoundingClientRect();
               const summary = panel.querySelector('summary').getBoundingClientRect();
               const controls = [...panel.querySelectorAll('[data-browse]')];
+              const title = row.querySelector('.row-name').getBoundingClientRect();
+              const actions = row.querySelector('.row-actions').getBoundingClientRect();
               const fits = el => { const r = el.getBoundingClientRect(); return r.height >= 44 && r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight && r.top >= 0 && el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)); };
               return [row.id, panel.contains(document.activeElement), summary.top >= 0 && summary.bottom <= innerHeight,
                       detail.left >= box.right, detail.width > 0 && detail.right <= innerWidth && detail.top < innerHeight && detail.bottom > 0,
                       content.scrollWidth <= content.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth,
-                      controls.length === 3 && controls.every(fits)];
+                      controls.length === 3 && controls.every(fits),
+                      title.bottom <= Math.min(summary.top, actions.top) + 1];
             })()"#).await;
             assert_eq!(
                 view,
-                json!([selected, true, true, width >= 720, true, true, true]),
+                json!([selected, true, true, width >= 720, true, true, true, true]),
                 "{face} at {width}"
             );
         }
