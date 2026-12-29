@@ -338,6 +338,12 @@ async fn a_paused_queue_cannot_protect_media_from_a_saved_import_or_replacement(
     let job = stack.add("Downloaded").await;
     stack.completed(&job).await;
     for sql in [
+        "INSERT INTO movie(tmdb, title, status, folder, resolution, monitored, added)
+            VALUES (1, 'A', 'Released', 'A', 'any', 0, 1);
+         INSERT INTO replaced_file(library, path, size, at, moved)
+            VALUES ('library', 'previous.mkv', 1234, 1, 2);
+         INSERT INTO upgrade(replaced, movie, revision, placed, current_path, current_size, current_identity, restoring)
+            VALUES (last_insert_rowid(), 1, 1, 1, 'replacement.mkv', 2345, 'test', 1)",
         "INSERT INTO replaced_file(library, path, size, at)
          VALUES ('library', 'previous.mkv', 1234, 1)",
         "INSERT INTO movie(tmdb, title, status, folder, resolution, monitored, added)

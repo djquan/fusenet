@@ -4095,6 +4095,9 @@ async fn undo_upgrade_returns_an_adopted_episode_to_its_original_name_and_owners
             15,
         )
         .await;
+    let activity = world.get(&format!("/series/{id}/activity")).await.text();
+    assert_eq!(activity.matches("Upgrade undone").count(), 1);
+    assert!(activity.contains("S01E01"));
     assert_eq!(
         browser
             .eval(&format!("document.querySelector('{details}').open"))

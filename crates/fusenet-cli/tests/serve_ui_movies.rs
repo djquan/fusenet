@@ -720,6 +720,10 @@ async fn undo_upgrade_restores_the_movie_after_a_restart_and_rejects_a_second_cl
         .wait_for("document.querySelector('#movie-file').textContent.includes('[720p WEB-DL].mkv') && !document.querySelector('#movie-file [hx-post*=\"/undo/\"]')", 15)
         .await;
     browser.assert_clean("movie restored").await;
+    let activity = world.page("/movies/1/activity").await;
+    assert_eq!(activity.matches("Upgrade undone").count(), 1);
+    assert!(activity.contains(&release));
+    assert!(activity.contains("None scheduled"));
     assert_eq!(world.stored("file"), original);
     assert_eq!(world.stored("file_at"), arrived);
     assert_eq!(world.stored("file_release"), release);
