@@ -14,6 +14,8 @@ The UI's Search page searches every indexer at once as the aggregate feed does, 
 - `ssg-edit` Add (from a preset, or by name, address, API path and key), Save, Turn off and on, Delete and Test post under `/settings/indexers/` with the visitor's token. Each is checked, in a sentence if wrong, then written to the file through the config writer, and the indexer set is the new one at once. An id that was used is never given again. A key is shown as `**********`, and what is posted back as that, or empty, keeps it; a key that comes from the environment or a file is not edited here. `Allow private address` comes with a warning.
 - `ssg-escape` a release's title, an indexer's name and an indexer's error are text on both pages, and no link carries an indexer's key.
 
+- `ssg-performance` System reports the 20 segments supplied, the titles unique to each indexer, and the completed download and NZB fetch time on Dup. The browser enables the optional history tie-break and confirms the saved value after the redirect.
+
 ## How to get to it (user POV)
 
 - Open `/search`, type, press Search, press Grab. Open Settings, Indexers (`/settings/indexers`; the old `/indexers` answers 308 there, with its query) to see the indexers, or add one.
