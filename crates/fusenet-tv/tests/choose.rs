@@ -1813,3 +1813,51 @@ fn a_score_cutoff_cannot_override_the_upgrade_window_or_a_better_picture() {
     show.wish.upgrade = false;
     assert!(gains(&show, have).is_empty());
 }
+
+#[test]
+fn quality_preferences_score_tags_once_and_break_ties_by_known_size() {
+    let mut series = show();
+    let stored = "balanced|14|0|0|0|@20:0~hevc,dv,atmos,en,small|+1 group:OK\nreject group:BAD";
+    series.wish.resolution = stored.parse().unwrap();
+    assert_eq!(series.wish.resolution.to_string(), stored);
+    let rule = series.wish.resolution.rules();
+    let video = |tags: &str, size| Offer {
+        size,
+        ..offer(&format!("Show.Name.S01E01.1080p.WEB-DL.{tags}"))
+    };
+    let plain = video("x264.HDR10.DDP5.1.MULTI-X", 10);
+    let rich = video("x265.HEVC.Dolby.Vision.DV.DDP5.1.Atmos.English-OK", 700);
+    let small = video("H.265.DoVi.TrueHD.Atmos.ENG-OK", 350);
+    let unknown = video("H265.DV.Atmos.ENG-OK", 0);
+    let blocked = video("x265.DV.Atmos.ENG-BAD", 20);
+    assert_eq!(rule.score(&plain, NOW), Ok(0));
+    assert_eq!(rule.score(&rich, NOW), Ok(21));
+    assert_eq!(rule.held_score(&rich.title), Some(21));
+    assert_eq!(rule.contributions(&rich.title).len(), 5);
+    assert_eq!(rule.replacement_score(&blocked.title), None);
+    let choices = [plain, rich, unknown, blocked, small];
+    assert_eq!(picks(&series, &one((1, 1)), &choices), vec![4]);
+    for invalid in [
+        "any|14|0|0|0|0~hevc,dv,en,atmos,small|",
+        "any|14|0|0|0|0~hevc,dv,atmos,en,small,extra|",
+        "any|14|0|0|0|0~hevc,dv,atmos,en,large|",
+        "any|14|0|0|0|0~hevc|",
+    ] {
+        assert!(invalid.parse::<ResolutionFilter>().is_err(), "{invalid}");
+    }
+}
+
+#[test]
+fn quality_preferences_recognize_audio_layouts_and_hdr10_plus_without_partial_matches() {
+    let resolution: ResolutionFilter = "any|14|0|0|0|0~av1,hdr10plus,ddp,multi,|".parse().unwrap();
+    let rules = resolution.rules();
+    for (tags, score) in [
+        ("AV1.HDR10+.DDP5.1.MULTI", 20),
+        ("AV1.HDR10Plus.E-AC-3.Dual.Audio", 20),
+        ("AV10.HDR10.DD5.1", 0),
+        ("AV1.HDR.DTS-HD.MA", 5),
+    ] {
+        let release = offer(&format!("Show.Name.S02E02.2160p.WEB-DL.{tags}-TEAM"));
+        assert_eq!(rules.score(&release, NOW), Ok(score), "{tags}");
+    }
+}
