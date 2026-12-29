@@ -75,6 +75,18 @@ async fn restore(
     .await
 }
 
+async fn listening(stack: &Stack, count: usize) {
+    eventually("the recovered server listens", || {
+        stack
+            .serve
+            .stderr_text()
+            .matches("fusenet_server::serve: listening listen=")
+            .count()
+            >= count
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn the_browser_lists_completed_copies_and_refuses_links_partial_copies_and_paths() {
     let stack = stack("backup-list", true, "").await;
@@ -177,6 +189,9 @@ async fn restore_needs_a_fresh_preview_the_current_password_and_explicit_consent
     );
     let stamp = preview(&stack, &user, &first).await;
     let id = stack.add("Never.Discard").await;
+    let held = post(&stack, &user, CHECK, &[("copy", name(&first))]).await;
+    assert!(held.text().contains("Current queue must be empty"));
+    assert!(!held.text().contains(RESTORE));
     assert_eq!(
         restore(&stack, &user, &first, &stamp, PASSWORD, "yes")
             .await
@@ -194,6 +209,141 @@ async fn restore_needs_a_fresh_preview_the_current_password_and_explicit_consent
     assert!(matches!(refused.status, 409 | 422));
     assert_eq!(stack.serve.send(&user.get(LIST)).await.status, 200);
     assert!(!stack.serve.stderr_text().contains("dont-print-this"));
+}
+
+#[tokio::test]
+async fn the_preview_blocks_a_copy_made_before_any_password_was_set() {
+    use crate::support::{stack::Make, ui::set_password};
+    let mut stack = Stack::start(
+        "restore-blockers",
+        Make {
+            no_server: true,
+            files: vec![("a.bin", 1000)],
+            ..Make::default()
+        },
+    )
+    .await;
+    // A fallback file can hold API keys without a UI password.
+    assert!(stack.serve.stop().await.success());
+    fs::write(
+        stack.serve.data_dir().join("secrets.toml"),
+        b"[web]\napi_key = \"just-a-key\"\n",
+    )
+    .unwrap();
+    stack.serve.restart().await;
+    let before_setup = backup(&stack).await;
+    set_password(&stack);
+    let user = Visit::of(&stack).await;
+    let response = post(&stack, &user, CHECK, &[("copy", name(&before_setup))]).await;
+    assert_eq!(response.status, 200);
+    assert!(response.text().contains("No saved password"));
+    assert!(!response.text().contains(RESTORE));
+}
+
+#[tokio::test]
+async fn the_preview_blocks_a_queued_input_that_would_clobber_a_file() {
+    let stack = stack("restore-conflict", true, "").await;
+    let user = Visit::of(&stack).await;
+    let id = stack.add("Ready.To.Recover").await;
+    let saved = backup(&stack).await;
+    stack
+        .call(&format!("mode=queue&name=delete&value={id}"))
+        .await;
+    let input = fs::read_dir(saved.join("nzb"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    let target = stack.serve.data_dir().join("nzb").join(input.file_name());
+    fs::write(&target, b"unrelated file").unwrap();
+    let fields = [("copy", name(&saved))];
+    let conflict = post(&stack, &user, CHECK, &fields).await;
+    assert!(conflict.text().contains("NZB conflict") && !conflict.text().contains(RESTORE));
+    assert_eq!(fs::read(&target).unwrap(), b"unrelated file");
+    fs::remove_file(&target).unwrap();
+    symlink(input.path(), &target).unwrap();
+    let linked = post(&stack, &user, CHECK, &fields).await;
+    assert!(linked.text().contains("NZB conflict") && !linked.text().contains(RESTORE));
+    assert!(target.is_symlink());
+    fs::remove_file(&target).unwrap();
+    fs::copy(input.path(), &target).unwrap();
+    let stamp = preview(&stack, &user, &saved).await;
+    fs::write(&target, b"changed after preview").unwrap();
+    assert_eq!(
+        restore(&stack, &user, &saved, &stamp, PASSWORD, "yes")
+            .await
+            .status,
+        409
+    );
+    assert_eq!(fs::read(&target).unwrap(), b"changed after preview");
+    assert_eq!(stack.serve.send(&user.get(LIST)).await.status, 200);
+}
+
+#[tokio::test]
+async fn the_rollback_copy_recovers_the_pre_restore_password_and_secrets_file() {
+    let mut stack = stack("restore-credentials", true, "").await;
+    let first = backup(&stack).await;
+    let secrets = stack.serve.data_dir().join("secrets.toml");
+    assert!(!secrets.exists());
+    assert!(stack.serve.stop().await.success());
+    let local = b"[web]\napi_key = \"private-key-in-fallback-file\"\n";
+    fs::write(&secrets, local).unwrap();
+    stack.serve.restart().await;
+    let old = Visit::of(&stack).await;
+    let new_password = "different current password";
+    let changed = post(
+        &stack,
+        &old,
+        "/settings/security/password",
+        &[
+            ("current", PASSWORD),
+            ("new", new_password),
+            ("confirm", new_password),
+        ],
+    )
+    .await;
+    assert_eq!(changed.status, 303);
+    let session = changed.session_cookie().unwrap();
+    let list = stack
+        .serve
+        .send(&Req::get(LIST).cookie(&session))
+        .await
+        .text();
+    let token = attr(list.split_once("name=\"csrf\"").unwrap().1, "value").unwrap();
+    let current = Visit { session, token };
+    let stamp = preview(&stack, &current, &first).await;
+    assert_eq!(
+        restore(&stack, &current, &first, &stamp, PASSWORD, "yes")
+            .await
+            .status,
+        403
+    );
+    let response = restore(&stack, &current, &first, &stamp, new_password, "yes").await;
+    assert_eq!(response.status, 200);
+    assert!(!response.everything().contains(new_password));
+    listening(&stack, 2).await;
+    assert!(!secrets.exists());
+    let rollback = fs::read_dir(first.parent().unwrap())
+        .unwrap()
+        .map(|item| item.unwrap().path())
+        .find(|path| *path != first)
+        .unwrap();
+    assert_eq!(fs::read(rollback.join("secrets.toml")).unwrap(), local);
+    let saved = Visit::of(&stack).await;
+    let stamp = preview(&stack, &saved, &rollback).await;
+    let response = restore(&stack, &saved, &rollback, &stamp, PASSWORD, "yes").await;
+    assert_eq!(response.status, 200);
+    listening(&stack, 3).await;
+    assert_eq!(fs::read(&secrets).unwrap(), local);
+    let login = |password: &str| {
+        Req::post("/login")
+            .header("Origin", &format!("http://{}", stack.serve.addr))
+            .form(&[("password", password)])
+    };
+    assert_eq!(stack.serve.send(&login(PASSWORD)).await.status, 401);
+    assert_eq!(stack.serve.send(&login(new_password)).await.status, 303);
+    let log = stack.serve.stderr_text();
+    assert!(!log.contains(new_password) && !log.contains("private-key-in-fallback-file"));
 }
 
 #[tokio::test]
@@ -230,15 +380,7 @@ async fn restoring_a_copy_restarts_once_recovers_the_queue_and_settings_and_keep
     let answer = restore(&stack, &user, &copy, &stamp, PASSWORD, "yes").await;
     assert_eq!(answer.status, 200, "{}", answer.text());
     assert!(!answer.everything().contains(PASSWORD));
-    eventually("the recovered server listens", || {
-        stack
-            .serve
-            .stderr_text()
-            .matches("fusenet_server::serve: listening listen=")
-            .count()
-            >= 2
-    })
-    .await;
+    listening(&stack, 2).await;
     assert_eq!(
         stack.serve.send(&user.get(LIST)).await.status,
         303,
@@ -346,6 +488,10 @@ async fn the_backup_browser_and_preview_fit_a_phone_and_require_confirmation() {
         browser.eval("location.pathname").await,
         serde_json::json!(LIST)
     );
+    for face in FACES {
+        browser.face(face).await;
+        browser.assert_on_screen("restore report").await;
+    }
 }
 
 #[cfg(feature = "crash-points")]
