@@ -197,7 +197,24 @@ async fn a_fold_shows_both_provider_tables_and_saves_the_release_preference() {
     fleet.stack.completed(&job).await;
     let base = format!("http://{}", fleet.stack.serve.addr);
     browser.sign_in(&base, &visit.session).await;
-    browser.goto(&format!("{base}/system/status")).await;
+    for (page, section) in [("servers", "servers"), ("indexers", "indexer-performance")] {
+        browser.goto(&format!("{base}/settings/{page}")).await;
+        browser.assert_on_screen(page).await;
+        let link = format!("a[href$='/system/status#{section}']");
+        assert_eq!(
+            browser
+                .eval(&format!(r#"document.querySelector("{link}")?.textContent"#))
+                .await,
+            "Performance"
+        );
+        browser.click(&link).await;
+        browser
+            .wait_for(
+                &format!("document.querySelector('#{section}:target .stats')"),
+                10,
+            )
+            .await;
+    }
     browser.click("#delivery summary").await;
     browser.click("#indexer-performance summary").await;
     for face in FACES {
@@ -213,13 +230,15 @@ async fn a_fold_shows_both_provider_tables_and_saves_the_release_preference() {
                 const wraps = document.querySelectorAll('#delivery .table-wrap, #indexer-performance .table-wrap');
                 const select = document.querySelector('#use-history');
                 const save = select.form.querySelector('button');
-                return [select.value, select.getBoundingClientRect().bottom <= save.getBoundingClientRect().bottom + 1
+                const caption = document.querySelector('#indexer-performance caption').getBoundingClientRect();
+                const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+                return [select.value, caption.width >= wraps[1].clientWidth - 1 && caption.height < 6 * rem, select.getBoundingClientRect().bottom <= save.getBoundingClientRect().bottom + 1
                     && select.getBoundingClientRect().right <= save.getBoundingClientRect().left,
                     ...Array.from(wraps, w => w.clientWidth > 0 && w.scrollWidth <= w.clientWidth + 1)];
             })()"#).await;
             assert_eq!(
                 boxes,
-                json!(["0", true, true, true]),
+                json!(["0", true, true, true, true]),
                 "width {width}, {face}"
             );
         }

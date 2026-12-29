@@ -1839,7 +1839,8 @@ a.chip {
   max-width: 44rem;
 }
 
-.indexers-bar {
+.indexers-bar,
+.servers-bar {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2) var(--space-4);
@@ -1847,11 +1848,11 @@ a.chip {
   margin: 0 0 var(--space-4);
 }
 
-.indexers-bar > .add-box {
+:is(.indexers-bar, .servers-bar) > .add-box {
   margin: 0;
 }
 
-.indexers-bar > .add-box[open] {
+:is(.indexers-bar, .servers-bar) > .add-box[open] {
   flex: 1 1 100%;
 }
 
@@ -4186,10 +4187,15 @@ input:disabled {
 
 #indexer-performance caption {
   caption-side: bottom;
+  text-wrap: balance;
   text-align: left;
   padding-top: var(--space-2);
   color: var(--ink-soft);
   font-size: var(--text-small);
+}
+
+#delivery .stats th[scope="row"] {
+  min-width: 6rem;
 }
 
 :is(#delivery, #indexer-performance) .stats th[scope="row"] {
@@ -4553,6 +4559,15 @@ main:has(.form-changed) .alert--changed {
     flex: none;
     content: attr(data-label);
     color: var(--ink-soft);
+  }
+
+  /* A table-caption under a block table gets an anonymous, min-content table. */
+  #indexer-performance caption {
+    display: block;
+  }
+
+  :is(#delivery, #indexer-performance) .stats tr + tr th {
+    border-top: 0;
   }
 
   :is(#delivery, #indexer-performance) .stats td::before {

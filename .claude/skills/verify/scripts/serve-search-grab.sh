@@ -317,7 +317,9 @@ expect "no page shows the HTTP library's text or an OS error" \
 all_synced
 
 # --- the system reports use local observations of the search and download
-b_goto "$WEB_URL/system/status" > /dev/null
+b_click ".indexers-bar a[href$='#indexer-performance']" > /dev/null
+expect "Performance on Indexers opens the reports on System" \
+  b_wait "document.querySelector('#indexer-performance:target')" 15
 b_click "#delivery summary" > /dev/null
 b_click "#indexer-performance summary" > /dev/null
 expect "the news server supplied all 20 segments with no misses or rescues" \
@@ -326,6 +328,11 @@ expect "five titles appear only on Fake, six only on Other and none only on Dup"
   test "$(b_eval "Array.from(document.querySelectorAll('#indexer-performance [data-label=\"Titles here only\"]'), cell => cell.textContent).join('|')")" = '5 of 8|6 of 6|0 of 3'
 expect "Dup supplied the completed download, with a recorded fetch time" \
   test "$(b_eval "(() => { const row = document.querySelector('#indexer-performance tbody tr:last-child'); return /[0-9]+ ms/.test(row.querySelector('[data-label=\"Mean fetch\"]').textContent) && row.querySelector('[data-label=\"Downloads completed\"]').textContent === '1 of 1 (100%)'; })()")" = true
+for width in 344 854 1280; do
+  b_viewport "$width" 900 true > /dev/null
+  b_eval "document.querySelector('#indexer-performance').scrollIntoView({behavior: 'instant'}); true" > /dev/null
+  b_shot "$d/performance-$width.png" > /dev/null
+done
 expect "local download history starts disabled" test "$(b_eval "document.querySelector('#use-history').value")" = 0
 b_eval "document.querySelector('#use-history').value = '1'; true" > /dev/null
 b_click '#indexer-performance button' > /dev/null

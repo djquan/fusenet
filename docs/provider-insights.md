@@ -2,13 +2,14 @@
 
 ## Check a backup news server
 
-Open **System → Status → News servers → Article delivery**. The table covers
+Open **System → Status → News servers → Article delivery**. The
+**Performance** link in **Settings → Servers** goes to the same section. The table covers
 today and the previous 29 UTC days. It uses the answers Fusenet already
 received, so viewing the table costs no extra requests.
 
 | Column | What counts |
 | --- | --- |
-| Completion | Intact articles divided by articles answered. An unanswered request, such as a connection reset, has no vote. |
+| Completion | Intact articles divided by articles answered. An unanswered request, such as a connection reset, has no vote. A dash means the server answered no article requests in the window. |
 | Missing or damaged | Negative article replies and damaged articles. These count even when the download failed. |
 | Segments supplied | Distinct segments retained from each provider at the end of completed engine runs. A rejected article or a segment resumed from an earlier run adds nothing. |
 | After another server failed | Of those segments, how many a different server had already tried unsuccessfully. A peer at the same priority can fill a gap. |
@@ -31,6 +32,7 @@ and `is_backup` per server.
 ## Compare indexers
 
 Open **System → Status → Indexer performance → Compare indexers**.
+The **Performance** link in **Settings → Indexers** also leads here.
 Searches include feed requests. The NZB columns count fetches from the
 indexer. A successful fetch can still lead to an incomplete download.
 
