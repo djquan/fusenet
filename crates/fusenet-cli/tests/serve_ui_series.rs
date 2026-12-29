@@ -4908,7 +4908,17 @@ async fn a_crash_during_manual_import_resumes_only_the_confirmed_video() {
         };
         assert_eq!(pending(&world), 1);
         world.stack.serve.set_env("FUSENET_CRASH_AT", "");
-        if cross && point == "after_manual_move" {
+        let published = point == "after_manual_move";
+        if published {
+            world
+                .db()
+                .execute(
+                    "UPDATE episode SET title='Revised title' WHERE id=?1",
+                    [episode],
+                )
+                .unwrap();
+        }
+        if cross && published {
             // The destination can be offline for a restart. A different grab
             // proves that the watcher ran and was free to settle other jobs.
             let missing = "SABnzbd_nzo_deadbeef";
@@ -4934,11 +4944,36 @@ async fn a_crash_during_manual_import_resumes_only_the_confirmed_video() {
                 .await
                 .text();
             assert!(world.stack.serve.stop().await.success());
+            // The empty directory under an unmounted disk can be present too.
+            fs::create_dir(&library).unwrap();
+            let another = "SABnzbd_nzo_deadbee2";
+            world.grab_of_a_job_that_is_gone(
+                owner,
+                world.episode(owner, 1, 2),
+                another,
+                "Gone too",
+            );
+            world.stack.serve.restart().await;
+            support::eventually("the watcher checked an empty mount point", || {
+                world.is_settled(another)
+            })
+            .await;
+            let again = pending(&world);
+            let wrong_disk = world
+                .get(&format!("/system/recover?job={job}"))
+                .await
+                .text();
+            assert!(world.stack.serve.stop().await.success());
+            assert!(!library.join("Sherlock (2010)").exists());
+            fs::remove_dir(&library).unwrap();
             fs::rename(&offline, &library).unwrap();
             assert_eq!(waiting, 1, "a missing mount cannot cancel the claim");
-            assert!(html.contains("Import pending") && !html.contains("id=\"preview-import\""));
+            assert_eq!(again, 1, "an empty mount point cannot cancel the claim");
+            for page in [html, wrong_disk] {
+                assert!(page.contains("Import pending") && !page.contains("id=\"preview-import\""));
+                assert!(page.contains("The Six Thatchers") && page.contains("S04E01"));
+            }
         }
-        let published = point == "after_manual_move";
         if published {
             // Someone has republished a different video under the old name.
             // Only the verified library file goes in the catalogue.
@@ -4959,6 +4994,13 @@ async fn a_crash_during_manual_import_resumes_only_the_confirmed_video() {
                 r.get(0)
             })
             .unwrap();
+        if published {
+            assert!(
+                file.contains(if cross { "The Six Thatchers" } else { "Pilot" }),
+                "{file}"
+            );
+            assert!(!file.contains("Revised title"));
+        }
         assert_eq!(fs::read(library.join(file)).unwrap(), original);
         assert_eq!(fs::read(second).unwrap(), other);
         if published {
