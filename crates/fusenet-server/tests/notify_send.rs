@@ -489,6 +489,8 @@ async fn a_failed_release_does_not_put_an_archive_password_on_the_phone() {
         FailKind::Incomplete,
     );
     phone.happens(failure).await;
+    let topics = phone.world.store.notice_topics().await.unwrap();
+    assert!(!format!("{topics:?}").contains("archive-passphrase"));
     phone.told().await;
     let sent = phone.messages();
     assert_eq!(sent.len(), 1);
@@ -616,8 +618,41 @@ async fn a_backlog_after_quiet_hours_gives_each_destination_a_turn() {
     phone.step().await;
     let messages = phone.messages();
     assert_eq!(messages.len(), 6);
-    for pair in messages.chunks_exact(2) {
-        assert_eq!(said(&pair[0]), said(&pair[1]));
-        assert_ne!(pair[0].field("device"), pair[1].field("device"));
+    for [one, other] in messages.as_chunks::<2>().0 {
+        assert_eq!(said(one), said(other));
+        assert_ne!(one.field("device"), other.field("device"));
     }
+}
+
+#[tokio::test]
+async fn a_large_digest_splits_at_the_batch_limit_without_losing_the_last_update() {
+    let mut phone = phone(&destination(
+        "Digest",
+        "events = [\"movie\"]\ndigest_at = \"00:00\"",
+    ))
+    .await;
+    move_to(&phone, 23, 0);
+    for id in 1..=101 {
+        phone
+            .happens(Event::movie_ready(
+                MovieId::new(id),
+                &format!("Movie {id}"),
+                None,
+            ))
+            .await;
+    }
+    phone.told().await;
+    assert_eq!(
+        phone.world.store.waiting_messages().await.unwrap()["Digest"],
+        101
+    );
+    move_to(&phone, 0, 0);
+    phone.step().await;
+    let sent = phone.messages();
+    assert_eq!(sent.len(), 2);
+    let (title, body) = said(&sent[0]);
+    assert_eq!(title, "Digest · 100 updates");
+    assert!(body.ends_with("and 95 more"), "{body}");
+    assert!(said(&sent[1]).0.starts_with("Movie "));
+    assert_eq!(phone.waiting().await, 0);
 }

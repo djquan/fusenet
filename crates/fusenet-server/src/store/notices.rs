@@ -46,6 +46,25 @@ pub struct NoticeTopic {
     pub stops: Vec<Timestamp>,
 }
 
+/// Deadlines for one destination, read without locking the writer. The claim
+/// still checks individual deadlines and records each attempt atomically.
+pub(crate) struct Backlog {
+    pub count: u32,
+    pub oldest: i64,
+    first: i64,
+    last: i64,
+    retry: Option<i64>,
+}
+
+impl Backlog {
+    pub fn ready(&self, now: Timestamp, cutoff: Timestamp, max_wait: i64) -> bool {
+        self.first <= cutoff.secs()
+            || self.retry.is_some_and(|due| due <= now.secs())
+            // As in claim(), recover after the clock is set back.
+            || self.last > now.secs().saturating_add(max_wait)
+    }
+}
+
 /// A message to send now. This try of it is counted already.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClaimedMessage {
@@ -196,17 +215,17 @@ impl Store {
             .await
     }
 
-    /// Claim one destination's next digest in a single transaction. The first
-    /// attempt waits for the digest cutoff. Retries use their normal deadlines.
-    pub(crate) async fn claim_digest(
+    /// Claim a message, or a batch for a daily digest, in a single transaction.
+    /// Only first attempts wait for the digest cutoff. Retries use normal deadlines.
+    pub(crate) async fn claim_delivery(
         &self,
         destination: String,
         now: Timestamp,
         most: u32,
         wait: fn(u32) -> i64,
-        cutoff: Timestamp,
+        cutoff: Option<Timestamp>,
     ) -> Result<Vec<ClaimedMessage>, StoreError> {
-        self.sql(move |conn| claim(conn, &[destination], now, most, wait, Some(cutoff)))
+        self.sql(move |conn| claim(conn, &[destination], now, most, wait, cutoff))
             .await
     }
 
@@ -347,14 +366,35 @@ impl Store {
 
     /// How many messages wait for each destination.
     pub async fn waiting_messages(&self) -> Result<HashMap<String, u32>, StoreError> {
+        Ok(self
+            .backlogs()
+            .await?
+            .into_iter()
+            .map(|(name, queued)| (name, queued.count))
+            .collect())
+    }
+
+    pub(crate) async fn backlogs(&self) -> Result<HashMap<String, Backlog>, StoreError> {
         self.inner
             .readers
             .read(|conn| {
                 let mut statement = conn.prepare(
-                    "SELECT destination, count(*) FROM notice_message WHERE ended IS NULL \
-                     GROUP BY destination",
+                    "SELECT destination, count(*), min(at), min(due), max(due), \
+                        min(due) FILTER (WHERE tries > 0) FROM notice_message \
+                     WHERE ended IS NULL GROUP BY destination",
                 )?;
-                let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+                let rows = statement.query_map([], |row| {
+                    Ok((
+                        row.get(0)?,
+                        Backlog {
+                            count: row.get(1)?,
+                            oldest: row.get(2)?,
+                            first: row.get(3)?,
+                            last: row.get(4)?,
+                            retry: row.get(5)?,
+                        },
+                    ))
+                })?;
                 Ok(rows.collect::<Result<_, _>>()?)
             })
             .await

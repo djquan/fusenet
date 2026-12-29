@@ -274,6 +274,16 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
+    pub(crate) fn subscriptions(
+        &self,
+    ) -> impl Iterator<Item = (&str, &[fusenet_config::NoticeKind])> {
+        self.settings
+            .notify
+            .iter()
+            .filter(|to| to.enabled)
+            .map(|to| (to.name.as_str(), to.events.as_slice()))
+    }
+
     /// Reads `file`'s settings and secrets.
     pub fn read(file: &ConfigFile) -> Result<Self, ConfigError> {
         let settings = file.settings().clone();
@@ -515,8 +525,8 @@ pub struct Applied {
     /// Something an `[[app]]` is synced from changed: an app, its key, the full or feed key, or
     /// an indexer's number, name, state or priority.
     pub apps: bool,
-    /// A destination stopped accepting one or more kinds of notifications.
-    pub notifications_withdrawn: bool,
+    /// The enabled notification destinations or the events they accept changed.
+    pub subscriptions_changed: bool,
 }
 
 /// The live settings: the snapshot, the redactor it feeds, the engine slot, and the status of the
@@ -694,14 +704,7 @@ impl Live {
             engine_started,
             keys: KeysChanged::between(&previous.keys, &next.keys),
             apps: previous.app_inputs != next.app_inputs,
-            notifications_withdrawn: previous.settings.notify.iter().any(|old| {
-                old.enabled
-                    && !next.settings.notify.iter().any(|to| {
-                        to.enabled
-                            && to.name == old.name
-                            && old.events.iter().all(|kind| to.events.contains(kind))
-                    })
-            }),
+            subscriptions_changed: previous.subscriptions().ne(next.subscriptions()),
         })
     }
 

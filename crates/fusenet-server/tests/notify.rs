@@ -397,6 +397,7 @@ events = ["movie"]
         .unwrap();
     assert_eq!(hook.path, "/webhook/secret");
     assert_eq!(hook.json["link"], format!("{SITE}/movies/7"));
+    assert_eq!(hook.json["action"], "Open movie");
     assert_eq!(hook.method, "POST");
     assert!(calls.iter().any(|call| call.json["kind"] == "finished"));
     let discord = call("/discord/hook");
@@ -412,7 +413,13 @@ events = ["movie"]
     );
     let bot = call("/bot11:test-bot/sendMessage");
     assert_eq!(bot.json["chat_id"], "-111222");
-    assert!(bot.json["text"].as_str().unwrap().contains("/movies/7"));
+    for text in [&bot.json["text"], &discord.json["content"]] {
+        assert!(
+            text.as_str()
+                .unwrap()
+                .ends_with(&format!("Open movie · {SITE}/movies/7"))
+        );
+    }
     let plex = call("/library/sections/7/refresh");
     assert_eq!(plex.method, "GET");
     assert_eq!(plex.token.as_deref(), Some("secret-token"));
@@ -565,4 +572,36 @@ async fn opting_out_of_failures_during_the_grace_period_cancels_the_queued_alert
     assert_eq!(phone.asked(), 0);
     assert_eq!(phone.waiting().await, 0);
     assert!(phone.trouble().await.is_empty());
+}
+
+#[tokio::test]
+async fn resolved_failures_leave_the_other_updates_in_the_digest() {
+    let mut phone = Phone::start(
+        Spec::new(&[("Lost.mkv", 60_000)]),
+        &destination(
+            "Phone",
+            "events = [\"finished\",\"failed\"]\nunresolved_only = true\ndigest_at = \"00:00\"",
+        ),
+    )
+    .await;
+    phone
+        .world
+        .advance(DAY - phone.world.now().rem_euclid(DAY) + 60);
+    let (lost, at) = failed_download(&phone, 0, "Lost").await;
+    phone.finishes(9).await;
+    phone.told().await;
+    assert_eq!(
+        phone.world.store.waiting_messages().await.unwrap()["Phone"],
+        2
+    );
+    phone.world.advance(300);
+    phone.step().await;
+    assert_eq!(phone.asked(), 0);
+    assert!(phone.world.store.dismiss_failure(&lost, at).await.unwrap());
+    phone.world.advance(DAY - phone.world.now().rem_euclid(DAY));
+    phone.step().await;
+    let sent = phone.messages();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(said(&sent[0]), ("A download finished", "Job 9"));
+    assert_eq!(phone.waiting().await, 0);
 }

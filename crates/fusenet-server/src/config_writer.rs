@@ -218,7 +218,7 @@ impl ConfigWriter {
         }
         // A destination can be enabled again before the sender's next tick.
         // Retire the old messages before returning control to the caller.
-        if applied.notifications_withdrawn {
+        if applied.subscriptions_changed {
             let wanted = crate::notify::subscriptions(&self.live.snapshot());
             if let Err(error) = self.store.cancel_unwanted(wanted).await {
                 tracing::warn!(%error, "queued notifications could not be cancelled");

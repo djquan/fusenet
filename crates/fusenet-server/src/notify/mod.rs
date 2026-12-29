@@ -23,7 +23,7 @@ pub mod transport;
 mod webhook;
 pub mod window;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -113,7 +113,7 @@ impl Notify {
             self.app.store().add_notice(event, now).await?;
         }
         self.route(&snap, now).await?;
-        let waiting = self.app.store().waiting_messages().await?;
+        let mut waiting = self.app.store().backlogs().await?;
         if !waiting.is_empty() {
             let snap = self.app.snapshot();
             if self.pruned.is_none() {
@@ -123,13 +123,28 @@ impl Notify {
                     .cancel_unwanted(subscriptions(&snap))
                     .await?;
             }
-            let on = wanting(&snap).map(|to| to.name.clone()).collect();
             let since = wanting(&snap)
                 .map(|to| oldest(to, now))
                 .min()
                 .unwrap_or(now);
-            self.app.store().forget_messages(on, since).await?;
-            self.send_due(&snap, &waiting).await?;
+            let stale = waiting.values().any(|queued| queued.oldest < since.secs());
+            let mut ready = VecDeque::new();
+            for to in wanting(&snap) {
+                if let Some(queued) = waiting.remove(&to.name) {
+                    let cutoff = to
+                        .delivery
+                        .digest_at
+                        .map_or(now, |at| digest_cutoff(at, now));
+                    if queued.ready(now, cutoff, retry_after(MOST_TRIES)) {
+                        ready.push_back((to, queued.count));
+                    }
+                }
+            }
+            if stale || !waiting.is_empty() {
+                let on = wanting(&snap).map(|to| to.name.clone()).collect();
+                self.app.store().forget_messages(on, since).await?;
+            }
+            self.send_due(&snap, ready).await?;
         }
         if self
             .pruned
@@ -181,103 +196,115 @@ impl Notify {
         Ok(())
     }
 
+    /// A queued update can go stale during a hold or a transport retry.
+    async fn review(
+        &self,
+        snap: &Snapshot,
+        to: &Destination,
+        now: Timestamp,
+        mut message: ClaimedMessage,
+    ) -> Result<Option<ClaimedMessage>, StoreError> {
+        let store = self.app.store();
+        if !to.events.contains(&message.event.kind()) || message.at < oldest(to, now) {
+            store.discard_message(message.id).await?;
+            return Ok(None);
+        }
+        match &mut message.event {
+            Event::DownloadsFailed { .. } if to.unresolved_only => {
+                return store.unresolved(message).await;
+            }
+            Event::Attention {
+                about: Matter::Library,
+                text,
+            } => {
+                let Some(current) = crate::collect::maintenance::attention(&self.app, snap).await?
+                else {
+                    store.discard_message(message.id).await?;
+                    return Ok(None);
+                };
+                *text = current;
+            }
+            _ => {}
+        }
+        Ok(Some(message))
+    }
+
     /// A transport outage spends one try for this destination in this step.
     /// Recheck settings and the clock between sends. One slow service can take
     /// us into quiet hours or leave an old address disabled while it waits.
     async fn send_due(
         &self,
         snap: &Arc<Snapshot>,
-        waiting: &HashMap<String, u32>,
+        mut ready: VecDeque<(&Destination, u32)>,
     ) -> Result<(), StoreError> {
         let Some(clients) = &self.clients else {
             return Ok(());
         };
         let store = self.app.store();
-        for to in wanting(snap).filter(|to| waiting.contains_key(&to.name)) {
-            loop {
-                let now = self.app.indexers().clock().now();
-                if quiet(to, now) || !Arc::ptr_eq(snap, &self.app.snapshot()) {
-                    break;
+        while let Some((to, waiting)) = ready.pop_front() {
+            let now = self.app.indexers().clock().now();
+            if !Arc::ptr_eq(snap, &self.app.snapshot()) {
+                return Ok(());
+            }
+            if quiet(to, now) {
+                continue;
+            }
+            let cutoff = to.delivery.digest_at.map(|at| digest_cutoff(at, now));
+            let claimed = store
+                .claim_delivery(to.name.clone(), now, MOST_TRIES, retry_after, cutoff)
+                .await?;
+            if claimed.is_empty() {
+                continue;
+            }
+            // Drain only what was waiting at this tick. After quiet hours
+            // each destination gets a turn before any gets a second.
+            let left = waiting.saturating_sub(claimed.len() as u32);
+            let mut messages = Vec::with_capacity(claimed.len());
+            for message in claimed {
+                messages.extend(self.review(snap, to, now, message).await?);
+            }
+            let Some(first) = messages.first() else {
+                if left > 0 {
+                    ready.push_back((to, left));
                 }
-                let claimed = if let Some(at) = to.delivery.digest_at {
-                    let cutoff = digest_cutoff(at, now);
-                    store
-                        .claim_digest(to.name.clone(), now, MOST_TRIES, retry_after, cutoff)
-                        .await?
-                } else {
-                    store
-                        .claim_message(vec![to.name.clone()], now, MOST_TRIES, retry_after)
-                        .await?
-                        .into_iter()
-                        .collect()
-                };
-                if claimed.is_empty() {
-                    break;
-                }
-                let mut messages = Vec::with_capacity(claimed.len());
-                for mut message in claimed {
-                    if !to.events.contains(&message.event.kind()) || message.at < oldest(to, now) {
-                        store.discard_message(message.id).await?;
-                    } else if to.unresolved_only
-                        && matches!(message.event, Event::DownloadsFailed { .. })
-                    {
-                        messages.extend(store.unresolved(message).await?);
+                continue;
+            };
+            if !Arc::ptr_eq(snap, &self.app.snapshot()) {
+                return Ok(());
+            }
+            let sent = match Transport::of(clients, snap, to) {
+                Ok(transport) => {
+                    let redactor = self.app.live().redactor();
+                    let outgoing = if messages.len() == 1 {
+                        outgoing(snap, redactor, first, to.unresolved_only)
                     } else {
-                        if let Event::Attention {
-                            about: Matter::Library,
-                            text,
-                        } = &mut message.event
-                        {
-                            let Some(current) =
-                                crate::collect::maintenance::attention(&self.app, snap).await?
-                            else {
-                                store.discard_message(message.id).await?;
-                                continue;
-                            };
-                            *text = current;
-                        }
-                        messages.push(message);
-                    }
+                        digest(snap, redactor, &mut messages, to.unresolved_only, now)
+                    };
+                    transport.send(&outgoing).await
                 }
-                let Some(first) = messages.first() else {
-                    continue;
-                };
-                if !Arc::ptr_eq(snap, &self.app.snapshot()) {
-                    return Ok(());
-                }
-                let sent = match Transport::of(clients, snap, to) {
-                    Ok(transport) => {
-                        let redactor = self.app.live().redactor();
-                        let outgoing = if messages.len() == 1 {
-                            outgoing(snap, redactor, first, to.unresolved_only)
-                        } else {
-                            digest(snap, redactor, &mut messages, to.unresolved_only, now)
-                        };
-                        transport.send(&outgoing).await
-                    }
-                    Err(error) => Err(error),
-                };
-                let destination = to.name.as_str();
-                let later = matches!(sent, Err(SendError::Later(_)));
-                let ended: Vec<_> = messages
-                    .iter()
-                    .filter(|m| !later || m.tries >= MOST_TRIES)
-                    .map(|m| m.id)
-                    .collect();
-                if !ended.is_empty() {
-                    let error = sent.err().map(|error| {
-                        tracing::warn!(
-                            destination,
-                            why = error.why(),
-                            "a notification is given up"
-                        );
-                        error.why().to_owned()
-                    });
-                    store.end_messages(ended, now, error).await?;
-                }
-                if later {
-                    break;
-                }
+                Err(error) => Err(error),
+            };
+            let destination = to.name.as_str();
+            let later = matches!(sent, Err(SendError::Later(_)));
+            let ended: Vec<_> = messages
+                .iter()
+                .filter(|m| !later || m.tries >= MOST_TRIES)
+                .map(|m| m.id)
+                .collect();
+            if let Err(SendError::Later(why)) = &sent
+                && ended.len() < messages.len()
+            {
+                tracing::info!(destination, %why, "a notification is sent again later");
+            }
+            if !ended.is_empty() {
+                let error = sent.err().map(|error| {
+                    tracing::warn!(destination, why = error.why(), "a notification is given up");
+                    error.why().to_owned()
+                });
+                store.end_messages(ended, now, error).await?;
+            }
+            if !later && left > 0 {
+                ready.push_back((to, left));
             }
         }
         Ok(())
@@ -317,8 +344,8 @@ fn digest_cutoff(at: fusenet_config::UtcTime, now: Timestamp) -> Timestamp {
 }
 
 pub(crate) fn subscriptions(snap: &Snapshot) -> BTreeMap<String, Vec<fusenet_config::NoticeKind>> {
-    wanting(snap)
-        .map(|to| (to.name.clone(), to.events.clone()))
+    snap.subscriptions()
+        .map(|(name, events)| (name.to_owned(), events.to_owned()))
         .collect()
 }
 
