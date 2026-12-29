@@ -61,6 +61,7 @@ enum View {
     Pick(Pick),
     Preview(Preview),
     Jobs(Jobs),
+    Pending(NzoId),
     Changed(Option<NzoId>),
 }
 
@@ -130,9 +131,13 @@ async fn read(v: &Visit) -> Result<View, StoreError> {
     let Some(job) = NzoId::parse(job) else {
         return Ok(View::Changed(None));
     };
-    let Some(from) = store.unfiled_job(job.clone()).await? else {
+    let Some(offer) = store.unfiled_job(job.clone()).await? else {
         return Ok(View::Changed(None));
     };
+    if offer.pending {
+        return Ok(View::Pending(job));
+    }
+    let from = offer.source;
     let video = v.params.get("video").and_then(|value| value.parse().ok());
     let show = |name: &Path, size| {
         format!(
@@ -151,7 +156,7 @@ async fn read(v: &Visit) -> Result<View, StoreError> {
         let Some(plan) = manual::plan(&v.app, from, video, key.to_owned()).await? else {
             return Ok(View::Changed(Some(job)));
         };
-        if !plan.available().await {
+        if !plan.available(store).await? {
             return Ok(View::Changed(Some(job)));
         }
         return Ok(View::Preview(Preview {

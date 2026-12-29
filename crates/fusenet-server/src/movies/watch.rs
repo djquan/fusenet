@@ -196,17 +196,19 @@ impl Watch {
         let store = self.app.store();
         let kind = crate::store::LibraryKind::Movies;
         let _alone = store.filing(kind).await;
-        if crate::collect::manual::resume(&self.app, kind)
+        let Some(waiting) = crate::collect::manual::resume(&self.app, kind)
             .await
             .reached("finish an interrupted manual import")?
-            .is_none()
-        {
+        else {
             return Ok(());
-        }
+        };
         let grabs = store.live_movie_grabs().await;
         let grabs = grabs.reached("read the grabs of the movies")?;
         let now = self.now();
         for grab in grabs.unwrap_or_default() {
+            if waiting.contains(&grab.nzo_id) {
+                continue;
+            }
             let Some(row) = store.job(&grab.nzo_id).await.reached("read a job")? else {
                 continue;
             };

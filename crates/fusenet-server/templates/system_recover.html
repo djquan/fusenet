@@ -70,6 +70,11 @@
 <a class="btn" href="?job={{ preview.job }}&amp;video={{ preview.request.video }}">Change selection</a>
 </form>
 </section>
+{% when View::Pending with (job) %}
+<section class="panel">
+<h2 role="status">Import pending</h2>
+<a class="btn" href="{{ chrome.base }}/history?job={{ job }}#job-{{ job }}">Job details</a>
+</section>
 {% when View::Changed with (id) %}
 <section class="panel">
 <h2 role="alert">Video or destination unavailable</h2>

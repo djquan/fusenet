@@ -5,6 +5,7 @@
 #[cfg(target_os = "linux")]
 mod copy;
 
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::io;
 use std::os::unix::fs::MetadataExt;
@@ -167,9 +168,6 @@ pub(crate) async fn plan(
     }
     .for_title(store, to.id)
     .await?;
-    if !library.can_scan(store, to.root).await? {
-        return Ok(None);
-    }
     let bytes = serde_json::to_vec(&(
         from.job.as_str(),
         &from.storage,
@@ -230,12 +228,15 @@ impl Plan {
         ))
     }
 
-    pub(crate) async fn available(&self) -> bool {
+    pub(crate) async fn available(&self, store: &Store) -> Result<bool, StoreError> {
+        if !self.library.can_scan(store, self.to.root).await? {
+            return Ok(false);
+        }
         let check = self.clone();
-        matches!(
+        Ok(matches!(
             tokio::task::spawn_blocking(move || check.check()).await,
             Ok(Ok(true))
-        )
+        ))
     }
 
     fn place(&self, resume: bool) -> io::Result<bool> {
@@ -283,14 +284,21 @@ pub(crate) async fn apply(
         let Some(original) = store.unfiled_job(job.clone()).await? else {
             return Ok(None);
         };
-        let _alone = store.filing(original.kind).await;
+        if original.pending {
+            return Ok(None);
+        }
+        let _alone = store.filing(original.source.kind).await;
         let Some(current) = store.unfiled_job(job).await? else {
             return Ok(None);
         };
-        let Some(plan) = plan(&app, current, request.video, request.target.clone()).await? else {
+        if current.pending {
+            return Ok(None);
+        }
+        let Some(plan) = plan(&app, current.source, request.video, request.target.clone()).await?
+        else {
             return Ok(None);
         };
-        if plan.request != request || !plan.available().await {
+        if plan.request != request || !plan.available(store).await? {
             return Ok(None);
         }
         if !store
@@ -363,18 +371,29 @@ async fn commit(app: &AppState, plan: Plan, resume: bool) -> Result<Option<Targe
 
 /// The watcher owns the filing turn. Resolve interrupted confirmations
 /// before it reads the live grabs and retries any deferred imports.
-pub(crate) async fn resume(app: &AppState, kind: LibraryKind) -> Result<(), StoreError> {
+pub(crate) async fn resume(
+    app: &AppState,
+    kind: LibraryKind,
+) -> Result<HashSet<NzoId>, StoreError> {
     let store = app.store();
+    let mut waiting = HashSet::new();
     for (job, request) in store.pending_imports(kind).await? {
-        if let Some(from) = store.unfiled_job(job.clone()).await?
-            && let Some(mut plan) = plan(app, from, request.video, request.target.clone()).await?
+        if let Some(offer) = store.unfiled_job(job.clone()).await?
+            && let Some(mut plan) =
+                plan(app, offer.source, request.video, request.target.clone()).await?
             && plan.request.check == request.check
         {
+            if !plan.library.can_scan(store, plan.to.root).await? {
+                // Its file might already be on the absent disk. Never retry
+                // an automatic import over this claim.
+                waiting.insert(job);
+                continue;
+            }
             plan.request.copied = request.copied;
             commit(app, plan, true).await?;
         } else {
             store.cancel_import(job).await?;
         }
     }
-    Ok(())
+    Ok(waiting)
 }

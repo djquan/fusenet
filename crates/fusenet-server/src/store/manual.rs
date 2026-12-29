@@ -31,6 +31,11 @@ pub(crate) struct Source {
     pub kind: LibraryKind,
 }
 
+pub(crate) struct Offer {
+    pub source: Source,
+    pub pending: bool,
+}
+
 /// Only these identifiers and the preview checksum cross a restart.
 /// Paths are always rebuilt from the job, the title and current settings.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,10 +101,10 @@ const AVAILABLE: &str = "FROM manual_import r
         AND EXISTS(SELECT 1 FROM series_grab_episode ge JOIN episode e ON e.id=ge.episode
                    WHERE ge.nzo_id=s.nzo_id AND e.file IS NULL)))";
 
-fn source(conn: &Connection, job: &NzoId) -> Result<Option<Source>, StoreError> {
+fn offer(conn: &Connection, job: &NzoId) -> Result<Option<Offer>, StoreError> {
     let sql = format!(
         "SELECT j.storage, r.videos, coalesce(s.title,m.title), coalesce(s.quality,m.quality),
-                coalesce(s.revision,m.revision), s.series IS NOT NULL
+                coalesce(s.revision,m.revision), s.series IS NOT NULL, r.pending IS NOT NULL
          {AVAILABLE} AND j.nzo_id=?1"
     );
     let mut query = conn.prepare(&sql)?;
@@ -107,7 +112,7 @@ fn source(conn: &Connection, job: &NzoId) -> Result<Option<Source>, StoreError> 
     let Some(row) = rows.next()? else {
         return Ok(None);
     };
-    Ok(Some(Source {
+    let source = Source {
         job: job.clone(),
         storage: row.get::<_, String>(0)?.into(),
         videos: serde_json::from_str(&row.get::<_, String>(1)?).map_err(io::Error::other)?,
@@ -119,6 +124,10 @@ fn source(conn: &Connection, job: &NzoId) -> Result<Option<Source>, StoreError> 
         } else {
             LibraryKind::Movies
         },
+    };
+    Ok(Some(Offer {
+        source,
+        pending: row.get(6)?,
     }))
 }
 
@@ -220,11 +229,8 @@ impl Store {
             .await
     }
 
-    pub(crate) async fn unfiled_job(&self, job: NzoId) -> Result<Option<Source>, StoreError> {
-        self.inner
-            .readers
-            .read(move |conn| source(conn, &job))
-            .await
+    pub(crate) async fn unfiled_job(&self, job: NzoId) -> Result<Option<Offer>, StoreError> {
+        self.inner.readers.read(move |conn| offer(conn, &job)).await
     }
 
     pub(crate) async fn dismiss_import(&self, job: NzoId) -> Result<bool, StoreError> {
@@ -448,7 +454,7 @@ fn settle(conn: &Connection, from: &Source, now: Timestamp) -> Result<bool, Stor
 }
 
 fn allowed(conn: &Connection, from: &Source, to: &Target, path: &str) -> Result<bool, StoreError> {
-    Ok(source(conn, &from.job)?.as_ref() == Some(from)
+    Ok(offer(conn, &from.job)?.is_some_and(|o| o.source == *from)
         && selected(conn, &from.job, &to.key())?.as_ref() == Some(to)
         && !conn
             .prepare(

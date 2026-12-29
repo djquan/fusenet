@@ -196,13 +196,12 @@ impl Watch {
         let store = self.app.store();
         let kind = crate::store::LibraryKind::Series;
         let _alone = store.filing(kind).await;
-        if crate::collect::manual::resume(&self.app, kind)
+        let Some(waiting) = crate::collect::manual::resume(&self.app, kind)
             .await
             .reached("finish an interrupted manual import")?
-            .is_none()
-        {
+        else {
             return Ok(());
-        }
+        };
         let Some(grabs) = store
             .live_series_grabs()
             .await
@@ -212,6 +211,9 @@ impl Watch {
         };
         let now = self.app.series().clock().now();
         for grab in grabs {
+            if waiting.contains(&grab.nzo_id) {
+                continue;
+            }
             let Some(row) = store.job(&grab.nzo_id).await.reached("read a job")? else {
                 continue;
             };
