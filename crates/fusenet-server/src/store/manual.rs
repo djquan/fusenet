@@ -146,11 +146,15 @@ fn offer(conn: &Connection, job: &NzoId) -> Result<Option<Offer>, StoreError> {
 
 const MOVIES: &str = "SELECT m.id,m.title,m.year,m.folder,m.root_id,NULL,NULL,NULL,NULL,m.tmdb
     FROM movie m WHERE m.file IS NULL AND NOT EXISTS(
+        SELECT 1 FROM manual_import r WHERE r.target='movie-'||m.id AND r.nzo_id<>?1)
+    AND NOT EXISTS(
         SELECT 1 FROM movie_grab g WHERE g.movie=m.id AND g.settled IS NULL AND g.nzo_id<>?1)";
 const EPISODES: &str =
     "SELECT s.id,s.title,s.year,s.folder,s.root_id,e.id,e.season,e.number,e.title,NULL
     FROM episode e JOIN series s ON s.id=e.series
     WHERE e.file IS NULL AND e.number IS NOT NULL AND NOT EXISTS(
+       SELECT 1 FROM manual_import r WHERE r.target='episode-'||e.id AND r.nzo_id<>?1)
+    AND NOT EXISTS(
        SELECT 1 FROM series_grab_episode ge JOIN series_grab g USING(nzo_id)
        WHERE ge.episode=e.id AND g.settled IS NULL AND g.nzo_id<>?1)";
 
@@ -172,6 +176,38 @@ fn target(row: &Row<'_>) -> rusqlite::Result<Target> {
         },
         tmdb: row.get(9)?,
     })
+}
+
+/// A search or feed can select a release before confirmation and submit it
+/// afterwards. Check every target on the writer before recording any grab.
+pub(super) fn admit(
+    conn: &Connection,
+    kind: LibraryKind,
+    ids: impl IntoIterator<Item = i64>,
+) -> Result<(), StoreError> {
+    let prefix = match kind {
+        LibraryKind::Series => "episode",
+        LibraryKind::Movies => "movie",
+    };
+    let mut reserved = conn.prepare("SELECT 1 FROM manual_import WHERE target=?1")?;
+    for id in ids {
+        if reserved.exists([format!("{prefix}-{id}")])? {
+            return Err(StoreError::ImportPending);
+        }
+    }
+    Ok(())
+}
+
+/// A retry can reopen a settled grab under the same or a new job ID.
+pub(super) fn reserved(conn: &Connection, old: &NzoId) -> Result<bool, StoreError> {
+    Ok(conn
+        .prepare(
+            "SELECT 1 FROM movie_grab g JOIN manual_import r ON r.target='movie-'||g.movie
+        WHERE g.nzo_id=?1 UNION ALL
+        SELECT 1 FROM series_grab_episode ge JOIN manual_import r ON r.target='episode-'||ge.episode
+        WHERE ge.nzo_id=?1",
+        )?
+        .exists([old.as_str()])?)
 }
 
 fn selected(conn: &Connection, job: &NzoId, key: &str) -> Result<Option<Target>, StoreError> {
@@ -201,6 +237,14 @@ impl Store {
             LibraryKind::Movies => self.inner.filing_movies.lock().await,
             LibraryKind::Series => self.inner.filing_series.lock().await,
         }
+    }
+
+    /// Check before a retry touches the previous download's work directory.
+    pub(crate) async fn import_reserved(&self, job: NzoId) -> Result<bool, StoreError> {
+        self.inner
+            .readers
+            .read(move |conn| reserved(conn, &job))
+            .await
     }
 
     pub(crate) async fn offer_videos(
@@ -340,7 +384,7 @@ impl Store {
             .read(move |conn| {
                 let mut stmt = conn.prepare(&format!(
                     "SELECT r.nzo_id FROM manual_import r
-                JOIN {}_grab g USING(nzo_id) WHERE r.pending IS NOT NULL",
+                JOIN {}_grab g USING(nzo_id) WHERE r.target IS NOT NULL",
                     kind.table()
                 ))?;
                 let mut rows = stmt.query([])?;

@@ -4934,11 +4934,97 @@ async fn manual_import_rechecks_the_video_target_and_owner_on_confirmation() {
 }
 
 #[cfg(feature = "crash-points")]
+async fn crash_import(world: &mut World, job: &str, episode: i64, point: &str) {
+    use std::os::unix::process::ExitStatusExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    assert!(world.stack.serve.stop().await.success());
+    world.stack.serve.set_env("FUSENET_CRASH_AT", point);
+    world.stack.serve.restart().await;
+    let target = format!("episode-{episode}");
+    let preview = format!("/system/recover?job={job}&video=0&target={target}");
+    let html = world.get(&preview).await.text();
+    let check = import_check(&html);
+    let body = format!("job={job}&video=0&target={target}&check={check}");
+    let request = world
+        .visit
+        .htmx(&world.stack, "/system/recover")
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .body(body.as_bytes().to_vec());
+    let addr = world.stack.serve.addr;
+    let mut wire = tokio::net::TcpStream::connect(addr).await.unwrap();
+    wire.write_all(&request.head(&addr.to_string()))
+        .await
+        .unwrap();
+    wire.write_all(body.as_bytes()).await.unwrap();
+    let mut reply = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(45), wire.read_to_end(&mut reply))
+        .await
+        .unwrap();
+    assert!(
+        reply.is_empty(),
+        "{point}: {}",
+        String::from_utf8_lossy(&reply)
+    );
+    assert_eq!(world.stack.serve.exit_status().await.signal(), Some(6));
+    let reserved: String = world
+        .db()
+        .query_row(
+            "SELECT target FROM manual_import WHERE nzo_id=?1",
+            [job],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(reserved, target);
+    world.stack.serve.set_env("FUSENET_CRASH_AT", "");
+}
+
+#[cfg(feature = "crash-points")]
+#[tokio::test]
+async fn a_crash_during_manual_import_keeps_a_conflict_until_the_operator_stops_recovery() {
+    let (mut world, job, folder, episode) = unmatched_download("recover-stop").await;
+    let source = folder.join("Disc.A.S01E07.mkv");
+    let original = std::fs::read(&source).unwrap();
+    crash_import(&mut world, &job, episode, "after_manual_claim").await;
+    // Another catalogue operation takes the episode before restart.
+    world.give_file(episode, "720p WEB-DL");
+    world.stack.serve.restart().await;
+    let open = format!("/system/recover?job={job}");
+    let pending = world.get(&open).await.text();
+    assert!(pending.contains("Stop recovery") && pending.contains("Pilot"));
+    let check = import_check(&pending);
+    let dismiss = "/system/recover/dismiss";
+    assert_eq!(world.form(dismiss, &[("job", &job)]).await.status, 409);
+    assert_eq!(
+        world
+            .form(dismiss, &[("job", &job), ("check", "outdated")])
+            .await
+            .status,
+        409
+    );
+    assert_eq!(
+        world
+            .form(dismiss, &[("job", &job), ("check", check)])
+            .await
+            .status,
+        303
+    );
+    assert_eq!(world.get(&open).await.status, 409);
+    assert_eq!(std::fs::read(source).unwrap(), original);
+    let target: Option<String> = world
+        .db()
+        .query_row(
+            "SELECT target FROM manual_import WHERE nzo_id=?1",
+            [&job],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(target.is_none());
+}
+
+#[cfg(feature = "crash-points")]
 #[tokio::test]
 async fn a_crash_during_manual_import_resumes_only_the_confirmed_video() {
     use std::fs;
-    use std::os::unix::process::ExitStatusExt;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     for (point, cross) in [
         ("after_manual_claim", false),
         ("after_manual_move", false),
@@ -4965,35 +5051,7 @@ async fn a_crash_during_manual_import_resumes_only_the_confirmed_video() {
         let original = fs::read(&first).unwrap();
         let second = folder.join("Disc.B.S01E08.mp4");
         let other = fs::read(&second).unwrap();
-        assert!(world.stack.serve.stop().await.success());
-        world.stack.serve.set_env("FUSENET_CRASH_AT", point);
-        world.stack.serve.restart().await;
-        let target = format!("episode-{episode}");
-        let preview = format!("/system/recover?job={job}&video=0&target={target}");
-        let html = world.get(&preview).await.text();
-        let check = import_check(&html);
-        let body = format!("job={job}&video=0&target={target}&check={check}");
-        let request = world
-            .visit
-            .htmx(&world.stack, "/system/recover")
-            .header("Content-Type", "application/x-www-form-urlencoded")
-            .body(body.as_bytes().to_vec());
-        let addr = world.stack.serve.addr;
-        let mut wire = tokio::net::TcpStream::connect(addr).await.unwrap();
-        wire.write_all(&request.head(&addr.to_string()))
-            .await
-            .unwrap();
-        wire.write_all(body.as_bytes()).await.unwrap();
-        let mut reply = Vec::new();
-        let _ = tokio::time::timeout(Duration::from_secs(45), wire.read_to_end(&mut reply))
-            .await
-            .unwrap();
-        assert!(
-            reply.is_empty(),
-            "{point}: {}",
-            String::from_utf8_lossy(&reply)
-        );
-        assert_eq!(world.stack.serve.exit_status().await.signal(), Some(6));
+        crash_import(&mut world, &job, episode, point).await;
         assert_eq!(first.is_file(), cross || point == "after_manual_claim");
         let pending = |world: &World| {
             world
@@ -5006,7 +5064,6 @@ async fn a_crash_during_manual_import_resumes_only_the_confirmed_video() {
                 .unwrap()
         };
         assert_eq!(pending(&world), 1);
-        world.stack.serve.set_env("FUSENET_CRASH_AT", "");
         let published = point == "after_manual_move";
         if published {
             world
