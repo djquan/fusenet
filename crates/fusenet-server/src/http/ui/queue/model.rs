@@ -52,8 +52,6 @@ pub struct Fixed {
     /// Whether this is the first job after the one that runs that can start: the page puts a
     /// divider above it.
     pub next: bool,
-    /// The password the job tries first, which the rename dialog opens with.
-    pub password: String,
     /// The job downloads, no connection is open and no news server answers.
     pub waiting_for_server: bool,
     /// The disk watchdog holds the job in place: there is no Pause to offer.
@@ -687,7 +685,6 @@ pub fn build(inputs: &Inputs<'_>) -> QueueState {
                 size: job.bytes_total,
                 pp: job.pp,
                 next: false,
-                password: job.passwords.first().cloned().unwrap_or_default(),
                 waiting_for_server,
                 disk_held: held_in_place == Some("disk full"),
             },

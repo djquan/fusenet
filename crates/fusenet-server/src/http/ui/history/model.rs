@@ -338,8 +338,6 @@ pub struct Entry {
     /// The folder its failed script runs on again, while that folder is there: [`Entry::of`]
     /// takes it from the row, and the page drops it when the disk no longer has it.
     pub script_folder: Option<String>,
-    /// The password the job tried first, which the dialog that asks for one opens with.
-    pub password: String,
 }
 
 impl Entry {
@@ -428,7 +426,6 @@ impl Entry {
             script_folder: row
                 .script_folder()
                 .map(|folder| folder.to_string_lossy().into_owned()),
-            password: row.passwords.first().cloned().unwrap_or_default(),
         })
     }
 

@@ -40,7 +40,7 @@
 {%- else if row.can_pause() -%}
 <button class="btn btn--quiet" type="button" data-post="{{ base }}/queue/{{ row.id }}/pause" aria-label="Pause {{ row.fixed.name }}">Pause</button>
 {%- endif -%}
-<button class="btn btn--quiet" type="button" data-menu aria-label="More actions for {{ row.fixed.name }}" data-move="{{ row.can_move() }}" data-cat="{{ row.fixed.category }}" data-pp="{{ row.fixed.pp.number() }}" data-priority="{{ row.fixed.priority.number() }}" data-password="{{ row.fixed.password }}" data-kind="{% if row.is_grabbing() %}grabbing{% else %}job{% endif %}" aria-haspopup="menu" aria-expanded="false">More</button>
+<button class="btn btn--quiet" type="button" data-menu aria-label="More actions for {{ row.fixed.name }}" data-move="{{ row.can_move() }}" data-cat="{{ row.fixed.category }}" data-pp="{{ row.fixed.pp.number() }}" data-priority="{{ row.fixed.priority.number() }}" data-kind="{% if row.is_grabbing() %}grabbing{% else %}job{% endif %}" aria-haspopup="menu" aria-expanded="false">More</button>
 {%- endif -%}
 </div>
 </li>

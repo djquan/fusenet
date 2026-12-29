@@ -50,6 +50,7 @@ use super::ctx::{Ctx, Entry};
 use super::pages::render;
 use super::reply;
 use crate::app::AppState;
+use crate::domain::{FailKind, NzoId, Outcome, Phase, QueueState};
 use crate::settings::Snapshot;
 use pages::{NotFoundPage, Page};
 
@@ -206,6 +207,7 @@ fn signed_out(ctx: &Ctx) -> Response<Body> {
 /// A button of a page, as the path it posts to names it. A page lane adds a variant, the arm of
 /// [`button`] that parses its paths, and the arm of [`post`] that runs it.
 enum Button {
+    ArchivePassword(NzoId, PasswordDialog),
     Queue(queue::Action),
     History(history::Action),
     Search(search::Action),
@@ -217,7 +219,59 @@ enum Button {
     System(system::Action),
 }
 
+enum PasswordDialog {
+    Edit,
+    Retry,
+}
+
+/// Only the two dialogs need the first password. Keep it out of queue snapshots,
+/// rendered pages, history fragments and event streams.
+async fn archive_password(visit: &Visit, id: &NzoId, dialog: PasswordDialog) -> Response<Body> {
+    let missing = || reply::text(StatusCode::NOT_FOUND, "not found");
+    let row = match visit.app.store().job(id).await {
+        Ok(Some(row)) => row,
+        Ok(None) => return missing(),
+        Err(_) => return reply::empty(StatusCode::INTERNAL_SERVER_ERROR),
+    };
+    let eligible = match dialog {
+        PasswordDialog::Edit => matches!(row.phase, Phase::Queued { ref state, .. }
+            if !matches!(state, QueueState::Active { post: Some(_) })),
+        PasswordDialog::Retry => {
+            matches!(
+                row.phase,
+                Phase::Finished(Outcome::Failed {
+                    kind: FailKind::PasswordRequired | FailKind::WrongPassword,
+                    ..
+                })
+            )
+        }
+    };
+    if !eligible {
+        return missing();
+    }
+    reply::json(
+        StatusCode::OK,
+        &serde_json::json!({
+            "password": row.passwords.first().map_or("", String::as_str)
+        }),
+    )
+}
+
 fn button(path: &str) -> Option<Button> {
+    if let Some(path) = path.strip_suffix("/password") {
+        if let Some(id) = path.strip_prefix("/queue/") {
+            return Some(Button::ArchivePassword(
+                NzoId::parse(id)?,
+                PasswordDialog::Edit,
+            ));
+        }
+        if let Some(id) = path.strip_prefix("/history/") {
+            return Some(Button::ArchivePassword(
+                NzoId::parse(id)?,
+                PasswordDialog::Retry,
+            ));
+        }
+    }
     queue::parse(path)
         .map(Button::Queue)
         .or_else(|| history::parse(path).map(Button::History))
@@ -241,6 +295,7 @@ async fn post(mut ctx: Ctx, entry: Entry) -> Response<Body> {
     };
     let visit = Visit::of(&ctx);
     match button {
+        Button::ArchivePassword(id, dialog) => archive_password(&visit, &id, dialog).await,
         Button::Queue(action) => {
             let incoming = queue::Incoming {
                 headers: ctx.request.head.headers.clone(),

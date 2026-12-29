@@ -1420,6 +1420,20 @@ async fn a_failed_row_offers_the_retry_its_kind_of_failure_can_use() {
             "a Retry with no password fails the same way: {row}"
         );
     }
+    let archive = visit.htmx(&stack, &format!("/history/{wrong}/archive"));
+    let archived = stack.serve.send(&archive).await;
+    assert!((200..300).contains(&archived.status));
+    let archived_html = page(&stack, &visit, "archived=1").await;
+    assert!(row_of(&archived_html, &wrong).contains("data-retry-password"));
+    assert!(!archived_html.contains("not-it"));
+    let archived_dialog = stack
+        .serve
+        .send(&visit.htmx(&stack, &format!("/history/{wrong}/password")))
+        .await;
+    assert_eq!(
+        archived_dialog.status, 200,
+        "Archive offers the same Retry dialog"
+    );
     let unavailable = stack
         .serve
         .send(&visit.htmx(&stack, &format!("/history/{missing}/password")))

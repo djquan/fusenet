@@ -475,15 +475,49 @@
     }
   });
 
+  // Only an explicit dialog request reads a saved password. A later click or
+  // navigation supersedes one still waiting for the server.
+  let pendingPassword;
+  document.addEventListener('click', () => pendingPassword?.abort(), true);
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') pendingPassword?.abort();
+  });
+  const loadPassword = async (area, row) => {
+    pendingPassword?.abort();
+    const request = new AbortController();
+    pendingPassword = request;
+    try {
+      const answer = await fetch(`${base}/${area}/${row.id.slice(4)}/password`, {
+        method: 'POST', cache: 'no-store', mode: 'same-origin', redirect: 'error',
+        headers: { ...JSON.parse(body.getAttribute('hx-headers')), 'HX-Request': 'true' },
+        signal: request.signal,
+      });
+      if (!answer.ok) {
+        if (answer.status === 401) location.reload();
+        else say(`The server answered ${answer.status}.`);
+        return;
+      }
+      const { password } = await answer.json();
+      if (!request.signal.aborted && document.getElementById(row.id)) return password;
+    } catch {
+      if (!request.signal.aborted) say('The server did not answer. Check that fusenet is running.');
+    } finally {
+      if (pendingPassword === request) pendingPassword = null;
+    }
+  };
+
   // The dialog that renames a job and sets its password: its form posts for the row it was opened
   // from, and the answer replaces the row. The password goes only when it was changed, so a job
   // keeps every password it has, not only the first the dialog shows.
   const editJob = document.getElementById('edit-job');
-  const openEdit = (row) => {
+  let originalPassword = '';
+  const openEdit = async (row) => {
+    const password = await loadPassword('queue', row);
+    if (password === undefined) return;
     editJob.dataset.row = row.id;
-    editJob.dataset.password = row.querySelector('[data-menu]')?.dataset.password ?? '';
-    document.getElementById('edit-name').value = row.querySelector('[data-f="name"]')?.textContent ?? '';
-    document.getElementById('edit-password').value = editJob.dataset.password;
+    originalPassword = password;
+    document.getElementById('edit-name').value = document.getElementById(row.id).querySelector('[data-f="name"]')?.textContent ?? '';
+    document.getElementById('edit-password').value = password;
     editJob.showModal();
     document.getElementById('edit-name').select();
   };
@@ -496,7 +530,7 @@
     if (row) {
       const values = { name: document.getElementById('edit-name').value };
       const password = document.getElementById('edit-password').value;
-      if (password !== editJob.dataset.password) values.password = password;
+      if (password !== originalPassword) values.password = password;
       act(`${base}/queue/${row.id.slice(4)}/rename`, null, row, null, values);
     }
     editJob.close();
@@ -504,11 +538,14 @@
 
   // The same for a failed job of History that is retried with a password.
   const retryJob = document.getElementById('retry-job');
-  const openRetry = (button) => {
-    retryJob.dataset.row = button.closest('li').id;
+  const openRetry = async (button) => {
+    const row = button.closest('li');
+    const tried = await loadPassword('history', row);
+    if (tried === undefined) return;
+    retryJob.dataset.row = row.id;
     document.getElementById('retry-title').textContent = button.getAttribute('aria-label');
     const password = document.getElementById('retry-password');
-    password.value = button.dataset.retryPassword;
+    password.value = tried;
     retryJob.showModal();
     password.select();
   };
@@ -522,6 +559,22 @@
       act(`${base}/history/${row.id.slice(4)}/retry`, null, row, null, { password: document.getElementById('retry-password').value });
     }
     retryJob.close();
+  });
+
+  const forgetPassword = (dialog) => {
+    if (!dialog) return;
+    dialog.querySelector('[name=password]').value = '';
+    originalPassword = '';
+  };
+  for (const dialog of [editJob, retryJob]) {
+    dialog?.addEventListener('close', () => forgetPassword(dialog));
+  }
+  window.addEventListener('pagehide', () => {
+    pendingPassword?.abort();
+    for (const dialog of [editJob, retryJob]) {
+      if (dialog?.open) dialog.close();
+      forgetPassword(dialog);
+    }
   });
 
   // The row button of a job whose archive needs a password opens the same dialog.
