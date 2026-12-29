@@ -55,6 +55,12 @@ async fn inspect(browser: &Browser, selector: &str) {
                 const selected = document.querySelector('[data-reading] [data-peek]');
                 if (!selected || !panel) return 'missing selection';
                 const row = selected.getBoundingClientRect(), detail = panel.getBoundingClientRect();
+                if (document.documentElement.clientWidth < document.documentElement.scrollWidth) return 'page too wide';
+                const facts = selected.closest('.job')?.querySelector('.row-facts');
+                if (facts && innerWidth >= 680) {
+                    const words = [...facts.children].map(el => el.getBoundingClientRect()).filter(b => b.width > 1);
+                    if (words.length < 2 || words.slice(1).some((b, i) => b.left <= words[i].right)) return ['labels', facts.innerText];
+                }
                 if (row.bottom < 0 || row.top >= innerHeight || row.right>innerWidth+1) return ['row',row.toJSON()];
                 if (detail.top < -1 || detail.bottom > innerHeight+1 || detail.width < 200 ||
                     detail.right > innerWidth+1 || detail.left < -1) return ['pane',detail.toJSON()];
@@ -194,6 +200,8 @@ async fn both_wanted_lists_and_cutoff_files_keep_their_title_links_on_a_fold() {
     let db = world.db();
     db.execute("UPDATE series SET upgrade=1 WHERE id=?1", [id])
         .unwrap();
+    db.execute("UPDATE episode SET searched = ?1", [now()])
+        .unwrap();
     world.give_file(world.episode(id, 2, 1), "720p WEB-DL");
     for n in 1..=12 {
         db.execute("INSERT INTO movie (tmdb, title, year, status, folder, resolution, monitored, added, digital)
@@ -210,6 +218,14 @@ async fn both_wanted_lists_and_cutoff_files_keep_their_title_links_on_a_fold() {
         browser.goto(&format!("{url}{path}")).await;
         inspect(&browser, row).await;
         assert_eq!(browser.eval(r#"!!document.querySelector('#reader a[href*="/series/"], #reader a[href*="/movies/"]')"#).await,true);
+        if path == "/series/wanted" {
+            assert_eq!(browser.eval(r#"(() => {
+                const state = document.querySelector('[data-reading] .col-state');
+                const words = [...state.querySelectorAll('.state, .state-note')].map(e => e.textContent.trim());
+                const info = document.querySelector('#reader dl').textContent;
+                return words.length > 1 && info.includes(words.join(' · ')) || [words, info];
+            })()"#).await, true);
+        }
         if !path.contains("cutoff") {
             neighbors(&browser).await;
         }
@@ -293,4 +309,44 @@ async fn the_home_attention_tray_survives_a_live_failure_and_dismisses_only_its_
          document.querySelector('#home-attention li.failure-notice strong')?.textContent === 'B.Lost.Movie.2026' &&
          !document.querySelector('#reader')",30).await;
     browser.assert_clean("home failure details").await;
+}
+
+#[tokio::test]
+async fn folding_at_the_profile_editor_keeps_offscreen_seasons_inside_the_page() {
+    let Some(browser) = Browser::start(344, 800, "dark").await else {
+        return;
+    };
+    let world = World::start("read-show-options").await;
+    let id = world.add(526, "1080p", "all").await;
+    let url = format!("http://{}", world.stack.serve.addr);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser.goto(&format!("{url}/series/{id}")).await;
+    browser.click("#profile-editor > summary").await;
+    browser.click("#profile-editor [data-preview]").await;
+    browser
+        .wait_for(
+            "!!document.querySelector('#profile-preview .profile-impact')",
+            10,
+        )
+        .await;
+    for face in FACES {
+        browser.face(face).await;
+        for width in [344, 320, 854, 344] {
+            resize(&browser, width).await;
+            let actual = browser
+                .eval(
+                    r#"(async () => {
+                await new Promise(requestAnimationFrame);
+                await new Promise(requestAnimationFrame);
+                document.querySelector('#profile-preview').scrollIntoView({block: 'center'});
+                await new Promise(requestAnimationFrame);
+                await new Promise(requestAnimationFrame);
+                return document.documentElement.scrollWidth;
+            })()"#,
+                )
+                .await;
+            assert_eq!(actual, width, "{width}px, {face}");
+        }
+    }
+    browser.assert_clean("folding at profile preview").await;
 }
