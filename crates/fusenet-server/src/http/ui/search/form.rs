@@ -539,12 +539,18 @@ mod tests {
             "Show%7B%7Bprivate%7D%7D.nzb",
             "https%3A%2F%2Fexample.org%2Fprivate",
             "file%3ftoken%3dprivate",
+            "Show%257B%257Bprivate%257D%257D.nzb",
+            "https%253A%252F%252Fexample.org%252Fprivate",
+            "film%25253Ftoken%25253Dprivate",
+            "show%25%37%42%25%37%42private%257D%257D",
             "/private/library.nzb",
             r"C:\Users\private.nzb",
             "relative/private.nzb",
         ] {
             assert!(similar(unsafe_name).is_empty());
         }
+        assert_eq!(asked(&similar("100%.Real")).words, "100% Real");
+        assert_eq!(asked(&similar("Rock%20Roll")).words, "Rock%20Roll");
         let plain = asked(&similar("Rock_&_Roll{{private}}.NZB"));
         assert_eq!(plain.words, "Rock & Roll");
         assert_eq!(plain.kind, Kind::Any);

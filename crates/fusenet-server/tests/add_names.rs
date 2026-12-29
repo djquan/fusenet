@@ -333,6 +333,27 @@ mod links {
                 "https://h/post.nzb&r=",
             ),
             (
+                "https://h/Rock&Roll%7B%7Bhidden%7D%7D.nzb?r=hidden",
+                "https://h/Rock%26Roll.nzb?r=",
+            ),
+            (
+                "https://h/path&more/post{{one&two}}.nzb.gz&i=4&r=hidden",
+                "https://h/path&more/post.nzb.gz&i=4&r=",
+            ),
+            (
+                "https://h/post%20password%3Done&two%2Enzb&id=4&r=hidden",
+                "https://h/post.nzb&id=4&r=",
+            ),
+            (
+                "https://h/show{{hidden}}.nzb&r=hidden/suffix",
+                "https://h/show.nzb&r=",
+            ),
+            ("https://h/Rock&Roll.nzb", "https://h/Rock&Roll.nzb"),
+            (
+                "https://h/show&r=hidden{{secret}}.nzb",
+                "https://h/show%26r%3D.nzb",
+            ),
+            (
                 "https://h/post%20password%3Dhidden.nzb?id=1",
                 "https://h/post.nzb?id=1",
             ),
