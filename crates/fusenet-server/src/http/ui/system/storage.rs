@@ -4,6 +4,7 @@ mod forecast;
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use askama::Template;
 use axum::{
@@ -12,13 +13,26 @@ use axum::{
 };
 use fusenet::JobId;
 use rustix::fs::{Dev, FileType, Stat};
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, SemaphorePermit};
 
 use super::{Chrome, SYSTEM, Tab, Visit, fmt, library, orphans, render, reply, tabs};
 use crate::collect::inventory;
 use crate::store::StoreError;
 
 static READERS: Semaphore = Semaphore::const_new(2);
+type Slot = Arc<SemaphorePermit<'static>>;
+
+fn inspect<T: Send + 'static>(
+    permit: &Slot,
+    read: impl FnOnce() -> T + Send + 'static,
+) -> tokio::task::JoinHandle<T> {
+    // Disconnecting drops the page future, but a blocking read can still be on the disk.
+    let permit = Arc::clone(permit);
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        read()
+    })
+}
 
 #[derive(Default)]
 struct Sizes {
@@ -62,12 +76,12 @@ struct Cleanup {
     partial: bool,
 }
 
-async fn leftovers(v: &Visit) -> Option<Cleanup> {
+async fn leftovers(v: &Visit, permit: &Slot) -> Option<Cleanup> {
     v.app.live().engine().get()?;
     let ids = v.app.dispatcher().orphans().await.ok()?;
     let mut folders = ids.len();
     let work = v.snap.dirs.work.clone();
-    let measured = tokio::task::spawn_blocking(move || {
+    let measured = inspect(permit, move || {
         let mut sizes = Sizes::new();
         ids.into_iter()
             .take(orphans::SHOWN)
@@ -186,7 +200,8 @@ pub async fn page(v: &Visit, chrome: &Chrome) -> Response<Body> {
     let Ok(permit) = READERS.acquire().await else {
         return busy();
     };
-    let (queue, cleanup) = tokio::join!(forecast::queue(v), leftovers(v));
+    let permit = Arc::new(permit);
+    let (queue, cleanup) = tokio::join!(forecast::queue(v), leftovers(v, &permit));
     let Ok(queue) = queue else { return busy() };
     let work = v.snap.dirs.work.clone();
     let complete = v.snap.dirs.complete.clone();
@@ -198,8 +213,7 @@ pub async fn page(v: &Visit, chrome: &Chrome) -> Response<Body> {
     } else {
         None
     };
-    let Ok((forecast, folders)) = tokio::task::spawn_blocking(move || {
-        let _permit = permit;
+    let Ok((forecast, folders)) = inspect(&permit, move || {
         (
             forecast::project(queue, &work, &complete),
             roots.map(measure),
@@ -224,7 +238,7 @@ pub async fn page(v: &Visit, chrome: &Chrome) -> Response<Body> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Arc, mpsc};
+    use std::sync::mpsc;
 
     #[tokio::test]
     async fn a_worker_still_counts_towards_the_limit_after_a_disconnect() {
