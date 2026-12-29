@@ -1328,6 +1328,106 @@ async fn a_movies_rules_round_trip_and_choose_the_preferred_release() {
     );
 }
 
+/// Distinct NZBs from the two groups. The news server has all of STEADY's
+/// articles, while one article of each FAULTY post has never been published.
+async fn download_examples(world: &World) {
+    let source = &world.stack.source;
+    let article = source.message_id(0, 1);
+    let mut examples = Vec::new();
+    for group in ["STEADY", "FAULTY"] {
+        for n in 1..=5 {
+            let title = format!("Archive.{n}.2024.1080p.WEB-DL.x264-{group}");
+            let mut nzb = String::from_utf8(world.stack.nzb_of(0)).unwrap();
+            nzb = nzb.replace("</nzb>", &format!("<!-- {title} --></nzb>"));
+            if group == "FAULTY" {
+                nzb = nzb.replace(&article, &format!("gone{n}@fusenet.test"));
+            }
+            let mut release =
+                Release::new(&title, &title, 1_700_000_000, 300_000, nzb.into_bytes());
+            release.item.categories = vec![2000];
+            examples.push(release);
+        }
+    }
+    world.indexer.set_releases(examples);
+    let request = world.visit.htmx_get("/search?q=Archive");
+    let results = support::markup::results(&world.stack.serve.send(&request).await.text());
+    assert_eq!(results.len(), 10);
+    for row in results {
+        let response = world.htmx(&format!("/search/grab/{}", row.id), &[]).await;
+        assert_eq!(response.status, 200, "{}", response.text());
+        let job: String = world
+            .db()
+            .query_row(
+                "SELECT nzo_id FROM job WHERE release_id = ?1",
+                [row.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        if row.title.ends_with("-FAULTY") {
+            world.stack.failed(&job).await;
+        } else {
+            world.stack.completed(&job).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn local_download_history_only_breaks_ties_when_enabled_and_explains_the_choice() {
+    let mut world = World::start("movie-reliability", Some(TMDB_KEY)).await;
+    download_examples(&world).await;
+    let path = world.add(603).await;
+    world.until(&path, |page| page.contains("Not found")).await;
+    world.list(&[
+        ("1080p.WEB-DL.x264-FAULTY", 0),
+        ("1080p.WEB-DL.x264-STEADY", 1),
+    ]);
+    let compare = async || {
+        let req = world.visit.htmx_get("/search?q=quiet&compare=movie-1");
+        support::markup::unescape(&world.stack.serve.send(&req).await.text())
+    };
+    let preferred = |page: &str, group: &str| {
+        let row = page
+            .split("<tr ")
+            .find(|row| row.contains("Best on page"))
+            .expect("a winner");
+        assert!(row.contains(group), "{row}");
+    };
+    let before = compare().await;
+    assert!(!before.contains("Download history"), "{before}");
+    preferred(&before, "FAULTY");
+
+    let endpoint = "/system/release-history";
+    let status = world.page("/system/status").await;
+    assert!(status.contains(endpoint), "missing preference in System");
+    let wrong = world.form(endpoint, &[("enabled", "sometimes")]).await;
+    assert_eq!(wrong.status, 400);
+    let response = world.form(endpoint, &[("enabled", "1")]).await;
+    assert_eq!(response.status, 303, "{}", response.text());
+    let after = compare().await;
+    preferred(&after, "STEADY");
+    for reason in [
+        "Download history",
+        "STEADY · 5 of 5 completed",
+        "FAULTY · 0 of 5 completed",
+    ] {
+        assert!(after.contains(reason), "{reason} absent: {after}");
+    }
+    assert_eq!(world.stored("(SELECT COUNT(*) FROM movie_grab)"), "0");
+
+    assert_eq!(world.form(endpoint, &[("enabled", "0")]).await.status, 303);
+    preferred(&compare().await, "FAULTY");
+    assert_eq!(world.form(endpoint, &[("enabled", "1")]).await.status, 303);
+    assert!(world.stack.serve.stop().await.success());
+    world.stack.serve.restart().await;
+    world
+        .until(&path, |page| {
+            page.contains("<span class=\"state-quality\">1080p<")
+        })
+        .await;
+    let winner = world.stored("(SELECT title FROM movie_grab LIMIT 1)");
+    assert!(winner.ends_with("-STEADY"), "{winner}");
+}
+
 #[tokio::test]
 async fn the_day_to_start_looking_changes_wanted_and_the_watchers_own_searches() {
     let world = World::start("movie-availability", Some(TMDB_KEY)).await;

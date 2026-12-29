@@ -183,6 +183,76 @@ async fn a_search_lists_what_the_api_search_lists_in_the_same_order_with_each_re
 }
 
 #[tokio::test]
+async fn system_shows_unique_listings_and_observed_response_times_without_polling_the_indexers() {
+    let (fleet, visit) = start("ui-indexer-delivery").await;
+    let html = page(&fleet, &visit, "type=search&q=").await;
+    let rows = results(&html);
+    let release = row_titled(&rows, &fleet.spec(3).title(1));
+    let grabbed = grab(&fleet, &visit, release.id, &[]).await;
+    assert_eq!(grabbed.status, 200);
+    let job = fleet.jobs_named(&release.title).pop().unwrap();
+    fleet.stack.completed(&job).await;
+    let requests = || {
+        (1..=3)
+            .map(|id| fleet.indexer(id).requests().len())
+            .sum::<usize>()
+    };
+    let before = requests();
+    let status = fleet
+        .stack
+        .serve
+        .send(&visit.get("/system/status"))
+        .await
+        .text();
+    assert_eq!(before, requests(), "System reads stored requests only");
+    let report = status
+        .split_once("id=\"indexer-performance\"")
+        .expect("indexer report")
+        .1;
+    for (id, unique) in [(1, 0), (2, 0), (3, 5)] {
+        let row = report
+            .split_once(&format!("scope=\"row\">Fake {id}</th>"))
+            .unwrap()
+            .1
+            .split("</tr>")
+            .next()
+            .unwrap();
+        assert!(
+            row.contains(&format!("data-label=\"Titles here only\">{unique} of 5<")),
+            "{row}"
+        );
+        let (requests, millis): (i64, i64) = fleet
+            .db()
+            .query_row(
+                "SELECT COUNT(*), CAST(AVG(millis) AS INTEGER) FROM indexer_event
+             WHERE indexer_id=?1 AND kind IN ('rss', 'query')",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert!(requests > 0);
+        assert!(
+            row.contains(&format!(
+                "data-label=\"Searches OK\">{requests} of {requests}"
+            )),
+            "{row}"
+        );
+        assert!(
+            row.contains(&format!("data-label=\"Mean search\">{millis} ms<")),
+            "{row}"
+        );
+        if id == 3 {
+            assert!(row.contains("data-label=\"NZBs fetched\">1 of 1"), "{row}");
+            assert!(
+                row.contains("data-label=\"Downloads completed\">1 of 1"),
+                "{row}"
+            );
+        }
+        assert!(!status.contains(&fleet.spec(id).key()), "no indexer key");
+    }
+}
+
+#[tokio::test]
 async fn a_row_says_its_size_age_indexer_category_and_where_a_grab_would_put_it() {
     let (fleet, visit) = start("ui-search-row").await;
     let html = page(&fleet, &visit, "type=search&q=Beta").await;
