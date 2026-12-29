@@ -605,3 +605,18 @@ async fn resolved_failures_leave_the_other_updates_in_the_digest() {
     assert_eq!(said(&sent[0]), ("A download finished", "Job 9"));
     assert_eq!(phone.waiting().await, 0);
 }
+
+#[tokio::test]
+async fn a_message_with_only_a_destination_name_cannot_be_forwarded_to_its_current_owner() {
+    let mut phone = Phone::start(
+        Spec::new(&[]),
+        &destination("Phone", "events = [\"finished\"]"),
+    )
+    .await;
+    phone.finishes(1).await;
+    route(&phone.world.store, &["Phone"], phone.world.now()).await;
+    assert_eq!(phone.waiting().await, 1);
+    phone.step().await;
+    assert_eq!(phone.asked(), 0);
+    assert_eq!(phone.waiting().await, 0);
+}

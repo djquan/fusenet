@@ -656,3 +656,76 @@ async fn a_large_digest_splits_at_the_batch_limit_without_losing_the_last_update
     assert!(said(&sent[1]).0.starts_with("Movie "));
     assert_eq!(phone.waiting().await, 0);
 }
+
+#[tokio::test]
+async fn an_endpoint_file_changed_while_stopped_does_not_receive_the_previous_digest() {
+    let receiver = fusenet_testserver::NotificationServer::start()
+        .await
+        .unwrap();
+    let mut phone = phone("").await;
+    let endpoint = phone.world.dir.path().join("hook-url");
+    let address = |token: &str| format!("{}/webhook/{token}", receiver.url());
+    std::fs::write(&endpoint, address("old-secret")).unwrap();
+    let config = format!(
+        r#"
+[[notify]]
+name = "Hook"
+kind = "webhook"
+endpoint_file = "{}"
+allow_private = true
+events = ["finished"]
+digest_at = "07:00"
+{}
+"#,
+        endpoint.display(),
+        destination("Unchanged", &format!("{FINISHED}\ndigest_at = \"07:00\""))
+    );
+    phone.tell(&config).await;
+    move_to(&phone, 6, 0);
+    phone.finishes(1).await;
+    phone.told().await;
+    assert_eq!(phone.waiting().await, 2);
+    drop(phone.notify);
+    let stopped = phone.world.stop().await;
+    std::fs::write(&endpoint, address("new-secret")).unwrap();
+    let running = crate::series_watch_kit::Running::open(stopped.dir.path()).await;
+    running
+        .clock
+        .advance(stopped.now + 3600 - running.clock.now().secs());
+    let mut notify = Notify::new(running.app.clone());
+    assert!(notify.step().await);
+    assert_eq!(phone.pushover.messages().len(), 1);
+    assert!(
+        receiver.calls().is_empty(),
+        "the replacement recipient must get no earlier job"
+    );
+    assert!(running.store.waiting_messages().await.unwrap().is_empty());
+    drop(notify);
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn changing_the_device_discards_held_updates_but_editing_the_schedule_keeps_them() {
+    let scheduled = |device: &str, at: &str| {
+        destination(
+            "Phone",
+            &format!("{FINISHED}\ndigest_at = \"{at}\"\ndevice = \"{device}\""),
+        )
+    };
+    let mut phone = phone(&scheduled("phone", "07:00")).await;
+    move_to(&phone, 6, 0);
+    phone.finishes(1).await;
+    phone.told().await;
+    phone.tell(&scheduled("tablet", "07:00")).await;
+    assert_eq!(phone.waiting().await, 0);
+    phone.finishes(2).await;
+    phone.told().await;
+    phone.tell(&scheduled("tablet", "08:00")).await;
+    assert_eq!(phone.waiting().await, 1);
+    move_to(&phone, 8, 0);
+    phone.step().await;
+    let sent = phone.messages();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].field("device"), Some("tablet"));
+    assert_eq!(said(&sent[0]).1, "Job 2");
+}
