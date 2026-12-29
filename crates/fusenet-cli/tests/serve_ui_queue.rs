@@ -2039,3 +2039,77 @@ async fn a_bulk_priority_change_rolls_back_on_error_and_skips_jobs_that_left() {
     assert_eq!(stack.serve.send(&post("2")).await.status, 200);
     assert_eq!(api_order(&stack).await, [b, a, c]);
 }
+
+#[tokio::test]
+async fn bulk_pause_and_resume_roll_back_on_the_queue_page() {
+    pause_selection("queue-bulk-paused", false).await;
+}
+
+#[tokio::test]
+async fn bulk_pause_and_resume_roll_back_in_the_api() {
+    pause_selection("api-bulk-paused", true).await;
+}
+
+async fn pause_selection(label: &str, api: bool) {
+    let stack = stack(label, true, "").await;
+    let visit = Visit::of(&stack).await;
+    let a = add(&stack, "First", "one").await;
+    let b = add(&stack, "Second", "two").await;
+    let c = add(&stack, "Third", "three").await;
+    let db = Connection::open(stack.serve.data_dir().join("fusenet.db")).unwrap();
+    let paused = |id: &str| {
+        db.query_row("SELECT paused FROM job WHERE nzo_id = ?1", [id], |row| {
+            row.get::<_, bool>(0)
+        })
+        .unwrap()
+    };
+    let ids = format!("{a},SABnzbd_nzo_00000000,{b},{a}");
+    for (action, wanted) in [("pause", true), ("resume", false)] {
+        let request = if api {
+            Req::get(&format!(
+                "/api?mode=queue&name={action}&value={ids}&output=json&apikey={}",
+                stack.key()
+            ))
+        } else {
+            visit
+                .htmx(&stack, &format!("/queue/bulk/{action}"))
+                .form(&[("ids", ids.as_str())])
+        };
+        db.execute_batch(&format!(
+            "CREATE TRIGGER reject_second BEFORE UPDATE OF paused ON job
+             WHEN OLD.nzo_id = '{b}' AND NEW.paused <> OLD.paused
+             BEGIN SELECT RAISE(ABORT, 'cannot save pause'); END;"
+        ))
+        .unwrap();
+        let failed = stack.serve.send(&request).await;
+        assert_eq!(failed.status, 500, "{}", failed.text());
+        assert_eq!(
+            [paused(&a), paused(&b), paused(&c)],
+            [!wanted, !wanted, false],
+            "{action}"
+        );
+        db.execute_batch("DROP TRIGGER reject_second").unwrap();
+        let saved = stack.serve.send(&request).await;
+        assert_eq!(saved.status, 200, "{}", saved.text());
+        if api {
+            let echoed = saved.json();
+            assert_eq!(
+                echoed
+                    .get("nzo_ids")
+                    .arr()
+                    .iter()
+                    .map(Json::str)
+                    .collect::<Vec<_>>()
+                    .join(","),
+                ids
+            );
+        } else {
+            assert!(saved.header("hx-trigger").unwrap().contains("2 jobs."));
+        }
+        assert_eq!(
+            [paused(&a), paused(&b), paused(&c)],
+            [wanted, wanted, false],
+            "{action}"
+        );
+    }
+}
