@@ -24,7 +24,7 @@
 <input class="pick" type="checkbox" aria-label="Select {{ row.fixed.name }}" data-pick>
 <div class="job-id">
 <span class="row-name" title="{{ row.fixed.name }}" data-f="name">{{ row.name_breaks() }}</span>
-<span class="row-facts"><span class="chip" data-f="status">{{ row.status_label() }}</span>{% if row.fixed.next %}<span class="job-next">Next in line</span>{% endif %}{% call category(row.category_label(), row.fixed.watched, base) %}{% endcall %}<span{% if row.has_normal_priority() %} class="wide"{% endif %} data-f="priority">{{ row.priority_name() }}</span><span class="job-note" data-f="note">{{ row.note() }}</span></span>
+<span class="row-facts"><span class="chip" data-f="status">{{ row.status_label() }}</span>{% if row.look() == "run" %}<span class="job-missing" data-f="missing">{{ row.missing_text() }}</span>{% endif %}{% if row.fixed.next %}<span class="job-next">Next in line</span>{% endif %}{% call category(row.category_label(), row.fixed.watched, base) %}{% endcall %}<span{% if row.has_normal_priority() %} class="wide"{% endif %} data-f="priority">{{ row.priority_name() }}</span><span class="job-note" data-f="note">{{ row.note() }}</span></span>
 </div>
 {%- if row.look() == "run" -%}<div class="job-live"><div class="job-meters">{%- endif -%}
 {%- if !row.is_grabbing() -%}

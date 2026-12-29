@@ -125,6 +125,7 @@ fn numbers(state: &QueueState, rows: &[usize]) -> Bytes {
                 row.done_text(),
                 row.speed_text(),
                 row.eta_text(),
+                row.missing_text(),
             ])
         })
         .collect();

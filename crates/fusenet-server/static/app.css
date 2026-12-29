@@ -1164,6 +1164,7 @@ textarea:focus-visible {
 .home-row > .row-facts {
   grid-column: 1 / -1;
   flex-wrap: nowrap;
+  overflow: hidden;
   min-height: 1.45em;
   white-space: nowrap;
 }
@@ -2657,10 +2658,12 @@ a.chip {
   align-items: flex-end;
 }
 
+.job-missing,
 .job-note {
   color: var(--amber);
 }
 
+.job-missing:empty,
 .job-note:empty {
   display: none;
 }

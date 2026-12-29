@@ -66,6 +66,8 @@ pub struct Live {
     pub done: u64,
     /// Bytes a second, 0 unless the job is downloading.
     pub speed: u64,
+    /// Articles the engine could not fetch, after trying the available servers.
+    pub missing: u32,
     /// How far the engine's step has come, in tenths of a percent, for a job that verifies,
     /// repairs or unpacks, when the engine knows.
     pub stage: Option<u16>,
@@ -175,10 +177,17 @@ impl Row {
         fmt::bytes(self.fixed.size)
     }
 
+    pub fn missing_text(&self) -> String {
+        match self.live.missing {
+            0 => String::new(),
+            n => format!("{n} missing"),
+        }
+    }
+
     /// The job's speed, "Starting…" while it downloads and its speed is not measured yet, or
     /// nothing when it is not downloading.
     pub fn speed_text(&self) -> String {
-        if self.fixed.waiting_for_server {
+        if self.fixed.waiting_for_server || (self.live.missing > 0 && self.live.speed == 0) {
             return String::new();
         }
         match (self.fixed.status, self.live.speed) {
@@ -685,6 +694,9 @@ pub fn build(inputs: &Inputs<'_>) -> QueueState {
             live: Live {
                 done,
                 speed,
+                missing: running
+                    .filter(|_| fetching && !waiting_for_server)
+                    .map_or(0, |job| job.segments_missing),
                 stage: running
                     .and_then(|job_live| job_live.stage_fraction)
                     .map(|fraction| (fraction.clamp(0.0, 1.0) * 1000.0).round() as u16),
@@ -1031,6 +1043,7 @@ mod tests {
             Live {
                 done: 2_500,
                 speed: 500,
+                missing: 0,
                 stage: None
             }
         );
@@ -1044,6 +1057,7 @@ mod tests {
             Live {
                 done: 0,
                 speed: 0,
+                missing: 0,
                 stage: None
             }
         );

@@ -1422,7 +1422,7 @@
       for (const field of ['speed', 'left', 'size_left', 'free', 'limit']) write(readouts, field, numbers[field]);
       retitle();
     }
-    for (const [id, permille, percent, done, speed, eta] of numbers.rows) {
+    for (const [id, permille, percent, done, speed, eta, missing = ''] of numbers.rows) {
       const row = document.getElementById(`job-${id}`);
       if (!row) continue;
       const bar = row.querySelector('[data-f="bar"]');
@@ -1432,6 +1432,7 @@
       write(row, 'done', done);
       write(row, 'speed', speed);
       write(row, 'eta', eta);
+      write(row, 'missing', missing);
       row.querySelector('.job-meters')?.classList.toggle('fixed-lines', !eta.includes(' '));
     }
   };
