@@ -389,14 +389,22 @@ pub(super) fn pending(
     Ok(PendingFailures { jobs, page, total })
 }
 
-pub(super) fn dismiss(conn: &Connection, id: &NzoId, finished: i64) -> Result<bool, StoreError> {
+pub(super) fn dismiss(conn: &Connection, shown: &[(NzoId, i64)]) -> Result<usize, StoreError> {
+    if shown.is_empty() {
+        return Ok(0);
+    }
+    let pairs = vec!["(?,?)"; shown.len()].join(",");
+    let args = shown
+        .iter()
+        .flat_map(|(id, at)| [Value::from(id.to_string()), Value::from(*at)]);
     Ok(conn.execute(
         &format!(
-            "UPDATE job SET dismissed_failure = finished \
-         WHERE nzo_id = ?1 AND finished = ?2 AND {PENDING}"
+            "WITH shown(job_id, finished_at) AS (VALUES {pairs})
+             UPDATE job SET dismissed_failure = finished FROM shown
+             WHERE nzo_id = job_id AND finished = finished_at AND {PENDING}"
         ),
-        rusqlite::params![id.as_str(), finished],
-    )? == 1)
+        rusqlite::params_from_iter(args),
+    )?)
 }
 
 /// SABnzbd's `last_history_update`: how many times history changed. A client that holds the

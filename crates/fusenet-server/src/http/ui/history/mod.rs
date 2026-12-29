@@ -45,6 +45,7 @@ pub enum Action {
     /// Run the failed job again, as a new job.
     Retry(NzoId),
     Dismiss(NzoId),
+    DismissShown,
     Availability(NzoId),
     /// Take the job out of the list and keep it in the archive.
     Archive(NzoId),
@@ -63,6 +64,7 @@ pub fn parse(path: &str) -> Option<Action> {
     let rest = path.strip_prefix("/history/")?;
     let parts: Vec<&str> = rest.split('/').collect();
     match parts.as_slice() {
+        ["bulk", "dismiss"] => return Some(Action::DismissShown),
         ["bulk", "retry"] => return Some(Action::Bulk(Taking::Retryable)),
         ["bulk", "failed"] => return Some(Action::Bulk(Taking::Failed)),
         ["bulk", "completed"] => return Some(Action::Bulk(Taking::Completed)),
@@ -219,6 +221,23 @@ fn left(visit: &Visit) -> Response<Body> {
     }
 }
 
+/// Take the occurrences the reader confirmed. Reading the page again could
+/// silently substitute a different job, or the next failure of the same job.
+fn occurrences(fields: &[(String, String)]) -> Option<Vec<(NzoId, i64)>> {
+    let mut shown = Vec::new();
+    for (_, value) in fields.iter().filter(|(name, _)| name == "occurrence") {
+        let (id, finished) = value.split_once(':')?;
+        let id = NzoId::parse(id)?;
+        if shown.len() >= super::attention::FAILURE_PAGE
+            || shown.iter().any(|(seen, _)| seen == &id)
+        {
+            return None;
+        }
+        shown.push((id, finished.parse().ok()?));
+    }
+    (!shown.is_empty()).then_some(shown)
+}
+
 /// Does what a button of the page asks, for a request that has passed the gate.
 pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> Response<Body> {
     let app = &visit.app;
@@ -238,6 +257,15 @@ pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> 
     };
     let done = match action {
         Action::Availability(id) => return availability::check(app, &id).await,
+        Action::DismissShown => {
+            let Some(shown) = occurrences(fields) else {
+                return reply::text(StatusCode::BAD_REQUEST, "Invalid failure list");
+            };
+            return match app.store().dismiss_failures(shown).await {
+                Ok(_) => reply::redirect(&visit.at(back)),
+                Err(error) => failed(&error),
+            };
+        }
         Action::Dismiss(id) => {
             let Ok(finished) = field(fields, "finished").parse::<i64>() else {
                 return reply::text(StatusCode::BAD_REQUEST, "Invalid failure time");

@@ -410,9 +410,15 @@ impl Store {
 
     /// Dismiss this occurrence only, preserving the job and its files.
     pub async fn dismiss_failure(&self, id: &NzoId, finished: i64) -> Result<bool, StoreError> {
-        let id = id.clone();
-        self.sql(move |conn| history::dismiss(conn, &id, finished))
-            .await
+        Ok(self.dismiss_failures(vec![(id.clone(), finished)]).await? == 1)
+    }
+
+    /// Acknowledge a page in one write, matching each job and its original finish time.
+    pub(crate) async fn dismiss_failures(
+        &self,
+        shown: Vec<(NzoId, i64)>,
+    ) -> Result<usize, StoreError> {
+        self.sql(move |conn| history::dismiss(conn, &shown)).await
     }
 
     /// SABnzbd's `last_history_update`: how many times history changed.

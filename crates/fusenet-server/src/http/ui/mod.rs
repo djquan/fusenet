@@ -400,7 +400,7 @@ async fn page(ctx: Ctx, entry: Entry) -> Response<Body> {
         Page::System => {
             let chrome = Chrome::app(&ctx, &entry, Some(Nav::System));
             let visit = Visit::of(&ctx);
-            let notices = attention::notices(&visit, 20).await;
+            let notices = attention::notices(&visit, attention::FAILURE_PAGE).await;
             let chrome = chrome.needing_attention(notices.len());
             system::page(&visit, &chrome, notices).await
         }

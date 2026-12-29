@@ -1026,7 +1026,7 @@ async fn attention_pages_old_failures_without_listing_archived_ones() {
     let html = system(&stack, &visit).await;
     let health = section(&html, "health");
     assert!(health.contains(">190</span>"), "{health}");
-    assert_eq!(health.matches("/dismiss").count(), 20);
+    assert_eq!(health.matches("name=\"finished\"").count(), 20);
     assert!(health.contains("?failures=2"));
     let last = stack
         .serve
@@ -1034,10 +1034,10 @@ async fn attention_pages_old_failures_without_listing_archived_ones() {
         .await
         .text();
     let last = section(&last, "health");
-    assert_eq!(last.matches("/dismiss").count(), 10);
+    assert_eq!(last.matches("name=\"finished\"").count(), 10);
     assert!(last.contains("Failed.b") && !last.contains("Failed.c"));
     let home = stack.serve.send(&visit.get("/")).await.text();
-    assert_eq!(home.matches("/dismiss").count(), 5);
+    assert_eq!(home.matches("name=\"finished\"").count(), 5);
     assert!(home.contains("/system/status#health"));
     assert!(last.contains(r#"name="failures" value="10""#));
     let response = stack
@@ -1064,7 +1064,12 @@ async fn attention_pages_old_failures_without_listing_archived_ones() {
         .send(&visit.get("/system/status?failures=10"))
         .await
         .text();
-    assert_eq!(section(&last, "health").matches("/dismiss").count(), 9);
+    assert_eq!(
+        section(&last, "health")
+            .matches("name=\"finished\"")
+            .count(),
+        9
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

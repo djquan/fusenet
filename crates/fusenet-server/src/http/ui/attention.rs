@@ -16,6 +16,9 @@ use crate::domain::{NzoId, Outcome, PauseReason, Phase};
 use crate::indexers::classify;
 use crate::indexers::health::Hold;
 
+/// The System page and the largest list its dismiss button may submit.
+pub const FAILURE_PAGE: usize = 20;
+
 #[derive(Debug, Clone, Default)]
 pub struct Notices {
     pub rows: Vec<Notice>,
