@@ -345,6 +345,56 @@ async fn a_search_of_an_episode_that_is_here_asks_the_indexers_for_nothing() {
 }
 
 #[tokio::test]
+async fn an_episode_can_favor_an_alternative_after_a_failed_manual_download() {
+    use fusenet_server::domain::{GrabOrigin, Timestamp};
+    use fusenet_server::indexers::Who;
+    use fusenet_server::store::MetaKey;
+
+    const ALTERNATIVE: &str = "The.Office.S01E01.1080p.WEB.h264-NEXT";
+    for enabled in [false, true] {
+        let mut w = World::start(spec()).await;
+        w.lose(0);
+        let mut later = release(ALTERNATIVE, Some(TVDB), 1, 1, w.nzb(1));
+        later.item.posted = Some(1_700_000_001);
+        w.indexer
+            .set_releases(vec![release(E1, Some(TVDB), 1, 1, w.nzb(0)), later]);
+        let requested = crate::series_watch_kit::found_on_search(&w.app, E1).await;
+        let first = fusenet_server::release::grab_first(
+            &w.app,
+            &w.app.snapshot(),
+            &[requested],
+            None,
+            GrabOrigin::Ui,
+            &Who::default(),
+            None,
+        )
+        .await
+        .unwrap();
+        w.failed(&first.job).await;
+        // The dispatcher uses wall time. Bring the watcher's manual clock up
+        // to the job it must see, even when a second rolled over.
+        w.advance(Timestamp::now().secs() - w.now());
+        if enabled {
+            w.store
+                .set_meta(MetaKey::ReleaseHistory, b"1")
+                .await
+                .unwrap();
+        }
+        w.tvmaze.set_shows(vec![
+            FakeShow::new(OFFICE, "The Office", Some("2005-03-24"))
+                .tvdb(TVDB)
+                .episode(1, 1, "Pilot", Some(w.now() - DAY)),
+        ]);
+        w.add_all(OFFICE).await;
+        w.step().await;
+        assert_eq!(
+            w.live_titles().await,
+            [if enabled { ALTERNATIVE } else { E1 }]
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_show_of_any_resolution_gets_the_best_picture_and_then_the_best_source() {
     let mut w = World::start(spec()).await;
     w.tvmaze.set_shows(vec![

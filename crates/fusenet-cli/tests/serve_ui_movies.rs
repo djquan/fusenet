@@ -1399,8 +1399,23 @@ async fn local_download_history_only_breaks_ties_when_enabled_and_explains_the_c
     let endpoint = "/system/release-history";
     let status = world.page("/system/status").await;
     assert!(status.contains(endpoint), "missing preference in System");
+    let no_token = Req::post(endpoint)
+        .cookie(&world.visit.session)
+        .header("Origin", &format!("http://{}", world.stack.serve.addr))
+        .form(&[("enabled", "1")]);
+    assert_eq!(world.stack.serve.send(&no_token).await.status, 403);
+    let foreign = Req::post(endpoint)
+        .cookie(&world.visit.session)
+        .header("Origin", "http://elsewhere.example")
+        .form(&[("enabled", "1"), ("csrf", &world.visit.token)]);
+    assert_eq!(world.stack.serve.send(&foreign).await.status, 403);
+    let duplicate = world
+        .form(endpoint, &[("enabled", "0"), ("enabled", "1")])
+        .await;
+    assert_eq!(duplicate.status, 400);
     let wrong = world.form(endpoint, &[("enabled", "sometimes")]).await;
     assert_eq!(wrong.status, 400);
+    preferred(&compare().await, "FAULTY");
     let response = world.form(endpoint, &[("enabled", "1")]).await;
     assert_eq!(response.status, 303, "{}", response.text());
     let after = compare().await;
