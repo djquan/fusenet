@@ -2,7 +2,8 @@
 
 ## Check a backup news server
 
-Open **System → Status → News servers → Article delivery**. The table covers
+Open **System → Status → News servers → Article delivery**. The
+**Performance** link in **Settings → Servers** goes to the same section. The table covers
 today and the previous 29 UTC days. It uses the answers Fusenet already
 received, so viewing the table costs no extra requests.
 
@@ -31,6 +32,7 @@ and `is_backup` per server.
 ## Compare indexers
 
 Open **System → Status → Indexer performance → Compare indexers**.
+The **Performance** link in **Settings → Indexers** also leads here.
 Searches include feed requests. The NZB columns count fetches from the
 indexer. A successful fetch can still lead to an incomplete download.
 
