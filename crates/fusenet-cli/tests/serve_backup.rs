@@ -578,3 +578,33 @@ async fn offline_verification_refuses_incomplete_sets_links_and_unreadable_setti
         std::fs::write(path, saved).unwrap();
     }
 }
+
+#[tokio::test]
+async fn backup_checks_the_end_of_a_large_nzb_and_never_publishes_a_damaged_copy() {
+    let serve = Serve::start("backup-stream", Opts::default()).await;
+    let mut data = nzb("large", None);
+    data.extend_from_slice(b"<!--");
+    data.extend(std::iter::repeat_n(b'x', 512 * 1024 + 17));
+    data.extend_from_slice(b"-->");
+    let added = upload(
+        &serve,
+        "mode=addfile",
+        &serve.key("nzb_key"),
+        &[("name", "Large.nzb", &data)],
+    )
+    .await;
+    assert!(added.get("status").bool(), "{added:?}");
+    let dir = made(&call(&serve, "mode=config&name=create_backup").await.text());
+    let name = &names(&dir.join("nzb"))[0];
+    let copy = dir.join("nzb").join(name);
+    assert_eq!(std::fs::read(&copy).unwrap(), data);
+    assert_eq!(verify_backup(&dir)["queued_nzbs"], 1);
+    let last = data.len() - 4;
+    data[last] = b'y';
+    std::fs::write(&copy, &data).unwrap();
+    assert_eq!(verify_backup(&dir)["error"], "queue");
+    std::fs::write(serve.data_dir().join("nzb").join(name), &data).unwrap();
+    let failed = call(&serve, "mode=config&name=create_backup").await;
+    assert_eq!(failed.text(), FAILED);
+    assert_eq!(names(&backups(&serve)).len(), 1);
+}
