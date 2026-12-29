@@ -1056,6 +1056,20 @@ mod tests {
     }
 
     #[test]
+    fn newly_missing_articles_move_only_the_numbers_even_without_a_rate() {
+        let rows = [active(1, 10_000)];
+        let mut view = running(1, 2_500, 0);
+        let before = state(&rows, &view, true);
+        view.jobs[0].segments_missing = 17;
+        let after = state(&rows, &view, true);
+        let delta = diff(&before, &after);
+        assert_eq!(delta.structure, Structure::Same);
+        assert_eq!(delta.moved, [0]);
+        assert_eq!(after.rows[0].speed_text(), "");
+        assert_eq!(after.rows[0].rev(), before.rows[0].rev());
+    }
+
+    #[test]
     fn a_downloading_job_with_no_speed_yet_says_starting_and_has_no_time_left() {
         let rows = [active(1, 10_000)];
         let queue = state(&rows, &running(1, 0, 0), true);
