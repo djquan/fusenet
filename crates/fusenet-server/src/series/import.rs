@@ -404,22 +404,14 @@ fn target(
             return Ok(Some(path.clone()));
         }
     }
-    let custom = plan.format.as_ref().and_then(|pattern| {
-        let title = titles
-            .iter()
-            .filter_map(|title| fusenet::folder_name(title))
-            .collect::<Vec<_>>()
-            .join(" + ");
-        pattern
-            .render(&[
-                ("series", folder),
-                ("title", &title),
-                ("episode", &code),
-                ("season", &format!("{:02}", first.season)),
-                ("quality", &plan.quality.to_string()),
-            ])
-            .filter(|stem| numbered_part(stem, folder).starts_with(&code))
-    });
+    let custom = custom_stem(
+        plan.format.as_ref(),
+        folder,
+        &titles,
+        first.season,
+        &code,
+        plan.quality,
+    );
     for copy in 1..=if is_beside { NAMES_TRIED } else { 1 } {
         let name = if let Some(stem) = &custom {
             format!("{stem}{}.{}", copy_mark(copy), video.extension)
@@ -603,8 +595,33 @@ fn covers<'a>(season: u16, episodes: &[u16], parts: &'a [Part]) -> Option<Vec<&'
     (!covered.is_empty()).then_some(covered)
 }
 
+pub(crate) fn custom_stem(
+    format: Option<&fusenet::NamePattern>,
+    folder: &str,
+    titles: &[&str],
+    season: u16,
+    code: &str,
+    quality: Quality,
+) -> Option<String> {
+    let pattern = format?;
+    let title = titles
+        .iter()
+        .filter_map(|title| fusenet::folder_name(title))
+        .collect::<Vec<_>>()
+        .join(" + ");
+    pattern
+        .render(&[
+            ("series", folder),
+            ("title", &title),
+            ("episode", code),
+            ("season", &format!("{season:02}")),
+            ("quality", &quality.to_string()),
+        ])
+        .filter(|stem| numbered_part(stem, folder).starts_with(code))
+}
+
 /// `Season 01`.
-pub(super) fn season_folder(season: u16) -> String {
+pub(crate) fn season_folder(season: u16) -> String {
     format!("Season {season:02}")
 }
 
@@ -614,7 +631,7 @@ pub(super) fn season_folder(season: u16) -> String {
 /// the whole name are made safe and short enough as a folder's name is (`fusenet::folder_name`):
 /// the show is cut before the title when the name is too long, and a title that has no room is
 /// left out. The second `copy` of a name has ` (2)` before its quality.
-pub(super) fn target_name(
+pub(crate) fn target_name(
     folder: &str,
     season: u16,
     numbers: &[u16],

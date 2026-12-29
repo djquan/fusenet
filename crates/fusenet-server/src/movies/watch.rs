@@ -50,8 +50,6 @@ pub struct Watch {
     /// The warnings already written, so that one that meets the same trouble again does not write
     /// it again.
     said: Mutex<Said>,
-    /// Held while jobs are settled, which both loops of [`run`](Self::run) do.
-    settling: tokio::sync::Mutex<()>,
 }
 
 /// What the steps keep from one to the next.
@@ -85,7 +83,6 @@ impl Watch {
             app,
             tick: TICK,
             said: Mutex::default(),
-            settling: tokio::sync::Mutex::default(),
         }
     }
 
@@ -196,8 +193,16 @@ impl Watch {
     /// that the user took away. Then the files that gave way to those of an import leave the
     /// library.
     async fn settle(&self) -> Result<(), Stopped> {
-        let _alone = self.settling.lock().await;
         let store = self.app.store();
+        let kind = crate::store::LibraryKind::Movies;
+        let _alone = store.filing(kind).await;
+        if crate::collect::manual::resume(&self.app, kind)
+            .await
+            .reached("finish an interrupted manual import")?
+            .is_none()
+        {
+            return Ok(());
+        }
         let grabs = store.live_movie_grabs().await;
         let grabs = grabs.reached("read the grabs of the movies")?;
         let now = self.now();
@@ -288,7 +293,7 @@ impl Watch {
         };
         if !there {
             let away = import::ImportError::Library(library);
-            return self.failed_import(grab, &away).await;
+            return self.failed_import(grab, storage, &away).await;
         }
         let Some(mut taken) = leaving(self.app.store(), &library).await? else {
             return Ok(());
@@ -308,25 +313,14 @@ impl Watch {
             )
         });
         let snapshot = self.app.snapshot();
-        let stem = snapshot
-            .settings
-            .downloads
-            .movie_format
-            .as_ref()
-            .and_then(|pattern| {
-                pattern.render(&[
-                    ("movie", &movie.folder),
-                    ("title", &movie.title),
-                    (
-                        "year",
-                        &movie
-                            .year
-                            .map_or_else(|| "unknown".to_owned(), |year| year.to_string()),
-                    ),
-                    ("tmdb", &movie.tmdb.to_string()),
-                    ("quality", &grab.picture.quality.to_string()),
-                ])
-            });
+        let stem = import::custom_stem(
+            snapshot.settings.downloads.movie_format.as_ref(),
+            &movie.folder,
+            &movie.title,
+            movie.year,
+            movie.tmdb,
+            grab.picture.quality,
+        );
         let plan = Plan {
             stem,
             library,
@@ -352,8 +346,8 @@ impl Watch {
         });
         let imported = match import.await {
             Ok(Ok(imported)) => imported,
-            Ok(Err(error)) => return self.failed_import(grab, &error).await,
-            Err(error) => return self.failed_import(grab, &error).await,
+            Ok(Err(error)) => return self.failed_import(grab, storage, &error).await,
+            Err(error) => return self.failed_import(grab, storage, &error).await,
         };
         if let Some(MovieEnd::Filed { .. }) = &imported.end {
             let noted = found.note(self.app.store()).await;
@@ -381,8 +375,10 @@ impl Watch {
     async fn failed_import(
         &self,
         grab: &MovieGrab,
+        storage: &Path,
         error: &(dyn std::fmt::Display + Sync),
     ) -> Result<(), Stopped> {
+        crate::collect::manual::offer(self.app.store(), &grab.nzo_id, storage).await?;
         let next_try = Timestamp::from_secs(self.now().secs() + import_wait(grab.tries));
         self.app
             .store()

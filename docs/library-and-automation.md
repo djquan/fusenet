@@ -2,7 +2,7 @@
 
 ## Upgrade an existing server
 
-This version uses database schema 38. After the upgrade, older unarchived failures can appear in **Needs attention** even if you already viewed History. On the first start with an older, populated database, the server saves a copy of the database and its settings under `backups/` in the data directory before it migrates. The startup log gives the backup path. Protect these copies because they can contain credentials. Use a real directory for `backups/`. If that path is a symlink, backups and upgrades stop before writing through it.
+This version uses database schema 39. After the upgrade, older unarchived failures can appear in **Needs attention** even if you already viewed History. On the first start with an older, populated database, the server saves a copy of the database and its settings under `backups/` in the data directory before it migrates. The startup log gives the backup path. Protect these copies because they can contain credentials. Use a real directory for `backups/`. If that path is a symlink, backups and upgrades stop before writing through it.
 
 ## Make and check a backup
 

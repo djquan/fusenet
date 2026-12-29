@@ -1,6 +1,8 @@
 //! The files of an import: the videos of a finished job, and putting one in a library without ever
 //! replacing another. Everything here is blocking file work, and none of it reads the database.
 
+pub(crate) mod entry;
+
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader};

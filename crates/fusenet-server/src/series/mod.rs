@@ -25,7 +25,7 @@
 mod add;
 mod error;
 mod hunt;
-mod import;
+pub(crate) mod import;
 mod model;
 mod pick;
 mod request;

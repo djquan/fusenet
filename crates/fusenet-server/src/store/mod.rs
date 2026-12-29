@@ -29,6 +29,7 @@ mod indexers;
 mod job;
 mod library;
 mod lock;
+pub(crate) mod manual;
 mod marks;
 mod media;
 mod meta;
@@ -156,6 +157,8 @@ struct Inner {
     readers: Readers,
     counters: Arc<Counters>,
     retiring: Mutex<Said>,
+    filing_series: Mutex<()>,
+    filing_movies: Mutex<()>,
     /// The counts of every event, which the reads of them keep up to date.
     counted: Arc<std::sync::Mutex<events::Counted>>,
     /// The counts of history since it last changed.
@@ -198,6 +201,8 @@ impl Store {
                 readers,
                 counters,
                 retiring: Mutex::default(),
+                filing_series: Mutex::default(),
+                filing_movies: Mutex::default(),
                 counted: Arc::default(),
                 kept: Arc::default(),
             }),

@@ -12,6 +12,7 @@
 pub mod library;
 pub mod log;
 pub mod orphans;
+pub mod recover;
 pub mod storage;
 
 use askama::Template;

@@ -44,6 +44,7 @@ pub enum Page {
     SystemOrphans,
     /// System, Library health: inspect the files of one selected root.
     SystemLibrary,
+    SystemRecover,
     /// System, Storage: forecast the queue, measure folders and review leftovers.
     SystemStorage,
     /// A path of row 15 that is no page.
@@ -60,6 +61,7 @@ fn sub_page(nav: Nav, name: &str) -> Page {
         (Nav::System, "status") => Page::System,
         (Nav::System, "storage") => Page::SystemStorage,
         (Nav::System, "library") => Page::SystemLibrary,
+        (Nav::System, "recover") => Page::SystemRecover,
         (Nav::System, "log") => Page::SystemLog,
         (Nav::System, "log/download") => Page::SystemLogDownload,
         (Nav::System, "orphans") => Page::SystemOrphans,

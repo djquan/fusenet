@@ -24,7 +24,7 @@ mod add;
 mod discovery;
 mod error;
 mod hunt;
-mod import;
+pub(crate) mod import;
 mod pick;
 mod request;
 mod tmdb;

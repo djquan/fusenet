@@ -1,0 +1,341 @@
+//! Manual import takes one recorded video from a completed library job.
+//! The preview and confirmation build the same path from the catalogue.
+//! A committed request bridges the no-replace move and the catalogue write.
+
+use std::ffi::OsStr;
+use std::io;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+
+use rustix::fs::{AtFlags, statat, unlinkat};
+use rustix::io::Errno;
+use sha2::{Digest, Sha256};
+
+use super::files::entry::{Entry, identity};
+use super::files::{list_videos, video_extension};
+use super::step::{Reach, Stopped};
+use super::{INCOMING, Library, REPLACED};
+use crate::app::AppState;
+use crate::domain::NzoId;
+use crate::store::manual::{Candidate, Request, Source, Target};
+use crate::store::{LibraryKind, Store, StoreError};
+
+const MAX_CANDIDATES: usize = 512;
+
+fn incoming(folder: &Path) -> bool {
+    folder.is_absolute()
+        && folder.parent().and_then(Path::file_name) == Some(OsStr::new(INCOMING))
+        && folder.file_name().is_some_and(|name| name != REPLACED)
+}
+
+fn candidates(folder: &Path) -> io::Result<Vec<Candidate>> {
+    if !incoming(folder) {
+        return Ok(Vec::new());
+    }
+    let mut candidates = Vec::new();
+    for video in list_videos(folder)?.videos {
+        let Ok(path) = video.path.strip_prefix(folder) else {
+            continue;
+        };
+        if path.to_str().is_none() || video.size == 0 {
+            continue;
+        }
+        let Ok(entry) = Entry::checked(folder, path, false) else {
+            continue;
+        };
+        let Ok(meta) = entry.info() else { continue };
+        if meta.nlink() == 1 && meta.len() == video.size {
+            candidates.push(Candidate {
+                path: path.to_owned(),
+                size: video.size,
+                identity: identity(&meta),
+            });
+            if candidates.len() == MAX_CANDIDATES {
+                break;
+            }
+        }
+    }
+    Ok(candidates)
+}
+
+/// Capture before the watcher records the failure. The two writes can be
+/// repeated after a crash. Only a recorded failure makes an offer visible.
+pub(crate) async fn offer(store: &Store, job: &NzoId, folder: &Path) -> Result<(), Stopped> {
+    let folder = folder.to_owned();
+    match tokio::task::spawn_blocking(move || candidates(&folder)).await {
+        Ok(Ok(videos)) if !videos.is_empty() => {
+            store
+                .offer_videos(job.clone(), videos)
+                .await
+                .reached("remember videos for manual import")?;
+        }
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => tracing::warn!(%error, "could not look for unfiled videos"),
+        Err(error) => tracing::warn!(%error, "could not list unfiled videos"),
+    }
+    Ok(())
+}
+
+#[derive(Clone)]
+pub(crate) struct Plan {
+    pub from: Source,
+    pub to: Target,
+    pub request: Request,
+    pub path: String,
+    pub library: Library,
+}
+
+fn file_name(app: &AppState, from: &Source, to: &Target, video: &Candidate) -> Option<String> {
+    let extension = video_extension(&video.path)?;
+    let folder = fusenet::folder_name(&to.folder).filter(|safe| safe == &to.folder)?;
+    if folder == INCOMING {
+        return None;
+    }
+    let quality = from.quality.parse().ok()?;
+    let snapshot = app.snapshot();
+    let downloads = &snapshot.settings.downloads;
+    let path = if let Some(ep) = &to.episode {
+        use crate::series::import::{custom_stem, season_folder, target_name};
+        let code = format!("S{:02}E{:02}", ep.season, ep.number);
+        let titles = [ep.title.as_str()];
+        let name = match custom_stem(
+            downloads.episode_format.as_ref(),
+            &folder,
+            &titles,
+            ep.season,
+            &code,
+            quality,
+        ) {
+            Some(stem) => format!("{stem}.{extension}"),
+            None => target_name(
+                &folder,
+                ep.season,
+                &[ep.number],
+                &titles,
+                quality,
+                extension,
+                1,
+            ),
+        };
+        PathBuf::from(folder)
+            .join(season_folder(ep.season))
+            .join(name)
+    } else {
+        use crate::movies::import::{custom_stem, movie_path};
+        let stem = custom_stem(
+            downloads.movie_format.as_ref(),
+            &folder,
+            &to.title,
+            to.year,
+            to.tmdb?,
+            quality,
+        );
+        movie_path(stem.as_deref(), &folder, quality, extension, 1)
+    };
+    path.to_str().map(str::to_owned)
+}
+
+pub(crate) async fn plan(
+    app: &AppState,
+    from: Source,
+    video: usize,
+    target: String,
+) -> Result<Option<Plan>, StoreError> {
+    let Some(candidate) = from.videos.get(video) else {
+        return Ok(None);
+    };
+    if !incoming(&from.storage) {
+        return Ok(None);
+    }
+    let store = app.store();
+    let Some(to) = store
+        .import_target(from.job.clone(), target.clone())
+        .await?
+    else {
+        return Ok(None);
+    };
+    let Some(path) = file_name(app, &from, &to, candidate) else {
+        return Ok(None);
+    };
+    let library = match to.kind() {
+        LibraryKind::Series => app.series().library(),
+        LibraryKind::Movies => app.movies().library(),
+    }
+    .for_title(store, to.id)
+    .await?;
+    if !library.can_scan(store, to.root).await? {
+        return Ok(None);
+    }
+    let bytes = serde_json::to_vec(&(
+        from.job.as_str(),
+        &from.storage,
+        candidate,
+        &from.release,
+        &from.quality,
+        from.revision,
+        &to,
+        library.root(),
+        &path,
+    ))
+    .map_err(io::Error::other)?;
+    let check = Sha256::digest(bytes)
+        .iter()
+        .map(|n| format!("{n:02x}"))
+        .collect();
+    Ok(Some(Plan {
+        from,
+        to,
+        path,
+        library,
+        request: Request {
+            video,
+            target,
+            check,
+        },
+    }))
+}
+
+impl Plan {
+    pub(crate) fn chosen(&self) -> &Candidate {
+        &self.from.videos[self.request.video]
+    }
+
+    fn source(&self) -> io::Result<Entry<'_>> {
+        Entry::checked(&self.from.storage, &self.chosen().path, false)
+    }
+
+    fn destination(&self, make: bool) -> io::Result<Entry<'_>> {
+        Entry::checked(self.library.root(), Path::new(&self.path), make)
+    }
+
+    /// No directory creation and no following links on a preview.
+    fn check(&self) -> io::Result<bool> {
+        let file = self.source()?.info()?;
+        if file.nlink() != 1 || identity(&file) != self.chosen().identity {
+            return Ok(false);
+        }
+        let to = match self.destination(false) {
+            Ok(to) => to,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(true),
+            Err(e) => return Err(e),
+        };
+        Ok(matches!(
+            statat(&to.folder, to.name, AtFlags::SYMLINK_NOFOLLOW),
+            Err(Errno::NOENT)
+        ))
+    }
+
+    pub(crate) async fn available(&self) -> bool {
+        let check = self.clone();
+        matches!(
+            tokio::task::spawn_blocking(move || check.check()).await,
+            Ok(Ok(true))
+        )
+    }
+
+    fn place(&self, resume: bool) -> io::Result<bool> {
+        let from = self.source()?;
+        let stamp = &self.chosen().identity;
+        let to = self.destination(true)?;
+        if resume && to.moved_here(stamp) {
+            // A filesystem without no-replace rename can leave a second name.
+            match from.info() {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Ok(info) if info.nlink() == 2 && from.moved_here(stamp) => {
+                    unlinkat(&from.folder, from.name, AtFlags::empty())?;
+                }
+                _ => return Ok(false),
+            }
+        } else {
+            if identity(&from.info()?) != *stamp {
+                return Ok(false);
+            }
+            from.publish(&to)?;
+            crash_point!("after_manual_move");
+        }
+        to.sync_folder()?;
+        Ok(self.destination(false)?.moved_here(stamp))
+    }
+}
+
+pub(crate) async fn apply(
+    app: AppState,
+    job: NzoId,
+    request: Request,
+) -> Result<Option<Target>, StoreError> {
+    // Keep the turn until the blocking move and the commit are both over,
+    // even when the browser has gone away.
+    tokio::spawn(async move {
+        let store = app.store();
+        let Some(original) = store.unfiled_job(job.clone()).await? else {
+            return Ok(None);
+        };
+        let _alone = store.filing(original.kind).await;
+        let Some(current) = store.unfiled_job(job).await? else {
+            return Ok(None);
+        };
+        let Some(plan) = plan(&app, current, request.video, request.target.clone()).await? else {
+            return Ok(None);
+        };
+        if plan.request != request || !plan.available().await {
+            return Ok(None);
+        }
+        if !store
+            .begin_import(
+                plan.from.clone(),
+                plan.to.clone(),
+                plan.path.clone(),
+                request,
+            )
+            .await?
+        {
+            return Ok(None);
+        }
+        crash_point!("after_manual_claim");
+        commit(&app, plan, false).await
+    })
+    .await
+    .map_err(io::Error::other)?
+}
+
+async fn commit(app: &AppState, plan: Plan, resume: bool) -> Result<Option<Target>, StoreError> {
+    let store = app.store();
+    let check = plan.clone();
+    let moved = tokio::task::spawn_blocking(move || check.place(resume))
+        .await
+        .map_err(io::Error::other)?;
+    let job = plan.from.job.clone();
+    match moved {
+        Ok(true) => {
+            plan.library.note(store).await?;
+            let now = app.indexers().clock().now();
+            if store
+                .finish_import(plan.from, plan.to.clone(), plan.path, plan.request, now)
+                .await?
+            {
+                return Ok(Some(plan.to));
+            }
+        }
+        Ok(false) => {}
+        Err(error) => tracing::warn!(%job, %error,"could not place the selected video"),
+    }
+    store.cancel_import(job).await?;
+    Ok(None)
+}
+
+/// The watcher owns the filing turn. Resolve interrupted confirmations
+/// before it reads the live grabs and retries any deferred imports.
+pub(crate) async fn resume(app: &AppState, kind: LibraryKind) -> Result<(), StoreError> {
+    let store = app.store();
+    for (job, request) in store.pending_imports(kind).await? {
+        if let Some(from) = store.unfiled_job(job.clone()).await?
+            && let Some(plan) = plan(app, from, request.video, request.target.clone()).await?
+            && plan.request == request
+        {
+            commit(app, plan, true).await?;
+        } else {
+            store.cancel_import(job).await?;
+        }
+    }
+    Ok(())
+}
