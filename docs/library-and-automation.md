@@ -42,6 +42,13 @@ follow the file list below.
 
 ## Restore a backup
 
+If the server is running, open **Settings → Downloads → Backups** to
+[verify and restore a compatible copy](backup-restore.md). The preview
+checks compatibility and shows what will change. Restoring ends sessions
+and creates a rollback backup. It leaves media files in place.
+
+### Offline recovery and version rollback
+
 For a rollback, choose the snapshot taken immediately before the upgrade. A backup made by the newer version can already contain a schema the older version cannot read.
 
 Fusenet needs the configured settings file to make a backup. If `secrets.toml` is a symbolic link, its target must also be readable. Restore access to these files before retrying a failed backup or upgrade.
@@ -141,6 +148,10 @@ indexer to become available. A feed can find a release sooner. Older imports
 without a recorded filing decision show **Completed**.
 
 ## Bring in existing files
+
+To check an established library, use [Library health](library-health.md).
+To reverse an individual file replacement during the retention period,
+see [Undo a movie or episode upgrade](undo-upgrades.md).
 
 1. Open **Settings → Import**. Use the existing series or movie folder, or register an additional root with an absolute path. For Docker, use the path inside the container and mount the folder there.
 2. Preview the root. Each page shows up to eight folders. Check the suggested TVmaze or TMDB match and select the titles to import. You can search again with a different title.

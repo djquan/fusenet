@@ -691,6 +691,13 @@ SABnzbd API keeps its existing password fields.
 
 ### The History page
 
+On an inner phone screen, one open job can sit beside the list. The native
+disclosure stays in the DOM through a resize. The **Newer** and **Older**
+controls stay on the current page. An alert or job linked to a watched
+title also opens its Activity timeline. The read in `store/activity.rs`
+joins the latest searches and grabs in one snapshot. Search samples keep
+up to three redacted examples under the same retention as their search.
+
 Links to `/history?job=<id>#job-<id>` select the correct tab and page and open the job details. The store counts newer rows in the same snapshot it uses to fetch the page. The live list follows the target across page boundaries and respects a panel the reader has closed.
 
 `GET /history` reads one page of `store.history` through the filters of the address (`search`, `category`, `failed=1`, `archived=1`, `page`), 50 rows at a time, newest first: the order of `mode=history`, and the same query, but for Find. Find means the same here as on the Queue and on Search: every word is somewhere in the name, in any order and case (`HistoryQuery::words`), where the API's `search` is one text (`HistoryQuery::search`). The rows are finished jobs only. A job in its server step (verifying, repairing, extracting, moving) is on the Queue page, as it is there while the engine downloads it, and comes here when it ends. A page past the last is the last, a category that is no name matches nothing, and anything else that makes no sense reads as the default. The form is a plain `GET` that htmx upgrades: on submit or change it fetches the address, swaps `#history-results` (`hx-select` of the full page, so the answer to a history-restore request is a page too) and pushes the address.
@@ -1252,7 +1259,8 @@ What is sent again, and what is not:
 - Webhook, Discord, Telegram and Plex retry a timeout, HTTP 429 or a server error. Other refusals, including redirects, end the delivery.
 - Pushover gives up a 4xx at once, a used-up month (429) included: Pushover blocks an address that repeats them. A 5xx, no answer, and an answer that is not Pushover's are tried again after 1 minute, 5, 30 and 2 hours.
 - A destination that does not answer is left until the next step. The others are not kept waiting, and its other messages spend no try.
-- A destination is sent what is routed while it is on. What waits for it when it is turned off is forgotten, and so is a message about something more than a day ago, which waits only when fusenet did not run. So a destination that is turned on after a week is not sent the week.
+- A destination with `unresolved_only = true` waits another five minutes for failures. The deadline is stored in the outbox. Each attempt checks pending failures and no-video holds again. Discarding a stale message leaves the previous transport status alone.
+- The sender checks the selected events again before delivery. A destination is sent what is routed while it is on. What waits for it when it is turned off is forgotten, and so is a message about something more than a day ago, which waits only when fusenet did not run. So a destination that is turned on after a week is not sent the week.
 - A message that was given up shows on the destination's row and under Needs attention, until one arrives, a row's Test arrives, or the destination is changed.
 
 What counts as stopped:

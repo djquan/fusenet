@@ -176,6 +176,9 @@ The prefixes in use are `Tests:`, `Benchmarks:`, `Docs:` and `Journeys:` (the `v
 | [`docs/seerr.md`](docs/seerr.md) | Connecting Seerr to `fusenet serve`: what goes in each field, what a request does, and why one fails |
 | [`docs/benchmarks.md`](docs/benchmarks.md) | How to run the benchmark suite, the current baseline, the history |
 | [`docs/library-and-automation.md`](docs/library-and-automation.md) | Library migration, monitoring, discovery, profiles, RSS subscriptions, scheduled limits and backups |
+| [`docs/backup-restore.md`](docs/backup-restore.md) | Browser restore, checks and rollback |
+| [`docs/library-health.md`](docs/library-health.md) | Library checks, repair previews, disk estimates and cleanup |
+| [`docs/undo-upgrades.md`](docs/undo-upgrades.md) | Restoring retained videos and eligibility checks |
 | [`docs/features/plan.md`](docs/features/plan.md) | The plan of movies, notifications, upgrades, the home page, the calendar feed, daily shows and anime. `lanes.md` says who builds what |
 | [`docs/web-server/plan.md`](docs/web-server/plan.md) | The build plan for `fusenet serve`, a SABnzbd- and Prowlarr-compatible server. Built milestone by milestone; `crates/fusenet-server/README.md` says what exists. `spikes.md`, `research/` and `reviews/` are its evidence |
 | [`fixtures/README.md`](fixtures/README.md) | Every fixture's provenance and how to regenerate it |
