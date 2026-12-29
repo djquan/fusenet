@@ -2432,11 +2432,10 @@ async fn navigation_and_common_actions_can_use_spanish_per_url_base_without_chan
             true
         );
     }
-    browser
-        .eval("document.body.addEventListener('htmx:load', () => { if (document.querySelector('[data-backup-now]')) window.backupLoaded = true; })")
-        .await;
     browser.click("#automation button:not([formaction])").await;
-    browser.wait_for("window.backupLoaded === true", 15).await;
+    browser
+        .wait_for("!!document.querySelector('[data-backup-now]')", 15)
+        .await;
     assert_eq!(
         texts(&browser, "[data-backup-now]").await,
         ["Crear copia ahora"]

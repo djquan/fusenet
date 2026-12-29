@@ -37,6 +37,8 @@
     Details: 'Detalles', Keep: 'Conservar', Replace: 'Reemplazar', Grab: 'Descargar',
     Copy: 'Copiar', Clear: 'Borrar', Test: 'Probar', Restart: 'Reiniciar', Filters: 'Filtros',
     'Media info': 'Información multimedia', 'Log out': 'Cerrar sesión',
+    'Search similar': 'Buscar similares', 'Check availability': 'Comprobar disponibilidad',
+    'Back up now': 'Crear copia ahora', 'Run script again': 'Repetir script', Dismiss: 'Descartar',
     'Add server': 'Añadir servidor', 'Add indexer': 'Añadir indexador',
     'Add category': 'Añadir categoría', 'Add movie': 'Añadir película', 'Add series': 'Añadir serie',
     'Test connection': 'Probar conexión', 'Reload config': 'Recargar configuración',
