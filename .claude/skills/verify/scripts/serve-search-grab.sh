@@ -181,10 +181,21 @@ expect "each row has a Grab and a menu that grabs into another category" \
 sab 'mode=pause' > /dev/null
 b_eval "$(row_of 'Show.S01E02').querySelector('[data-peek]').click(); true" > /dev/null
 expect "both indexers appear beside the selected release" \
-  b_wait "document.querySelector('#reader[data-side] dl')?.textContent.includes('Dup · Fake')" 20
+  b_wait "(() => {
+    const detail = document.querySelector('#reader');
+    const row = $(row_of 'Show.S01E02');
+    return detail?.querySelector('dl').innerText.includes('Dup · Fake') &&
+      row.getBoundingClientRect().right <= detail.getBoundingClientRect().left + 1;
+  })()" 20
 b_viewport 344 770 true > /dev/null
 expect "folding keeps the same release on the cover" \
-  b_wait "document.querySelector('#reader:not([data-side]) h2')?.textContent === $(row_of 'Show.S01E02').querySelector('[data-f=title]').textContent" 20
+  b_wait "(() => {
+    const detail = document.querySelector('#reader');
+    const title = $(row_of 'Show.S01E02').querySelector('[data-f=title]');
+    return detail?.querySelector('h2').textContent === title.textContent &&
+      getComputedStyle(detail).position === 'fixed' &&
+      title.getBoundingClientRect().bottom <= detail.getBoundingClientRect().top + 1;
+  })()" 20
 b_click '#reader [data-act=grab]' > /dev/null
 expect "the row says Queued after one click (the queue is paused)" b_wait "$(row_of 'Show.S01E02')?.querySelector('[data-f=mark]')?.textContent === 'Queued'" 20
 expect "the tray follows the job the row queued" b_wait "document.querySelector('#reader a[href*=\"/queue#job-\"]') !== null" 20
