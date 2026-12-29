@@ -2121,3 +2121,55 @@ async fn an_episode_that_goes_on_failing_is_told_of_once_and_again_when_it_was_f
     }
     assert_eq!(told(&rig), after, "and is told of once");
 }
+
+#[tokio::test]
+async fn a_zero_weekly_replacement_limit_holds_only_the_failed_episodes_for_seven_days() {
+    let rig = rig();
+    let id = rig.add(three(1, "Show"), Monitor::All).await;
+    let ids: Vec<_> = rig.episodes(id).await.iter().map(|e| e.4).collect();
+    rig.store.set_meta(fusenet_server::store::MetaKey::Automation,
+        r#"{"period":"month","quota":"","windows":[],"providers":{},"backup":"","replacements":0}"#).await.unwrap();
+    let initial = rig.store.queued_series_searches(10).await.unwrap();
+    assert_eq!(initial.len(), 1);
+    rig.store
+        .finish_series_search(initial[0].id, at(9_999), 1, None)
+        .await
+        .unwrap();
+    let job = nzo();
+    rig.store
+        .record_series_grab(&job, grab(id, &ids[..2]))
+        .await
+        .unwrap();
+    rig.store
+        .settle_series_grab(
+            &job,
+            at(10_000),
+            Settlement {
+                block: Some(no_video("S01E01")),
+                ..Settlement::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        rig.store
+            .held_series_episodes(id, at(10_000))
+            .await
+            .unwrap(),
+        ids[..2].iter().copied().collect()
+    );
+    assert!(
+        rig.store
+            .queued_series_searches(10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        rig.store
+            .held_series_episodes(id, at(10_000 + 7 * 86400))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}

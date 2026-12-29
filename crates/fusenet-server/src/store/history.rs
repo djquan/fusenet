@@ -393,7 +393,7 @@ pub struct PendingFailures {
     pub total: usize,
 }
 
-const PENDING: &str = "phase = 'finished' AND outcome = 'failed' AND archived = 0 \
+pub(super) const PENDING: &str = "phase = 'finished' AND outcome = 'failed' AND archived = 0 \
                        AND dismissed_failure IS NOT finished";
 
 pub(super) fn pending(

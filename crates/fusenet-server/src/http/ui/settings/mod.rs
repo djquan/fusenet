@@ -18,6 +18,7 @@
 
 mod apps;
 mod automation;
+pub(super) mod backups;
 mod bulk;
 mod categories;
 mod downloads;
@@ -100,6 +101,8 @@ impl Which {
 pub enum Action {
     Automation(bool),
     Backup,
+    VerifyBackup,
+    Restore,
     Bulk(bool),
     Rss,
     Scan(bool),
@@ -125,6 +128,8 @@ pub fn parse(path: &str) -> Option<Action> {
         ["servers", rest @ ..] => servers::parse(rest).map(Action::Servers),
         ["categories", rest @ ..] => categories::parse(rest).map(Action::Categories),
         ["downloads", "backup"] => Some(Action::Backup),
+        ["downloads", "backups", "verify"] => Some(Action::VerifyBackup),
+        ["downloads", "backups", "restore"] => Some(Action::Restore),
         ["downloads", "automation"] => Some(Action::Automation(false)),
         ["downloads", "schedule"] => Some(Action::Automation(true)),
         ["downloads", "rss"] => Some(Action::Rss),
@@ -183,7 +188,11 @@ pub fn tabs(base: &str, section: &str, table: &[&str], current: &str) -> Vec<Tab
     table
         .iter()
         .map(|name| {
-            let mut label = (*name).to_owned();
+            let mut label = if section == "system" && *name == "library" {
+                "Library health".to_owned()
+            } else {
+                (*name).to_owned()
+            };
             if let Some(first) = label.get_mut(..1) {
                 first.make_ascii_uppercase();
             }
@@ -275,7 +284,8 @@ pub async fn run(
     action: Action,
     fields: &[(String, String)],
 ) -> Response<Body> {
-    if field(fields, "reload_first") == "1"
+    if !matches!(action, Action::Restore | Action::VerifyBackup)
+        && field(fields, "reload_first") == "1"
         && let Err(error) = visit.app.writer().reload().await
     {
         tracing::warn!(%error, "the settings could not be reloaded; the old ones stay");
@@ -287,6 +297,9 @@ pub async fn run(
         Action::Downloads => downloads::run(visit, chrome, fields).await,
         Action::Series => series::run(visit, chrome, fields).await,
         Action::Backup => automation::backup(visit).await,
+        Action::VerifyBackup | Action::Restore => {
+            backups::run(visit, chrome, who, fields, action == Action::Restore).await
+        }
         Action::Automation(save) => automation::run(visit, chrome, fields, save).await,
         Action::Rss => rss::run(visit, chrome, fields).await,
         Action::Bulk(apply) => bulk::run(visit, chrome, fields, apply).await,

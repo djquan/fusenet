@@ -164,6 +164,18 @@ impl Store {
         destinations: Vec<String>,
         now: Timestamp,
     ) -> Result<bool, StoreError> {
+        let scheduled = destinations.into_iter().map(|name| (name, now)).collect();
+        self.schedule_notices(ids, told, scheduled, now).await
+    }
+
+    /// Persist the delivery time in the routing commit so a restart keeps the grace period.
+    pub(crate) async fn schedule_notices(
+        &self,
+        ids: Vec<i64>,
+        told: Option<Event>,
+        destinations: Vec<(String, Timestamp)>,
+        now: Timestamp,
+    ) -> Result<bool, StoreError> {
         self.sql(move |conn| route(conn, &ids, told.as_ref(), &destinations, now))
             .await
     }
@@ -181,6 +193,53 @@ impl Store {
     ) -> Result<Option<ClaimedMessage>, StoreError> {
         self.sql(move |conn| claim(conn, &destinations, now, most, wait))
             .await
+    }
+
+    /// Revalidate before each attempt. Dropping a message must not mark an
+    /// unreachable destination as recovered, which ending it as sent would do.
+    pub(crate) async fn unresolved(
+        &self,
+        mut message: ClaimedMessage,
+    ) -> Result<Option<ClaimedMessage>, StoreError> {
+        self.sql(move |conn| {
+            let Event::DownloadsFailed { jobs } = &mut message.event else {
+                return Ok(Some(message));
+            };
+            let mut pending = conn.prepare(&format!(
+                "SELECT EXISTS(SELECT 1 FROM job WHERE nzo_id = ?1 AND {})",
+                super::history::PENDING
+            ))?;
+            // A movie with no usable video completed successfully as a download.
+            // Its watcher keeps a separate hold until an import or a new request.
+            let mut empty = conn.prepare(
+                "SELECT EXISTS(SELECT 1 FROM movie_grab g JOIN movie m ON m.id=g.movie
+                               JOIN job j ON j.nzo_id=g.nzo_id
+                               WHERE g.nzo_id=?1 AND j.archived=0 AND m.gave_up=g.settled)",
+            )?;
+            let mut kept = Vec::new();
+            for job in jobs.drain(..) {
+                let query = if job.why.is_some() {
+                    &mut pending
+                } else {
+                    &mut empty
+                };
+                if query.query_row([&job.job], |r| r.get::<_, bool>(0))? {
+                    kept.push(job);
+                }
+            }
+            if kept.is_empty() {
+                discard(conn, message.id)?;
+                return Ok(None);
+            }
+            *jobs = kept;
+            Ok(Some(message))
+        })
+        .await
+    }
+
+    /// An opted-out event is neither a delivery nor a transport error.
+    pub(crate) async fn discard_message(&self, id: i64) -> Result<(), StoreError> {
+        self.sql(move |conn| discard(conn, id)).await
     }
 
     /// Ends a message: it was sent, or it is given up for the reason `error`.
@@ -275,11 +334,19 @@ impl Store {
     }
 }
 
+fn discard(conn: &Connection, id: i64) -> Result<(), StoreError> {
+    conn.execute(
+        "DELETE FROM notice_message WHERE id=?1 AND ended IS NULL",
+        [id],
+    )?;
+    Ok(())
+}
+
 fn route(
     conn: &Connection,
     ids: &[i64],
     told: Option<&Event>,
-    destinations: &[String],
+    destinations: &[(String, Timestamp)],
     now: Timestamp,
 ) -> Result<bool, StoreError> {
     let Some(last) = ids.iter().max() else {
@@ -308,8 +375,8 @@ fn route(
     let mut insert = conn.prepare(
         "INSERT INTO notice_message (destination, data, at, due) VALUES (?1, ?2, ?3, ?4)",
     )?;
-    for destination in destinations {
-        insert.execute(params![destination, data, at, now.secs()])?;
+    for (destination, due) in destinations {
+        insert.execute(params![destination, data, at, due.secs()])?;
     }
     Ok(true)
 }

@@ -102,6 +102,12 @@ pub fn without_password(file_name: &str) -> String {
     format!("{}{}", scan_password(stem).0, &file_name[stem.len()..])
 }
 
+/// The display copy of a release. Keep the original key for matching
+/// grabs and blocklist entries, even when reading older library records.
+pub(crate) fn display_release(title: &str) -> String {
+    blank_url_keys(&without_password(title))
+}
+
 /// What a name's password forms leave of it, and the password they held.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Named {

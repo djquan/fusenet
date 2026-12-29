@@ -209,6 +209,7 @@ struct RawDestination {
     kind: String,
     enabled: Option<bool>,
     events: Option<Vec<String>>,
+    unresolved_only: Option<bool>,
     allow_private: Option<bool>,
     api_url: Option<String>,
     server_url: Option<String>,
@@ -1144,6 +1145,7 @@ fn destinations_of(raw: Vec<RawDestination>) -> Result<Vec<Destination>, ConfigE
             name: raw.name,
             enabled: raw.enabled.unwrap_or(true),
             events,
+            unresolved_only: raw.unresolved_only.unwrap_or(false),
             transport,
         });
     }

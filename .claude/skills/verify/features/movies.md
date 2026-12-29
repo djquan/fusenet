@@ -38,3 +38,5 @@ Preconditions: `PAYLOAD="a.720p.mkv:200000 b.1080p.mkv:300000 c.1080p.mkv:310000
 - The journey takes a few seconds: each add and each Search wakes the watcher, and it looks at the jobs every 2 seconds.
 - The browser's side (the poller, the notice of a search, a phone's width) is `crates/fusenet-cli/tests/serve_ui_movies.rs`.
 - TMDB is asked again for each movie once a day, which no journey waits for: `crates/fusenet-server/tests/movies_service.rs` moves the clock.
+
+The movies journey opens **Activity** and checks the release name, import decision and next search heading.

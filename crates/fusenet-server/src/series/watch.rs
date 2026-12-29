@@ -44,7 +44,7 @@ const TICK: Duration = Duration::from_secs(60);
 const JOB_POLL: Duration = Duration::from_secs(2);
 
 /// What the warning of an episode that its blocks hold says after the show and the episode.
-const HELD: &str = "five of its releases were blocked in a week, so it is grabbed again only \
+const HELD: &str = "weekly limit reached for blocked releases, so it is grabbed again only \
                     when it is searched for";
 
 /// The watcher of the shows.

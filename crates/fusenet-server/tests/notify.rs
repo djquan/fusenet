@@ -450,3 +450,119 @@ async fn a_hook_retries_a_rate_limit_but_never_follows_a_redirect_or_quotes_a_ke
     assert_eq!(trouble.len(), 1);
     assert!(!trouble[0].1.contains(&url));
 }
+
+async fn failed_download(phone: &Phone, file: usize, name: &str) -> (NzoId, i64) {
+    let w = &phone.world;
+    w.lose(file);
+    let upload = w.dir.path().join(format!("{name}.nzb"));
+    std::fs::write(&upload, w.nzb(file)).unwrap();
+    let id = w
+        .app
+        .adder()
+        .file(
+            &w.app.snapshot(),
+            &upload,
+            &format!("{name}.nzb"),
+            &Wanted::default(),
+        )
+        .await
+        .unwrap();
+    let finished = w.failed(&id).await.finished().unwrap().secs();
+    (id, finished)
+}
+
+#[tokio::test]
+async fn unresolved_alerts_group_failures_and_recheck_after_a_restart() {
+    let files = [
+        ("One.mkv", 60_000),
+        ("Two.mkv", 60_000),
+        ("Three.mkv", 60_000),
+    ];
+    let destinations = [
+        destination("Log", "events = [\"failed\"]\ndevice = \"log\""),
+        destination("Phone", "events = [\"failed\"]\nunresolved_only = true"),
+    ]
+    .concat();
+    let mut phone = Phone::start(Spec::new(&files), &destinations).await;
+    let (id, at) = failed_download(&phone, 0, "One").await;
+    failed_download(&phone, 1, "Two").await;
+    failed_download(&phone, 2, "Three").await;
+    phone.told().await;
+    assert_eq!(phone.asked(), 1);
+    assert_eq!(phone.messages()[0].field("device"), Some("log"));
+    assert_eq!(said(&phone.messages()[0]).0, "3 downloads failed");
+    assert!(phone.world.store.dismiss_failure(&id, at).await.unwrap());
+    phone.notify = fusenet_server::notify::Notify::new(phone.world.app.clone());
+    phone.world.advance(299);
+    phone.step().await;
+    assert_eq!(phone.asked(), 1);
+    phone.world.advance(1);
+    phone.step().await;
+    assert_eq!(phone.asked(), 2);
+    let messages = phone.messages();
+    let (title, body) = said(&messages[1]);
+    assert_eq!(title, "2 downloads failed");
+    assert!(
+        body.contains("Two") && body.contains("Three") && !body.contains("One"),
+        "{body}"
+    );
+    assert_eq!(
+        body.matches("Missing articles").count(),
+        1,
+        "one reason for the group"
+    );
+    assert_eq!(
+        messages[1].field("url"),
+        Some("https://fusenet.example/system/status#health")
+    );
+    assert_eq!(phone.waiting().await, 0);
+}
+
+#[tokio::test]
+async fn unresolved_alerts_drop_a_dismissed_failure_before_a_transport_retry() {
+    let files = [("One.mkv", 60_000)];
+    let mut phone = Phone::start(
+        Spec::new(&files),
+        &destination("Phone", "unresolved_only = true"),
+    )
+    .await;
+    let (id, at) = failed_download(&phone, 0, "One").await;
+    phone.told().await;
+    assert_eq!(phone.asked(), 0);
+    phone.faults(fusenet_testserver::HttpFaults {
+        error: true,
+        ..Default::default()
+    });
+    phone.world.advance(300);
+    phone.step().await;
+    assert_eq!(phone.asked(), 1);
+    assert_eq!(phone.waiting().await, 1);
+    assert!(phone.world.store.dismiss_failure(&id, at).await.unwrap());
+    phone.faults(Default::default());
+    phone.world.advance(60);
+    phone.step().await;
+    assert_eq!(phone.asked(), 1, "nothing left to send");
+    assert_eq!(phone.waiting().await, 0);
+    assert!(phone.trouble().await.is_empty());
+}
+
+#[tokio::test]
+async fn opting_out_of_failures_during_the_grace_period_cancels_the_queued_alert() {
+    let files = [("One.mkv", 60_000)];
+    let mut phone = Phone::start(
+        Spec::new(&files),
+        &destination("Phone", "unresolved_only = true"),
+    )
+    .await;
+    failed_download(&phone, 0, "One").await;
+    phone.told().await;
+    assert_eq!(phone.waiting().await, 1);
+    phone
+        .tell(&destination("Phone", "events = [\"movie\"]"))
+        .await;
+    phone.world.advance(300);
+    phone.step().await;
+    assert_eq!(phone.asked(), 0);
+    assert_eq!(phone.waiting().await, 0);
+    assert!(phone.trouble().await.is_empty());
+}

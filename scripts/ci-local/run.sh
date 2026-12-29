@@ -49,7 +49,7 @@ test_runs=(
     "--workspace --no-fail-fast"
     "-p fusenet --features crash-points --test crash"
     "-p fusenet-server --features crash-points --test server -- crash_points:: dispatch_crash::"
-    "-p fusenet-cli --features crash-points --test cli -- serve_holds:: serve_suspend:: serve_servers:: dod::"
+    "-p fusenet-cli --features crash-points --test cli -- serve_holds:: serve_suspend:: serve_servers:: dod:: serve_ui_restore::a_crash_during_a_restore"
 )
 TEST_BUILD_BUDGET_GIB=10
 # The CPUs the tests may use: four, as the runner has (its first step prints `nproc`). The build

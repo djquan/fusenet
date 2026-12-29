@@ -2,7 +2,7 @@
 
 ## Upgrade an existing server
 
-This version uses database schema 34. After the upgrade, older unarchived failures can appear in **Needs attention** even if you already viewed History. On the first start with an older, populated database, the server saves a copy of the database and its settings under `backups/` in the data directory before it migrates. The startup log gives the backup path. Protect these copies because they can contain credentials. Use a real directory for `backups/`. If that path is a symlink, backups and upgrades stop before writing through it.
+This version uses database schema 38. After the upgrade, older unarchived failures can appear in **Needs attention** even if you already viewed History. On the first start with an older, populated database, the server saves a copy of the database and its settings under `backups/` in the data directory before it migrates. The startup log gives the backup path. Protect these copies because they can contain credentials. Use a real directory for `backups/`. If that path is a symlink, backups and upgrades stop before writing through it.
 
 ## Make and check a backup
 
@@ -42,6 +42,13 @@ follow the file list below.
 
 ## Restore a backup
 
+If the server is running, open **Settings → Downloads → Backups** to
+[verify and restore a compatible copy](backup-restore.md). The preview
+checks compatibility and shows what will change. Restoring ends sessions
+and creates a rollback backup. It leaves media files in place.
+
+### Offline recovery and version rollback
+
 For a rollback, choose the snapshot taken immediately before the upgrade. A backup made by the newer version can already contain a schema the older version cannot read.
 
 Fusenet needs the configured settings file to make a backup. If `secrets.toml` is a symbolic link, its target must also be readable. Restore access to these files before retrying a failed backup or upgrade.
@@ -77,6 +84,15 @@ in one transaction. If a write fails, the previous settings stay in effect.
 
 ## Recover a failed download
 
+For a watched movie or episode that still needs a file, the watcher blocks a failed
+release across indexers and searches for a different one. Under **Settings → Downloads
+→ Schedules, quotas and backups**, choose **Automatic alternatives** from 0 to 4.
+The default allows four alternatives after the first blocked release in a rolling
+seven days. A zero stops automatic attempts after the first block. A failed pack
+counts once for each affected episode. Removed releases, empty downloads and failed
+upgrades also count. A manual search for the movie or an individual episode can
+still proceed. Standalone downloads stay manual.
+
 Home and Queue show a live count when articles are missing. PAR2 recovery can still
 repair the job. While the download runs, **Queue → More → Search similar** opens
 a separate search and leaves the job running.
@@ -109,7 +125,33 @@ failed downloads shown on that page. New failures and other pages stay visible.
 
 Reading History leaves alerts in place. A retry, archiving or deleting the job, or a successful replacement in a watched library clears the alert. For a failed pack, all affected episodes need replacements. Downloads without a library match stay visible until you act on them.
 
+### Review jobs on a folding phone
+
+Open **History → Details**. On an inner screen with room for both panes, the
+selected job stays beside the list. Folding back puts its details under the
+same job. **Newer** and **Older** move within the current page. **Close**
+returns focus to the job. Several entries opened on a desktop stay inline.
+
+## See what happened to a title
+
+Open a movie or series and choose **Activity**. A watched download also links
+there from **Needs attention** and **History → Details**. The newest 50 events include
+searches, grabs and import decisions. Expand **Rejected** on a search to see up
+to three example releases and the rules they missed at that time. Examples
+come from the first 24 offers examined for the search. Search records expire
+after a week as new searches finish. A release links to its Queue or History
+entry while the job still exists.
+
+**Next search** shows the earliest planned check across the title, excluding
+live downloads and weekly holds. **Due** can wait for the library or an
+indexer to become available. A feed can find a release sooner. Older imports
+without a recorded filing decision show **Completed**.
+
 ## Bring in existing files
+
+To check an established library, use [Library health](library-health.md).
+To reverse an individual file replacement during the retention period,
+see [Undo a movie or episode upgrade](undo-upgrades.md).
 
 1. Open **Settings → Import**. Use the existing series or movie folder, or register an additional root with an absolute path. For Docker, use the path inside the container and mount the folder there.
 2. Preview the root. Each page shows up to eight folders. Check the suggested TVmaze or TMDB match and select the titles to import. You can search again with a different title.
@@ -167,6 +209,20 @@ In **Settings → Downloads**, configure file names and sorting for future downl
 On Linux, [extended unpacking](../crates/fusenet-cli/README.md#extended-unpacking) uses a local decoder for ZIP, 7z and nested archives. The packaged decoder handles ZIP and 7z. Encrypted single-volume RAR 4 and nested RAR require a RAR-capable decoder. See the [image requirements](../packaging/README.md).
 
 In **Settings → Notifications**, choose events for each Pushover, Discord, Telegram or webhook destination. For Plex, add one destination per library section and select the corresponding media type. A test reads the section. Filing a matching movie or episode requests a refresh.
+
+### Quiet failure notifications
+
+For any destination that receives **Failed downloads**, turn on **Only failures
+still unresolved after 5 min** (`unresolved_only = true` in its `[[notify]]`
+table). Fusenet first groups nearby failures, then waits five more minutes
+for that destination. It checks again before every delivery attempt, even after
+a restart. Dismissed, archived, removed and recovered jobs drop out. When
+nothing remains, no message goes out. Otherwise the alert groups names by
+cause and links to **Needs attention** when a public URL is configured.
+A movie with no usable video links to **Wanted** if it still needs a file.
+
+Leave this off on a logging destination to retain the usual delivery timing.
+The setting does not delay successful imports, service alerts or Plex refreshes.
 
 ## Subscribe to an indexer feed
 

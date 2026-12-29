@@ -30,7 +30,7 @@ impl LibraryKind {
         }
     }
 
-    fn table(self) -> &'static str {
+    pub(super) fn table(self) -> &'static str {
         match self {
             Self::Movies => "movie",
             Self::Series => "series",

@@ -255,6 +255,23 @@ impl Series {
         }
     }
 
+    /// Restores the previous file if this episode still has its upgrade.
+    pub async fn undo_upgrade(
+        &self,
+        id: SeriesId,
+        episode: EpisodeId,
+        replaced: i64,
+    ) -> Result<bool, SeriesError> {
+        Ok(crate::collect::replaced::undo(
+            &self.inner.store,
+            self.library(),
+            crate::store::Owner::Episode(id, episode),
+            replaced,
+            self.clock().clone(),
+        )
+        .await?)
+    }
+
     /// Keeps the file the episode has, whatever [`replace`](Self::replace) asked for.
     pub async fn keep(&self, id: SeriesId, episode: EpisodeId) -> Result<(), SeriesError> {
         if self.inner.store.keep_file(id, episode).await? {

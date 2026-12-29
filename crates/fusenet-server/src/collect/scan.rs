@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use fusenet_tv::release::{Numbering, parse};
@@ -99,6 +100,10 @@ pub(crate) struct Scan {
     pub stamp: String,
 }
 
+pub(super) fn importable(name: &str) -> bool {
+    !name.starts_with('.') && fusenet::folder_name(name).as_deref() == Some(name)
+}
+
 pub(crate) fn folders(root: &Path) -> io::Result<Vec<String>> {
     if !is_folder(root) {
         return Err(io::ErrorKind::NotFound.into());
@@ -109,10 +114,7 @@ pub(crate) fn folders(root: &Path) -> io::Result<Vec<String>> {
         let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
-        if name.starts_with('.')
-            || !entry.file_type()?.is_dir()
-            || fusenet::folder_name(&name).as_deref() != Some(&name)
-        {
+        if !entry.file_type()?.is_dir() || !importable(&name) {
             continue;
         }
         names.push(name);
@@ -121,11 +123,44 @@ pub(crate) fn folders(root: &Path) -> io::Result<Vec<String>> {
     Ok(names)
 }
 
+pub(super) fn quality(relative: &Path, movies: bool) -> fusenet_tv::Quality {
+    let stem = relative
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
+    named_quality(stem)
+        .or_else(|| {
+            if movies {
+                fusenet_tv::movie::parse(stem).map(|r| r.quality)
+            } else {
+                parse(stem).map(|r| r.quality)
+            }
+        })
+        .unwrap_or_default()
+}
+
+// An empty folder can be the entire basis for forgetting a missing file.
+// App migrations also preview titles that have no local folder yet.
+fn directory_id(path: &Path) -> io::Result<Option<(u64, u64)>> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => Ok(Some((meta.dev(), meta.ino()))),
+        Ok(_) => Err(io::ErrorKind::NotADirectory.into()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
 pub(crate) fn read(root: &Path, name: String, movies: bool) -> io::Result<Folder> {
-    if name.starts_with('.') || fusenet::folder_name(&name).as_deref() != Some(&name) {
+    if !importable(&name) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let listing = list_videos(&root.join(&name))?;
+    let folder = root.join(&name);
+    let location = || -> io::Result<_> {
+        let library = directory_id(root)?.ok_or(io::ErrorKind::NotFound)?;
+        Ok((library, directory_id(&folder)?))
+    };
+    let before = location()?;
+    let listing = list_videos(&folder)?;
     if !listing.complete {
         return Err(io::Error::other("Too many entries"));
     }
@@ -140,19 +175,7 @@ pub(crate) fn read(root: &Path, name: String, movies: bool) -> io::Result<Folder
         {
             continue;
         }
-        let stem = relative
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or_default();
-        let quality = named_quality(stem)
-            .or_else(|| {
-                if movies {
-                    fusenet_tv::movie::parse(stem).map(|r| r.quality)
-                } else {
-                    parse(stem).map(|r| r.quality)
-                }
-            })
-            .unwrap_or_default();
+        let quality = quality(relative, movies);
         videos.push(EpisodeFile {
             path: relative.to_owned(),
             size: video.size,
@@ -160,6 +183,10 @@ pub(crate) fn read(root: &Path, name: String, movies: bool) -> io::Result<Folder
         });
     }
     let mut digest = Sha256::new();
+    for (dev, ino) in [Some(before.0), before.1].into_iter().flatten() {
+        digest.update(dev.to_le_bytes());
+        digest.update(ino.to_le_bytes());
+    }
     digest.update(name.as_bytes());
     digest.update([0]);
     for file in &videos {
@@ -170,10 +197,17 @@ pub(crate) fn read(root: &Path, name: String, movies: bool) -> io::Result<Folder
         if !meta.is_file() || meta.len() != file.size {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        use std::os::unix::fs::MetadataExt;
-        for n in [meta.ino(), meta.mtime() as u64, meta.mtime_nsec() as u64] {
+        for n in [
+            meta.dev(),
+            meta.ino(),
+            meta.mtime() as u64,
+            meta.mtime_nsec() as u64,
+        ] {
             digest.update(n.to_le_bytes())
         }
+    }
+    if location()? != before {
+        return Err(io::ErrorKind::InvalidData.into());
     }
     Ok(Folder {
         name,
@@ -184,8 +218,23 @@ pub(crate) fn read(root: &Path, name: String, movies: bool) -> io::Result<Folder
     })
 }
 
-pub(crate) fn page(root: PathBuf, movies: bool, start: usize) -> io::Result<Scan> {
-    let names = folders(&root)?;
+pub(crate) fn page(
+    root: PathBuf,
+    movies: bool,
+    start: usize,
+    focus: Option<String>,
+) -> io::Result<Scan> {
+    if focus.is_some() && !super::Library::valid_root(&root) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut names = folders(&root)?;
+    if let Some(focus) = focus {
+        // Only a local entry may become a path, even if the form came from a previous check.
+        let index = names
+            .binary_search(&focus)
+            .map_err(|_| io::ErrorKind::NotFound)?;
+        return selected(root, movies, vec![names.swap_remove(index)], 0);
+    }
     selected(root, movies, names, start)
 }
 

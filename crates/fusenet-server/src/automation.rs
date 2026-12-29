@@ -37,6 +37,9 @@ pub(crate) struct Plan {
     pub backup: String,
     #[serde(default)]
     pub keep: Option<u16>,
+    /// Alternatives after the first blocked release per movie or episode in seven days.
+    #[serde(default)]
+    pub replacements: Option<u8>,
 }
 
 fn minute(text: &str) -> Option<i64> {
@@ -125,6 +128,10 @@ impl Policy {
 }
 
 impl Plan {
+    pub fn replacements(&self) -> u8 {
+        self.replacements.unwrap_or(4)
+    }
+
     pub fn copies(&self) -> u16 {
         self.keep.unwrap_or(7)
     }
@@ -151,7 +158,10 @@ impl Plan {
 
     pub fn policy(&self, now: Timestamp, days: &[DayCount]) -> Option<Policy> {
         let mut state = Policy::default();
-        if self.windows.len() > WINDOWS || !(1..=365).contains(&self.copies()) {
+        if self.windows.len() > WINDOWS
+            || self.replacements() > 4
+            || !(1..=365).contains(&self.copies())
+        {
             return None;
         }
         for w in &self.windows {

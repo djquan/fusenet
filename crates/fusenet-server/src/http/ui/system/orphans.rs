@@ -31,7 +31,7 @@ use crate::http::ui::settings::{Tab, tabs};
 use crate::http::ui::{Chrome, Visit, fmt};
 
 /// How many folders the page lists. Delete all deletes every one there is.
-const SHOWN: usize = 200;
+pub(super) const SHOWN: usize = 200;
 /// The most entries of one folder that are counted for its size: a folder of a job holds a few
 /// hundred.
 const MAX_ENTRIES: usize = 50_000;

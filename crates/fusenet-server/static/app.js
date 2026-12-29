@@ -32,12 +32,24 @@
     Notifications: 'Notificaciones', Status: 'Estado', Log: 'Registro', Orphans: 'Huérfanos',
     Wanted: 'Pendientes', Upcoming: 'Próximos', Library: 'Biblioteca', Calendar: 'Calendario',
     Save: 'Guardar', Cancel: 'Cancelar', Add: 'Añadir', Remove: 'Quitar', Edit: 'Editar',
+    Newer: 'Reciente', Older: 'Anterior',
     Delete: 'Eliminar', Close: 'Cerrar', Yes: 'Sí', No: 'No', Back: 'Volver',
     Pause: 'Pausar', Resume: 'Reanudar', Retry: 'Reintentar', Refresh: 'Actualizar',
     Details: 'Detalles', Keep: 'Conservar', Replace: 'Reemplazar', Grab: 'Descargar',
     Copy: 'Copiar', Clear: 'Borrar', Test: 'Probar', Restart: 'Reiniciar', Filters: 'Filtros',
     'Media info': 'Información multimedia', 'Log out': 'Cerrar sesión',
     'Search similar': 'Buscar similares', 'Check availability': 'Comprobar disponibilidad',
+    Activity: 'Actividad', 'Undo upgrade': 'Deshacer mejora', Restore: 'Restaurar',
+    'Library health': 'Estado de la biblioteca', Storage: 'Almacenamiento',
+    'Manage folders': 'Gestionar carpetas', 'Check files': 'Comprobar archivos',
+    'Check again': 'Volver a comprobar', 'All issues': 'Todos los problemas',
+    'Open title': 'Abrir título', 'Preview folder': 'Vista previa de la carpeta',
+    'Review leftovers': 'Revisar restos', 'Measure folders': 'Medir carpetas',
+    'News servers': 'Servidores de noticias', Previous: 'Anterior', Next: 'Siguiente',
+    Backups: 'Copias de seguridad', 'Browse backups': 'Ver copias de seguridad',
+    'All backups': 'Todas las copias', 'Verify and preview': 'Verificar y previsualizar',
+    'Restore and restart': 'Restaurar y reiniciar',
+    'Schedules, quotas and backups': 'Horarios, cuotas y copias de seguridad',
     'Back up now': 'Crear copia ahora', 'Run script again': 'Repetir script', Dismiss: 'Descartar',
     'Add server': 'Añadir servidor', 'Add indexer': 'Añadir indexador',
     'Add category': 'Añadir categoría', 'Add movie': 'Añadir película', 'Add series': 'Añadir serie',
@@ -45,7 +57,7 @@
     'Pause all': 'Pausar todo', 'Resume all': 'Reanudar todo', 'Skip to content': 'Ir al contenido',
     'Navigation and common actions only': 'Solo navegación y acciones frecuentes',
   }));
-  const controls = '.nav a, .places a, .tabs a, .skip, .btn:not([data-value]):not([data-grab-into]), #language-scope';
+  const controls = '.nav a, .places a, .tabs a, .skip, .btn:not([data-value],[data-grab-into],[translate=no]), #language-scope';
   const originals = new WeakMap();
   const translate = (element) => {
     for (const node of element.childNodes) {
@@ -1183,6 +1195,67 @@
     refresh();
   }
 
+  // Keep the same details, including the result of a check in progress, on
+  // either side of a fold. Multiple open desktop entries stay inline.
+  if (document.getElementById('history')) {
+    body.classList.add('can-browse');
+    const split = matchMedia('(min-width: 680px) and (min-width: 34rem) and (max-width: 72rem)');
+    const inspect = () => {
+      const list = document.getElementById('history');
+      if (!list) return;
+      const open = list.querySelectorAll('.entry-panel[open]');
+      list.classList.toggle('inspect', split.matches && open.length === 1 && CSS.supports('selector(::details-content)'));
+      for (const panel of open) {
+        const row = panel.closest('.entry');
+        panel.querySelector('[data-browse=newer]').disabled = !row.previousElementSibling;
+        panel.querySelector('[data-browse=older]').disabled = !row.nextElementSibling;
+      }
+    };
+    const showEntry = panel => {
+      const summary = panel.querySelector('summary');
+      const box = summary.getBoundingClientRect();
+      if (box.top < 0 || box.bottom > innerHeight * .65) {
+        summary.scrollIntoView({ block: 'center', behavior: 'instant' });
+      }
+    };
+    body.addEventListener('toggle', ({ target }) => {
+      if (!target.matches('.entry-panel')) return;
+      inspect();
+      if (target.open && split.matches && target.contains(document.activeElement)) showEntry(target);
+    }, true);
+    body.addEventListener('click', event => {
+      const summary = event.target.closest('.entry-panel > summary');
+      if (summary && !summary.parentElement.open && split.matches) {
+        for (const panel of document.querySelectorAll('.entry-panel[open]')) panel.open = false;
+      }
+      const button = event.target.closest('[data-browse]');
+      if (!button) return;
+      const row = button.closest('.entry');
+      const direction = button.dataset.browse;
+      const other = direction === 'older' ? row.nextElementSibling : row.previousElementSibling;
+      const next = direction === 'close' ? row : other;
+      if (!next) return;
+      row.querySelector('.entry-panel').open = false;
+      const panel = next.querySelector('.entry-panel');
+      panel.open = next !== row;
+      inspect();
+      panel.querySelector('summary').focus({ preventScroll: true });
+      showEntry(panel);
+      if (panel.open) panel.querySelector('.entry-detail').scrollTop = 0;
+    });
+    let width = innerWidth;
+    window.addEventListener('resize', () => {
+      if (width === innerWidth) return;
+      width = innerWidth;
+      inspect();
+      const panels = document.querySelectorAll('.entry-panel[open]');
+      const panel = document.activeElement.closest('.entry-panel[open]') || (panels.length === 1 && panels[0]);
+      if (panel) showEntry(panel);
+    });
+    body.addEventListener('htmx:load', inspect);
+    inspect();
+  }
+
   // History changed while its list was being fetched: the list says at which count of the changes
   // it was read, and is fetched again until that is the last one the stream told.
   let told = 0;
@@ -1510,14 +1583,16 @@
     });
   }
 
-  // Keep the selected tab in view when the strip changes width. Scrolling it by hand
-  // or opening the on-screen keyboard leaves the reader's position alone.
+  // A font or language change can move the selected tab without resizing the strip.
+  // Leave manual scrolling and the on-screen keyboard alone.
   for (const tab of document.querySelectorAll('.tabs a[aria-current]')) {
     const line = tab.parentElement;
-    new ResizeObserver(() => {
+    const observer = new ResizeObserver(() => {
       const current = line.querySelector('a:focus') ?? tab;
       line.scrollLeft = current.offsetLeft - line.offsetLeft - (line.clientWidth - current.offsetWidth) / 2;
-    }).observe(line);
+    });
+    observer.observe(line);
+    for (const link of line.querySelectorAll('a')) observer.observe(link);
   }
 
   // The numbers of the live stream: a message a second at most, naming only what moved.
@@ -1799,7 +1874,8 @@
     };
     const look = async () => {
       if (await alive()) {
-        if (wentDown) {
+        // A restore starts a fresh process directly. It can be back before the first poll.
+        if (wentDown || restarting.hasAttribute('data-restore')) {
           location.assign(restarting.dataset.next);
           return;
         }

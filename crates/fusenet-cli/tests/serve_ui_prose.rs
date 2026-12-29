@@ -60,7 +60,7 @@ const STOPS: [&str; 26] = [
 ];
 
 /// The pages a signed-in visitor opens, in every state.
-const PAGES: [&str; 25] = [
+const PAGES: [&str; 28] = [
     "/",
     "/more",
     "/queue",
@@ -76,6 +76,7 @@ const PAGES: [&str; 25] = [
     "/settings/indexers",
     "/settings/categories",
     "/settings/downloads",
+    "/settings/downloads/backups",
     "/settings/series",
     "/settings/movies",
     "/settings/notifications",
@@ -83,6 +84,8 @@ const PAGES: [&str; 25] = [
     "/settings/security",
     "/settings/import",
     "/system/status",
+    "/system/library",
+    "/system/storage",
     "/system/log",
     "/system/orphans",
     "/settings/no-such-tab",

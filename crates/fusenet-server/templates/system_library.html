@@ -1,0 +1,62 @@
+{% extends "app.html" %}
+{% import "settings_macros.html" as m %}
+{% block title %}Library health - System - fusenet{% endblock %}
+{% block content %}
+<h1>System</h1>
+{% call m::tabs(tabs, "System") %}{% endcall %}
+<section class="panel">
+<header class="panel-head"><h2>Library health</h2><a class="btn" href="{{ chrome.base }}/settings/import">Manage folders</a></header>
+<details{% if selected.is_none() %} open{% endif %}><summary>Folders · {{ locations.len() }}</summary>
+{% for location in locations %}
+<div class="actions library-root">
+<strong>{{ location.label() }}</strong>
+<code class="root-path">{{ location.library.root().display() }}</code>
+<a class="btn" href="{{ chrome.base }}/system/library{{ location.query() }}">Check files<span class="sr-only"> in {{ location.library.root().display() }}</span></a>
+</div>
+{% endfor %}</details>
+</section>
+{% if let Some(root) = selected %}
+<section class="panel" id="check">
+<header class="panel-head"><h2>{{ root.label() }}</h2>
+<a class="btn" href="{{ root.query() }}">Check again</a>
+{% if let Some(report) = results %}<span class="count">Videos checked · {{ report.checked }}</span>{% endif %}</header>
+<div class="root-path">{{ root.library.root().display() }}</div>
+{% if let Some(report) = results %}
+{% if report.partial %}<div class="alert" role="alert">Incomplete scan</div>{% endif %}
+<header class="panel-head"><h3>Issues</h3><span class="count">{{ report.total }}</span></header>
+{% if report.counts.len() > 1 %}<nav class="actions" aria-label="Filter issues">
+{% if !report.filter.is_empty() %}<a class="btn" href="{{ root.query() }}">All issues</a>{% endif %}
+{% for ((key, label), count) in report.counts %}
+<a class="btn" href="{{ root.query() }}&amp;issue={{ key }}#check">{{ label }} · {{ count }}</a>
+{% endfor %}
+</nav>{% endif %}
+{% if !report.rows.is_empty() %}<ul class="notices">
+{% for row in report.rows %}
+<li class="alert">
+<div class="root-path"><strong>{{ row.label }}</strong>
+<div>{{ row.path }}</div>
+{% if !row.detail.is_empty() %}<div>{{ row.detail }}</div>{% endif %}
+</div>
+<div class="actions">
+{% if let Some(id) = row.title %}<a class="btn" href="{{ chrome.base }}/{{ root.kind.source() }}/{{ id }}">Open title<span class="sr-only"> for {{ row.path }}</span></a>{% endif %}
+{% if let Some(focus) = row.preview %}
+<form method="post" action="{{ chrome.base }}/settings/library/preview">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+<input type="hidden" name="source" value="{{ root.kind.source() }}">
+{% if let Some(id) = root.id %}<input type="hidden" name="root" value="{{ id }}">{% endif %}
+<input type="hidden" name="focus" value="{{ focus }}">
+<button type="submit" class="btn">Preview folder<span class="sr-only"> for {{ row.path }}</span></button>
+</form>
+{% endif %}
+</div>
+</li>
+{% endfor %}</ul>{% endif %}
+{% if report.pages > 1 %}<nav class="pager" aria-label="Library issues">
+{% if report.page > 1 %}<a href="{{ root.query() }}{{ report.filter }}&amp;page={{ report.page - 1 }}#check" rel="prev">Previous</a>{% endif %}
+<span>Page {{ report.page }} of {{ report.pages }}</span>
+{% if report.page < report.pages %}<a href="{{ root.query() }}{{ report.filter }}&amp;page={{ report.page + 1 }}#check" rel="next">Next</a>{% endif %}
+</nav>{% endif %}
+{% else %}<div class="alert" role="alert">Library unavailable</div>{% endif %}
+</section>
+{% endif %}
+{% endblock %}

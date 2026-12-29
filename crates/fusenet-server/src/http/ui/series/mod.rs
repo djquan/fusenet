@@ -15,7 +15,7 @@
 //!   POST /series/{id}/remove | search | monitor | unmonitor | resolution | numbering | scene
 //!   POST /series/{id}/title | title/{tid}/remove    another title of the show
 //!   POST /series/{id}/season/{n}/search | monitor | unmonitor
-//!   POST /series/{id}/episode/{eid}/search | monitor | unmonitor | replace | keep
+//!   POST /series/{id}/episode/{eid}/search | monitor | unmonitor | replace | keep | undo/{replaced}
 //! ```
 //!
 //! A button posts with htmx and gets the part of the page it changed: the show, the season or
@@ -60,6 +60,8 @@ pub enum Place {
     Wanted,
     /// `/series/upcoming`.
     Upcoming,
+    /// Recent searches and grabs.
+    Activity(SeriesId),
     /// `/series/{id}`.
     Show(SeriesId),
     /// `/series/{id}/live`: what the poller of a show's page asks, not a page.
@@ -73,7 +75,12 @@ impl Place {
     pub fn is_page(self) -> bool {
         matches!(
             self,
-            Self::List | Self::Add | Self::Wanted | Self::Upcoming | Self::Show(_)
+            Self::List
+                | Self::Add
+                | Self::Wanted
+                | Self::Upcoming
+                | Self::Show(_)
+                | Self::Activity(_)
         )
     }
 }
@@ -87,6 +94,7 @@ pub fn place(rest: &str) -> Option<Place> {
         ["upcoming"] => Some(Place::Upcoming),
         [id] => show_id(id).map(Place::Show),
         ["wanted", "live"] => Some(Place::WantedLive),
+        [id, "activity"] => show_id(id).map(Place::Activity),
         [id, "live"] => show_id(id).map(Place::ShowLive),
         _ => None,
     }
@@ -116,6 +124,8 @@ pub enum Action {
     RemoveTitle(SeriesId, TitleId),
     /// Ask for another file in the place of the one the episode has, or keep that one.
     Replace(SeriesId, EpisodeId, bool),
+    /// Put the previous video back during its week in retention.
+    Undo(SeriesId, EpisodeId, i64),
     Media(SeriesId, EpisodeId),
 }
 
@@ -195,6 +205,11 @@ pub fn parse(path: &str) -> Option<Action> {
         [id, "episode", episode, "keep"] => {
             Some(Action::Replace(show_id(id)?, episode_id(episode)?, false))
         }
+        [id, "episode", episode, "undo", replaced] => Some(Action::Undo(
+            show_id(id)?,
+            episode_id(episode)?,
+            row(replaced)?,
+        )),
         [id, "episode", episode, verb] => {
             let target = SeriesTarget::Episode(show_id(id)?, episode_id(episode)?);
             Some(Verb::of(verb)?.on(target))
@@ -257,7 +272,33 @@ fn landed(visit: &Visit, path: &str) -> Response<Body> {
 /// under `id`.
 async fn load(visit: &Visit, id: SeriesId) -> Result<Option<Show>, SeriesError> {
     let detail = visit.app.series().detail(id).await?;
-    Ok(draw(visit, detail.into_iter().collect()).await?.pop())
+    let Some(mut show) = draw(visit, detail.into_iter().collect()).await?.pop() else {
+        return Ok(None);
+    };
+    let since = visit
+        .app
+        .series()
+        .clock()
+        .now()
+        .secs()
+        .saturating_sub(crate::collect::replaced::KEPT_SECS);
+    let pairs = visit
+        .app
+        .store()
+        .upgrades(crate::store::LibraryKind::Series, id.get(), since)
+        .await?;
+    if !pairs.is_empty() {
+        let mut previous = HashMap::new();
+        for pair in pairs {
+            if let crate::store::Owner::Episode(_, episode) = pair.owner {
+                previous.insert(episode, model::Undo::of(pair));
+            }
+        }
+        for episode in show.seasons.iter_mut().flat_map(|s| &mut s.episodes) {
+            episode.undo = previous.remove(&episode.id);
+        }
+    }
+    Ok(Some(show))
 }
 
 /// The shows as a page draws them, with the word of each job that fetches an episode and the
@@ -767,7 +808,21 @@ pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> 
             super::tracks::details(visit, visit.app.series().library(), id.get(), path).await
         }
         Action::Replace(id, episode, on) => replace(visit, id, episode, on, fields).await,
+        Action::Undo(id, episode, replaced) => {
+            match visit.app.series().undo_upgrade(id, episode, replaced).await {
+                Ok(true) => file_reply(visit, id, episode, None).await,
+                Ok(false) => unavailable(),
+                Err(error) => refused(&error),
+            }
+        }
     }
+}
+
+pub(super) fn unavailable() -> Response<Body> {
+    reply::message(
+        StatusCode::CONFLICT,
+        "Upgrade changed or no longer available".to_owned(),
+    )
 }
 
 /// Both detail pages and both add forms use the same release preferences.
@@ -1049,6 +1104,15 @@ async fn replace(
     if let Err(error) = done {
         return refused(&error);
     }
+    file_reply(visit, id, episode, Some(fields)).await
+}
+
+async fn file_reply(
+    visit: &Visit,
+    id: SeriesId,
+    episode: EpisodeId,
+    fields: Option<&[(String, String)]>,
+) -> Response<Body> {
     if !visit.htmx {
         return reply::redirect(&visit.at(&format!("/series/{id}")));
     }
@@ -1063,13 +1127,18 @@ async fn replace(
     episode.open = true;
     let target = SeriesTarget::Episode(id, episode.id);
     let search = show.searching.get(&target).copied();
-    asked_for(fragment(&view::EpisodeFragment {
+    let answer = fragment(&view::EpisodeFragment {
         base: &visit.base,
         show: &show,
         season,
         episode: &episode,
-        asked: Some(asked_with(fields, search, target)),
-    }))
+        asked: fields.map(|fields| asked_with(fields, search, target)),
+    });
+    if fields.is_some() {
+        asked_for(answer)
+    } else {
+        answer
+    }
 }
 
 #[cfg(test)]

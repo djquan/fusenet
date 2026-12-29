@@ -37,7 +37,7 @@ const TICK: Duration = Duration::from_secs(60);
 const JOB_POLL: Duration = Duration::from_secs(2);
 
 /// What the warning of a movie that its blocks hold says after the movie.
-const HELD: &str = "five of its releases were blocked in a week, so it is grabbed again only \
+const HELD: &str = "weekly limit reached for blocked releases, so it is grabbed again only \
                     when it is searched for";
 
 /// The warning of a key that TMDB takes no more, until it takes one again.

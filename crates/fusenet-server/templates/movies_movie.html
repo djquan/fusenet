@@ -18,6 +18,7 @@
 <div class="row-actions">
 <button id="monitor-movie" class="toggle" type="button" aria-pressed="{{ movie.monitored }}" hx-post="{{ chrome.base }}/movies/{{ movie.id }}/{% if movie.monitored %}unmonitor{% else %}monitor{% endif %}" hx-swap="none">Monitored</button>
 {% call v::search(chrome.base, movie, false) %}{% endcall %}
+<a class="btn btn--quiet" href="{{ chrome.base }}/movies/{{ movie.id }}/activity">Activity</a>
 <button class="btn btn--quiet btn--danger" type="button" hx-post="{{ chrome.base }}/movies/{{ movie.id }}/remove" hx-swap="none" hx-confirm="Remove {{ movie.title }}? Its files stay.">Remove</button>
 </div></div>
 </header>
@@ -40,7 +41,7 @@
 {% if !details.directors.is_empty() %}<div class="actions"><span>Directed by</span>{% for director in details.directors %}<a href="{{ chrome.base }}/movies/discover/director/{{ director.id }}">{{ director.name }}</a>{% endfor %}</div>{% endif %}
 {% if !details.cast.is_empty() %}<div class="actions"><span>Cast</span>{% for actor in details.cast %}<a href="{{ chrome.base }}/movies/discover/person/{{ actor.id }}">{{ actor.name }}</a>{% endfor %}</div>{% endif %}
 <div class="actions">
-{% if let Some(group) = details.collection %}<a class="btn" href="{{ chrome.base }}/movies/discover/collection/{{ group.id }}">{{ group.name }}</a>{% endif %}
+{% if let Some(group) = details.collection %}<a class="btn" translate="no" href="{{ chrome.base }}/movies/discover/collection/{{ group.id }}">{{ group.name }}</a>{% endif %}
 <a class="btn" href="{{ chrome.base }}/movies/discover/recommendations/{{ movie.tmdb }}">Recommendations</a>
 <a class="btn" href="{{ chrome.base }}/movies/{{ movie.id }}/movie.nfo" download>Download NFO</a>
 </div>

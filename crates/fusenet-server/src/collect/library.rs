@@ -58,7 +58,16 @@ impl Locations {
     }
 }
 
+enum Check {
+    Watch,
+    Scan { root: Option<i64> },
+}
+
 impl Library {
+    pub(crate) fn configured(&self) -> bool {
+        !self.unnamed
+    }
+
     pub(crate) fn at(mut self, path: Option<&str>) -> Self {
         if let Some(path) = path {
             self.root = PathBuf::from(path);
@@ -159,26 +168,31 @@ impl Library {
     /// files of its kind is noted by the look: it is that of the earlier version, or a show was added
     /// with the files its folder held.
     pub async fn is_there(&self, store: &Store) -> Result<bool, StoreError> {
-        self.check(store, true).await
+        self.check(store, Check::Watch).await
     }
 
     /// A preview checks the mount without leaving a library marker on disk.
-    pub(crate) async fn can_scan(&self, store: &Store) -> Result<bool, StoreError> {
-        self.check(store, false).await
+    pub(crate) async fn can_scan(
+        &self,
+        store: &Store,
+        root: Option<i64>,
+    ) -> Result<bool, StoreError> {
+        self.check(store, Check::Scan { root }).await
     }
 
-    async fn check(&self, store: &Store, remember: bool) -> Result<bool, StoreError> {
+    async fn check(&self, store: &Store, check: Check) -> Result<bool, StoreError> {
+        let remember = matches!(check, Check::Watch);
         if self.unnamed || !self.full_path {
             return Ok(!self.unnamed);
         }
         let root = self.root.clone();
         let additional = self.additional;
         let look = move || {
-            if additional && !Self::valid_root(&root) {
+            if (additional || !remember) && !Self::valid_root(&root) {
                 return Found::Nothing;
             }
             held::at(&root);
-            look(&root)
+            look(&root, remember)
         };
         let found = tokio::task::spawn_blocking(look).await;
         let Found::Folder { is_marked, others } = found.unwrap_or(Found::Nothing) else {
@@ -200,6 +214,12 @@ impl Library {
             None => false,
         };
         if is_empty {
+            // A manual match can predate the watcher's first mark on this particular root.
+            if let Check::Scan { root } = check
+                && store.recorded_in_root(self.kind, root).await?
+            {
+                return Ok(false);
+            }
             return Ok(!is_noted && !store.has_imported_from(&self.incoming()).await?);
         }
         if remember && !(is_noted && is_marked) {
@@ -268,10 +288,14 @@ enum Found {
     },
 }
 
-fn look(root: &Path) -> Found {
+fn look(root: &Path, remember: bool) -> Found {
     let others = || -> io::Result<HashSet<OsString>> {
         let mut others = HashSet::new();
-        for entry in fs::read_dir(root)? {
+        for (index, entry) in fs::read_dir(root)?.enumerate() {
+            if !remember && index >= super::inventory::ENTRIES {
+                // A scan counts the entries itself and reports an incomplete walk.
+                return Err(io::ErrorKind::InvalidData.into());
+            }
             let name = entry?.file_name();
             if !name.as_encoded_bytes().starts_with(INCOMING.as_bytes()) {
                 others.insert(name);

@@ -11,6 +11,7 @@
 //! three scripts, and gets what is common to all of them from a [`Chrome`]. The rules a page
 //! follows are in the crate's README, under "The UI".
 
+mod activity;
 pub mod assets;
 mod attention;
 mod chrome;
@@ -381,6 +382,16 @@ async fn page(ctx: Ctx, entry: Entry) -> Response<Body> {
             let chrome = frame(&ctx, &entry, Some(Nav::Series)).await;
             series::add_page(&Visit::of(&ctx), &chrome).await
         }
+        Page::Series(series::Place::Activity(id)) => {
+            let chrome = frame(&ctx, &entry, Some(Nav::Series)).await;
+            activity::page(
+                &Visit::of(&ctx),
+                &chrome,
+                crate::store::LibraryKind::Series,
+                id.get(),
+            )
+            .await
+        }
         Page::Series(series::Place::Show(id)) => {
             let chrome = frame(&ctx, &entry, Some(Nav::Series)).await;
             match series::show_page(&Visit::of(&ctx), &chrome, id).await {
@@ -393,6 +404,10 @@ async fn page(ctx: Ctx, entry: Entry) -> Response<Body> {
             let chrome = frame(&ctx, &entry, Some(Nav::Movies)).await;
             movies::page(&Visit::of(&ctx), &chrome, place).await
         }
+        Page::Backups => {
+            let chrome = frame(&ctx, &entry, Some(Nav::Settings)).await;
+            settings::backups::page(&Visit::of(&ctx), &chrome).await
+        }
         Page::Settings(which) => {
             let chrome = frame(&ctx, &entry, Some(Nav::Settings)).await;
             settings::page(which, &Visit::of(&ctx), &chrome).await
@@ -403,6 +418,14 @@ async fn page(ctx: Ctx, entry: Entry) -> Response<Body> {
             let notices = attention::notices(&visit, attention::FAILURE_PAGE).await;
             let chrome = chrome.needing_attention(notices.len());
             system::page(&visit, &chrome, notices).await
+        }
+        Page::SystemStorage => {
+            let chrome = frame(&ctx, &entry, Some(Nav::System)).await;
+            system::storage::page(&Visit::of(&ctx), &chrome).await
+        }
+        Page::SystemLibrary => {
+            let chrome = frame(&ctx, &entry, Some(Nav::System)).await;
+            system::library::page(&Visit::of(&ctx), &chrome).await
         }
         Page::SystemLog => {
             let chrome = frame(&ctx, &entry, Some(Nav::System)).await;

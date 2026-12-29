@@ -101,11 +101,7 @@ impl Stand {
                 None => Self::Open,
             },
             Seen::File(size) if size == has.size && (has.beaten || (is_picked && has.placed)) => {
-                Self::GivesWay(GaveWay {
-                    library: library.to_owned(),
-                    path: has.path.clone(),
-                    size,
-                })
+                Self::GivesWay(GaveWay::new(library.to_owned(), has.path.clone(), size))
             }
             Seen::File(_) | Seen::NoFile if is_picked => Self::Open,
             Seen::File(size) if size != has.size => Self::Changed(Some(size)),

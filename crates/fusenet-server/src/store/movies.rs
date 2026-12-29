@@ -17,9 +17,10 @@ use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::library::{
-    MAX_WINDOW, Placing, SEARCH_AFTER_FILE, below_sql, due_sql, rename_grab, window_sql,
+    HOLD_AFTER_BLOCKS, HOLD_WITHIN_SECS, MAX_WINDOW, Placing, SEARCH_AFTER_FILE,
+    SEARCH_AFTER_RELEASE, SEARCH_EVERY, below_sql, due_sql, rename_grab, window_sql,
 };
-use super::replaced::{GaveWay, gave_way};
+use super::replaced::{GaveWay, Previous, gave_way};
 use super::{FileAge, LastSearch, SearchResult, SettledGrab, Store, StoreError, notices};
 use crate::domain::notice::Event;
 use crate::domain::{
@@ -238,22 +239,6 @@ pub struct MovieSearch {
 /// How long the row of a search that ran is kept, in seconds: a week.
 const SEARCH_KEPT_SECS: i64 = 7 * 86_400;
 
-/// When a wanted movie is searched for, after the day it is sought from: an hour, a day, a week
-/// and thirty days after, in seconds. A search at one of these times or later is due again at the
-/// next.
-const SEARCH_AFTER_OUT: [i64; 4] = [3_600, 86_400, 7 * 86_400, 30 * 86_400];
-
-/// How long after its last search a movie is searched for again once the times of
-/// [`SEARCH_AFTER_OUT`] have passed, in seconds: thirty days.
-const SEARCH_EVERY: i64 = 30 * 86_400;
-
-/// A movie with this many grabs blocked within [`HOLD_WITHIN_SECS`] is held: only a person's
-/// search grabs it, not the feed or the schedule.
-const HOLD_AFTER_BLOCKS: u32 = 5;
-
-/// A week, in seconds.
-const HOLD_WITHIN_SECS: i64 = 7 * 86_400;
-
 /// What `movie_search.note` holds while a search that a person asked for waits, as
 /// `series_search.note` does.
 const BY_PERSON: &str = "by a person";
@@ -274,7 +259,7 @@ const MOVIE_COLUMNS: &str = "id, tmdb, imdb, title, original, year, year_was, st
                              file_revision, file_first, replace_asked, file_placed, availability, file_release";
 
 /// The day the movie `m` is sought from, in SQL: `ReleaseDates::sought_from`.
-fn sought_sql() -> String {
+pub(super) fn sought_sql() -> String {
     format!(
         "CASE m.availability WHEN 'announced' THEN 0 \
          WHEN 'inCinemas' THEN min(coalesce(m.cinemas, m.digital, m.physical), \
@@ -294,7 +279,7 @@ pub(super) fn missing_ids() -> String {
 }
 
 /// Whether the movie whose id is the SQL `movie` is held at the time `now`, in SQL.
-fn held_sql(movie: &str, now: &str) -> String {
+pub(super) fn held_sql(movie: &str, now: &str) -> String {
     format!(
         "((SELECT COUNT(*) FROM movie_grab hg WHERE hg.movie = {movie} \
              AND hg.outcome IS NOT NULL AND hg.outcome <> '{IMPORTED}' \
@@ -319,7 +304,7 @@ fn free_sql(now: &str) -> String {
 }
 
 /// Whether a live grab is of the movie `m`, in SQL.
-const FETCHED: &str =
+pub(super) const FETCHED: &str =
     "EXISTS (SELECT 1 FROM movie_grab g WHERE g.movie = m.id AND g.settled IS NULL)";
 
 impl Store {
@@ -594,7 +579,7 @@ impl Store {
         .await
     }
 
-    /// The movies that are held at `now`: [`HOLD_AFTER_BLOCKS`] grabs of each were settled with a
+    /// The movies that are held at `now`: the configured number of grabs of each were settled with a
     /// block in the week before. Only a person's search grabs one.
     pub async fn held_movies(&self, now: Timestamp) -> Result<HashSet<MovieId>, StoreError> {
         self.inner
@@ -833,17 +818,28 @@ impl Store {
         now: Timestamp,
         note: Option<SearchNote>,
     ) -> Result<bool, StoreError> {
+        self.record_movie_search(id, now, note, None).await
+    }
+
+    pub(crate) async fn record_movie_search(
+        &self,
+        id: SearchId,
+        now: Timestamp,
+        note: Option<SearchNote>,
+        rejected: Option<String>,
+    ) -> Result<bool, StoreError> {
         self.sql(move |conn| {
             let finished =
                 conn.prepare(
-                    "UPDATE movie_search SET finished = ?2, grabbed = ?3, note = ?4 \
+                    "UPDATE movie_search SET finished = ?2, grabbed = ?3, note = ?4, rejected = ?5 \
                      WHERE id = ?1 AND finished IS NULL",
                 )?
                 .execute(params![
                     id.get(),
                     now.secs(),
                     note.is_none(),
-                    note.map(SearchNote::as_str)
+                    note.map(SearchNote::as_str),
+                    rejected
                 ])? > 0;
             conn.prepare("DELETE FROM movie_search WHERE finished < ?1")?
                 .execute([now.secs().saturating_sub(SEARCH_KEPT_SECS)])?;
@@ -1065,7 +1061,7 @@ fn queue_due(
                AND (?3 IS NULL OR COALESCE(root_id,0) IN (SELECT value FROM json_each(?3))) \
              ORDER BY at, id LIMIT ?2",
             from = sought_sql(),
-            wanted = due(&sought_sql(), &SEARCH_AFTER_OUT, Some(SEARCH_EVERY)),
+            wanted = due(&sought_sql(), &SEARCH_AFTER_RELEASE, Some(SEARCH_EVERY)),
             better = due("m.file_first", &SEARCH_AFTER_FILE, None),
             another = due("m.replace_asked", &SEARCH_AFTER_FILE, None),
             below = below_sql("m", "m.resolution"),
@@ -1232,13 +1228,21 @@ fn settle(
         _ => None,
     };
     conn.prepare(
-        "UPDATE movie_grab SET settled = ?2, outcome = ?3, placing = NULL, placing_size = NULL \
+        "UPDATE movie_grab SET settled = ?2, outcome = ?3, filing = ?4, placing = NULL, placing_size = NULL \
          WHERE nzo_id = ?1",
     )?
     .execute(params![
         nzo.as_str(),
         now.secs(),
-        blocked.as_deref().unwrap_or(IMPORTED)
+        blocked.as_deref().unwrap_or(IMPORTED),
+        match &end {
+            MovieEnd::Filed { replaced: Some(_), .. } => Some("upgrade"),
+            MovieEnd::Filed { .. } => Some("filed"),
+            MovieEnd::Found(_) => Some("found"),
+            MovieEnd::Kept => Some("kept"),
+            MovieEnd::Changed(_) => Some("changed"),
+            MovieEnd::Blocked(_) => None,
+        }
     ])?;
     let ready = |conn: &Connection| {
         let event = Event::movie_ready(of.movie, &of.title, of.year);
@@ -1251,6 +1255,10 @@ fn settle(
     match end {
         MovieEnd::Filed { file, replaced } => {
             let (path, size, quality) = file_columns(&file)?;
+            let before = match &replaced {
+                Some(old) => Previous::read(conn, old, super::LibraryKind::Movies, of.movie.get())?,
+                None => None,
+            };
             conn.prepare(
                 "UPDATE movie SET file_first = CASE WHEN file IS NULL THEN ?5 ELSE file_first END, \
                    file = ?2, file_size = ?3, file_quality = ?4, file_at = ?5, file_release = ?6, \
@@ -1268,7 +1276,7 @@ fn settle(
                 nzo.as_str(),
             ])?;
             if let Some(old) = replaced {
-                gave_way(conn, &old, now)?;
+                gave_way(conn, &old, now, before)?;
             }
             ready(conn)?;
         }
@@ -1320,7 +1328,7 @@ fn settle(
 }
 
 /// Notes that the watcher gave the movie up, and says whether that is new since it last had a file or a
-/// person asked for it: the five blocks of a hold run out one by one, and each makes another try.
+/// person asked for it: the blocks of a hold run out one by one, and each makes another try.
 fn gives_up(conn: &Connection, movie: MovieId, now: Timestamp) -> Result<bool, StoreError> {
     Ok(conn
         .prepare("UPDATE movie SET gave_up = ?2 WHERE id = ?1 AND gave_up IS NULL")?
@@ -1538,7 +1546,7 @@ pub(super) fn follow_retry(conn: &Connection, old: &NzoId, new: &NzoId) -> Resul
     }
     let new = [new.as_str()];
     conn.prepare(
-        "UPDATE movie_grab SET settled = NULL, outcome = NULL, tries = 0, next_try = NULL, \
+        "UPDATE movie_grab SET settled = NULL, outcome = NULL, filing = NULL, tries = 0, next_try = NULL, \
            placing = NULL, placing_size = NULL \
          WHERE nzo_id = ?1",
     )?

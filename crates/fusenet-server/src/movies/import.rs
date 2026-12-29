@@ -101,7 +101,7 @@ pub(super) fn import(plan: &Plan, claim: &Claim<'_>) -> Result<Imported, ImportE
         _ => return Err(ImportError::Library(plan.library.clone())),
     }
     let ends = |end, folder_goes| Ok(Imported { end, folder_goes });
-    let gives_way = match Stand::of(plan.has.as_ref(), &plan.library, plan.is_picked)
+    let mut gives_way = match Stand::of(plan.has.as_ref(), &plan.library, plan.is_picked)
         .map_err(io_error("cannot use the library", &plan.library))?
     {
         Stand::Open => None,
@@ -146,9 +146,10 @@ pub(super) fn import(plan: &Plan, claim: &Claim<'_>) -> Result<Imported, ImportE
             filed(plan, placed.ok_or(ImportError::Names(dir))?, video.size)
         }
     };
-    if gives_way.is_some() {
+    if let Some(old) = &mut gives_way {
         let path = plan.library.join(&file.path);
         make_sure_of(&path, file.size).map_err(io_error("cannot be sure of", &path))?;
+        crate::collect::replaced::identify(old, &file.path, file.size);
     }
     let gone = |video: &Video| matches!(look(&video.path), Ok(Seen::Nothing));
     ends(

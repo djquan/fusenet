@@ -159,9 +159,20 @@ In **Settings**, choose **Language / Idioma** to use English or Spanish for navi
 
 See [Library and download automation](docs/library-and-automation.md) for importing a library, following movies, comparing releases, scheduling downloads and backups, setting quotas and subscribing to RSS.
 
-Before a restore, run `fusenet backup verify <directory>` on a copy of a manual or daily backup.
-See [Make and check a backup](docs/library-and-automation.md#make-and-check-a-backup) and
-[Recover a failed download](docs/library-and-automation.md#recover-a-failed-download).
+### Checking and recovering your library
+
+| What you want to do | Where to start |
+| --- | --- |
+| [Review a failure or find another release](docs/library-and-automation.md#recover-a-failed-download) | Home → Needs attention |
+| [See why a release was skipped](docs/library-and-automation.md#see-what-happened-to-a-title) | Open the movie or show → Activity |
+| [Restore a previous video](docs/undo-upgrades.md) | Movie or episode details → Undo upgrade |
+| [Find missing or duplicate files](docs/library-health.md) | System → Library health |
+| [Check space for the queue](docs/library-health.md#plan-space-for-downloads) | System → Storage |
+| [Check and restore a backup](docs/backup-restore.md) | Settings → Downloads → Backups |
+| [Wait for failures to clear before sending alerts](docs/library-and-automation.md#quiet-failure-notifications) | Settings → Notifications |
+
+For [offline recovery](docs/library-and-automation.md#restore-a-backup), run
+`fusenet backup verify <directory>` on a copy of a manual or daily backup first.
 
 ### Moving from SABnzbd and Prowlarr
 

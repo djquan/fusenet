@@ -10,6 +10,7 @@
 <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
 <input type="hidden" name="source" value="{{ source }}">
 {% if let Some(root) = selected %}<input type="hidden" name="root" value="{{ root.id }}">{% endif %}
+{% if let Some(name) = focus %}<input type="hidden" name="focus" value="{{ name }}">{% endif %}
 <input type="hidden" name="stamp" value="{{ stamp }}">
 <input type="hidden" name="start" value="{{ start }}">
 {% for row in rows %}

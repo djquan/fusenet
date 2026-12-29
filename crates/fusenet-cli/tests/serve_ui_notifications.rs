@@ -516,3 +516,25 @@ api_url = "{}"
         assert!(!w.stack.serve.log().contains(secret));
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unresolved_alerts_are_optional_for_each_destination() {
+    let world = World::start("notify-unresolved", "").await;
+    let mut fields = NEW.to_vec();
+    fields.extend([("failed", "on"), ("unresolved_only", "on")]);
+    let response = world.post("add", &fields).await;
+    assert_eq!(response.status, 303, "{}", response.text());
+    assert!(world.config().contains("unresolved_only = true"));
+    let html = world.page().await;
+    assert!(row(&html).contains("name=\"unresolved_only\" value=\"on\" checked"));
+    let edit = [
+        ("was", "Phone"),
+        ("name", "Phone"),
+        ("user_key", MASK),
+        ("app_token", MASK),
+        ("failed", "on"),
+    ];
+    assert_eq!(world.post("0/save", &edit).await.status, 303);
+    assert!(!world.config().contains("unresolved_only = true"));
+    assert!(!row(&world.page().await).contains("name=\"unresolved_only\" value=\"on\" checked"));
+}

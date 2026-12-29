@@ -26,3 +26,5 @@ Preconditions: `PAYLOAD="Show.S01E01.1080p.WEB.h264-FUSE.mkv:300000" .claude/ski
 - `[pushover] url` must be the fake's address before anything is sent. The journey stops with exit 2 when it is not.
 - The journey takes about two minutes: the watcher files the episode up to a minute after the job ends, and a message waits half a minute for others of its kind.
 - `$PUSHOVER_MESSAGES` is written every 100 ms, so wait for a message with `wait_until`.
+
+The journey saves **Only failures still unresolved after 5 min** and checks the saved control. The manual-clock tests in `tests/notify.rs` exercise filtering at delivery and retry.

@@ -276,7 +276,7 @@ pub(super) async fn selected_root(
     };
     if !base
         .at(Some(&chosen.path))
-        .can_scan(visit.app.store())
+        .can_scan(visit.app.store(), Some(id))
         .await
         .unwrap_or(false)
     {

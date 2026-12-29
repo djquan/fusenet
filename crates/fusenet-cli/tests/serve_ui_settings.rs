@@ -4470,3 +4470,37 @@ async fn a_phone_can_back_up_without_saving_or_losing_edits() {
     }
     browser.assert_clean("manual backup").await;
 }
+
+#[tokio::test]
+async fn a_weekly_replacement_limit_is_bounded_and_saved_with_the_schedule() {
+    let (stack, visit) = signed_in("replacement-limit", false, "").await;
+    let edit = "/settings/downloads/automation";
+    let save = "/settings/downloads/schedule";
+    let value = |response: Resp| input_value(&response.text(), "replacements");
+    assert_eq!(value(post(&stack, &visit, edit, &[]).await), "4");
+    for n in ["0", "4", "1"] {
+        let response = post(
+            &stack,
+            &visit,
+            save,
+            &[("period", "month"), ("replacements", n)],
+        )
+        .await;
+        assert_eq!(response.status, 200);
+        assert_eq!(value(post(&stack, &visit, edit, &[]).await), n);
+    }
+    for invalid in ["-1", "5", "1.2", "none", ""] {
+        assert_eq!(
+            post(
+                &stack,
+                &visit,
+                save,
+                &[("period", "month"), ("replacements", invalid)]
+            )
+            .await
+            .status,
+            400
+        );
+    }
+    assert_eq!(value(post(&stack, &visit, edit, &[]).await), "1");
+}

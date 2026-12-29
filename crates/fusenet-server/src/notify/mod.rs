@@ -55,6 +55,9 @@ const RETRY_AFTER: [i64; 4] = [60, 300, 1_800, 7_200];
 /// fusenet did not run, is forgotten: it says nothing of the destination.
 const STALE_SECS: i64 = 86_400;
 
+/// Extra time for a retry, a replacement, or an acknowledgement.
+const FAILURE_GRACE: i64 = 300;
+
 /// How often what is over is pruned, in seconds.
 const PRUNE_EVERY: i64 = 3_600;
 
@@ -137,7 +140,16 @@ impl Notify {
             let to = told.as_ref().map_or_else(Vec::new, |event| {
                 wanting(snap)
                     .filter(|to| to.events.contains(&event.kind()))
-                    .map(|to| to.name.clone())
+                    .map(|to| {
+                        let due = if to.unresolved_only
+                            && matches!(event, Event::DownloadsFailed { .. })
+                        {
+                            Timestamp::from_secs(now.secs().saturating_add(FAILURE_GRACE))
+                        } else {
+                            now
+                        };
+                        (to.name.clone(), due)
+                    })
                     .collect()
             });
             let ids = topic.waiting.iter().map(|event| event.id).collect();
@@ -148,7 +160,7 @@ impl Notify {
                 (None, Some((at, Event::Stopped { service, .. }))) => Some((service, at)),
                 _ => None,
             };
-            if store.route_notices(ids, told, to, now).await?
+            if store.schedule_notices(ids, told, to, now).await?
                 && let Some((service, at)) = stopped
             {
                 self.watcher.remember_stop(service, at);
@@ -178,9 +190,27 @@ impl Notify {
             let Some(to) = reached.get(message.destination.as_str()) else {
                 continue;
             };
+            if !to.events.contains(&message.event.kind()) {
+                store.discard_message(message.id).await?;
+                continue;
+            }
+            let message =
+                if to.unresolved_only && matches!(message.event, Event::DownloadsFailed { .. }) {
+                    let Some(message) = store.unresolved(message).await? else {
+                        continue;
+                    };
+                    message
+                } else {
+                    message
+                };
             let sent = match Transport::of(clients, snap, to) {
                 Ok(transport) => {
-                    let outgoing = outgoing(snap, self.app.live().redactor(), &message);
+                    let outgoing = outgoing(
+                        snap,
+                        self.app.live().redactor(),
+                        &message,
+                        to.unresolved_only,
+                    );
                     transport.send(&outgoing).await
                 }
                 Err(error) => Err(error),
@@ -225,8 +255,17 @@ fn retry_after(tries: u32) -> i64 {
 /// What a transport is given of a message: its words with every key blanked, as a log line has
 /// them, and a link to its page when the settings say where a phone reaches fusenet
 /// (`[web] public_url`).
-fn outgoing(snap: &Snapshot, redactor: &Redactor, message: &ClaimedMessage) -> Outgoing {
-    let told = message.event.told();
+fn outgoing(
+    snap: &Snapshot,
+    redactor: &Redactor,
+    message: &ClaimedMessage,
+    unresolved_only: bool,
+) -> Outgoing {
+    let told = if unresolved_only {
+        message.event.grouped()
+    } else {
+        message.event.told()
+    };
     Outgoing {
         kind: message.event.kind().name(),
         title: redactor.redact(&told.title).into_owned(),

@@ -14,6 +14,15 @@ use super::series::{self, NewSeriesGrab, SeriesPick};
 use super::{Store, StoreError};
 use crate::domain::NzoId;
 
+/// The first blocked release plus the allowed alternatives. The schedule is a
+/// JSON blob in meta. Read it once per statement, in the same snapshot as the
+/// grabs, including the grab that just finished. Older schedules allowed four.
+pub(super) const HOLD_AFTER_BLOCKS: &str = "COALESCE((SELECT CASE WHEN json_valid(CAST(value AS TEXT)) THEN \
+       1 + min(4, max(0, CAST(json_extract(CAST(value AS TEXT), '$.replacements') AS INTEGER))) \
+       END FROM meta WHERE key = 'automation'), 5)";
+
+pub(super) const HOLD_WITHIN_SECS: i64 = 7 * 86_400;
+
 /// A monitored file below its resolution or score target, even after the window closed.
 pub(crate) struct BelowCutoff {
     pub title: String,
@@ -317,6 +326,10 @@ pub(super) fn rename_grab(
     .execute(params![old.as_str(), new.as_str()])?;
     Ok(())
 }
+
+/// Search after release or airing, then monthly after the last scheduled check.
+pub(super) const SEARCH_AFTER_RELEASE: [i64; 4] = [3_600, 86_400, 7 * 86_400, 30 * 86_400];
+pub(super) const SEARCH_EVERY: i64 = 30 * 86_400;
 
 /// When a better file than the one it has is searched for: a day and a week after the first file
 /// came, or after a person asked for another, in seconds. The feeds are read for one all the while.

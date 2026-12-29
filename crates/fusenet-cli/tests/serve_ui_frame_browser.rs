@@ -1202,31 +1202,53 @@ async fn on_a_phone_the_tabs_are_one_line_that_starts_at_the_current_one() {
         .await;
     let (_fleet, visit, url) = fleet("frame-tabs").await;
     browser.sign_in(&url, &visit.session).await;
-    for path in ["/settings/servers", "/settings/import", "/system/status"] {
-        browser.goto(&format!("{url}{path}")).await;
-        let tabs = browser
-            .eval(
-                "JSON.stringify({ count: document.querySelectorAll('.tabs a').length, \
-                 starts: document.querySelector('.tabs a[aria-current]').getBoundingClientRect().left, \
-                 rows: new Set(Array.from(document.querySelectorAll('.tabs a')).map((a) => Math.round(a.getBoundingClientRect().top))).size, \
-                 scrolls: document.querySelector('.tabs').scrollWidth > document.querySelector('.tabs').clientWidth, \
-                 current: document.querySelector('.tabs a[aria-current]').getBoundingClientRect().right, \
-                 page: document.documentElement.scrollWidth > innerWidth })",
-            )
-            .await;
-        let tabs: Value = serde_json::from_str(tabs.as_str().unwrap()).unwrap();
-        assert!(tabs["count"].as_u64().unwrap() >= 2, "{path}: {tabs}");
-        assert_eq!(tabs["rows"], 1, "{path}: {tabs}");
-        assert_eq!(
-            tabs["scrolls"],
-            tabs["count"].as_u64().unwrap() > 4,
-            "{path}: a finger moves the line when it is longer than the screen: {tabs}"
-        );
-        assert_eq!(tabs["page"], false, "{path}: the page does not: {tabs}");
-        assert!(
-            tabs["current"].as_f64().unwrap() <= 390.0 && tabs["starts"].as_f64().unwrap() >= 0.0,
-            "{path}: the current tab shows whole: {tabs}"
-        );
+    for face in support::browser::FACES {
+        for path in [
+            "/settings/servers",
+            "/settings/import",
+            "/system/orphans",
+            "/system/status",
+        ] {
+            browser.goto(&format!("{url}{path}")).await;
+            browser.face(face).await;
+            // Allow the strip's resize observer to update its scroll position.
+            browser.eval("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))").await;
+            // The same five labels can fit in one font and scroll in another.
+            // Check both ends of the strip without moving the document.
+            let tabs = browser
+                .eval(
+                    r#"(() => {
+                const line = document.querySelector('.tabs');
+                const links = [...line.querySelectorAll('a')];
+                const current = line.querySelector('a[aria-current]').getBoundingClientRect();
+                const start = line.scrollLeft;
+                line.scrollLeft = 0;
+                const first = links[0].getBoundingClientRect();
+                line.scrollLeft = line.scrollWidth;
+                const last = links.at(-1).getBoundingClientRect();
+                line.scrollLeft = start;
+                return {
+                    count: links.length,
+                    rows: new Set(links.map(a => a.offsetTop)).size,
+                    reachable: first.left >= 0 && last.right <= innerWidth,
+                    scrollable: line.scrollWidth <= line.clientWidth ||
+                        ['auto', 'scroll'].includes(getComputedStyle(line).overflowX),
+                    selected: current.left >= 0 && current.right <= innerWidth,
+                    page: document.documentElement.scrollWidth > innerWidth
+                };
+            })()"#,
+                )
+                .await;
+            assert!(
+                tabs["count"].as_u64().unwrap() >= 2,
+                "{path} {face}: {tabs}"
+            );
+            assert_eq!(tabs["rows"], 1, "{path} {face}: {tabs}");
+            for check in ["selected", "reachable", "scrollable"] {
+                assert_eq!(tabs[check], true, "{path} {face} {check}: {tabs}");
+            }
+            assert_eq!(tabs["page"], false, "{path} {face}: {tabs}");
+        }
     }
     photograph(&browser, "tabs", 390, 844).await;
     browser.assert_clean("the tabs on a phone").await;

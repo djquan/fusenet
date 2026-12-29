@@ -12,8 +12,10 @@
 //! tasks ──Store::meta ─────▶ 4 read-only connections, on spawn_blocking
 //! ```
 
+pub(crate) mod activity;
 mod apps;
 mod arrivals;
+pub(crate) mod audit;
 pub(crate) mod bulk;
 mod commands;
 mod dupes;
@@ -42,6 +44,7 @@ mod profiles;
 mod readers;
 mod replaced;
 pub(crate) mod rescan;
+pub(crate) mod restore;
 mod roots;
 mod series;
 mod session;
@@ -95,10 +98,11 @@ pub use movies::{
 };
 pub use notices::{ClaimedMessage, NoticeTopic, WaitingEvent};
 pub use nzb::StagedNzb;
-pub(crate) use nzb::{backup_queue, inspect_queue, read_nzb, stream_nzb};
+pub(crate) use nzb::{inspect_queue, read_nzb, stream_nzb};
 pub(crate) const SCHEMA_VERSION: usize = migrate::MIGRATIONS.len();
 pub(crate) use profiles::{ProfileChange, ReleaseProfile};
 pub use replaced::{GaveWay, ReplacedFile};
+pub(crate) use replaced::{Owner, Stamps, Upgrade};
 pub(crate) use roots::Root;
 pub use series::{
     AcrossRow, EpisodeFile, EpisodeRow, FileAge, LastSearch, NamedShow, NewSeries, NewSeriesGrab,

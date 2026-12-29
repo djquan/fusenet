@@ -1,0 +1,30 @@
+{% extends "app.html" %}
+{% block title %}Activity - {{ title }} - fusenet{% endblock %}
+{% block content %}
+<div class="page-head"><h1>Activity</h1><a class="btn btn--quiet" translate="no" href="{{ chrome.base }}{{ back }}">{{ title }}</a></div>
+<section class="panel activity">
+<div class="panel-head"><h2>Next search</h2>
+{% if queued %}<span class="chip">Queued</span>{% else if due %}<span class="chip">Due</span>
+{% else if let Some(at) = next %}<time datetime="{{ at.iso }}" data-ts="{{ at.secs }}">{{ at.text }}</time>
+{% else %}<span class="count">None scheduled</span>{% endif %}
+</div>
+{% if held > 0 %}<p class="alert">Weekly limit reached · {{ held }}</p>{% endif %}
+<ol class="activity-list">
+{% for row in events %}
+<li>
+<time datetime="{{ row.at.iso }}" data-ts="{{ row.at.secs }}">{{ row.at.text }}</time>
+<div><strong>{{ row.label }}</strong>{% if !row.scope.is_empty() %} · {{ row.scope }}{% endif %}
+{% if !row.detail.is_empty() %}<span class="count"> · {{ row.detail }}</span>{% endif %}
+{% if !row.release.is_empty() %}<div>{% if let Some(job) = row.job %}<a href="{{ chrome.base }}{{ job }}">{{ row.release }}</a>{% else %}{{ row.release }}{% endif %}</div>{% endif %}
+{% if !row.rejected.is_empty() %}
+<details><summary>Rejected · {{ row.rejected.len() }}</summary>
+{% for (name, reason) in row.rejected %}
+<div><strong>{{ reason }}</strong> · {{ name }}</div>
+{% endfor %}
+</details>
+{% endif %}
+</div></li>
+{% endfor %}
+</ol>
+</section>
+{% endblock %}

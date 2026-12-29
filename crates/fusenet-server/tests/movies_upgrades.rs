@@ -171,6 +171,131 @@ fn titles(w: &World, files: &[usize]) -> Vec<String> {
 // Upgrades.
 
 #[tokio::test]
+async fn undo_upgrade_checks_the_retained_movie_and_the_current_one_even_at_the_same_size() {
+    for change_old in [true, false] {
+        let (mut w, id, _) = with_1080_fetched().await;
+        w.step().await;
+        let old = path(&w, 1, "720p");
+        let current = w.library.join(path(&w, 1, "1080p"));
+        let kept = w
+            .library
+            .join(INCOMING)
+            .join(REPLACED)
+            .join("1")
+            .join(name_of(&old));
+        let changed = if change_old { &kept } else { &current };
+        let mine = vec![42; fs::metadata(changed).unwrap().len() as usize];
+        let new = changed.with_extension("mine");
+        fs::write(&new, &mine).unwrap();
+        fs::rename(new, changed).unwrap();
+        assert!(!w.app.movies().undo_upgrade(id, 1).await.unwrap());
+        assert!(!w.library.join(old).exists());
+        assert_eq!(fs::read(changed).unwrap(), mine);
+        assert_eq!(recorded(&w, id).await.0, Path::new(&path(&w, 1, "1080p")));
+        w.advance(7 * DAY);
+        w.step().await;
+        assert_eq!(
+            fs::read(changed).unwrap(),
+            mine,
+            "cleanup leaves a person's file alone"
+        );
+    }
+}
+
+#[tokio::test]
+async fn undo_upgrade_cannot_claim_a_movie_changed_while_the_old_file_waited_to_leave() {
+    for change_old in [true, false] {
+        let (mut w, id, _) = with_1080_fetched().await;
+        let kept = w.library.join(INCOMING).join(REPLACED);
+        fs::remove_dir(&kept).unwrap();
+        fs::write(&kept, b"no room here").unwrap();
+        w.step().await;
+        let old = w.library.join(path(&w, 1, "720p"));
+        let new = w.library.join(path(&w, 1, "1080p"));
+        assert!(old.is_file() && new.is_file());
+        let changed = if change_old { old } else { new };
+        let mine = vec![37; fs::metadata(&changed).unwrap().len() as usize];
+        let other = changed.with_extension("mine");
+        fs::write(&other, &mine).unwrap();
+        fs::rename(other, &changed).unwrap();
+        fs::remove_file(kept).unwrap();
+        w.step().await;
+        assert!(!w.app.movies().undo_upgrade(id, 1).await.unwrap());
+        assert_eq!(fs::read(&changed).unwrap(), mine);
+        w.advance(7 * DAY);
+        w.step().await;
+        assert_eq!(fs::read(changed).unwrap(), mine);
+    }
+}
+
+#[tokio::test]
+async fn undo_upgrade_never_claims_a_strangers_copy_or_publishes_into_a_linked_folder() {
+    for linked in [false, true] {
+        let (mut w, id, _) = with_1080_fetched().await;
+        w.step().await;
+        let current = path(&w, 1, "1080p");
+        let hidden = w.library.join(INCOMING).join(REPLACED).join("2");
+        let outside = w.library.join("outside");
+        let copy = hidden.join(name_of(&current));
+        if linked {
+            fs::create_dir(&outside).unwrap();
+            symlink(&outside, &hidden).unwrap();
+        } else {
+            fs::create_dir(&hidden).unwrap();
+            fs::write(&copy, w.video(P1080)).unwrap();
+        }
+        assert!(w.app.movies().undo_upgrade(id, 1).await.unwrap());
+        assert_eq!(library_bytes(&w, &current), w.video(P1080));
+        assert_eq!(library_bytes(&w, &path(&w, 1, "720p")), w.video(P720));
+        w.advance(7 * DAY);
+        w.step().await;
+        assert_eq!(rows(&w, "replaced_file"), 0, "a collision is not retried");
+        if linked {
+            assert!(fs::read_dir(&outside).unwrap().next().is_none());
+        } else {
+            assert_eq!(fs::read(copy).unwrap(), w.video(P1080));
+        }
+    }
+}
+
+#[tokio::test]
+async fn undo_upgrade_returns_to_the_previous_revision_without_reviving_an_older_offer() {
+    let (mut w, id, _) = with_1080_fetched().await;
+    w.step().await;
+    for better in [PROPER, REAL_PROPER] {
+        list(&w, &[better]);
+        feed(&mut w).await;
+        import(&mut w).await;
+    }
+    assert!(w.app.movies().undo_upgrade(id, 3).await.unwrap());
+    assert_eq!(library_bytes(&w, &path(&w, 2, "1080p")), w.video(PROPER));
+    assert_eq!(w.view(id).await.movie.age.revision, 2);
+    assert_eq!(rows(&w, "replaced_file"), 3);
+    assert_eq!(rows(&w, "upgrade"), 0, "no older offer can reappear");
+    assert!(!w.app.movies().undo_upgrade(id, 2).await.unwrap());
+    list(&w, &[REAL_PROPER]);
+    feed(&mut w).await;
+    assert!(fetching(&w).await.is_none());
+}
+
+#[tokio::test]
+async fn undo_upgrade_never_applies_to_a_later_grab_or_an_expired_movie() {
+    let (mut w, id, _) = with_1080_fetched().await;
+    w.step().await;
+    list(&w, &[PROPER]);
+    feed(&mut w).await;
+    assert!(fetching(&w).await.is_some());
+    assert!(!w.app.movies().undo_upgrade(id, 1).await.unwrap());
+    import(&mut w).await;
+    assert!(!w.app.movies().undo_upgrade(id, 1).await.unwrap());
+    w.advance(7 * DAY);
+    assert!(!w.app.movies().undo_upgrade(id, 2).await.unwrap());
+    assert_eq!(replaced(&w).len(), 2, "the watcher has not run cleanup");
+    assert_eq!(w.library_files(), [path(&w, 2, "1080p")]);
+    assert_eq!(library_bytes(&w, &path(&w, 2, "1080p")), w.video(PROPER));
+}
+
+#[tokio::test]
 async fn the_first_acceptable_release_is_taken_at_once_and_the_wanted_one_replaces_it() {
     let (mut w, id) = with_720().await;
     let (sd, hd) = (path(&w, 1, "720p"), path(&w, 1, "1080p"));
@@ -945,11 +1070,7 @@ async fn two_watchers_that_retire_at_once_move_each_file_once() {
                 size,
                 quality: "720p WEB-DL".parse().unwrap(),
             },
-            replaced: Some(GaveWay {
-                library: w.library.clone(),
-                path: had.0,
-                size: had.1,
-            }),
+            replaced: Some(GaveWay::new(w.library.clone(), had.0, had.1)),
         };
         let now = w.clock.now();
         assert!(w.store.settle_movie_grab(&job, now, end).await.unwrap());

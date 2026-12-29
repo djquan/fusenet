@@ -1,0 +1,25 @@
+{% extends "app.html" %}
+{% block title %}Backups - fusenet{% endblock %}
+{% block content %}
+<div class="page-head"><h1>Backups</h1><a class="btn" href="{{ chrome.base }}/settings/downloads">Downloads</a></div>
+{% if let Some(last) = report %}
+<div class="alert alert--ok" role="status">Restored · {{ fmt::name_breaks(last.restored) }}<br>Rollback copy · {{ fmt::name_breaks(last.rollback) }}</div>
+{% else if interrupted %}<div class="alert" role="alert">Restore interrupted · Previous data retained</div>{% endif %}
+<div class="list-head">
+<h2 class="count">{{ total }} {% if total == 1 %}backup{% else %}backups{% endif %}</h2>
+{% if let Some(page) = previous %}<a class="btn" href="?page={{ page }}">Newer</a>{% endif %}
+{% if let Some(page) = next %}<a class="btn" href="?page={{ page }}">Older</a>{% endif %}
+</div>
+<ul class="items">
+{% for copy in copies %}
+<li class="item">
+<div class="item-id"><div class="item-title"><span class="item-name">{{ copy.date }} UTC</span></div><code>{{ fmt::name_breaks(copy.name) }}</code></div>
+<dl class="item-facts"><div><dt>Type</dt><dd>{% if copy.daily %}Daily{% else %}Manual{% endif %}</dd></div><div><dt>Database</dt><dd>{{ fmt::bytes(*copy.database_bytes) }}</dd></div></dl>
+<div class="item-actions"><form class="inline" method="post" action="{{ chrome.base }}/settings/downloads/backups/verify">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+<input type="hidden" name="copy" value="{{ copy.name }}">
+<button type="submit" class="btn" data-verify data-busy="Checking…">Verify and preview<span class="sr-only"> {{ copy.name }}</span></button>
+</form></div></li>
+{% endfor %}
+</ul>
+{% endblock %}

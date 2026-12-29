@@ -7,10 +7,11 @@ use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::super::library::{
-    MAX_WINDOW, Placing, SEARCH_AFTER_FILE, below_sql, due_sql, rename_grab, window_sql,
+    HOLD_AFTER_BLOCKS, HOLD_WITHIN_SECS, MAX_WINDOW, Placing, SEARCH_AFTER_FILE,
+    SEARCH_AFTER_RELEASE, SEARCH_EVERY, below_sql, due_sql, rename_grab, window_sql,
 };
 use super::super::notices;
-use super::super::replaced::{GaveWay, gave_way};
+use super::super::replaced::{GaveWay, Previous, gave_way};
 use super::{
     EpisodeFile, Store, StoreError, column_error, file_columns, nzo_id, parsed, series_by_id, time,
     time_opt,
@@ -119,22 +120,6 @@ pub enum SearchScope {
 /// How long the row of a search that ran is kept, in seconds: a week.
 const SEARCH_KEPT_SECS: i64 = 7 * 86_400;
 
-/// When a wanted episode is searched for, after it airs: an hour, a day, a week and thirty days
-/// after, in seconds. A search at one of these times or later is due again at the next.
-const SEARCH_AFTER_AIRING: [i64; 4] = [3_600, 86_400, 7 * 86_400, 30 * 86_400];
-
-/// How long after its last search an episode is searched for again once the times of
-/// [`SEARCH_AFTER_AIRING`] have passed, in seconds: thirty days.
-const SEARCH_EVERY: i64 = 30 * 86_400;
-
-/// An episode with this many grabs blocked within [`HOLD_WITHIN_SECS`] is held: only a search
-/// of the episode by name grabs it, not the feed, the schedule, or a search of its season or
-/// its show.
-const HOLD_AFTER_BLOCKS: u32 = 5;
-
-/// A week, in seconds.
-const HOLD_WITHIN_SECS: i64 = 7 * 86_400;
-
 /// A search that waits to run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SeriesSearch {
@@ -193,7 +178,7 @@ impl Store {
             .await
     }
 
-    /// The episodes of the show that are held at `now`: [`HOLD_AFTER_BLOCKS`] grabs of each
+    /// The episodes of the show that are held at `now`: the configured number of grabs of each
     /// were settled with a block in the week before. The feed, the schedule and a search of a
     /// season or a show leave them out; a search of the episode itself does not.
     pub async fn held_series_episodes(
@@ -477,17 +462,30 @@ impl Store {
         grabbed: u32,
         note: Option<SearchNote>,
     ) -> Result<bool, StoreError> {
+        self.record_series_search(id, now, grabbed, note, None)
+            .await
+    }
+
+    pub(crate) async fn record_series_search(
+        &self,
+        id: SearchId,
+        now: Timestamp,
+        grabbed: u32,
+        note: Option<SearchNote>,
+        rejected: Option<String>,
+    ) -> Result<bool, StoreError> {
         self.sql(move |conn| {
             let finished =
                 conn.prepare(
-                    "UPDATE series_search SET finished = ?2, grabbed = ?3, note = ?4 \
+                    "UPDATE series_search SET finished = ?2, grabbed = ?3, note = ?4, rejected = ?5 \
                      WHERE id = ?1 AND finished IS NULL",
                 )?
                 .execute(params![
                     id.get(),
                     now.secs(),
                     grabbed,
-                    note.map(SearchNote::as_str)
+                    note.map(SearchNote::as_str),
+                    rejected
                 ])? > 0;
             conn.prepare("DELETE FROM series_search WHERE finished < ?1")?
                 .execute([now.secs().saturating_sub(SEARCH_KEPT_SECS)])?;
@@ -536,8 +534,8 @@ fn queue_due(
              SELECT series, CASE WHEN count = 1 THEN NULL ELSE season END, \
                CASE WHEN count = 1 THEN one END, ?1 \
              FROM seasons ORDER BY first, series, season",
-            first = SEARCH_AFTER_AIRING[0],
-            wanted = due("e.aired", &SEARCH_AFTER_AIRING, Some(SEARCH_EVERY)),
+            first = SEARCH_AFTER_RELEASE[0],
+            wanted = due("e.aired", &SEARCH_AFTER_RELEASE, Some(SEARCH_EVERY)),
             better = due("e.file_first", &SEARCH_AFTER_FILE, None),
             another = due("e.replace_asked", &SEARCH_AFTER_FILE, None),
             below = below_sql("e", "s.resolution"),
@@ -594,7 +592,7 @@ fn free_sql(now: &str) -> String {
 }
 
 /// Whether a live grab holds the episode whose id is the SQL `episode`, in SQL.
-pub(super) fn fetched_sql(episode: &str) -> String {
+pub(in crate::store) fn fetched_sql(episode: &str) -> String {
     format!(
         "EXISTS (SELECT 1 FROM series_grab_episode ge JOIN series_grab g ON g.nzo_id = ge.nzo_id \
          WHERE ge.episode = {episode} AND g.settled IS NULL)"
@@ -602,7 +600,7 @@ pub(super) fn fetched_sql(episode: &str) -> String {
 }
 
 /// Whether the episode whose id is the SQL `episode` is held at the time `now`, in SQL.
-fn held_sql(episode: &str, now: &str) -> String {
+pub(in crate::store) fn held_sql(episode: &str, now: &str) -> String {
     format!(
         "((SELECT COUNT(*) FROM series_grab_episode he \
            JOIN series_grab hg ON hg.nzo_id = he.nzo_id \
@@ -678,7 +676,7 @@ pub(in crate::store) fn follow_retry(
     }
     let new = [new.as_str()];
     conn.prepare(
-        "UPDATE series_grab SET settled = NULL, outcome = NULL, tries = 0, next_try = NULL, \
+        "UPDATE series_grab SET settled = NULL, outcome = NULL, filing = NULL, tries = 0, next_try = NULL, \
            placing = NULL WHERE nzo_id = ?1",
     )?
     .execute(new)?;
@@ -800,24 +798,42 @@ fn settle(
     else {
         return Ok(false);
     };
+    let before = settlement
+        .replaced
+        .iter()
+        .map(|old| Previous::read(conn, old, super::super::LibraryKind::Series, series.get()))
+        .collect::<Result<Vec<_>, _>>()?;
     let mut ready = place(conn, nzo, &title, now, &settlement.files)?;
     ready.extend(take_found(conn, now, &settlement.found)?);
     if !ready.is_empty() {
         notices::record(conn, &Event::episodes_ready(series, &show, ready), now)?;
     }
     changed_by_hand(conn, &settlement.changed)?;
-    for old in &settlement.replaced {
-        gave_way(conn, old, now)?;
+    for (old, previous) in settlement.replaced.iter().zip(before) {
+        gave_way(conn, old, now, previous)?;
     }
     let why = settlement.block;
     let reason = why.as_ref().map(ToString::to_string);
     conn.prepare(
-        "UPDATE series_grab SET settled = ?2, outcome = ?3, placing = NULL WHERE nzo_id = ?1",
+        "UPDATE series_grab SET settled = ?2, outcome = ?3, filing = ?4, placing = NULL WHERE nzo_id = ?1",
     )?
     .execute(params![
         nzo.as_str(),
         now.secs(),
-        reason.as_deref().unwrap_or(IMPORTED)
+        reason.as_deref().unwrap_or(IMPORTED),
+        if !settlement.replaced.is_empty() {
+            Some("upgrade")
+        } else if !settlement.files.is_empty() {
+            Some("filed")
+        } else if !settlement.found.is_empty() {
+            Some("found")
+        } else if !settlement.changed.is_empty() {
+            Some("changed")
+        } else if reason.is_none() {
+            Some("kept")
+        } else {
+            None
+        }
     ])?;
     if let Some(reason) = reason {
         block(conn, series, &title, &reason, now)?;

@@ -63,8 +63,10 @@ expect "and one message arrived" test "$(lines_of "$PUSHOVER_MESSAGES")" = 1
 
 # --- two destinations, the second with a key that is wrong
 expect "a destination is added" \
-  test "$(post /settings/notifications/add name=Phone "user_key=$PUSHOVER_USER" "app_token=$PUSHOVER_TOKEN" episode=on)" \
+  test "$(post /settings/notifications/add name=Phone "user_key=$PUSHOVER_USER" "app_token=$PUSHOVER_TOKEN" episode=on failed=on unresolved_only=on)" \
   = "303 $WEB_URL/settings/notifications?saved=1#destination-0"
+page /settings/notifications > "$d/page-quiet.html"
+expect "only unresolved failures is saved for the phone" grep -q 'name="unresolved_only" value="on" checked' "$d/page-quiet.html"
 expect "and a second, whose user key is wrong" \
   test "$(post /settings/notifications/add name=Tablet "user_key=$PUSHOVER_TOKEN" "app_token=$PUSHOVER_TOKEN" device=phone episode=on finished=on)" \
   = "303 $WEB_URL/settings/notifications?saved=1#destination-1"

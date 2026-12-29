@@ -31,6 +31,12 @@ struct Page<'a> {
 fn read(v: &Visit, fields: &[(String, String)]) -> Option<Plan> {
     let value = |key: &str| field(fields, key).trim().to_owned();
     let mut plan = Plan {
+        replacements: fields
+            .iter()
+            .find(|(name, _)| name == "replacements")
+            .map(|(_, n)| n.parse())
+            .transpose()
+            .ok()?,
         period: value("period"),
         quota: value("quota"),
         backup: value("backup"),

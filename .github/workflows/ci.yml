@@ -73,7 +73,7 @@ jobs:
           FUSENET_REQUIRE_BROWSER: "1"
       - run: cargo test -p fusenet --features crash-points --test crash
       - run: 'cargo test -p fusenet-server --features crash-points --test server -- crash_points:: dispatch_crash::'
-      - run: 'cargo test -p fusenet-cli --features crash-points --test cli -- serve_holds:: serve_suspend:: serve_servers:: dod::'
+      - run: 'cargo test -p fusenet-cli --features crash-points --test cli -- serve_holds:: serve_suspend:: serve_servers:: dod:: serve_ui_restore::a_crash_during_a_restore'
       - name: Disk after the build
         if: always()
         run: |
