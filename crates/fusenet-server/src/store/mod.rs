@@ -93,7 +93,8 @@ pub use movies::{
 };
 pub use notices::{ClaimedMessage, NoticeTopic, WaitingEvent};
 pub use nzb::StagedNzb;
-pub(crate) use nzb::{backup_queue, read_nzb};
+pub(crate) use nzb::{backup_queue, inspect_queue, read_nzb};
+pub(crate) const SCHEMA_VERSION: usize = migrate::MIGRATIONS.len();
 pub(crate) use profiles::{ProfileChange, ReleaseProfile};
 pub use replaced::{GaveWay, ReplacedFile};
 pub(crate) use roots::Root;

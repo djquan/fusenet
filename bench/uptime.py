@@ -12,6 +12,7 @@ import os
 import shutil
 import socket
 import sqlite3
+import subprocess
 import sys
 import tempfile
 import time
@@ -84,7 +85,7 @@ def finish(app, job, name, payload):
     saved[0].unlink()
 
 
-def drill(app, job, name, payload):
+def drill(app, job, name, payload, verify):
     value = app.api(mode="config", name="create_backup")["value"]
     if not value["result"]:
         raise RuntimeError("backup failed")
@@ -94,6 +95,14 @@ def drill(app, job, name, payload):
     with tempfile.TemporaryDirectory(dir=app.home.parent) as scratch:
         restored = pages.App("restore", app.binary, Path(scratch), port(), None)
         shutil.copytree(snapshot, restored.home, dirs_exist_ok=True)
+        if verify:
+            check = subprocess.run(
+                [app.binary, "backup", "verify", "--json", restored.home],
+                check=True, stdout=subprocess.PIPE, timeout=60,
+            )
+            report = json.loads(check.stdout)
+            if report["valid"] is not True or report["queued_nzbs"] != 1:
+                raise RuntimeError("unexpected backup verification result")
         # Only relocate the generated scratch paths and listen address. Never
         # share an output, journal or live NZB directory with the primary.
         config = restored.home / "config.toml"
@@ -143,7 +152,7 @@ def exercise(args, root):
             post = news.nzb.read_bytes() + f"\n<!-- {cycle} -->\n".encode()
             job = enqueue(app, post, name)
             if cycle % args.restore_every == 0:
-                drill(app, job, name, payload)
+                drill(app, job, name, payload, args.verify_backup)
                 sample(app, start, "restored", cycle)
             finish(app, job, name, payload)
             sample(app, start, "complete", cycle)
@@ -161,6 +170,8 @@ def main():
     parser.add_argument("--cycles", type=int, default=2)
     parser.add_argument("--interval", type=int, default=0, help="seconds between cycle starts")
     parser.add_argument("--restore-every", type=int, default=1)
+    parser.add_argument("--verify-backup", action="store_true",
+                        help="run backup verify on each copy before relocating and restoring it")
     args = parser.parse_args()
     if args.cycles < 1 or args.interval < 0 or args.restore_every < 1:
         parser.error("require positive counts and a nonnegative interval")

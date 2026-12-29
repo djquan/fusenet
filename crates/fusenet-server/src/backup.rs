@@ -28,7 +28,9 @@ use crate::store::files::{
 use crate::store::{Store, StoreError, backup_queue, read_nzb};
 
 mod retention;
+mod verify;
 pub(crate) use retention::prune;
+pub use verify::{Verified, VerifyError, verify};
 
 /// How many backups of one second there may be. A server that makes this many in a second is not
 /// one a person asked.

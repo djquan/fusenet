@@ -13,13 +13,21 @@ use super::files::{self, Layout};
 /// moved on by the time VACUUM finishes. Visit one content id at a time.
 pub(crate) fn backup_queue(
     database: &Path,
-    mut visit: impl FnMut(JobId) -> io::Result<()>,
+    visit: impl FnMut(JobId) -> io::Result<()>,
 ) -> Result<(), super::StoreError> {
     use rusqlite::{Connection, OpenFlags};
     let db = Connection::open_with_flags(
         database,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
+    inspect_queue(&db, visit)
+}
+
+/// Check the snapshot before trusting even its list of queued files.
+pub(crate) fn inspect_queue(
+    db: &rusqlite::Connection,
+    mut visit: impl FnMut(JobId) -> io::Result<()>,
+) -> Result<(), super::StoreError> {
     let check: String = db.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
     if check != "ok" || db.prepare("PRAGMA foreign_key_check")?.exists([])? {
         return Err(
@@ -27,7 +35,9 @@ pub(crate) fn backup_queue(
         );
     }
     let mut query = db.prepare(
-        "SELECT DISTINCT lower(hex(content)) FROM job WHERE phase != 'finished' AND content IS NOT NULL",
+        "SELECT DISTINCT CASE WHEN typeof(content) = 'blob' AND length(content) = 32
+         THEN lower(hex(content)) ELSE '' END
+         FROM job WHERE phase != 'finished' AND content IS NOT NULL",
     )?;
     let mut rows = query.query([])?;
     while let Some(row) = rows.next()? {

@@ -36,7 +36,7 @@ five minutes apart, including a restore every half hour, run
 
 ```sh
 python3 -I bench/uptime.py --scratch ~/fusenet-bench/uptime \
-  --cycles 96 --interval 300 --restore-every 6 > uptime.jsonl
+  --cycles 96 --interval 300 --restore-every 6 --verify-backup > uptime.jsonl
 ```
 
 The primary server stays up. Each cycle checks its health and queue, adds a fresh NZB,
@@ -45,6 +45,8 @@ source. A drill takes a backup while the queue is paused, copies it to a fresh h
 and starts a second server with its own port, work directory and output. The drill
 relocates the test job's saved output path in the disposable database. The second
 server must accept the original key and finish that exact job with the right bytes.
+With `--verify-backup`, the same binary checks the copied settings, database and queued
+NZB before the drill changes any paths. Omit the flag on older binaries.
 No live configuration, indexer or external news server is needed.
 
 Each JSON line records the primary PID, resident memory (MiB), CPU time (cumulative
