@@ -43,6 +43,9 @@ pub struct Progress {
     /// the moment that download is over: through post-processing and any recovery volumes it
     /// fetches, which also show as [`Downloading`](JobState::Downloading).
     pub first_pass: bool,
+    /// True while downloading PAR2 recovery volumes after the first pass.
+    /// Watch readers can miss the verification step between the two downloads.
+    pub fetching_recovery: bool,
     /// True while the job's download is over and it waits for the post gate, which another
     /// job holds: one job verifies, repairs and unpacks at a time.
     pub waiting_to_post: bool,
@@ -100,6 +103,7 @@ impl Progress {
             connections_active: 0,
             stage_fraction: None,
             first_pass: true,
+            fetching_recovery: false,
             waiting_to_post: false,
             stopped_after: None,
             server_bytes: vec![0; servers].into(),

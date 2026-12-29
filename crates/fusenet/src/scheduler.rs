@@ -1163,6 +1163,11 @@ impl Scheduler {
             connections_active: u16::try_from(counters.open_connections).unwrap_or(u16::MAX),
             stage_fraction: self.stage_fraction,
             first_pass: self.first_pass,
+            // The first pass gives up its seat before entering the post gate.
+            // Only a recovery fetch can take another seat after that.
+            fetching_recovery: !self.first_pass
+                && self.seat.is_some()
+                && self.state == JobState::Downloading,
             waiting_to_post: self.waiting_to_post,
             stopped_after: self.stopped_after.filter(|_| self.state.is_terminal()),
             server_bytes: self

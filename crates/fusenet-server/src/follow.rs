@@ -24,8 +24,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use fusenet::{
-    Engine, JobError, JobEvent, JobHandle, JobState, JobWarning, Progress, ServerArticles,
-    ServerFailure, ServerId, Tuning,
+    Engine, JobError, JobEvent, JobHandle, JobWarning, Progress, ServerArticles, ServerFailure,
+    ServerId, Tuning,
 };
 use tokio::sync::Notify;
 use tokio::time::{Instant, MissedTickBehavior};
@@ -272,7 +272,7 @@ pub(crate) async fn follow(job: Follow) -> Followed {
     flush_clock.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut events = handle.events();
     let mut progress = handle.progress();
-    let (mut listening, mut sampling, mut verified) = (true, true, false);
+    let (mut listening, mut sampling) = (true, true);
     let mut stage = (true, false);
     let mut notes = Notes::default();
     let wait = handle.wait();
@@ -293,8 +293,7 @@ pub(crate) async fn follow(job: Follow) -> Followed {
             changed = progress.changed(), if sampling => match changed {
                 Ok(()) => {
                     let latest = progress.borrow_and_update().clone();
-                    verified |= latest.state == JobState::Verifying;
-                    board.progress(&nzo, &latest, verified);
+                    board.progress(&nzo, &latest);
                     health.progress(&latest);
                     let now = (latest.first_pass, latest.waiting_to_post);
                     if std::mem::replace(&mut stage, now) != now {

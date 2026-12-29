@@ -74,14 +74,12 @@ impl View {
     }
 }
 
-/// The stage the engine's state is, given whether the job is in its first download and whether it
-/// has been through verification: a download after a verify fetches recovery volumes, and one
-/// past the first download with no verify yet has every byte and waits to post-process. A job
-/// that has ended has no stage of its own, and keeps the last.
-pub fn stage_of(state: JobState, first_pass: bool, verified: bool) -> Option<LiveStage> {
+/// Read the stage from one engine snapshot. The watch channel can skip
+/// intermediate states. An ended job keeps its last live stage.
+pub fn stage_of(state: JobState, first_pass: bool, fetching_recovery: bool) -> Option<LiveStage> {
     Some(match state {
         JobState::Queued => LiveStage::Submitted,
-        JobState::Downloading if verified => LiveStage::Fetching,
+        JobState::Downloading if fetching_recovery => LiveStage::Fetching,
         JobState::Downloading if !first_pass => LiveStage::Waiting,
         JobState::Downloading => LiveStage::Downloading,
         JobState::Paused => LiveStage::PausedInPlace,
@@ -365,15 +363,19 @@ impl Board {
         });
     }
 
-    pub(crate) fn progress(&self, id: &NzoId, progress: &Progress, verified: bool) {
+    pub(crate) fn progress(&self, id: &NzoId, progress: &Progress) {
         let mut heard = None;
         self.change(|view| {
             let Some(job) = view.jobs.iter_mut().find(|job| &job.nzo_id == id) else {
                 return;
             };
             if job.stage != LiveStage::Moving && job.stage != LiveStage::Running {
-                job.stage =
-                    stage_of(progress.state, progress.first_pass, verified).unwrap_or(job.stage);
+                job.stage = stage_of(
+                    progress.state,
+                    progress.first_pass,
+                    progress.fetching_recovery,
+                )
+                .unwrap_or(job.stage);
             }
             job.bytes_done = progress.bytes_done;
             job.bytes_total = progress.bytes_total;
@@ -473,7 +475,7 @@ mod tests {
     #[test]
     fn every_running_engine_state_has_a_stage_and_a_download_after_a_verify_fetches_recovery_volumes()
      {
-        let stage = |state, verified| stage_of(state, true, verified);
+        let stage = |state, recovery: bool| stage_of(state, !recovery, recovery);
         assert_eq!(stage(JobState::Queued, false), Some(LiveStage::Submitted));
         assert_eq!(
             stage(JobState::Downloading, false),
