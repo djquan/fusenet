@@ -4114,10 +4114,15 @@ input:disabled {
 
 #indexer-performance caption {
   caption-side: bottom;
+  text-wrap: balance;
   text-align: left;
   padding-top: var(--space-2);
   color: var(--ink-soft);
   font-size: var(--text-small);
+}
+
+#delivery .stats th[scope="row"] {
+  min-width: 6rem;
 }
 
 :is(#delivery, #indexer-performance) .stats th[scope="row"] {
@@ -4481,6 +4486,15 @@ main:has(.form-changed) .alert--changed {
     flex: none;
     content: attr(data-label);
     color: var(--ink-soft);
+  }
+
+  /* A table-caption under a block table gets an anonymous, min-content table. */
+  #indexer-performance caption {
+    display: block;
+  }
+
+  :is(#delivery, #indexer-performance) .stats tr + tr th {
+    border-top: 0;
   }
 
   :is(#delivery, #indexer-performance) .stats td::before {
