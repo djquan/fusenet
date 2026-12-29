@@ -92,7 +92,7 @@
         break;
       case 'attention':
         title = text('strong') || 'Needs attention';
-        fact('', find('p br')?.nextSibling?.textContent.replace(/ · $/, '').trim() || text('p'));
+        fact('', find('p br')?.nextSibling?.textContent.replace(/ · $/, '').trim() || text('p') || text('.notice-detail'));
         link('p a', 'History');
         link('p br ~ a', 'Activity');
         link(':scope > a');
@@ -106,7 +106,7 @@
   }
 
   let current;
-  function open(trigger) {
+  function open(trigger, focus = true) {
     const layout = trigger.closest('.browse-list');
     if (!layout) return;
     const list = layout.firstElementChild;
@@ -230,6 +230,13 @@
         frame = 0;
         if (!active.isConnected) {
           const next = row.id && document.getElementById(row.id)?.querySelector('[data-peek]');
+          if (!layout.isConnected) {
+            // Home swaps the entire section. Only the same job and
+            // failure timestamp identify the original occurrence.
+            close(false);
+            if (next && visible(next)) open(next, false);
+            return;
+          }
           if (!next || !list.contains(next) || !visible(next)) return close(false);
           select(next, false);
         } else if (!visible(active)) close(false);
@@ -266,7 +273,9 @@
       }
       original.click();
     });
-    select(trigger, true);
+    select(trigger, focus);
+    const home = layout.closest('.home');
+    if (home) observer.observe(home, { childList: true });
     observer.observe(list, { subtree: true, childList: true, characterData: true,
       attributes: true, attributeFilter: ['hidden', 'open', 'disabled', 'aria-disabled'] });
     window.addEventListener('resize', fit);

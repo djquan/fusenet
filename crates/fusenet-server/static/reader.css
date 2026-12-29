@@ -46,6 +46,13 @@
   text-underline-offset: .18em;
 }
 
+.notice-detail {
+  color: var(--ink);
+  min-width: 0;
+  min-height: var(--row-control);
+  overflow-wrap: anywhere;
+}
+
 .open-info {
   min-height: 2.75rem;
   padding-inline: var(--space-2);
