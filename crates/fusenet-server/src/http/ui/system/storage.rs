@@ -220,3 +220,23 @@ pub async fn page(v: &Visit, chrome: &Chrome) -> Response<Body> {
         }),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, mpsc};
+
+    #[tokio::test]
+    async fn a_worker_still_counts_towards_the_limit_after_a_disconnect() {
+        static SLOT: Semaphore = Semaphore::const_new(1);
+        let permit = Arc::new(SLOT.acquire().await.unwrap());
+        let (release, held) = mpsc::channel();
+        let worker = inspect(&permit, move || held.recv());
+        drop(permit);
+        let available = SLOT.available_permits();
+        release.send(()).unwrap();
+        worker.await.unwrap().unwrap();
+        assert_eq!(available, 0);
+        assert_eq!(SLOT.available_permits(), 1);
+    }
+}
