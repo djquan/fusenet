@@ -4436,3 +4436,25 @@ async fn series_activity_shows_only_its_own_queued_download_and_episode() {
     assert!(!html.contains("Severance"));
     assert_eq!(world.get("/series/999/activity").await.status, 404);
 }
+
+#[tokio::test]
+async fn series_activity_names_a_rejected_release_of_this_show() {
+    let world = World::with_releases("series-rejections").await;
+    let office = world.add(526, "720p", "all").await;
+    support::eventually("the series search finished", || {
+        world.db().query_row("SELECT EXISTS(SELECT 1 FROM series_search WHERE series=?1 AND finished IS NOT NULL)",[office],|r|r.get(0)).unwrap()
+    }).await;
+    let page = world
+        .get(&format!("/series/{office}/activity"))
+        .await
+        .text();
+    assert!(
+        page.contains("The.Office.S01E01.1080p") && page.contains("Outside profile"),
+        "{page}"
+    );
+    assert!(!page.contains("Severance"));
+    assert_eq!(
+        world.count_where("series_grab", "series", &office.to_string()),
+        0
+    );
+}

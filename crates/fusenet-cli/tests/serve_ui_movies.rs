@@ -2185,3 +2185,37 @@ async fn movie_activity_keeps_the_reason_for_a_blocked_release() {
     assert!(html.contains("Release blocked") && html.contains("1080p.WEB-DL.H264-FUSE"));
     assert!(html.contains("Missing articles"), "{html}");
 }
+
+#[tokio::test]
+async fn movie_activity_names_a_bounded_sample_of_rejections_without_release_passwords() {
+    let world = World::start("movie-rejections", Some(TMDB_KEY)).await;
+    world.list(&[
+        ("720p.WEB-DL.H264-ONE{{private-word}}", 0),
+        ("720p.WEB-DL.H264-TWO", 0),
+        ("720p.WEB-DL.H264-THREE", 0),
+        ("720p.WEB-DL.H264-FOUR", 0),
+    ]);
+    let added = world
+        .htmx("/movies/add/603", &[("resolution", "1080p")])
+        .await;
+    assert_eq!(added.header("hx-redirect"), Some("/movies/1"));
+    let page = world
+        .until("/movies/1/activity", |html| {
+            html.contains("Search completed")
+        })
+        .await;
+    assert!(
+        page.contains("Outside profile") && page.contains("720p.WEB-DL.H264-"),
+        "{page}"
+    );
+    assert_eq!(page.matches("720p.WEB-DL.H264-").count(), 3);
+    assert!(!page.contains("private-word"));
+    assert_eq!(
+        world
+            .db()
+            .query_row("SELECT count(*) FROM movie_grab", [], |r| r
+                .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
