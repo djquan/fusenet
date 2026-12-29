@@ -90,7 +90,7 @@ A new kernel follows the same pattern: the allow on the kernel module only, runt
 | One crate | `cargo test -p fusenet-nzb` |
 | README examples | `cargo test --doc` |
 | One file of `fusenet-server` or `fusenet-cli` | `cargo test -p fusenet-server --test server dispatch_suspend::` |
-| The crash points, as CI runs them | `cargo test -p fusenet --features crash-points --test crash`, `cargo test -p fusenet-server --features crash-points --test server -- crash_points:: dispatch_crash::` and `cargo test -p fusenet-cli --features crash-points --test cli -- serve_holds:: serve_suspend:: serve_servers:: dod::` |
+| The crash points, as CI runs them | `cargo test -p fusenet --features crash-points --test crash`, `cargo test -p fusenet-server --features crash-points --test server -- crash_points:: dispatch_crash::` and `cargo test -p fusenet-cli --features crash-points --test cli -- serve_holds:: serve_suspend:: serve_servers:: dod:: serve_ui_restore::a_crash_during_a_restore` |
 | CI as the runner sees it | `scripts/ci-local/run.sh [fmt\|clippy\|bench\|test\|fuzz]` |
 | The tests on a fusenet that is slow on purpose, which says the ones that assume a fast machine (another `--seed`, other delays) | `scripts/ci-local/sluggish.py [--seed N] [FILTER...]` |
 | The check for timed assertions in tests | `scripts/check-test-timing.sh` |
@@ -141,7 +141,7 @@ Nine tests are `#[ignore]`d because they take minutes or need extra tools. Each 
 | --- | --- |
 | `fmt` | `cargo fmt --all --check`, and the same for `fuzz/Cargo.toml` |
 | `clippy` | `cargo clippy --workspace --all-targets -- -D warnings`, and again for `fusenet` with `--features fuzzing` and with `--features crash-points`, and for `fusenet-server` and `fusenet-cli` with `--features crash-points` |
-| `test` | `cargo test --workspace`, `cargo test -p fusenet --features crash-points --test crash`, `cargo test -p fusenet-server --features crash-points --test server -- crash_points:: dispatch_crash::`, and `cargo test -p fusenet-cli --features crash-points --test cli -- serve_holds:: serve_suspend:: serve_servers:: dod::` |
+| `test` | `cargo test --workspace`, `cargo test -p fusenet --features crash-points --test crash`, `cargo test -p fusenet-server --features crash-points --test server -- crash_points:: dispatch_crash::`, and `cargo test -p fusenet-cli --features crash-points --test cli -- serve_holds:: serve_suspend:: serve_servers:: dod:: serve_ui_restore::a_crash_during_a_restore` |
 | `bench` | `cargo bench --workspace --no-run` |
 | `fuzz` | `cargo +nightly fuzz build` |
 
