@@ -40,6 +40,21 @@ fn name(path: &Path) -> &str {
     path.file_name().unwrap().to_str().unwrap()
 }
 
+// A complete backup can still be unsafe to restore. Recompute the manifest
+// so these tests get past the corruption check and exercise the preview.
+fn reseal(copy: &Path) {
+    let mut manifest = String::new();
+    for file in ["config.toml", "fusenet.db", "secrets.toml"] {
+        if copy.join(file).exists() {
+            let digest = crate::support::sha256_file(&copy.join(file));
+            let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+            manifest.push_str(&format!("{hex}  {file}\n"));
+        }
+    }
+    fs::write(copy.join("SHA256SUMS"), manifest).unwrap();
+    verify(copy).unwrap();
+}
+
 async fn preview(stack: &Stack, user: &Visit, copy: &Path) -> String {
     let response = post(stack, user, CHECK, &[("copy", name(copy))]).await;
     assert_eq!(response.status, 200, "{}", response.text());
@@ -277,6 +292,71 @@ async fn the_preview_blocks_a_queued_input_that_would_clobber_a_file() {
     );
     assert_eq!(fs::read(&target).unwrap(), b"changed after preview");
     assert_eq!(stack.serve.send(&user.get(LIST)).await.status, 200);
+}
+
+#[tokio::test]
+async fn the_preview_rejects_an_incompatible_login_and_rechecks_a_resealed_copy_at_the_same_path() {
+    let stack = stack("restore-access", true, "").await;
+    let user = Visit::of(&stack).await;
+    let copy = backup(&stack).await;
+    let stamp = preview(&stack, &user, &copy).await;
+    let settings = copy.join("config.toml");
+    let original = fs::read_to_string(&settings).unwrap();
+    let hash = original
+        .lines()
+        .find(|line| line.starts_with("password_hash = "))
+        .unwrap();
+    for altered in [
+        original.replace("[web]", "[web]\nallowed_hosts = [\"backup.invalid\"]"),
+        original.replace(hash, "password_hash = \"pbkdf2-sha256$1$00$00\""),
+    ] {
+        fs::write(&settings, altered).unwrap();
+        reseal(&copy);
+        let blocked = post(&stack, &user, CHECK, &[("copy", name(&copy))]).await;
+        assert_eq!(blocked.status, 200);
+        assert!(
+            blocked.text().contains("Restore unavailable") && !blocked.text().contains(RESTORE)
+        );
+        assert!(!blocked.text().contains("pbkdf2-sha256"));
+    }
+    fs::write(&settings, format!("{original}\n# updated copy\n")).unwrap();
+    reseal(&copy);
+    assert_ne!(stamp, preview(&stack, &user, &copy).await);
+    assert_eq!(
+        restore(&stack, &user, &copy, &stamp, PASSWORD, "yes")
+            .await
+            .status,
+        409
+    );
+}
+
+#[tokio::test]
+async fn a_paused_queue_cannot_protect_media_from_a_saved_import_or_replacement() {
+    let stack = stack("restore-import", false, "").await;
+    let user = Visit::of(&stack).await;
+    let job = stack.add("Downloaded").await;
+    stack.completed(&job).await;
+    for sql in [
+        "INSERT INTO replaced_file(library, path, size, at)
+         VALUES ('library', 'previous.mkv', 1234, 1)",
+        "INSERT INTO movie(tmdb, title, status, folder, resolution, monitored, added)
+            VALUES (1, 'A', 'Released', 'A', 'any', 0, 1);
+         INSERT INTO movie_grab(nzo_id, movie, indexer, guid, title, quality, grabbed)
+            SELECT nzo_id, 1, 1, 'guid', 'movie', '1080p', 1 FROM job WHERE outcome='completed'",
+    ] {
+        let copy = backup(&stack).await;
+        let db = rusqlite::Connection::open(copy.join("fusenet.db")).unwrap();
+        db.execute_batch(sql).unwrap();
+        assert_eq!(db.changes(), 1);
+        drop(db);
+        reseal(&copy);
+        let response = post(&stack, &user, CHECK, &[("copy", name(&copy))]).await;
+        assert_eq!(response.status, 200);
+        assert!(
+            response.text().contains("Unfinished") && !response.text().contains(RESTORE),
+            "{sql}"
+        );
+    }
 }
 
 #[tokio::test]
