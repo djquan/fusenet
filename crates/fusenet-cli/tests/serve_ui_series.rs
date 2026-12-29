@@ -4823,8 +4823,28 @@ async fn a_crash_during_manual_import_resumes_only_the_confirmed_video() {
     use std::fs;
     use std::os::unix::process::ExitStatusExt;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    for point in ["after_manual_claim", "after_manual_move"] {
-        let (mut world, job, folder, episode) = unmatched_download("recover-crash").await;
+    for (point, cross) in [
+        ("after_manual_claim", false),
+        ("after_manual_move", false),
+        #[cfg(target_os = "linux")]
+        ("after_manual_copy", true),
+        #[cfg(target_os = "linux")]
+        ("after_manual_move", true),
+    ] {
+        let (mut world, job, folder, original_episode) = unmatched_download("recover-crash").await;
+        let (extra, episode): (Option<Scratch>, i64) = match cross {
+            #[cfg(target_os = "linux")]
+            true => {
+                let Some((root, id)) = another_disk(&world).await else {
+                    continue;
+                };
+                (Some(root), id)
+            }
+            _ => (None, original_episode),
+        };
+        let library = extra
+            .as_ref()
+            .map_or_else(|| world.library(), |root| root.root.clone());
         let first = folder.join("Disc.A.S01E07.mkv");
         let original = fs::read(&first).unwrap();
         let second = folder.join("Disc.B.S01E08.mp4");
@@ -4864,7 +4884,7 @@ async fn a_crash_during_manual_import_resumes_only_the_confirmed_video() {
             String::from_utf8_lossy(&reply)
         );
         assert_eq!(world.stack.serve.exit_status().await.signal(), Some(6));
-        assert_eq!(first.is_file(), point == "after_manual_claim");
+        assert_eq!(first.is_file(), cross || point == "after_manual_claim");
         let pending = |world: &World| {
             world
                 .db()
@@ -4880,7 +4900,7 @@ async fn a_crash_during_manual_import_resumes_only_the_confirmed_video() {
         world.stack.serve.restart().await;
         tokio::time::timeout(Duration::from_secs(90), async {
             let mut poll = tokio::time::interval(Duration::from_millis(25));
-            while pending(&world) != 0 {
+            while pending(&world) != 0 || first.exists() {
                 poll.tick().await;
             }
         })
@@ -4892,15 +4912,16 @@ async fn a_crash_during_manual_import_resumes_only_the_confirmed_video() {
                 r.get(0)
             })
             .unwrap();
-        assert_eq!(fs::read(world.library().join(file)).unwrap(), original);
+        assert_eq!(fs::read(library.join(file)).unwrap(), original);
         assert_eq!(fs::read(second).unwrap(), other);
         assert!(!first.exists());
-        assert!(
-            !world
+        assert_eq!(
+            world
                 .get("/system/status")
                 .await
                 .text()
-                .contains(&format!("/system/recover?job={job}"))
+                .contains(&format!("/system/recover?job={job}")),
+            cross
         );
     }
 }
@@ -4985,4 +5006,86 @@ async fn manual_import_can_pick_another_show_and_rejects_a_target_taken_since_pr
     assert!(!source.exists());
     assert!(w.get(&open).await.text().contains("Disc.A.S01E07.mkv"));
     assert!(!w.get(&open).await.text().contains("Disc.B.S01E08.mp4"));
+}
+
+#[cfg(target_os = "linux")]
+async fn another_disk(w: &World) -> Option<(Scratch, i64)> {
+    use std::os::unix::fs::MetadataExt;
+    let device = w.library().metadata().unwrap().dev();
+    let Some(disk) = ["/dev/shm", "/tmp"]
+        .iter()
+        .map(std::path::Path::new)
+        .find(|path| path.metadata().is_ok_and(|info| info.dev() != device))
+    else {
+        eprintln!("no second filesystem for a manual import");
+        return None;
+    };
+    let root = disk.join(w.library.root.file_name().unwrap());
+    std::fs::create_dir(&root).unwrap();
+    let extra = Scratch { root };
+    let path = extra.root.to_str().unwrap();
+    let add = w
+        .form(
+            "/settings/library/roots",
+            &[("source", "series"), ("path", path)],
+        )
+        .await;
+    assert_eq!(add.status, 303, "{}", add.text());
+    let show = w
+        .form("/series/add/335", &[("root", "1"), ("monitor", "none")])
+        .await;
+    assert_eq!(show.status, 303, "{}", show.text());
+    let id = show
+        .header("location")
+        .unwrap()
+        .trim_start_matches("/series/")
+        .parse()
+        .unwrap();
+    Some((extra, w.episode(id, 4, 1)))
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn manual_import_hands_the_chosen_video_to_a_title_on_another_disk() {
+    let (w, job, folder, _) = unmatched_download("recover-other-disk").await;
+    let Some((extra, episode)) = another_disk(&w).await else {
+        return;
+    };
+    let source = folder.join("Disc.A.S01E07.mkv");
+    let original = std::fs::read(&source).unwrap();
+    let target = format!("episode-{episode}");
+    let html = w
+        .get(&format!(
+            "/system/recover?job={job}&video=0&target={target}"
+        ))
+        .await
+        .text();
+    let check = html
+        .split_once("name=\"check\" value=\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    let answer = w
+        .form(
+            "/system/recover",
+            &[
+                ("job", &job),
+                ("video", "0"),
+                ("target", &target),
+                ("check", check),
+            ],
+        )
+        .await;
+    assert_eq!(answer.status, 303, "{}", answer.text());
+    assert!(!source.exists());
+    let path: String = w
+        .db()
+        .query_row("SELECT file FROM episode WHERE id=?1", [episode], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(std::fs::read(extra.root.join(&path)).unwrap(), original);
+    assert!(!w.library().join(path).exists());
 }
