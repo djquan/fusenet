@@ -487,3 +487,94 @@ async fn check_upgrade(filename: &str) {
     serve.restart().await;
     assert_eq!(names(&backups(&serve)), kept, "only a migration keeps one");
 }
+
+fn verify_backup(dir: &Path) -> serde_json::Value {
+    let output = std::process::Command::new(support::fusenet_binary())
+        .args(["backup", "verify", "--json"])
+        .arg(dir)
+        .env_remove("FUSENET_TEST_API_KEY")
+        .output()
+        .unwrap();
+    assert!(
+        output.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let valid = report["valid"].as_bool().unwrap();
+    assert_eq!(output.status.code(), Some(if valid { 0 } else { 2 }));
+    report
+}
+
+#[tokio::test]
+async fn offline_verification_checks_a_moved_backup_without_changing_it_or_resolving_secrets() {
+    let serve = start("backup-verify").await;
+    let old = made(&call(&serve, "mode=config&name=create_backup").await.text());
+    let dir = old.with_file_name("copy #1 ?mode=rwc%2F");
+    std::fs::rename(old, &dir).unwrap();
+    let before = names(&dir);
+    let db = dir.join("fusenet.db");
+    let digest = support::sha256_file(&db);
+    let report = verify_backup(&dir);
+    assert_eq!(report["valid"], true, "{report}");
+    assert_eq!(report["queued_nzbs"], 1);
+    assert_eq!(report["secrets"], true);
+    assert!(report["schema"].as_u64().unwrap() > 0);
+    assert!(!report.to_string().contains(&serve.key("api_key")));
+    assert_eq!(names(&dir), before);
+    assert_eq!(support::sha256_file(&db), digest);
+    let plain = std::process::Command::new(support::fusenet_binary())
+        .args(["backup", "verify"])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(plain.status.success());
+    assert!(
+        String::from_utf8(plain.stdout)
+            .unwrap()
+            .contains("1 queued NZB")
+    );
+    let nzb = dir.join("nzb").join(&names(&dir.join("nzb"))[0]);
+    std::fs::write(&nzb, b"wrong NZB").unwrap();
+    assert_eq!(verify_backup(&dir)["error"], "queue");
+    std::fs::remove_file(&nzb).unwrap();
+    assert_eq!(verify_backup(&dir)["error"], "queue");
+    std::fs::write(db, b"not a database").unwrap();
+    assert_eq!(verify_backup(&dir)["error"], "database");
+}
+
+#[tokio::test]
+async fn offline_verification_refuses_incomplete_sets_links_and_unreadable_settings() {
+    use std::os::unix::fs::symlink;
+    let serve = start("backup-verify-private").await;
+    let dir = made(&call(&serve, "mode=config&name=create_backup").await.text());
+    for file in [
+        "unfinished",
+        "fusenet.db-wal",
+        "fusenet.db-shm",
+        "fusenet.db-journal",
+    ] {
+        let path = dir.join(file);
+        std::fs::write(&path, b"").unwrap();
+        assert_eq!(verify_backup(&dir)["error"], "incomplete");
+        std::fs::remove_file(path).unwrap();
+    }
+    for file in ["secrets.toml", "config.toml", "fusenet.db", "nzb"] {
+        let path = dir.join(file);
+        let target = dir.join("outside");
+        std::fs::rename(&path, &target).unwrap();
+        symlink(&target, &path).unwrap();
+        assert_eq!(verify_backup(&dir)["valid"], false, "{file}");
+        std::fs::remove_file(&path).unwrap();
+        std::fs::rename(target, path).unwrap();
+    }
+    for file in ["secrets.toml", "config.toml"] {
+        let path = dir.join(file);
+        let saved = std::fs::read(&path).unwrap();
+        std::fs::write(&path, "key = 'secret-value-never-printed").unwrap();
+        let report = verify_backup(&dir);
+        assert_eq!(report["error"], "settings");
+        assert!(!report.to_string().contains("secret-value-never-printed"));
+        std::fs::write(path, saved).unwrap();
+    }
+}
