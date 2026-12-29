@@ -10,7 +10,7 @@ python3 -I bench/run.py suite
 
 `pages.py` compares two builds of `fusenet serve` with a large library in the store: 50,000 rows of history, 500 waiting jobs, 300 shows of 50 episodes, 1,000 movies, 200,000 releases and a week of notifications. It measures the start and the migration, every page and poll over HTTP, each page in Chrome as a phone at a quarter of the CPU (`--mbits 10 --ms 100` gives it a connection too), and what the server costs with nobody there and with open pages. It is Linux only, and stops when a page's script fails, since a page that does nothing is the fastest.
 
-Each build supplies its own calendar link and Home poll parameters. The comparison skips a poll when only one build advertises it and stops on an authorization error. Run `python3 -I bench/test_pages.py` after the release builds below to check the calendar requests against two fresh stores.
+Each build supplies its own calendar link and Home poll parameters. The comparison skips a poll when only one build advertises it and stops on an authorization error or a History page that ignores the filter. Older results labeled `/history?q=Harbor` measured the unfiltered page. Use `/history?search=Harbor` for Find. Run `python3 -I bench/test_pages.py` after the release builds below to check the calendar requests against two fresh stores.
 
 ```sh
 cargo build --release -p fusenet-cli

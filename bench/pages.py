@@ -401,7 +401,8 @@ def prepare(args, base, new, results):
             app.stop()
 
 
-PAGES = ["/", "/queue", "/history", "/history?page=400", "/history?q=Harbor", "/search",
+HISTORY_FIND = "/history?search=Harbor"
+PAGES = ["/", "/queue", "/history", "/history?page=400", HISTORY_FIND, "/search",
          "/search?q=show", "/series", "/series/wanted", "/series/upcoming", "/series/1",
          f"/series/{SHOWS + 1}", "/movies",
          "/movies/wanted", "/movies/1", "/more", "/settings/servers", "/settings/indexers",
@@ -466,6 +467,9 @@ def part_pages(args, apps, results):
                 took, status, body = app.page(paths[app.label])
                 if status in (401, 403):
                     raise SystemExit(f"{app.label} {name} refused the benchmark request ({status})")
+                if name == HISTORY_FIND and not re.search(
+                        rb'<input [^>]*id="history-search"[^>]*value="Harbor"', body):
+                    raise SystemExit(f"{app.label} did not apply the History filter")
                 rows[app.label].append(took)
                 seen[app.label] = (status, len(body))
         out[name] = {label: {"ms": took[1:], "status": seen[label][0], "bytes": seen[label][1]}
