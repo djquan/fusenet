@@ -500,6 +500,7 @@ mod tests {
         crate::http::pages::render(&Page {
             chrome: &chrome(),
             compare: None,
+            titles: None,
             form: &form,
             into: &[],
             outcome: &outcome,
