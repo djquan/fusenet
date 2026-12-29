@@ -230,13 +230,15 @@ async fn a_fold_shows_both_provider_tables_and_saves_the_release_preference() {
                 const wraps = document.querySelectorAll('#delivery .table-wrap, #indexer-performance .table-wrap');
                 const select = document.querySelector('#use-history');
                 const save = select.form.querySelector('button');
-                return [select.value, select.getBoundingClientRect().bottom <= save.getBoundingClientRect().bottom + 1
+                const caption = document.querySelector('#indexer-performance caption').getBoundingClientRect();
+                const rem = parseFloat(getComputedStyle(document.documentElement).fontSize);
+                return [select.value, caption.width >= wraps[1].clientWidth - 1 && caption.height < 6 * rem, select.getBoundingClientRect().bottom <= save.getBoundingClientRect().bottom + 1
                     && select.getBoundingClientRect().right <= save.getBoundingClientRect().left,
                     ...Array.from(wraps, w => w.clientWidth > 0 && w.scrollWidth <= w.clientWidth + 1)];
             })()"#).await;
             assert_eq!(
                 boxes,
-                json!(["0", true, true, true]),
+                json!(["0", true, true, true, true]),
                 "width {width}, {face}"
             );
         }
