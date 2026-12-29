@@ -637,6 +637,12 @@ async fn a_better_copy_replaces_a_movie_and_replace_and_keep_are_in_its_details(
         .holds_only(&name, &format!("{name} [1080p WEB-DL].mkv"))
         .await;
 
+    let timeline = world.page("/movies/1/activity").await;
+    assert!(timeline.contains("Upgraded"));
+    assert!(
+        timeline.find("1080p.WEB-DL.H264-TWO").unwrap()
+            < timeline.find("720p.WEB-DL.H264-ONE").unwrap()
+    );
     let plain = world.form("/movies/1/replace", &[]).await;
     assert_eq!(
         (plain.status, plain.header("location")),
@@ -2117,4 +2123,65 @@ async fn a_long_saved_profile_name_stays_inside_the_phone() {
         assert_eq!(browser.eval("(() => { const d = document.querySelector('[name=profile_id]').closest('details'); return d.scrollWidth <= d.clientWidth + 1; })()").await, true, "{face}");
     }
     browser.assert_clean("saved profiles").await;
+}
+
+#[tokio::test]
+async fn movie_activity_links_grabs_to_history_and_explains_the_next_search() {
+    let world = World::start("movie-activity", Some(TMDB_KEY)).await;
+    world.list(&[("720p.WEB-DL.H264-ONE", 0)]);
+    world
+        .htmx(
+            "/movies/add/603",
+            &[("resolution", "1080p"), ("upgrade", "1")],
+        )
+        .await;
+    let page = world
+        .until("/movies/1", |html| {
+            html.contains("state-quality\">720p") && next_of(html).is_none()
+        })
+        .await;
+    assert!(page.contains("href=\"/movies/1/activity\""));
+    let id: String = world
+        .db()
+        .query_row("SELECT nzo_id FROM movie_grab", [], |row| row.get(0))
+        .unwrap();
+    let first: i64 = world
+        .db()
+        .query_row("SELECT file_first FROM movie", [], |row| row.get(0))
+        .unwrap();
+    let html = world.page("/movies/1/activity").await;
+    assert!(html.contains("<h1>Activity</h1>") && html.contains("Quiet Harbor"));
+    assert!(html.contains("Search completed") && html.contains("Imported"));
+    assert!(html.contains("720p.WEB-DL.H264-ONE"));
+    assert!(html.contains(&format!("/history?job={id}#job-{id}")));
+    assert!(
+        html.contains("Next search") && html.contains(&format!("data-ts=\"{}\"", first + 86_400))
+    );
+    assert_eq!(world.get("/movies/999/activity").await.status, 404);
+    assert_eq!(world.get("/series/1/activity").await.status, 404);
+    world.htmx("/movies/1/remove", &[]).await;
+    assert_eq!(world.get("/movies/1/activity").await.status, 404);
+}
+
+#[tokio::test]
+async fn movie_activity_keeps_the_reason_for_a_blocked_release() {
+    let world = World::start("movie-block-activity", Some(TMDB_KEY)).await;
+    world.stack.news.set_faults(fusenet_testserver::Faults {
+        missing: [world.stack.source.message_id(0, 2)].into(),
+        ..Default::default()
+    });
+    let path = world.add(603).await;
+    support::eventually("movie is blocked", || {
+        world
+            .db()
+            .query_row("SELECT COUNT(*) FROM movie_block", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap()
+            > 0
+    })
+    .await;
+    let html = world.page(&format!("{path}/activity")).await;
+    assert!(html.contains("Release blocked") && html.contains("1080p.WEB-DL.H264-FUSE"));
+    assert!(html.contains("Missing articles"), "{html}");
 }

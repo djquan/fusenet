@@ -4414,3 +4414,25 @@ async fn below_cutoff_includes_only_known_files_scored_below_the_target() {
     );
     assert!(world.get(below).await.text().contains("0 below cutoff"));
 }
+
+#[tokio::test]
+async fn series_activity_shows_only_its_own_queued_download_and_episode() {
+    let world = World::with_releases("series-activity").await;
+    let _ = world.stack.call("mode=pause").await;
+    let office = world.add(526, "any", "all").await;
+    let other = world.add(4000, "any", "all").await;
+    support::eventually("both shows have grabbed a release", || {
+        world.count_where("series_grab", "series", &office.to_string()) > 0
+            && world.count_where("series_grab", "series", &other.to_string()) > 0
+    })
+    .await;
+    let show = world.get(&format!("/series/{office}")).await.text();
+    assert!(show.contains(&format!("href=\"/series/{office}/activity\"")));
+    let page = world.get(&format!("/series/{office}/activity")).await;
+    assert_eq!(page.status, 200);
+    let html = page.text();
+    assert!(html.contains("The.Office") && html.contains("S01E01"));
+    assert!(html.contains("/queue#job-SABnzbd_nzo_"));
+    assert!(!html.contains("Severance"));
+    assert_eq!(world.get("/series/999/activity").await.status, 404);
+}
