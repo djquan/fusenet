@@ -65,6 +65,9 @@ async fn a_check_compares_recorded_files_without_changing_the_library() {
     ] {
         assert!(!html.contains(absent), "{absent}");
     }
+    let duplicates = w.get(&format!("{CHECK}&issue=duplicate")).await.text();
+    assert!(duplicates.contains("The.Office.S01E01.2160p.mkv"));
+    assert!(!duplicates.contains("loose.mp4"));
     assert_eq!(recorded(), 2);
     assert!(!second.exists());
     assert_eq!(fs::read(&first).unwrap(), b"pilot");
@@ -191,4 +194,57 @@ async fn a_phone_opens_the_affected_folder_and_reviews_an_episode_match() {
     );
     assert_eq!(fs::read(folder.join(file)).unwrap(), b"unmatched");
     browser.assert_clean("library health").await;
+}
+
+#[tokio::test]
+async fn a_link_or_an_incomplete_walk_never_offers_to_forget_a_file() {
+    let w = World::start("health-partial").await;
+    let folder = w.library().join("The Office (2005)/Season 01");
+    fs::create_dir_all(&folder).unwrap();
+    let video = folder.join("The Office (2005) - S01E01 - Pilot [720p].mkv");
+    fs::write(&video, b"mine").unwrap();
+    w.add(526, "any", "none").await;
+    let original = w.library.root.join("elsewhere.mkv");
+    fs::rename(&video, &original).unwrap();
+    symlink(&original, &video).unwrap();
+    let page = w.get(CHECK).await.text();
+    assert!(page.contains("Linked path"), "{page}");
+    assert!(!page.contains("Missing file") && !page.contains("/settings/library/preview"));
+    fs::remove_file(&video).unwrap();
+    fs::create_dir_all(folder.join("a/b/c/d/e/f/g/h/i")).unwrap();
+    let page = w.get(CHECK).await.text();
+    assert!(page.contains("Incomplete scan"));
+    assert!(!page.contains("Missing file") && !page.contains("/settings/library/preview"));
+    assert_eq!(fs::read(original).unwrap(), b"mine");
+}
+
+#[tokio::test]
+async fn a_shared_episode_file_is_checked_once_and_the_next_page_is_reachable() {
+    let w = World::start("health-shared").await;
+    let folder = w.library().join("The Office (2005)/Season 01");
+    fs::create_dir_all(&folder).unwrap();
+    let video = folder.join("The Office (2005) - S01E01E02 - Both [720p].mkv");
+    fs::write(&video, b"both").unwrap();
+    w.add(526, "any", "none").await;
+    let path = video.strip_prefix(w.library()).unwrap().to_str().unwrap();
+    assert_eq!(
+        w.db()
+            .query_row(
+                "SELECT count(*) FROM episode WHERE file=?1",
+                [path],
+                |row| row.get::<_, u32>(0)
+            )
+            .unwrap(),
+        2
+    );
+    let page = w.get(CHECK).await.text();
+    assert!(page.contains("Videos checked · 1"));
+    assert!(!page.contains("Possible duplicate") && !page.contains("Unrecognized"));
+    for i in 0..51 {
+        fs::write(folder.join(format!("unmatched-{i:02}.mkv")), b"other").unwrap();
+    }
+    let page = w.get(CHECK).await.text();
+    assert!(page.contains("Page 1 of 2") && !page.contains("unmatched-50.mkv"));
+    let page = w.get(&format!("{CHECK}&page=2")).await.text();
+    assert!(page.contains("Page 2 of 2") && page.contains("unmatched-50.mkv"));
 }

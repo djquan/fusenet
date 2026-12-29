@@ -59,6 +59,10 @@ impl Locations {
 }
 
 impl Library {
+    pub(crate) fn configured(&self) -> bool {
+        !self.unnamed
+    }
+
     pub(crate) fn at(mut self, path: Option<&str>) -> Self {
         if let Some(path) = path {
             self.root = PathBuf::from(path);
@@ -174,7 +178,7 @@ impl Library {
         let root = self.root.clone();
         let additional = self.additional;
         let look = move || {
-            if additional && !Self::valid_root(&root) {
+            if (additional || !remember) && !Self::valid_root(&root) {
                 return Found::Nothing;
             }
             held::at(&root);

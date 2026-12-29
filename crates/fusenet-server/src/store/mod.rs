@@ -14,6 +14,7 @@
 
 mod apps;
 mod arrivals;
+pub(crate) mod audit;
 pub(crate) mod bulk;
 mod commands;
 mod dupes;

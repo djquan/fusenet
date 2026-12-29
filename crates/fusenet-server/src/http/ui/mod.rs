@@ -404,6 +404,10 @@ async fn page(ctx: Ctx, entry: Entry) -> Response<Body> {
             let chrome = chrome.needing_attention(notices.len());
             system::page(&visit, &chrome, notices).await
         }
+        Page::SystemLibrary => {
+            let chrome = frame(&ctx, &entry, Some(Nav::System)).await;
+            system::library::page(&Visit::of(&ctx), &chrome).await
+        }
         Page::SystemLog => {
             let chrome = frame(&ctx, &entry, Some(Nav::System)).await;
             system::log::page(&Visit::of(&ctx), &chrome).await

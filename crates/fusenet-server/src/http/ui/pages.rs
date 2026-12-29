@@ -41,17 +41,19 @@ pub enum Page {
     SystemLogDownload,
     /// System, Orphans: the work folders no job owns.
     SystemOrphans,
+    SystemLibrary,
     /// A path of row 15 that is no page.
     NotFound,
 }
 
 /// The sub-pages of System, in the order of their tabs.
-pub(super) const SYSTEM: [&str; 3] = ["status", "log", "orphans"];
+pub(super) const SYSTEM: [&str; 4] = ["status", "library", "log", "orphans"];
 
 fn sub_page(nav: Nav, name: &str) -> Page {
     match (nav, name) {
         (Nav::Settings, name) => Which::named(name).map_or(Page::NotFound, Page::Settings),
         (Nav::System, "status") => Page::System,
+        (Nav::System, "library") => Page::SystemLibrary,
         (Nav::System, "log") => Page::SystemLog,
         (Nav::System, "log/download") => Page::SystemLogDownload,
         (Nav::System, "orphans") => Page::SystemOrphans,

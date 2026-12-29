@@ -138,7 +138,7 @@ pub fn video_extension(path: &Path) -> Option<&'static str> {
 
 /// Whether a file at `relative`, below the job's folder, is a sample: a name on its way, the
 /// file's or a folder's, has the word `sample`, and the file is small.
-fn is_sample(relative: &Path, size: u64) -> bool {
+pub(super) fn is_sample(relative: &Path, size: u64) -> bool {
     size < SAMPLE_BELOW_BYTES
         && relative.components().any(|component| match component {
             Component::Normal(name) => name

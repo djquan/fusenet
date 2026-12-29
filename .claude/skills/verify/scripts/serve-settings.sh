@@ -71,7 +71,7 @@ b_eval "document.querySelector('#password').value = '$password'; document.queryS
 expect "the right password lands on Home" b_wait "location.pathname === '/'" 15
 
 # --- every page, with its tabs
-for path in /settings/servers /settings/categories /settings/downloads /settings/security /settings/apps /settings/import /system/status /system/log /system/orphans; do
+for path in /settings/servers /settings/categories /settings/downloads /settings/security /settings/apps /settings/import /system/status /system/library /system/log /system/orphans; do
   expect "$path loads in the browser" b_goto "$WEB_URL$path"
   expect "$path has its tabs, one of them the current page" \
     test "$(b_eval "document.querySelectorAll('.tabs a').length >= 3 && document.querySelectorAll('.tabs a[aria-current=page]').length === 1")" = true
@@ -237,6 +237,19 @@ expect "it says where the data folder and the config file are" \
   test "$(b_eval "document.querySelector('#status').textContent.includes('$WEB_DIR') && document.querySelector('#status').textContent.includes('$config')")" = true
 expect "it shows both disks" test "$(b_eval "document.querySelectorAll('#status progress').length")" = 2
 expect "it lists the news server" test "$(b_eval "document.querySelectorAll('#servers tbody tr').length")" = 1
+
+# --- Library health
+library="$RUN/health-library"
+mkdir -p "$library/Unmatched"
+printf 'local video' > "$library/Unmatched/mystery.mkv"
+expect "the library root form loads" b_goto "$WEB_URL/settings/import"
+b_eval "const form = document.querySelector('.library-roots form'); form.elements.path.value = $(jq -Rn --arg path "$library" '$path'); form.requestSubmit(); true" > /dev/null
+expect "the library root is registered" b_wait "document.querySelector('.library-root .root-path')?.textContent.includes('health-library')" 15
+expect "library health opens" b_goto "$WEB_URL/system/library"
+b_click ".library-root a[href*='root=']" > /dev/null
+expect "the selected root has one unrecognized video and an import preview" \
+  b_wait "document.querySelector('#check')?.innerText.includes('Unrecognized') && document.querySelector('#check')?.innerText.includes('mystery.mkv') && !!document.querySelector('#check form[action$=\"/settings/library/preview\"]')" 15
+expect "checking the library leaves the video alone" test "$(cat "$library/Unmatched/mystery.mkv")" = 'local video'
 
 # --- Log, Orphans and Import
 expect "the log page loads" b_goto "$WEB_URL/system/log"

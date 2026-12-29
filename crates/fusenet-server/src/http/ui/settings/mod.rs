@@ -183,7 +183,11 @@ pub fn tabs(base: &str, section: &str, table: &[&str], current: &str) -> Vec<Tab
     table
         .iter()
         .map(|name| {
-            let mut label = (*name).to_owned();
+            let mut label = if section == "system" && *name == "library" {
+                "Library health".to_owned()
+            } else {
+                (*name).to_owned()
+            };
             if let Some(first) = label.get_mut(..1) {
                 first.make_ascii_uppercase();
             }

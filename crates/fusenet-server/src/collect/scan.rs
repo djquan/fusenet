@@ -99,6 +99,10 @@ pub(crate) struct Scan {
     pub stamp: String,
 }
 
+pub(super) fn importable(name: &str) -> bool {
+    !name.starts_with('.') && fusenet::folder_name(name).as_deref() == Some(name)
+}
+
 pub(crate) fn folders(root: &Path) -> io::Result<Vec<String>> {
     if !is_folder(root) {
         return Err(io::ErrorKind::NotFound.into());
@@ -109,10 +113,7 @@ pub(crate) fn folders(root: &Path) -> io::Result<Vec<String>> {
         let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
-        if name.starts_with('.')
-            || !entry.file_type()?.is_dir()
-            || fusenet::folder_name(&name).as_deref() != Some(&name)
-        {
+        if !entry.file_type()?.is_dir() || !importable(&name) {
             continue;
         }
         names.push(name);
@@ -121,8 +122,24 @@ pub(crate) fn folders(root: &Path) -> io::Result<Vec<String>> {
     Ok(names)
 }
 
+pub(super) fn quality(relative: &Path, movies: bool) -> fusenet_tv::Quality {
+    let stem = relative
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
+    named_quality(stem)
+        .or_else(|| {
+            if movies {
+                fusenet_tv::movie::parse(stem).map(|r| r.quality)
+            } else {
+                parse(stem).map(|r| r.quality)
+            }
+        })
+        .unwrap_or_default()
+}
+
 pub(crate) fn read(root: &Path, name: String, movies: bool) -> io::Result<Folder> {
-    if name.starts_with('.') || fusenet::folder_name(&name).as_deref() != Some(&name) {
+    if !importable(&name) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let listing = list_videos(&root.join(&name))?;
@@ -140,19 +157,7 @@ pub(crate) fn read(root: &Path, name: String, movies: bool) -> io::Result<Folder
         {
             continue;
         }
-        let stem = relative
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or_default();
-        let quality = named_quality(stem)
-            .or_else(|| {
-                if movies {
-                    fusenet_tv::movie::parse(stem).map(|r| r.quality)
-                } else {
-                    parse(stem).map(|r| r.quality)
-                }
-            })
-            .unwrap_or_default();
+        let quality = quality(relative, movies);
         videos.push(EpisodeFile {
             path: relative.to_owned(),
             size: video.size,
