@@ -322,6 +322,35 @@ async fn testing_the_news_server_on_the_first_run_page_keeps_everything_that_was
 }
 
 #[tokio::test]
+async fn the_navigation_deadline_includes_waiting_for_response_headers() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let origin = Origin::start().await;
+    let page = Page::ok(b"Ready".to_vec());
+    origin.set("/held", page.clone().held());
+    let navigation = browser.try_call(json!({
+        "cmd": "goto", "url": origin.url("/held"), "timeoutMs": 250
+    }));
+    tokio::pin!(navigation);
+    let reply = tokio::time::timeout(support::PATIENCE, &mut navigation).await;
+    // Let the driver finish even if it failed to start its own timer.
+    origin.set("/held", page);
+    let Ok(reply) = reply else {
+        let _ = navigation.await;
+        panic!("the driver never reported a navigation timeout");
+    };
+    assert!(reply.unwrap_err().contains("navigation timed out"));
+    support::eventually("Chrome asks for the held page", || {
+        origin
+            .requests()
+            .iter()
+            .any(|r| r.starts_with("GET /held "))
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_test_that_fails_on_the_first_run_page_says_why_and_keeps_everything_typed_too() {
     let Some(browser) = Browser::start(1280, 800, "light").await else {
         return;
