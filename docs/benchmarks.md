@@ -90,6 +90,28 @@ python3 -I bench/run.py diff OLD.json NEW.json           # medians, ranges, and 
 - A run found wrong after the fact (the clocks dropped, the machine was busy) can be given an `invalid` field saying why; `report` and `diff` leave it out and `report` says how many it left out.
 - `diff` says "ranges apart" only when every run of one side is outside every run of the other, and "too few runs to tell" when a side has fewer than 3. For criterion rows the range is the 95% confidence interval.
 
+## Queue frames under heavy host load (2026-12-29)
+
+Neither build met the 16.7 ms frame budget in these runs. This is a loaded
+host measurement. To check whether the branch accounted for the misses,
+we alternated five release runs per build of the same
+`serve_ui_load::the_queue_page_of_300_rows` test. Chrome 159.0.8154.112
+used 4× CPU throttling at 1280 × 900. One job downloaded from a local
+server while another 299 waited. The test counted main-thread tasks over
+budget in a 30 s window and excluded tasks spent mostly in garbage collection.
+
+| Median (range) | f5195044 | 1db43e5f |
+| --- | ---: | ---: |
+| One-minute load before trace | 41.90 (40.73–43.35) | 41.96 (37.54–46.75) |
+| Median core clock, MHz | 2,287 (2,266–2,299) | 2,272 (2,265–2,282) |
+| Tasks over budget | 18 (13–18) | 19 (15–24) |
+| Median time per update, ms | 24.55 (20.79–27.81) | 24.43 (20.93–32.47) |
+
+The machine was a Ryzen AI 9 HX 370 with 24 logical CPUs on Linux,
+amd-pstate-epp, powersave and Rust 1.100.1. The ranges overlap. This
+measurement cannot establish a difference between builds or separate
+time spent waiting for a CPU from time spent rendering.
+
 ## Changing the priority of 500 paused jobs (2026-12-28)
 
 Measured on Linux, Ryzen AI 9 HX 370, 24 logical CPUs, Rust 1.100.1 release
