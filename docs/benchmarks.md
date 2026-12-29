@@ -156,6 +156,19 @@ The same run also checked priority edits, which already used a single
 transaction. At a load of 15.76 the request times overlapped across ten
 pairs, 42.3 ms (35.6–56.0) and 45.0 ms (36.5–51.6) respectively.
 
+We repeated the comparison on fresh stores after the selection writer
+began returning the final job position for the SABnzbd API. The test
+still used the Queue page endpoints. CPU 0 reported 3.11 GHz before the
+run and 3.24 GHz after it. Load was 15.0–26.5 during pause and resume,
+and 18.1 during priority edits. Each row covers ten pairs on the same
+machine with the same release settings. The priority ranges still overlap.
+
+| Median (range), ms | 39f23e27 | cc0783ec |
+| --- | ---: | ---: |
+| Pause and resume, HTTP request | 3,575.3 (1,819.6–4,677.6) | 70.9 (36.0–83.9) |
+| Pause and resume, server CPU | 3,127.9 (1,601.1–3,829.1) | 61.3 (30.1–70.8) |
+| Priority, HTTP request | 61.4 (37.3–78.5) | 58.5 (46.4–72.8) |
+
 ```sh
 python3 -I bench/pages.py priority pause --base /path/to/old/fusenet --new /path/to/new/fusenet \
   --examples target/release/examples --scratch ~/fusenet-bench/selection --rounds 10 --settle 150
