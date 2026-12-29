@@ -201,6 +201,8 @@ and corpus counts from a separate `-runs=0` replay of the resulting inputs.
 | `movie_title` | 3,982,430 | 1651 | 8261 | 3418 | 0 |
 | `newznab_caps` | 27,294,718 | 3277 | 14083 | 4108 | 0 |
 | `tvmaze_show` | 14,481,366 | 5722 | 23709 | 6241 | 0 |
+| `tmdb_movie` | 103,281,090 | 3497 | 12098 | 4560 | 0 |
+| `calendar_feed` | 1,341,785 | 754 | 5043 | 697 | 0 |
 
 ## rar_open
 
