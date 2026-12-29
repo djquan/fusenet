@@ -2349,3 +2349,70 @@ async fn movie_activity_names_a_bounded_sample_of_rejections_without_release_pas
         0
     );
 }
+
+#[tokio::test]
+async fn manual_import_files_a_deferred_movie_once_without_reading_a_user_path() {
+    use std::fs;
+    let w = World::start("recover-movie", Some(TMDB_KEY)).await;
+    let path = w
+        .library
+        .root
+        .join(format!("Quiet Harbor ({})", &day(-200)[..4]));
+    fs::write(&path, b"a file in the way").unwrap();
+    assert_eq!(w.add(603).await, "/movies/1");
+    let (job, folder): (String, String) = tokio::time::timeout(PATIENCE, async {
+        let mut poll = tokio::time::interval(Duration::from_millis(25));
+        loop {
+            poll.tick().await;
+            let found = w.db().query_row(
+                "SELECT j.nzo_id,j.storage FROM job j JOIN movie_grab g USING(nzo_id)
+                 WHERE j.outcome='completed' AND g.tries>0 AND g.settled IS NULL",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            );
+            if let Ok(found) = found {
+                break found;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let open = format!("/system/recover?job={job}");
+    assert!(w.page("/system/status").await.contains(&open));
+    assert_eq!(fs::read(&path).unwrap(), b"a file in the way");
+    fs::remove_file(&path).unwrap();
+    let source = PathBuf::from(folder).join("film.mkv");
+    let original = fs::read(&source).unwrap();
+    let preview = w.page(&format!("{open}&video=0&target=movie-1")).await;
+    let check = preview
+        .split_once("name=\"check\" value=\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    let fields = [
+        ("job", job.as_str()),
+        ("video", "0"),
+        ("target", "movie-1"),
+        ("check", check),
+    ];
+    let saved = w.form("/system/recover", &fields).await;
+    assert_eq!(
+        (saved.status, saved.header("location")),
+        (303, Some("/movies/1"))
+    );
+    let file = w.stored("file");
+    assert!(file.ends_with("[1080p WEB-DL].mkv"), "{file}");
+    assert_eq!(fs::read(w.library.root.join(file)).unwrap(), original);
+    assert!(!source.exists());
+    assert_eq!(w.form("/system/recover", &fields).await.status, 409);
+    assert!(!w.page("/system/status").await.contains(&open));
+    assert_eq!(
+        w.db()
+            .query_row("SELECT outcome FROM movie_grab", [], |r| r
+                .get::<_, String>(0))
+            .unwrap(),
+        "imported"
+    );
+}
