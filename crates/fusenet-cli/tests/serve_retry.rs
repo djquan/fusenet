@@ -143,7 +143,8 @@ async fn a_retry_with_a_password_puts_it_first_in_the_queue_slots_password() {
 async fn a_failed_fetch_goes_back_to_its_link_and_completes_when_the_link_answers() {
     let stack = start("retry-fetch", "").await;
     let origin = Origin::start().await;
-    let link = origin.url("/post.nzb?apikey=s3cret");
+    let link =
+        origin.url("/post.nzb?apikey=s3cret&access_token=access-secret#token=fragment-secret");
     let query = format!(
         "mode=addurl&name={}&nzbname=Linked.Job&cat=tv",
         support::sab::urlencode(&link)
@@ -153,6 +154,12 @@ async fn a_failed_fetch_goes_back_to_its_link_and_completes_when_the_link_answer
     let failed = stack.failed(&old).await;
     assert!(failed.get("retry").bool());
     assert_eq!(origin.requests().len(), 1);
+    for secret in ["s3cret", "access-secret", "fragment-secret"] {
+        assert!(
+            !format!("{failed:?}").contains(secret),
+            "a failed link in History must be safe to show"
+        );
+    }
     mend(&stack);
     origin.set("/post.nzb", Page::ok(stack.nzb.clone().into_bytes()));
 
@@ -168,6 +175,9 @@ async fn a_failed_fetch_goes_back_to_its_link_and_completes_when_the_link_answer
     );
     assert_eq!(requests[0], requests[1], "with the same link, key and all");
     assert!(requests[1].contains("apikey=s3cret"), "{requests:?}");
+    assert!(requests[1].contains("access_token=access-secret"));
+    assert!(!requests[1].contains("fragment-secret"));
+    assert!(!format!("{done:?}").contains("access-secret"));
     assert!(stack.find(&old).await.is_none());
 
     for what in ["mode=queue", "mode=history&limit=0"] {

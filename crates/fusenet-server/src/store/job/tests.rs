@@ -284,3 +284,30 @@ fn the_check_for_a_shared_target_searches_the_target_index_and_never_scans_the_j
         );
     }
 }
+
+#[test]
+fn an_old_link_is_safe_to_display_without_changing_what_a_retry_fetches() {
+    use crate::domain::{Outcome, Report, shapes};
+    let mut job = shapes::failed_fetch(1);
+    let shown = "https://indexer.example/get?id=7&access_token=old-secret";
+    job.source = Source::Url { url: shown.into() };
+    job.name = shown.into();
+    let Phase::Finished(Outcome::Failed { report, .. }) = &mut job.phase else {
+        panic!()
+    };
+    *report = Some(Report::failed(&job.source, "could not fetch", 0));
+    let read = parse(job.columns().unwrap()).unwrap();
+    let safe = "https://indexer.example/get?id=7&access_token=";
+    assert_eq!(read.source.line(), safe);
+    assert_eq!(read.name, safe);
+    let Phase::Finished(Outcome::Failed {
+        report: Some(report),
+        fetch_url: Some(url),
+        ..
+    }) = read.phase
+    else {
+        panic!()
+    };
+    assert_eq!(report.stage_log[0].actions, [safe]);
+    assert!(url.expose().ends_with("apikey=s3cret"));
+}
