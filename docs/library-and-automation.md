@@ -19,8 +19,9 @@ fusenet backup verify /mnt/backups/fusenet-0.1.0-2027.01.15_08.00.00
 ```
 
 The check reads the settings, optional local secrets, SQLite database and each distinct
-queued NZB. It verifies database integrity, foreign keys and the content ID of every
-queued file. It leaves the copy untouched. Use `--json` for a script. Exit 0 means the
+queued NZB. It checks the database for the tables, columns, views, indexes and
+triggers expected at the saved version, then checks SQLite integrity, foreign keys
+and the content ID of every queued file. It leaves the copy untouched. Use `--json` for a script. Exit 0 means the
 checks passed and exit 2 means the copy could not be verified.
 
 The check cannot confirm that the credentials work, detect a missing optional secrets

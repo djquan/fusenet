@@ -49,6 +49,44 @@ pub(super) const MIGRATIONS: &[&str] = &[
     include_str!("migrations/034_failure_attention.sql"),
 ];
 
+/// Check a snapshot against the objects its recorded version needs. Build
+/// the reference from our own migrations in memory, never in the snapshot.
+/// Compare names rather than SQL text, which SQLite can rewrite on ALTER.
+pub(crate) fn matches_schema(db: &Connection, version: usize) -> rusqlite::Result<bool> {
+    let Some(migrations) = MIGRATIONS.get(..version).filter(|steps| !steps.is_empty()) else {
+        return Ok(false);
+    };
+    let expected = Connection::open_in_memory()?;
+    for sql in migrations {
+        expected.execute_batch(sql)?;
+    }
+    let mut objects = expected
+        .prepare("SELECT type, name, tbl_name FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'")?;
+    let mut found =
+        db.prepare("SELECT 1 FROM sqlite_schema WHERE type = ?1 AND name = ?2 AND tbl_name = ?3")?;
+    let mut rows = objects.query([])?;
+    while let Some(row) = rows.next()? {
+        let kind: String = row.get(0)?;
+        let name: String = row.get(1)?;
+        let owner: String = row.get(2)?;
+        if !found.exists([&kind, &name, &owner])? {
+            return Ok(false);
+        }
+        if kind == "table" || kind == "view" {
+            // Only identifiers from the embedded migrations enter this query.
+            let sql = format!(r#"SELECT * FROM main."{name}" LIMIT 0"#);
+            if expected
+                .prepare(&sql)?
+                .column_names()
+                .ne(db.prepare(&sql)?.column_names())
+            {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
 /// Takes `conn`'s database to the version of the last of `migrations`, each step in its own
 /// transaction with the version bump.
 ///

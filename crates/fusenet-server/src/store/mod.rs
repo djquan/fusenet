@@ -86,6 +86,7 @@ pub use lock::{
 pub use marks::{ReleaseMark, Standing};
 pub use meta::MetaKey;
 pub use metrics::Scrape;
+pub(crate) use migrate::matches_schema;
 pub use moves::{Place, Removal, Removed};
 pub use movies::{
     MovieAdded, MovieEnd, MovieFile, MovieGrab, MoviePick, MovieReplace, MovieRow, MovieSearch,

@@ -8,7 +8,7 @@ use std::path::Path;
 
 use rusqlite::{Connection, OpenFlags, config::DbConfig};
 
-use crate::store::{SCHEMA_VERSION, inspect_queue, stream_nzb};
+use crate::store::{SCHEMA_VERSION, inspect_queue, matches_schema, stream_nzb};
 
 /// What was present in the checked copy. No settings or identifiers leave the check.
 #[derive(Debug)]
@@ -125,18 +125,15 @@ pub fn verify(dir: &Path) -> Result<Verified, VerifyError> {
     if schema as usize > SCHEMA_VERSION {
         return Err(VerifyError::Newer);
     }
-    if schema == 0
-        || !db
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'job')",
-                [],
-                |r| r.get::<_, bool>(0),
-            )
-            .map_err(|_| Database)?
-    {
+    if !matches_schema(&db, schema as usize).map_err(|_| Database)? {
         return Err(Database);
     }
     let nzbs = dir.join("nzb");
+    match nzbs.symlink_metadata() {
+        Ok(meta) if meta.is_dir() => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        _ => return Err(Queue),
+    }
     let mut queued_nzbs = 0;
     let mut failure = Database;
     inspect_queue(&db, |content| {
