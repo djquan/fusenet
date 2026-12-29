@@ -2994,6 +2994,8 @@ async fn every_button_is_refused_without_the_token_from_another_site_and_without
     let pilot = world.episode(id, 1, 1);
     let paths = [
         "/settings/series/save".to_owned(),
+        "/system/recover".to_owned(),
+        "/system/recover/dismiss".to_owned(),
         "/series/add/527".to_owned(),
         format!("/series/{id}/search"),
         format!("/series/{id}/unmonitor"),
@@ -4813,4 +4815,174 @@ async fn manual_import_rechecks_the_video_target_and_owner_on_confirmation() {
             .contains(&format!("/system/recover?job={job}"))
     );
     assert!(source.is_file());
+}
+
+#[cfg(feature = "crash-points")]
+#[tokio::test]
+async fn a_crash_during_manual_import_resumes_only_the_confirmed_video() {
+    use std::fs;
+    use std::os::unix::process::ExitStatusExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    for point in ["after_manual_claim", "after_manual_move"] {
+        let (mut world, job, folder, episode) = unmatched_download("recover-crash").await;
+        let first = folder.join("Disc.A.S01E07.mkv");
+        let original = fs::read(&first).unwrap();
+        let second = folder.join("Disc.B.S01E08.mp4");
+        let other = fs::read(&second).unwrap();
+        assert!(world.stack.serve.stop().await.success());
+        world.stack.serve.set_env("FUSENET_CRASH_AT", point);
+        world.stack.serve.restart().await;
+        let target = format!("episode-{episode}");
+        let preview = format!("/system/recover?job={job}&video=0&target={target}");
+        let html = world.get(&preview).await.text();
+        let check = html
+            .split_once("name=\"check\" value=\"")
+            .unwrap()
+            .1
+            .split('"')
+            .next()
+            .unwrap();
+        let body = format!("job={job}&video=0&target={target}&check={check}");
+        let request = world
+            .visit
+            .htmx(&world.stack, "/system/recover")
+            .header("Content-Type", "application/x-www-form-urlencoded")
+            .body(body.as_bytes().to_vec());
+        let addr = world.stack.serve.addr;
+        let mut wire = tokio::net::TcpStream::connect(addr).await.unwrap();
+        wire.write_all(&request.head(&addr.to_string()))
+            .await
+            .unwrap();
+        wire.write_all(body.as_bytes()).await.unwrap();
+        let mut reply = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(45), wire.read_to_end(&mut reply))
+            .await
+            .unwrap();
+        assert!(
+            reply.is_empty(),
+            "{point}: {}",
+            String::from_utf8_lossy(&reply)
+        );
+        assert_eq!(world.stack.serve.exit_status().await.signal(), Some(6));
+        assert_eq!(first.is_file(), point == "after_manual_claim");
+        let pending = |world: &World| {
+            world
+                .db()
+                .query_row(
+                    "SELECT count(*) FROM manual_import WHERE pending IS NOT NULL",
+                    [],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap()
+        };
+        assert_eq!(pending(&world), 1);
+        world.stack.serve.set_env("FUSENET_CRASH_AT", "");
+        world.stack.serve.restart().await;
+        tokio::time::timeout(Duration::from_secs(90), async {
+            let mut poll = tokio::time::interval(Duration::from_millis(25));
+            while pending(&world) != 0 {
+                poll.tick().await;
+            }
+        })
+        .await
+        .unwrap();
+        let file: String = world
+            .db()
+            .query_row("SELECT file FROM episode WHERE id=?1", [episode], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(fs::read(world.library().join(file)).unwrap(), original);
+        assert_eq!(fs::read(second).unwrap(), other);
+        assert!(!first.exists());
+        assert!(
+            !world
+                .get("/system/status")
+                .await
+                .text()
+                .contains(&format!("/system/recover?job={job}"))
+        );
+    }
+}
+
+#[tokio::test]
+async fn manual_import_can_pick_another_show_and_rejects_a_target_taken_since_preview() {
+    let (w, job, folder, original) = unmatched_download("recover-alt").await;
+    let other = w.add(527, "any", "none").await;
+    let downsize = w.episode(other, 1, 1);
+    let target = format!("episode-{downsize}");
+    let open = format!("/system/recover?job={job}");
+    let matches = w.get(&format!("{open}&find=1&q=Downsize")).await;
+    assert_eq!(matches.status, 200, "{}", matches.text());
+    assert!(matches.text().contains(&target));
+    assert!(
+        !matches
+            .text()
+            .contains(&format!("value=\"episode-{original}\""))
+    );
+    let preview = w
+        .get(&format!("{open}&video=1&target={target}"))
+        .await
+        .text();
+    let check = preview
+        .split_once("name=\"check\" value=\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    let fields = [
+        ("job", job.as_str()),
+        ("target", &target),
+        ("video", "1"),
+        ("check", check),
+    ];
+    let taken = w.library().join("Season 01");
+    std::fs::create_dir_all(&taken).unwrap();
+    std::fs::write(taken.join("a.mkv"), [0; 1000]).unwrap();
+    w.give_file(downsize, "720p WEB-DL");
+    assert_eq!(w.form("/system/recover", &fields).await.status, 409);
+    let source = folder.join("Disc.B.S01E08.mp4");
+    let bytes = std::fs::read(&source).unwrap();
+    let id = w.add(335, "any", "none").await;
+    let ep = w.episode(id, 4, 1);
+    let other = format!("episode-{ep}");
+    let preview = w
+        .get(&format!("{open}&video=1&target={other}"))
+        .await
+        .text();
+    let check = preview
+        .split_once("name=\"check\" value=\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    let saved = w
+        .form(
+            "/system/recover",
+            &[
+                ("job", &job),
+                ("target", &other),
+                ("video", "1"),
+                ("check", check),
+            ],
+        )
+        .await;
+    assert_eq!(saved.status, 303, "{}", saved.text());
+    let file = |row: i64| {
+        w.db()
+            .query_row("SELECT file FROM episode WHERE id=?1", [row], |r| {
+                r.get::<_, Option<String>>(0)
+            })
+            .unwrap()
+    };
+    let path = file(ep).unwrap();
+    assert!(path.contains("Sherlock") && path.contains("S04E01"));
+    assert_eq!(std::fs::read(w.library().join(path)).unwrap(), bytes);
+    assert_eq!(file(downsize).as_deref(), Some("Season 01/a.mkv"));
+    assert!(file(original).is_none());
+    assert!(!source.exists());
+    assert!(w.get(&open).await.text().contains("Disc.A.S01E07.mkv"));
+    assert!(!w.get(&open).await.text().contains("Disc.B.S01E08.mp4"));
 }

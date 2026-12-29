@@ -59,7 +59,7 @@ SUITES = {
     "fusenet-server and fusenet-cli": "-p fusenet-server -p fusenet-cli",
     "fusenet, crash points": "-p fusenet --features crash-points --test crash",
     "fusenet-server, crash points": "-p fusenet-server --features crash-points --test server -- crash_points:: dispatch_crash::",
-    "fusenet-cli, crash points": "-p fusenet-cli --features crash-points --test cli -- serve_holds:: serve_suspend:: serve_servers:: dod:: serve_ui_restore::a_crash_during_a_restore",
+    "fusenet-cli, crash points": "-p fusenet-cli --features crash-points --test cli -- serve_holds:: serve_suspend:: serve_servers:: dod:: serve_ui_restore::a_crash_during_a_restore serve_ui_series::a_crash_during_manual_import",
 }
 
 
