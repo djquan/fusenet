@@ -144,6 +144,53 @@ async fn one_job_is_paused_and_resumed_by_id_and_a_stranger_is_echoed() {
 }
 
 #[tokio::test]
+async fn a_selection_given_high_priority_rolls_back_and_reports_the_last_position() {
+    priority_selection("control-selection-high", 1).await;
+}
+
+#[tokio::test]
+async fn a_selection_paused_by_priority_rolls_back_and_reports_the_last_position() {
+    priority_selection("control-selection-pause", -2).await;
+}
+
+async fn priority_selection(name: &str, number: i64) {
+    let serve = start(name).await;
+    let a = add(&serve, "a", "").await;
+    let b = add(&serve, "b", "").await;
+    let c = add(&serve, "c", "").await;
+    let db = rusqlite::Connection::open(serve.data_dir().join("fusenet.db")).unwrap();
+    db.execute_batch(&format!(
+        "CREATE TRIGGER reject_second BEFORE UPDATE ON job
+        WHEN OLD.nzo_id = '{b}' AND (OLD.paused <> NEW.paused OR OLD.priority <> NEW.priority)
+        BEGIN SELECT RAISE(ABORT, 'cannot save job'); END;"
+    ))
+    .unwrap();
+    let missing = "SABnzbd_nzo_00000000";
+    let query = format!("mode=queue&name=priority&value={c},{missing},{b},{c}&value2={number}");
+    let request = format!("/api?{query}&output=json&apikey={}", serve.key("api_key"));
+    assert_eq!(serve.get(&request).await.status, 500);
+    let current = queue(&serve).await;
+    for id in [&b, &c] {
+        assert_eq!(slot(&current, id).get("priority").str(), "Normal");
+        assert_eq!(slot(&current, id).get("status").str(), "Queued");
+    }
+    db.execute_batch("DROP TRIGGER reject_second").unwrap();
+    let result = act(&serve, &query).await;
+    if number == -2 {
+        assert_eq!(result.get("position").num(), 2.0);
+        let changed = queue(&serve).await;
+        for id in [&b, &c] {
+            assert_eq!(slot(&changed, id).get("status").str(), "Paused");
+        }
+    } else {
+        assert_eq!(result.get("position").num(), 0.0);
+        assert_eq!(order(&serve).await, [c, b, a.clone()]);
+    }
+    let unknown = format!("mode=queue&name=priority&value={a},{missing}&value2={number}");
+    assert_eq!(act(&serve, &unknown).await.get("position").num(), -1.0);
+}
+
+#[tokio::test]
 async fn a_priority_puts_the_job_first_or_last_among_its_own_and_says_the_place_it_took() {
     let serve = start("control-priority").await;
     let a = add(&serve, "a", "").await;
