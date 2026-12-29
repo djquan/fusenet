@@ -784,7 +784,16 @@ async fn the_history_page_is_text_only_changes_in_place_and_shows_a_finished_job
         .wait_for(&format!("{} === null", row_of(&live)), 15)
         .await;
     assert!(stack.find(&live).await.is_none());
-    assert!(!folder.exists(), "the files went with the row");
+    // The stream can report the committed deletion while the dispatch
+    // task is still removing the directory.
+    let started = std::time::Instant::now();
+    while folder.try_exists().unwrap() {
+        assert!(
+            started.elapsed() < support::PATIENCE,
+            "the files did not go with the row"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     assert_text_only(
         &history_dom(&browser).await,
         "after the buttons replaced rows",
