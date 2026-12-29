@@ -78,7 +78,7 @@ async fn measuring_folders_counts_a_video_once_and_never_follows_links() {
 #[tokio::test]
 async fn an_empty_mount_with_a_recorded_video_is_offline() {
     let w = World::start("storage-empty-mount").await;
-    let folder = w.library().join("The Office (2005)");
+    let folder = w.library().join("The Office (2005)/Season 01");
     fs::create_dir_all(&folder).unwrap();
     fs::write(
         folder.join("The Office (2005) - S01E01 - Pilot [720p].mkv"),
@@ -86,6 +86,15 @@ async fn an_empty_mount_with_a_recorded_video_is_offline() {
     )
     .unwrap();
     w.add(526, "any", "none").await;
+    let recorded: i64 = w
+        .db()
+        .query_row(
+            "SELECT COUNT(*) FROM episode WHERE file IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(recorded, 1);
     fs::rename(w.library(), w.library.root.join("away")).unwrap();
     fs::create_dir(w.library()).unwrap();
     let measured = w.get("/system/storage?folders=1").await.text();
