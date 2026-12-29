@@ -935,5 +935,27 @@ async fn a_phone_can_check_a_failed_download_without_retrying() {
             json!(true)
         );
     }
+    let next = stack
+        .add_nzb("Another.Show", &nzb("another", None), "")
+        .await;
+    stack.failed(&next).await;
+    browser
+        .wait_for(&format!("{} !== null", row_of(&next)), 45)
+        .await;
+    assert_eq!(
+        browser
+            .eval(&format!("{row}.querySelector('[data-sample]').textContent"))
+            .await,
+        json!("Sample · 0 of 2 available · 2 missing")
+    );
+    assert_eq!(
+        browser
+            .eval(&format!(
+                "{}.querySelector('[data-sample]').textContent",
+                row_of(&next)
+            ))
+            .await,
+        json!("")
+    );
     browser.assert_clean("the availability sample").await;
 }
