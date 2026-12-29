@@ -443,9 +443,9 @@ fn a_folder_goes_when_all_it_lists_is_in_the_library_or_it_gave_nothing() {
             true,
         ),
         (
-            "only a video of no episode in it",
+            "a video waiting for a manual assignment",
             imported(0, 1, true, 0, true),
-            true,
+            false,
         ),
         (
             "a video left beside those placed",

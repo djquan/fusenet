@@ -716,6 +716,31 @@ async fn a_job_with_no_video_blocks_its_release_goes_and_the_episode_is_wanted_a
 }
 
 #[tokio::test]
+async fn a_completed_job_keeps_numbered_and_ambiguous_videos_for_a_manual_import() {
+    let (mut w, id) = pilot(Spec::new(&[
+        ("The.Office.S01E07.mkv", 30_000),
+        ("feature.mp4", 20_000),
+    ]))
+    .await;
+    w.indexer
+        .set_releases(vec![release(E1, Some(TVDB), 1, 1, w.nzb_all())]);
+    let (grab, folder) = grabbed_and_completed(&mut w).await;
+    w.step().await;
+
+    assert_eq!(w.state(id, 1, 1).await, EpisodeState::Wanted);
+    assert_eq!(
+        w.grab_end(&grab.nzo_id).0.as_deref(),
+        Some("no video for S01E01")
+    );
+    assert_eq!(
+        fs::read(folder.join("The.Office.S01E07.mkv")).unwrap(),
+        w.video(0)
+    );
+    assert_eq!(fs::read(folder.join("feature.mp4")).unwrap(), w.video(1));
+    assert!(w.library_files().is_empty());
+}
+
+#[tokio::test]
 async fn a_pack_with_a_video_missing_imports_the_rest_and_wants_the_one_it_lacks() {
     let mut w = World::start(Spec::new(&[
         ("The.Office.S01E01.1080p.WEB-FUSE.mkv", 10_000),
