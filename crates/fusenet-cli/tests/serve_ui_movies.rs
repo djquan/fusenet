@@ -2349,3 +2349,69 @@ async fn movie_activity_names_a_bounded_sample_of_rejections_without_release_pas
         0
     );
 }
+
+#[tokio::test]
+async fn movie_profile_preview_is_a_draft_until_save_even_when_resolution_changes() {
+    let Some(browser) = Browser::start(344, 740, "dark").await else {
+        return;
+    };
+    let world = World::start("movie-profile-preview", Some(TMDB_KEY)).await;
+    let film = world.add(605).await;
+    let before = world.stored("resolution");
+    let url = format!("http://{}", world.stack.serve.addr);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser.goto(&format!("{url}{film}")).await;
+    browser.click(".release-rules summary").await;
+    assert_eq!(
+        browser
+            .eval("!!document.querySelector('#profile-editor [name=codec]')")
+            .await,
+        true
+    );
+    browser.eval(r#"(() => {
+        for (const [key,value] of Object.entries({codec:'hevc', language:'fr', audio:'ddp', range:'dv',
+          sample:'Night.Train.2028.FRENCH.1080p.WEB-DL.x265.DDP5.1.DoVi-B', resolution:'balanced'})) {
+            const field = document.querySelector('[name='+key+']');
+            field.value = value;
+            field.dispatchEvent(new Event('input', {bubbles:true}));
+            field.dispatchEvent(new Event('change', {bubbles:true}));
+        }
+        return true;
+    })()"#).await;
+    browser.click("#profile-editor [data-preview]").await;
+    browser
+        .wait_for(
+            "document.querySelector('#profile-preview').innerText.includes('0 → 20')",
+            30,
+        )
+        .await;
+    assert_eq!(world.stored("resolution"), before);
+    for face in support::browser::FACES {
+        browser.face(face).await;
+        for width in [320, 854, 392] {
+            browser
+                .call(json!({"cmd":"viewport","width":width,"height":740,"mobile":true}))
+                .await;
+            assert_eq!(browser.eval("document.querySelector('#profile-editor').scrollWidth <= document.querySelector('#profile-editor').clientWidth + 1").await,true, "{face} at {width}");
+        }
+    }
+    browser
+        .eval("document.querySelector('#profile-editor [name=smaller]').click()")
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#profile-preview').innerText.trim()")
+            .await,
+        ""
+    );
+    browser.click("#profile-editor button[type=submit]").await;
+    world
+        .until(&film, |page| page.contains("value=\"hevc\" selected"))
+        .await;
+    assert!(
+        world
+            .stored("resolution")
+            .contains("~hevc,dv,ddp,fr,small|")
+    );
+    browser.assert_clean("preview movie profile").await;
+}

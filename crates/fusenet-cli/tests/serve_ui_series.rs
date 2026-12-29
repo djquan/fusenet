@@ -4602,3 +4602,97 @@ async fn a_failed_episode_links_directly_to_its_shows_activity() {
         );
     }
 }
+
+#[tokio::test]
+async fn preview_scores_real_files_without_saving_or_reopening_old_and_unmonitored_episodes() {
+    let world = World::start("series-profile-impact").await;
+    let id = world.add(526, "1080p", "all").await;
+    let path = format!("/series/{id}/resolution");
+    let db = world.db();
+    for (season, episode, age, monitored) in [
+        (1, 1, DAY, true),
+        (1, 2, 60 * DAY, true),
+        (2, 1, DAY, false),
+    ] {
+        let number = world.episode(id, season, episode);
+        world.give_file(number, "1080p WEB-DL");
+        db.execute(
+            "UPDATE episode SET file_first=?1, monitored=?2, file_release=?3 WHERE id=?4",
+            params![
+                now() - age,
+                monitored,
+                format!("The.Office.S{season:02}E{episode:02}.1080p.WEB-DL.H264-ABC"),
+                number
+            ],
+        )
+        .unwrap();
+    }
+    let draft = [
+        ("resolution", "balanced"),
+        ("upgrade", "1"),
+        ("codec", "hevc"),
+        ("range", "hdr10"),
+        ("audio", "atmos"),
+        ("language", "en"),
+        ("smaller", "1"),
+        ("score_cutoff", "5"),
+        ("formats", "+3 group:ABC"),
+    ];
+    let preview = [
+        ("profile_action", "preview"),
+        (
+            "sample",
+            "The.Office.S01E01.1080p.ENG.HDR10.Atmos.HEVC-ABC{{private-password}}",
+        ),
+    ];
+    let example = world
+        .htmx(&path, &[draft.as_slice(), &preview].concat())
+        .await;
+    assert_eq!(example.status, 200, "{}", example.text());
+    let impact = example.text();
+    for phrase in [
+        "3 files",
+        "Upgrade searches",
+        "0 → 1",
+        "S01E01",
+        "0 → 23",
+        "S01E02",
+        "Unmonitored",
+    ] {
+        assert!(impact.contains(phrase), "{phrase}: {impact}");
+    }
+    assert!(!impact.contains("private-password"));
+    let saved = || {
+        db.query_row("SELECT resolution FROM series WHERE id=?1", [id], |row| {
+            row.get::<_, String>(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(saved(), "1080p");
+    assert_eq!(
+        world
+            .htmx(&path, &[("resolution", "any"), ("codec", "bogus")])
+            .await
+            .status,
+        400
+    );
+    assert_eq!(saved(), "1080p");
+    assert_eq!(world.form(&path, &draft).await.status, 303);
+    assert!(saved().contains("@5:0~hevc,hdr10,atmos,en,small|+3 group:ABC"));
+    let cutoff = world.get("/series/wanted?cutoff=1").await.text();
+    assert!(cutoff.contains("2 below cutoff"), "{cutoff}");
+    let save = [("profile_action", "save"), ("profile_name", "Home theater")];
+    assert_eq!(world.form(&path, &save).await.status, 303);
+    assert_eq!(
+        world.form(&path, &[("resolution", "any")]).await.status,
+        303
+    );
+    let check = [("profile_action", "preview_saved"), ("profile_id", "1")];
+    let what = world.htmx(&path, &check).await;
+    assert_eq!(what.status, 200, "{}", what.text());
+    assert!(what.text().contains("0 → 1"));
+    assert_eq!(saved(), "any");
+    db.execute("DELETE FROM release_profile", []).unwrap();
+    assert_eq!(world.htmx(&path, &check).await.status, 404);
+    assert_eq!(saved(), "any");
+}
