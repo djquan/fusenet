@@ -240,6 +240,17 @@ pub struct ArticleCheck {
     pub elapsed: Duration,
 }
 
+/// Replies to a bounded set of NNTP STAT requests, in the order asked.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ArticleSample {
+    /// One entry per reply. A server may report an article present and still fail to serve it.
+    /// A missing reply means no verdict, never an absent article.
+    pub answers: Vec<bool>,
+    /// What stopped the check early, if it reached the network.
+    pub failure: Option<ServerFailure>,
+}
+
 /// What the buffers articles pass through on their way to disk cost, to show that the download
 /// reuses its memory: each connection has a few small ones, whatever the size of its articles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

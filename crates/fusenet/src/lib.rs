@@ -64,8 +64,9 @@ pub use job::{EventReceiver, JobControl, JobHandle, Suspension};
 pub use names::{MAX_FOLDER_BYTES, NamePattern, folder_name};
 pub use options::{JobOptions, OutputPolicy, PostProcess};
 pub use report::{
-    ArchiveFormat, ArticleCheck, BufferStats, JobReport, MissingSegment, OutputFile, PackedArchive,
-    RepairReport, ServerCheck, ServerReport, SkippedFile, StageTimings, UncoveredMissing,
+    ArchiveFormat, ArticleCheck, ArticleSample, BufferStats, JobReport, MissingSegment, OutputFile,
+    PackedArchive, RepairReport, ServerCheck, ServerReport, SkippedFile, StageTimings,
+    UncoveredMissing,
 };
 pub use state::{IllegalTransition, JobState};
 pub use text::human_size;
