@@ -371,3 +371,108 @@ async fn a_preview_rechecks_the_chosen_folder_name_against_the_library() {
         assert_eq!(response.status, 409, "{name}");
     }
 }
+
+async fn scheduled_report(w: &World, expected: &str) -> String {
+    tokio::time::timeout(crate::support::PATIENCE, async {
+        loop {
+            let html = w.get("/system/library").await.text();
+            if html.contains(expected) {
+                return html;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_daily_check_reports_missing_duplicate_and_unfiled_videos_without_writing_them() {
+    let w = World::start("library-overnight").await;
+    let folder = w.library().join("The Office (2005)/Season 01");
+    fs::create_dir_all(&folder).unwrap();
+    let one = folder.join("The Office (2005) - S01E01 - Pilot [720p].mkv");
+    let two = folder.join("The Office (2005) - S01E02 - Second [1080p].mkv");
+    fs::write(&one, b"pilot").unwrap();
+    fs::write(&two, b"second").unwrap();
+    let id = w.add(526, "any", "none").await;
+    fs::remove_file(&two).unwrap();
+    let copy = folder.join("The.Office.S01E01.2160p.mkv");
+    fs::write(&copy, b"copy").unwrap();
+    let unfiled = w.episode(id, 2, 1);
+    w.settled_grab(id, unfiled, "SABnzbd_nzo_abc12345", "no video for S02E01");
+    let schedule = "/system/library/schedule";
+    let again = "/system/library/recheck";
+    let page = w.get("/system/library").await.text();
+    assert!(page.contains("Daily check · Off"), "{page}");
+    assert!(!page.contains("Last check"));
+    for bad in ["25:00", "23:60", "13", "noon"] {
+        assert_eq!(w.form(schedule, &[("at", bad)]).await.status, 400);
+    }
+    assert_eq!(w.form(again, &[]).await.status, 409);
+    let save = [("at", "00:00")];
+    assert_eq!(w.form(schedule, &save).await.status, 303);
+    let page = scheduled_report(&w, "Last check").await;
+    for expected in [
+        "Daily check · 00:00 UTC",
+        "Missing · 1",
+        "Possible duplicates · 1",
+        "Broken imports · 1",
+        "/system/library?source=series#check",
+        "/system/library/recheck",
+    ] {
+        assert!(page.contains(expected), "{expected}: {page}");
+    }
+    for path in ["/system/status", "/"] {
+        let page = w.get(path).await.text();
+        assert!(page.contains("Library check · 3 issues"), "{path}: {page}");
+        assert!(page.contains("/system/library#daily"));
+        assert!(!page.contains("The.Office.S01E01.2160p.mkv"));
+    }
+    assert_eq!(fs::read(&one).unwrap(), b"pilot");
+    assert_eq!(fs::read(&copy).unwrap(), b"copy");
+    assert!(!two.exists());
+    let files: u32 = w
+        .db()
+        .query_row(
+            "SELECT count(*) FROM episode WHERE file IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(files, 2);
+    fs::remove_file(&copy).unwrap();
+    fs::write(&two, b"second").unwrap();
+    // Saving again on the same day keeps the completed report.
+    assert_eq!(w.form(schedule, &save).await.status, 303);
+    assert!(
+        w.get("/system/library")
+            .await
+            .text()
+            .contains("Missing · 1")
+    );
+    assert_eq!(w.form(again, &[]).await.status, 303);
+    scheduled_report(&w, "Issues · 1").await;
+    assert!(
+        w.get("/system/status")
+            .await
+            .text()
+            .contains("Library check · 1 issue")
+    );
+    let away = w.library.root.join("offline");
+    fs::rename(w.library(), &away).unwrap();
+    assert_eq!(w.form(again, &[]).await.status, 303);
+    scheduled_report(&w, "Library unavailable").await;
+    let unavailable = w.get("/system/status").await.text();
+    assert!(unavailable.contains("Library check · 1 unavailable"));
+    assert!(!unavailable.contains("Library check · 1 issue"));
+    assert!(!w.library().exists());
+    assert_eq!(w.form(schedule, &[("at", "")]).await.status, 303);
+    assert!(
+        !w.get("/system/status")
+            .await
+            .text()
+            .contains("Library check ·")
+    );
+    assert!(!w.get("/system/library").await.text().contains("Last check"));
+}
