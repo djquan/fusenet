@@ -2186,3 +2186,37 @@ async fn a_second_availability_check_does_not_open_another_connection() {
     assert_eq!(first.status, 200);
     assert_eq!(asks(), before + 1);
 }
+
+#[tokio::test]
+async fn a_download_interrupts_a_pending_sample_and_blocks_a_new_one() {
+    use fusenet_testserver::Faults;
+    let stack = history_stack("sample-yields").await;
+    let id = failed_in(&stack, "Broken.One", "yield", "tv").await;
+    let visit = Visit::of(&stack).await;
+    let request = visit.htmx(&stack, &format!("/history/{id}/availability"));
+    let sample = "yield.1@x.test";
+    let before = stack.news.stats();
+    let asks = || stack.news.stats().stats.get(sample).copied().unwrap_or(0);
+    let initial = asks();
+    // Hold the first STAT and the last BODY independently. Neither operation
+    // can finish of its own accord before the other starts.
+    stack.news.set_faults(Faults {
+        hold: [sample.into(), support::last_article(&stack.source, 0)].into(),
+        ..Faults::default()
+    });
+    let (interrupted, running) = tokio::join!(stack.serve.send(&request), async {
+        support::eventually("a pending STAT", || asks() > initial).await;
+        let running = stack.add("Foreground.Job").await;
+        support::eventually("the download starts", || {
+            stack.news.stats().bodies_read > before.bodies_read
+        })
+        .await;
+        running
+    });
+    let blocked = stack.serve.send(&request).await;
+    stack.news.set_faults(Faults::default());
+    stack.completed(&running).await;
+    assert_eq!(interrupted.status, 409);
+    assert_eq!(blocked.status, 409);
+    assert_eq!(asks(), initial + 1);
+}
