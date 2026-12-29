@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::fmt;
 use std::future::Future;
 use std::time::Duration;
@@ -42,7 +43,7 @@ pub struct Connection<S> {
     /// be read; nothing more can be asked.
     writable: bool,
     /// `BODY` commands sent whose answers have not been read.
-    pending: usize,
+    pending: VecDeque<ArticleId>,
 }
 
 impl<S> fmt::Debug for Connection<S> {
@@ -51,7 +52,7 @@ impl<S> fmt::Debug for Connection<S> {
             .field("buffered", &(self.end - self.start))
             .field("usable", &self.usable)
             .field("writable", &self.writable)
-            .field("pending", &self.pending)
+            .field("pending", &self.pending.len())
             .finish_non_exhaustive()
     }
 }
@@ -74,7 +75,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             idle: timeouts.read_idle,
             usable: true,
             writable: true,
-            pending: 0,
+            pending: VecDeque::new(),
         };
         let deadline = timeouts.handshake();
         let greeted = async {
@@ -109,6 +110,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         group: Option<&str>,
         sink: &mut K,
     ) -> Result<(), BodyError<K::Error>> {
+        self.require_empty_pipeline()?;
         self.send_body(id).await?;
         match (self.read_body(sink).await, group) {
             (Err(BodyError::Nntp(error)), Some(group)) if error.code == Some(NO_GROUP_SELECTED) => {
@@ -133,7 +135,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         }
         self.writable = false;
         self.send(&format!("BODY <{id}>\r\n")).await?;
-        self.pending += 1;
+        self.pending.push_back(id.clone());
         self.writable = true;
         Ok(())
     }
@@ -149,15 +151,14 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         &mut self,
         sink: &mut K,
     ) -> Result<(), BodyError<K::Error>> {
-        if self.pending == 0 {
-            return Err(NntpError::config("no BODY answer is waiting to be read").into());
-        }
         if !self.usable {
             return Err(NntpError::unusable().into());
         }
+        let Some(id) = self.pending.pop_front() else {
+            return Err(NntpError::config("no BODY answer is waiting to be read").into());
+        };
         self.usable = false;
-        self.pending -= 1;
-        let result = self.read_body_inner(sink).await;
+        let result = self.read_body_inner(&id, sink).await;
         self.usable = match &result {
             Ok(()) => true,
             Err(BodyError::Nntp(error)) => keeps_sync(error),
@@ -171,7 +172,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
     /// other work, such as sending the next request while the pipeline has room. A failure
     /// leaves the connection unusable, as [`read_body`](Self::read_body) would.
     pub async fn wait_for_answer(&mut self) -> Result<(), NntpError> {
-        if self.pending == 0 {
+        if self.pending.is_empty() {
             return Err(NntpError::config("no BODY answer is waiting to be read"));
         }
         if !self.usable {
@@ -225,23 +226,30 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         if !self.usable || !self.writable {
             return Err(NntpError::unusable());
         }
-        if self.pending > 0 {
+        self.require_empty_pipeline()?;
+        self.usable = false;
+        Ok(())
+    }
+
+    fn require_empty_pipeline(&self) -> Result<(), NntpError> {
+        if !self.pending.is_empty() {
             return Err(NntpError::config(
                 "pipelined BODY answers must be read before another command",
             ));
         }
-        self.usable = false;
         Ok(())
     }
 
     async fn read_body_inner<K: BodySink>(
         &mut self,
+        id: &ArticleId,
         sink: &mut K,
     ) -> Result<(), BodyError<K::Error>> {
         let status = self.read_status().await?;
         if status.code != 222 {
             return Err(status.into_error().into());
         }
+        status.check_article(id)?;
         loop {
             if self.start == self.end {
                 self.fill().await?;
@@ -269,7 +277,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
     async fn stat_inner(&mut self, id: &ArticleId, group: Option<&str>) -> Result<bool, NntpError> {
         let status = self.request(&format!("STAT <{id}>\r\n"), group).await?;
         match status.code {
-            223 => Ok(true),
+            223 => status.check_article(id).map(|()| true),
             430 => Ok(false),
             _ => Err(status.into_error()),
         }

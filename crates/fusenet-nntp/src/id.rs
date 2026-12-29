@@ -1,4 +1,5 @@
 use std::fmt;
+use std::sync::Arc;
 
 /// A message-id without the surrounding `<>`.
 ///
@@ -6,7 +7,7 @@ use std::fmt;
 /// `fusenet_nzb::MessageId`. This crate writes the id into a command, so it checks the rule
 /// again: whitespace or a control character would let one command smuggle in another.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct ArticleId(String);
+pub struct ArticleId(Arc<str>);
 
 /// RFC 3977 section 3.6 allows 250 octets including the angle brackets.
 const MAX_LEN: usize = 248;
@@ -18,7 +19,7 @@ impl ArticleId {
         let valid = (1..=MAX_LEN).contains(&s.len())
             && s.bytes()
                 .all(|b| matches!(b, 0x21..=0x7e) && b != b'<' && b != b'>');
-        valid.then(|| Self(s.to_owned()))
+        valid.then(|| Self(Arc::from(s)))
     }
 
     pub fn as_str(&self) -> &str {

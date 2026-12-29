@@ -1,4 +1,5 @@
 use crate::error::NntpError;
+use crate::id::ArticleId;
 
 /// The first line of a response: a three-digit code and optional text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +30,24 @@ impl Status {
         }
         let text = String::from_utf8_lossy(rest).trim().to_owned();
         Ok(Self { code, text })
+    }
+
+    /// Some servers omit the id or the article number. When the reply
+    /// names an article, check it before giving any bytes to the sink.
+    pub(crate) fn check_article(&self, expected: &ArticleId) -> Result<(), NntpError> {
+        let mut fields = self.text.split_ascii_whitespace();
+        let id = match fields.next() {
+            Some(number) if number.bytes().all(|b| b.is_ascii_digit()) => fields.next(),
+            other => other,
+        };
+        if let Some(id) = id.and_then(|word| word.strip_prefix('<'))
+            && id.strip_suffix('>') != Some(expected.as_str())
+        {
+            return Err(NntpError::protocol(
+                "the response names a different article",
+            ));
+        }
+        Ok(())
     }
 
     pub(crate) fn into_error(self) -> NntpError {
