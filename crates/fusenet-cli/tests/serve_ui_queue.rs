@@ -1958,3 +1958,84 @@ async fn a_link_that_answers_404_is_an_error_notice_on_the_stream() {
         format!("Could not fetch the NZB from {host}: the server answered 404 Not Found.")
     );
 }
+
+#[tokio::test]
+async fn an_oversize_bulk_delete_leaves_the_entire_selection_alone() {
+    let stack = stack("queue-large-selection", true, "").await;
+    let visit = Visit::of(&stack).await;
+    let id = add(&stack, "Must.Stay", "stay").await;
+    let mut ids = vec![id.clone()];
+    ids.extend((0..1000).map(|i| format!("SABnzbd_nzo_{i:08}")));
+    let reply = stack
+        .serve
+        .send(
+            &visit
+                .htmx(&stack, "/queue/bulk/delete")
+                .form(&[("ids", &ids.join(","))]),
+        )
+        .await;
+    assert_eq!(reply.status, 400, "{}", reply.text());
+    assert!(reply.text().contains("1,000"));
+    assert_eq!(api_order(&stack).await, [id]);
+}
+
+#[tokio::test]
+async fn bulk_category_counts_only_distinct_jobs_still_in_the_queue() {
+    let stack = stack("queue-bulk-count", true, "").await;
+    let visit = Visit::of(&stack).await;
+    let id = add(&stack, "One.Job", "one").await;
+    let ids = format!("{id},SABnzbd_nzo_00000000,{id}");
+    let reply = stack
+        .serve
+        .send(
+            &visit
+                .htmx(&stack, "/queue/bulk/category")
+                .form(&[("ids", &ids), ("value", "movies")]),
+        )
+        .await;
+    assert_eq!(reply.status, 200, "{}", reply.text());
+    assert_eq!(category_and_folder(&stack, &id).0, "movies");
+    let notice = reply.header("hx-trigger").unwrap();
+    assert!(notice.contains("Moved 1 job."), "{notice}");
+}
+
+#[tokio::test]
+async fn a_bulk_priority_change_rolls_back_on_error_and_skips_jobs_that_left() {
+    let stack = stack("queue-bulk-priority", true, "").await;
+    let visit = Visit::of(&stack).await;
+    let a = add(&stack, "First", "one").await;
+    let b = add(&stack, "Second", "two").await;
+    let c = add(&stack, "Third", "three").await;
+    let db = Connection::open(stack.serve.data_dir().join("fusenet.db")).unwrap();
+    db.execute_batch(&format!(
+        "CREATE TRIGGER reject_second BEFORE UPDATE OF priority ON job
+        WHEN OLD.nzo_id = '{b}' AND NEW.priority <> OLD.priority
+        BEGIN SELECT RAISE(ABORT, 'cannot save priority'); END;"
+    ))
+    .unwrap();
+    let ids = format!("{a},SABnzbd_nzo_00000000,{b},{a}");
+    let post = |value: &str| {
+        visit
+            .htmx(&stack, "/queue/bulk/priority")
+            .form(&[("ids", ids.as_str()), ("value", value)])
+    };
+    let before = api_slot(&stack, &a)
+        .await
+        .unwrap()
+        .get("priority")
+        .str()
+        .to_owned();
+    let failed = stack.serve.send(&post("1")).await;
+    assert!(failed.status >= 400, "{}", failed.text());
+    assert_eq!(
+        api_slot(&stack, &a).await.unwrap().get("priority").str(),
+        before
+    );
+    db.execute_batch("DROP TRIGGER reject_second").unwrap();
+    let saved = stack.serve.send(&post("1")).await;
+    assert_eq!(saved.status, 200);
+    assert!(saved.header("hx-trigger").unwrap().contains("2 jobs."));
+    assert_eq!(api_order(&stack).await, [a.clone(), b.clone(), c.clone()]);
+    assert_eq!(stack.serve.send(&post("2")).await.status, 200);
+    assert_eq!(api_order(&stack).await, [b, a, c]);
+}
