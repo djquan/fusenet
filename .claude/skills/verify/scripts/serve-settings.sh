@@ -236,7 +236,14 @@ expect "it says the version of the server" \
 expect "it says where the data folder and the config file are" \
   test "$(b_eval "document.querySelector('#status').textContent.includes('$WEB_DIR') && document.querySelector('#status').textContent.includes('$config')")" = true
 expect "it shows both disks" test "$(b_eval "document.querySelectorAll('#status progress').length")" = 2
-expect "it lists the news server" test "$(b_eval "document.querySelectorAll('#servers tbody tr').length")" = 1
+expect "it lists the news server once in usage" \
+  test "$(b_eval "document.querySelectorAll('#servers > .table-wrap tbody tr').length")" = 1
+expect "article delivery lists the same server once" \
+  test "$(b_eval "(() => {
+    const server = document.querySelector('#servers > .table-wrap tbody th').firstChild.textContent.trim();
+    const names = document.querySelectorAll('#delivery tbody th');
+    return server.length > 0 && names.length === 1 && names[0].textContent.trim() === server;
+  })()")" = true
 
 # --- Library health
 library="$RUN/health-library"
