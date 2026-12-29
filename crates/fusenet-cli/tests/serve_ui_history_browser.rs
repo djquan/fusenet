@@ -987,3 +987,68 @@ async fn a_phone_can_check_a_failed_download_without_retrying() {
     }
     browser.assert_clean("the availability sample").await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn folding_history_keeps_the_selected_download_and_its_neighbors_in_reach() {
+    let Some(browser) = Browser::start(344, 830, "dark").await else {
+        return;
+    };
+    let stack = stack("history-inspect", false, "").await;
+    let ids = finished(&stack, 21, 15).await;
+    let _visit = open_history(&browser, &stack, "").await;
+    listed(&browser, &ids).await;
+    let panel = "#history .entry-panel[open]";
+    for face in FACES {
+        browser.face(face).await;
+        let selected = browser.eval("(() => { const row = document.querySelector('#history > li:nth-child(9)'); row.scrollIntoView({block:'center', behavior:'instant'}); row.querySelector('.entry-panel > summary').focus(); return row.id; })()").await;
+        browser.press("Enter").await;
+        browser
+            .wait_for(
+                "document.querySelectorAll('#history .entry-panel[open]').length === 1",
+                5,
+            )
+            .await;
+        for width in [344, 720, 854, 980, 320] {
+            browser
+                .call(json!({"cmd":"viewport","width":width,"height":820,"mobile":true,"scale":2}))
+                .await;
+            browser.eval("new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))").await;
+            let view = browser.eval(r#"(() => {
+              const panel = document.querySelector('#history .entry-panel[open]');
+              const row = panel.closest('.entry');
+              const box = row.getBoundingClientRect();
+              const content = panel.querySelector('.entry-detail');
+              const detail = content.getBoundingClientRect();
+              const summary = panel.querySelector('summary').getBoundingClientRect();
+              const controls = [...panel.querySelectorAll('[data-browse]')];
+              const fits = el => { const r = el.getBoundingClientRect(); return r.height >= 44 && r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight && r.top >= 0 && el.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)); };
+              return [row.id, panel.contains(document.activeElement), summary.top >= 0 && summary.bottom <= innerHeight,
+                      detail.left >= box.right, detail.width > 0 && detail.right <= innerWidth && detail.top < innerHeight && detail.bottom > 0,
+                      content.scrollWidth <= content.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth,
+                      controls.length === 3 && controls.every(fits)];
+            })()"#).await;
+            assert_eq!(
+                view,
+                json!([selected, true, true, width >= 720, true, true, true]),
+                "{face} at {width}"
+            );
+        }
+        browser.click(&format!("{panel} [data-browse=older]")).await;
+        assert_eq!(browser.eval("document.querySelector('#history > li:nth-child(10) .entry-panel').open && document.querySelectorAll('#history .entry-panel[open]').length === 1").await,json!(true));
+        browser.click(&format!("{panel} [data-browse=newer]")).await;
+        browser.click(&format!("{panel} [data-browse=close]")).await;
+        assert_eq!(
+            browser
+                .eval("document.activeElement.closest('.entry')?.id")
+                .await,
+            selected
+        );
+        assert_eq!(
+            browser
+                .eval("document.querySelectorAll('#history .entry-panel[open]').length")
+                .await,
+            json!(0)
+        );
+    }
+    browser.assert_clean("folding through history").await;
+}
