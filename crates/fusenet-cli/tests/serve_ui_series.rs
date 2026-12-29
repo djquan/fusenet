@@ -4615,7 +4615,32 @@ async fn a_failed_episode_links_directly_to_its_shows_activity() {
     }
 }
 
+fn import_check(html: &str) -> &str {
+    html.split_once("name=\"check\" value=\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap()
+}
+
+async fn import_screens(browser: &crate::support::browser::Browser) {
+    for (width, height) in [(768, 876), (344, 780)] {
+        browser
+            .call(serde_json::json!({"cmd":"viewport","width":width,"height":height,"mobile":true}))
+            .await;
+        for face in crate::support::browser::FACES {
+            browser.face(face).await;
+            browser.assert_on_screen("manual import").await;
+        }
+    }
+}
+
 async fn unmatched_download(name: &str) -> (World, String, PathBuf, i64) {
+    unmatched_release(name, false).await
+}
+
+async fn unmatched_release(name: &str, pack: bool) -> (World, String, PathBuf, i64) {
     let indexer = IndexerServer::start(IndexerConfig::new(INDEXER_KEY, vec![]))
         .await
         .unwrap();
@@ -4631,18 +4656,17 @@ async fn unmatched_download(name: &str) -> (World, String, PathBuf, i64) {
         ],
     )
     .await;
-    world
-        .indexer
-        .as_ref()
-        .unwrap()
-        .set_releases(vec![Release::episode(
-            "The.Office",
-            73_244,
-            1,
-            1,
-            now() - DAY,
-            world.stack.nzb.clone().into_bytes(),
-        )]);
+    let nzb = world.stack.nzb.clone().into_bytes();
+    let release = if pack {
+        let title = "The.Office.S01.1080p.WEB.h264-FUSE";
+        let mut release = Release::new(title, title, now() - DAY, 3_000_000_000, nzb);
+        release.item.ids.tvdb = Some(73_244);
+        release.item.attrs = vec![("season".to_owned(), "S01".to_owned())];
+        release
+    } else {
+        Release::episode("The.Office", 73_244, 1, 1, now() - DAY, nzb)
+    };
+    world.indexer.as_ref().unwrap().set_releases(vec![release]);
     let series = world.add(526, "1080p", "all").await;
     let episode = world.episode(series, 1, 1);
     let (job, folder): (String, String) = tokio::time::timeout(Duration::from_secs(90), async {
@@ -4667,7 +4691,7 @@ async fn unmatched_download(name: &str) -> (World, String, PathBuf, i64) {
 
 #[tokio::test]
 async fn manual_import_chooses_a_video_from_attention_after_restart() {
-    use crate::support::browser::{Browser, FACES};
+    use crate::support::browser::Browser;
     let Some(browser) = Browser::start(344, 780, "dark").await else {
         return;
     };
@@ -4692,10 +4716,8 @@ async fn manual_import_chooses_a_video_from_attention_after_restart() {
     browser
         .wait_for("!!document.querySelector('#recover-video')", 20)
         .await;
-    for face in FACES {
-        browser.face(face).await;
-        browser.assert_on_screen("manual import").await;
-    }
+    browser.click("details.schedule-more > summary").await;
+    import_screens(&browser).await;
     browser
         .eval("document.getElementById('recover-video').selectedIndex = 1")
         .await;
@@ -4710,6 +4732,7 @@ async fn manual_import_chooses_a_video_from_attention_after_restart() {
             .as_bool()
             .unwrap()
     );
+    import_screens(&browser).await;
     assert!(second.is_file(), "preview does not move the video");
     browser.click("#confirm-import").await;
     browser
@@ -4738,13 +4761,7 @@ async fn manual_import_rechecks_the_video_target_and_owner_on_confirmation() {
     let page = world.get(&preview).await;
     assert_eq!(page.status, 200, "{}", page.text());
     let html = page.text();
-    let check = html
-        .split_once("name=\"check\" value=\"")
-        .unwrap()
-        .1
-        .split('"')
-        .next()
-        .unwrap();
+    let check = import_check(&html);
     let apply = "/system/recover";
     let fields = [
         ("job", job.as_str()),
@@ -4855,13 +4872,7 @@ async fn a_crash_during_manual_import_resumes_only_the_confirmed_video() {
         let target = format!("episode-{episode}");
         let preview = format!("/system/recover?job={job}&video=0&target={target}");
         let html = world.get(&preview).await.text();
-        let check = html
-            .split_once("name=\"check\" value=\"")
-            .unwrap()
-            .1
-            .split('"')
-            .next()
-            .unwrap();
+        let check = import_check(&html);
         let body = format!("job={job}&video=0&target={target}&check={check}");
         let request = world
             .visit
@@ -4983,13 +4994,7 @@ async fn manual_import_can_pick_another_show_and_rejects_a_target_taken_since_pr
         .get(&format!("{open}&video=1&target={target}"))
         .await
         .text();
-    let check = preview
-        .split_once("name=\"check\" value=\"")
-        .unwrap()
-        .1
-        .split('"')
-        .next()
-        .unwrap();
+    let check = import_check(&preview);
     let fields = [
         ("job", job.as_str()),
         ("target", &target),
@@ -5010,13 +5015,7 @@ async fn manual_import_can_pick_another_show_and_rejects_a_target_taken_since_pr
         .get(&format!("{open}&video=1&target={other}"))
         .await
         .text();
-    let check = preview
-        .split_once("name=\"check\" value=\"")
-        .unwrap()
-        .1
-        .split('"')
-        .next()
-        .unwrap();
+    let check = import_check(&preview);
     let saved = w
         .form(
             "/system/recover",
@@ -5103,13 +5102,7 @@ async fn manual_import_hands_the_chosen_video_to_a_title_on_another_disk() {
         ))
         .await
         .text();
-    let check = html
-        .split_once("name=\"check\" value=\"")
-        .unwrap()
-        .1
-        .split('"')
-        .next()
-        .unwrap();
+    let check = import_check(&html);
     let answer = w
         .form(
             "/system/recover",
@@ -5147,13 +5140,7 @@ async fn manual_import_refuses_a_different_disk_under_the_previewed_root() {
         ))
         .await
         .text();
-    let check = html
-        .split_once("name=\"check\" value=\"")
-        .unwrap()
-        .1
-        .split('"')
-        .next()
-        .unwrap();
+    let check = import_check(&html);
     let held = extra.root.with_extension("away");
     std::fs::rename(&extra.root, &held).unwrap();
     std::fs::create_dir(&extra.root).unwrap();
@@ -5204,4 +5191,68 @@ async fn manual_import_forgets_a_removed_owner_and_leaves_its_files() {
         409
     );
     assert_eq!(std::fs::read(source).unwrap(), original);
+}
+
+#[tokio::test]
+async fn manual_import_keeps_a_pack_available_until_all_its_episodes_are_filed() {
+    let (w, job, folder, first) = unmatched_release("recover-pack", true).await;
+    let second = w
+        .db()
+        .query_row(
+            "SELECT id FROM episode WHERE season=1 AND number=2",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap();
+    let open = format!("/system/recover?job={job}");
+    let a = "Disc.A.S01E07.mkv";
+    let b = "Disc.B.S01E08.mp4";
+    let first_page = w.get(&open).await.text();
+    assert!(first_page.contains("Pilot") && first_page.contains("Diversity Day"));
+    for (id, name) in [(first, a), (second, b)] {
+        let target = format!("episode-{id}");
+        let preview = w
+            .get(&format!("{open}&video=0&target={target}"))
+            .await
+            .text();
+        assert!(preview.contains(name));
+        let check = import_check(&preview);
+        let bytes = std::fs::read(folder.join(name)).unwrap();
+        let saved = w
+            .form(
+                "/system/recover",
+                &[
+                    ("job", &job),
+                    ("target", &target),
+                    ("video", "0"),
+                    ("check", check),
+                ],
+            )
+            .await;
+        assert_eq!(saved.status, 303, "{}", saved.text());
+        let file: String = w
+            .db()
+            .query_row("SELECT file FROM episode WHERE id=?1", [id], |r| r.get(0))
+            .unwrap();
+        assert_eq!(std::fs::read(w.library().join(file)).unwrap(), bytes);
+        let next = w.get(&open).await;
+        if id == first {
+            assert_eq!(next.status, 200);
+            assert!(!next.text().contains(a) && next.text().contains(b));
+            assert!(!next.text().contains("Pilot") && next.text().contains("Diversity Day"));
+            assert_eq!(w.count("series_block"), 1);
+        } else {
+            assert_eq!(next.status, 409);
+            assert_eq!(w.count("series_block"), 0);
+            let outcome: String = w
+                .db()
+                .query_row(
+                    "SELECT outcome FROM series_grab WHERE nzo_id=?1",
+                    [&job],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(outcome, "imported");
+        }
+    }
 }
