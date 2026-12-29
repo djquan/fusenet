@@ -28,5 +28,8 @@ expect "a server_unavailable event names server index 0 and its 481" \
 expect "the primary was asked for no article" sh -c "[ \"\$(sed -n 's/^bodies=//p' '$d/primary-stats.txt')\" = 0 ]"
 expect "the backup was asked for all $segments articles" \
   sh -c "[ \"\$(sed -n 's/^bodies=//p' '$d/backup-stats.txt')\" = $segments ]"
+expect "the backup supplied every segment with no observed article miss" \
+  jq -es --argjson total "$segments" '.[-1].servers[1] |
+    .is_backup == true and .segments_supplied == $total and .segments_rescued == 0' "$d/stdout.txt"
 "$here/reset.sh" "$RUN"
 finish

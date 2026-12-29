@@ -19,7 +19,7 @@ use fusenet_server::http::sab::format::units;
 use fusenet_testserver::{Faults, ServerConfig, TestServer};
 use support::json::Json;
 use support::sab::{added, api, upload, urlencode};
-use support::serve::{Opts, Serve};
+use support::serve::{Opts, Req, Serve};
 use support::stack::{Make, Stack};
 use support::{PASSWORD, PATIENCE, USER, files_source};
 
@@ -199,9 +199,10 @@ async fn each_of_two_servers_is_counted_under_its_own_name_and_the_article_count
         primary.addr().port(),
         backup.addr().port()
     );
-    let serve = Serve::start(
+    let mut serve = Serve::start(
         "stats-two",
         Opts {
+            password: Some(support::ui::PASSWORD),
             config: Some(config),
             ..Opts::default()
         },
@@ -256,4 +257,56 @@ async fn each_of_two_servers_is_counted_under_its_own_name_and_the_article_count
         6,
         "six articles, each from one server"
     );
+
+    serve.stop().await;
+    serve.restart().await;
+    let login = Req::post("/login")
+        .header("Origin", &format!("http://{}", serve.addr))
+        .form(&[("password", support::ui::PASSWORD)]);
+    let session = serve.send(&login).await.session_cookie().unwrap();
+    let html = serve
+        .send(&Req::get("/system/status").cookie(&session))
+        .await
+        .text();
+    let delivery = html
+        .split_once("id=\"delivery\"")
+        .expect("article delivery")
+        .1;
+    let row = |server: &str| {
+        delivery
+            .split_once(&format!("scope=\"row\">{server}</th>"))
+            .unwrap()
+            .1
+            .split("</tr>")
+            .next()
+            .unwrap()
+    };
+    let primary = row("primary");
+    let backup = row("backup");
+    assert!(primary.contains("3 of 6 asked (50%)"), "{primary}");
+    assert!(
+        primary.contains("data-label=\"Missing or damaged\">3<"),
+        "{primary}"
+    );
+    assert!(backup.contains("3 of 3 asked (100%)"), "{backup}");
+    for (label, value) in [
+        ("Segments supplied", 3),
+        ("After another server failed", 3),
+        ("Jobs as backup", 1),
+    ] {
+        assert!(
+            backup.contains(&format!("data-label=\"{label}\">{value}<")),
+            "{backup}"
+        );
+    }
+    assert!(
+        primary.contains("data-label=\"After another server failed\">0<"),
+        "{primary}"
+    );
+    assert!(
+        primary.contains("data-label=\"Jobs as backup\">0<"),
+        "{primary}"
+    );
+    let history = api(&serve, "mode=history&limit=0", &key).await;
+    assert!(format!("{history:?}").contains("3 rescued"), "{history:?}");
 }

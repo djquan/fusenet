@@ -316,6 +316,22 @@ expect "no page shows the HTTP library's text or an OS error" \
 : > "$RUN/indexer-4.faults"
 all_synced
 
+# --- the system reports use local observations of the search and download
+b_goto "$WEB_URL/system/status" > /dev/null
+b_click "#delivery summary" > /dev/null
+b_click "#indexer-performance summary" > /dev/null
+expect "the news server supplied all 20 segments with no misses or rescues" \
+  test "$(b_eval "Array.from(document.querySelectorAll('#delivery td'), cell => cell.textContent).join('|')")" = '20 of 20 asked (100%)|0|20|0|0'
+expect "five titles appear only on Fake, six only on Other and none only on Dup" \
+  test "$(b_eval "Array.from(document.querySelectorAll('#indexer-performance [data-label=\"Titles here only\"]'), cell => cell.textContent).join('|')")" = '5 of 8|6 of 6|0 of 3'
+expect "Dup supplied the completed download, with a recorded fetch time" \
+  test "$(b_eval "(() => { const row = document.querySelector('#indexer-performance tbody tr:last-child'); return /[0-9]+ ms/.test(row.querySelector('[data-label=\"Mean fetch\"]').textContent) && row.querySelector('[data-label=\"Downloads completed\"]').textContent === '1 of 1 (100%)'; })()")" = true
+expect "local download history starts disabled" test "$(b_eval "document.querySelector('#use-history').value")" = 0
+b_eval "document.querySelector('#use-history').value = '1'; true" > /dev/null
+b_click '#indexer-performance button' > /dev/null
+expect "the saved preference survives the redirect to System" \
+  b_wait "location.hash === '#indexer-performance' && document.querySelector('#use-history')?.value === '1'" 15
+
 # --- nothing went wrong in the page
 b_problems > "$d/problems.json"
 expect "no CSP violation in either page" test "$(jq -c .csp "$d/problems.json")" = '[]'

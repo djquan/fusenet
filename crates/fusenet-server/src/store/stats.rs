@@ -4,7 +4,7 @@
 use rusqlite::{Connection, params};
 
 use super::StoreError;
-use crate::domain::stats::{Calendar, DayCount, Sums};
+use crate::domain::stats::{Calendar, Contribution, DayCount, Sums};
 
 /// A count as the database keeps it: SQLite's integers are signed.
 fn stored(count: u64) -> i64 {
@@ -18,12 +18,16 @@ fn counted(value: i64) -> u64 {
 /// Adds each count to its server's row for its day, making the row when there is none.
 pub(super) fn add(conn: &Connection, counts: &[DayCount]) -> Result<(), StoreError> {
     let mut statement = conn.prepare(
-        "INSERT INTO server_day (server, day, bytes, articles_tried, articles_ok)
-         VALUES (?1, ?2, ?3, ?4, ?5)
+        "INSERT INTO server_day (server, day, bytes, articles_tried, articles_ok,
+                                      supplied, rescued, backup_jobs)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
          ON CONFLICT (server, day) DO UPDATE SET
            bytes = bytes + excluded.bytes,
            articles_tried = articles_tried + excluded.articles_tried,
-           articles_ok = articles_ok + excluded.articles_ok",
+           articles_ok = articles_ok + excluded.articles_ok,
+           supplied = supplied + excluded.supplied,
+           rescued = rescued + excluded.rescued,
+           backup_jobs = backup_jobs + excluded.backup_jobs",
     )?;
     for count in counts {
         statement.execute(params![
@@ -31,7 +35,10 @@ pub(super) fn add(conn: &Connection, counts: &[DayCount]) -> Result<(), StoreErr
             count.day,
             stored(count.bytes),
             stored(count.tried),
-            stored(count.ok)
+            stored(count.ok),
+            stored(count.contribution.supplied),
+            stored(count.contribution.rescued),
+            stored(count.contribution.backup_jobs),
         ])?;
     }
     Ok(())
@@ -40,7 +47,8 @@ pub(super) fn add(conn: &Connection, counts: &[DayCount]) -> Result<(), StoreErr
 /// Every row, oldest day first.
 pub(super) fn days(conn: &Connection) -> Result<Vec<DayCount>, StoreError> {
     let mut statement = conn.prepare(
-        "SELECT server, day, bytes, articles_tried, articles_ok FROM server_day
+        "SELECT server, day, bytes, articles_tried, articles_ok, supplied, rescued, backup_jobs
+         FROM server_day
          ORDER BY day, server",
     )?;
     Ok(statement.query_map([], day)?.collect::<Result<_, _>>()?)
@@ -53,6 +61,11 @@ fn day(row: &rusqlite::Row<'_>) -> rusqlite::Result<DayCount> {
         bytes: counted(row.get(2)?),
         tried: counted(row.get(3)?),
         ok: counted(row.get(4)?),
+        contribution: Contribution {
+            supplied: counted(row.get(5)?),
+            rescued: counted(row.get(6)?),
+            backup_jobs: counted(row.get(7)?),
+        },
     })
 }
 
@@ -86,7 +99,8 @@ pub(super) fn quota_days(
     through: &str,
 ) -> Result<Vec<DayCount>, StoreError> {
     let mut statement = conn.prepare(
-        "SELECT server, day, bytes, articles_tried, articles_ok FROM server_day
+        "SELECT server, day, bytes, articles_tried, articles_ok, supplied, rescued, backup_jobs
+         FROM server_day
          WHERE day BETWEEN ?1 AND ?2 ORDER BY day, server",
     )?;
     Ok(statement
@@ -103,7 +117,7 @@ mod tests {
     fn usage_and_quota_windows_end_on_the_same_day_after_a_clock_correction() {
         let (conn, _dir) = with_history(1);
         conn.execute_batch(
-            "INSERT INTO server_day VALUES
+            "INSERT INTO server_day (server, day, bytes, articles_tried, articles_ok) VALUES
                 ('news', '2026-11-30', 2, 1, 1),
                 ('news', '2026-12-05', 9, 1, 1),
                 ('news', '2026-12-06', 17, 1, 1);",
@@ -131,7 +145,7 @@ mod tests {
             "WITH RECURSIVE days(d) AS (
                SELECT '2010-01-01' UNION ALL SELECT date(d,'+1 day') FROM days WHERE d < '2030-01-01'
              )
-             INSERT INTO server_day SELECT 'news', d, 1000, 1, 1 FROM days;"
+             INSERT INTO server_day (server, day, bytes, articles_tried, articles_ok) SELECT 'news', d, 1000, 1, 1 FROM days;"
         ).unwrap();
         let steps = steps_of(&mut conn, |conn| {
             let rows = quota_days(conn, "2026-11-30", "2026-12-06").unwrap();

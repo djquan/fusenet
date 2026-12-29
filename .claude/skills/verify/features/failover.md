@@ -6,8 +6,8 @@ With two `[[server]]` tables, the one with the lower `priority` is asked first. 
 
 - `fo-covered` the output is byte-identical although the primary lacks articles, no `segment_missing` event is sent, the job runs `queued>downloading>verifying>completed`, and nothing was damaged or repaired.
 - `fo-exact` the primary is asked for every article once; the backup is asked for exactly the articles the primary lacks, and for no other.
-- `fo-report` the `completed` event's `servers[0].articles_missing` and `servers[1].articles_fetched` equal the number of articles the primary lacks.
-- `fo-auth` a primary that refuses the login is reported by a `server_unavailable` event naming server index 0 (the first server) and the `481`, is asked for no article, and the backup serves the whole post.
+- `fo-report` the `completed` event's `servers[0].articles_missing` and `servers[1].articles_fetched` equal the number of articles the primary lacks. Only the backup reports rescued segments, one per gap.
+- `fo-auth` a primary that refuses the login is reported by a `server_unavailable` event naming server index 0 (the first server) and the `481`, is asked for no article, and the backup serves the whole post. Each segment counts as supplied by the backup, with no rescue credit because the primary received no article request.
 
 Not driven here: retries on one server, backoff, the penalty box, connection limits and the backup hanging up when idle (the engine's `matrix`, `resilience` and `failover` tests do), and a post whose articles are missing on every server (exit 4 `incomplete`, or a repair if the PAR2 data covers them; see [json-and-exit-codes](./json-and-exit-codes.md) and [repair](./repair.md)).
 

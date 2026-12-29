@@ -63,6 +63,14 @@ impl ServerSet {
         self.0 & other.0 == other.0
     }
 
+    /// The position of the server that supplied a segment. A restored segment
+    /// has no supplier in this run.
+    pub(crate) fn supplier(self) -> Option<usize> {
+        self.0
+            .is_power_of_two()
+            .then(|| self.0.trailing_zeros() as usize)
+    }
+
     pub(crate) fn is_empty(self) -> bool {
         self.0 == 0
     }

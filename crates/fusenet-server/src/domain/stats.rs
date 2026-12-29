@@ -51,6 +51,16 @@ pub struct DayCount {
     pub tried: u64,
     /// Articles that arrived intact.
     pub ok: u64,
+    /// Distinct segments supplied by this run at the end of a download.
+    pub contribution: Contribution,
+}
+
+/// Attribution from the final segment table, distinct from wire counts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Contribution {
+    pub supplied: u64,
+    pub rescued: u64,
+    pub backup_jobs: u64,
 }
 
 /// Bytes for all time, this month, this week and today.
@@ -209,6 +219,7 @@ mod tests {
             bytes,
             tried,
             ok,
+            contribution: Default::default(),
         }
     }
 

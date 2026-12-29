@@ -22,6 +22,7 @@ use fusenet_tv::upgrade::Held;
 use super::{MovieError, MovieView};
 use crate::app::AppState;
 use crate::collect::decisions::Sample;
+use crate::collect::history::History;
 use crate::collect::offers::{Gone, Misses, has_indexer, offers, taken_since};
 use crate::collect::step::{Picks, Reach, Stopped};
 use crate::domain::{Asker, GrabOrigin, MovieId, MovieState, SearchNote, Timestamp};
@@ -149,6 +150,7 @@ pub(super) struct Hunter<'a> {
     /// no movie takes a release another has. Read by [`learn`](Self::learn).
     taken: HashSet<String>,
     learnt: bool,
+    history: History,
     gone: &'a mut Gone,
     /// What this search, or this read of the feeds, asked each indexer for in vain.
     misses: Misses,
@@ -170,6 +172,7 @@ impl<'a> Hunter<'a> {
             who: Who::default(),
             taken: HashSet::new(),
             learnt: false,
+            history: History::default(),
             gone,
             misses: Misses::default(),
             searching,
@@ -186,6 +189,11 @@ impl<'a> Hunter<'a> {
         let taken = self.app.store().movie_grab_titles(since, None).await;
         let taken = taken.reached("read the grabs of the movies")?;
         self.taken = taken.unwrap_or_default();
+        self.history = self
+            .app
+            .store()
+            .release_history(self.app.movies().clock().now())
+            .await;
         self.learnt = true;
         Ok(())
     }
@@ -496,12 +504,13 @@ impl<'a> Hunter<'a> {
             let is_out = |index: usize| {
                 failed.contains(&index) || self.excluded(hunt, posts, index, last_resort)
             };
-            movie::choose_listed(
+            movie::choose_listed_with_history(
                 &hunt.wanted,
                 hunt.held.as_ref(),
                 listed,
                 is_out,
                 self.now().secs(),
+                |offer| self.history.score(offer),
             )
         };
         without(&hunt.last_resort).or_else(|| without(&HashSet::new()))

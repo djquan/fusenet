@@ -4171,6 +4171,35 @@ input:disabled {
   text-align: right;
 }
 
+#indexer-performance .list-head {
+  align-items: center;
+  margin-bottom: var(--space-3);
+}
+
+#indexer-performance label {
+  flex: 1 0 min(100%, 18rem);
+}
+
+#use-history {
+  width: auto;
+}
+
+#indexer-performance caption {
+  caption-side: bottom;
+  text-align: left;
+  padding-top: var(--space-2);
+  color: var(--ink-soft);
+  font-size: var(--text-small);
+}
+
+:is(#delivery, #indexer-performance) .stats th[scope="row"] {
+  overflow-wrap: anywhere;
+}
+
+:is(#delivery, #indexer-performance) .stats td {
+  white-space: normal;
+}
+
 .notices,
 .warnings {
   margin: 0;
@@ -4524,6 +4553,11 @@ main:has(.form-changed) .alert--changed {
     flex: none;
     content: attr(data-label);
     color: var(--ink-soft);
+  }
+
+  :is(#delivery, #indexer-performance) .stats td::before {
+    text-align: left;
+    flex: 1 1 auto;
   }
 
   .stats .col-extra {

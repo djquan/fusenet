@@ -407,6 +407,9 @@ fn completed_line(
             .uint("server", u64::from(server.server.get()))
             .uint("articles_fetched", u64::from(server.articles_fetched))
             .uint("articles_missing", u64::from(server.articles_missing))
+            .uint("segments_supplied", u64::from(server.segments_supplied))
+            .uint("segments_rescued", u64::from(server.segments_rescued))
+            .bool("is_backup", server.is_backup)
             .uint("bytes_fetched", server.bytes_fetched)
             .uint("retries", u64::from(server.retries))
             .str(

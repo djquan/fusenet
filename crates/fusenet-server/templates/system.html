@@ -49,7 +49,33 @@
 <tbody>{% for row in servers %}<tr><th scope="row">{{ row.name }} <span class="hint">{{ row.state }}</span></th><td data-label="Today">{{ row.today }}</td><td class="col-extra" data-label="This week">{{ row.week }}</td><td class="col-extra" data-label="This month">{{ row.month }}</td><td data-label="All time">{{ row.total }}</td><td data-label="Articles found today">{{ row.articles }}</td></tr>
 {% endfor %}</tbody></table></div>
 <p class="hint">All servers together: {{ totals }}. Days are in UTC.</p>
+{% if !deliveries.is_empty() %}
+<details id="delivery"><summary>Article delivery · last 30 days</summary>
+<div class="table-wrap"><table class="stats">
+<thead><tr><th scope="col">Server</th><th scope="col">Completion</th><th scope="col">Missing or damaged</th><th scope="col">Segments supplied</th><th scope="col">After another server failed</th><th scope="col">Jobs as backup</th></tr></thead>
+<tbody>{% for (name, row) in deliveries %}<tr><th scope="row">{{ name }}</th><td data-label="Completion">{{ row.completion() }}</td><td data-label="Missing or damaged">{{ row.missing() }}</td><td data-label="Segments supplied">{{ row.supplied }}</td><td data-label="After another server failed">{{ row.rescued }}</td><td data-label="Jobs as backup">{{ row.backup_jobs }}</td></tr>
+{% endfor %}</tbody></table></div>
+</details>
+{% endif %}
 {% endif %}</section>
+{% if let Some(report) = indexers %}
+<section class="panel" id="indexer-performance">
+<header class="panel-head"><h2>Indexer performance</h2><span class="count">Last 30 days</span></header>
+<form class="list-head" method="post" action="{{ chrome.base }}/system/release-history">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+<label for="use-history">Break release ties with download history</label>
+<select id="use-history" name="enabled"><option value="0"{% if !report.enabled %} selected{% endif %}>Off</option><option value="1"{% if report.enabled %} selected{% endif %}>On</option></select>
+<button class="btn btn--quiet" type="submit">Save</button>
+</form>
+<details><summary>Compare indexers</summary>
+<div class="table-wrap"><table class="stats">
+<caption>Sample limits · 2,000 requests · 2,000 listings · 500 jobs</caption>
+<thead><tr><th scope="col">Indexer</th><th scope="col">Searches OK</th><th scope="col">Mean search</th><th scope="col">NZBs fetched</th><th scope="col">Mean fetch</th><th scope="col">Titles here only</th><th scope="col">Downloads completed</th></tr></thead>
+<tbody>{% for row in report.rows %}<tr><th scope="row">{{ row.name }}</th><td data-label="Searches OK">{{ row.searches }}</td><td data-label="Mean search">{{ row.search_time }}</td><td data-label="NZBs fetched">{{ row.grabs }}</td><td data-label="Mean fetch">{{ row.grab_time }}</td><td data-label="Titles here only">{{ row.unique }}</td><td data-label="Downloads completed">{{ row.downloads }}</td></tr>
+{% endfor %}</tbody></table></div>
+</details>
+</section>
+{% endif %}
 <section class="panel" id="warnings">
 <header class="panel-head"><h2>Warnings</h2><span class="count">{{ warnings.len() }}</span>
 {% if !warnings.is_empty() %}<form class="inline" method="post" action="{{ clear }}"><input type="hidden" name="csrf" value="{{ chrome.csrf }}"><button class="btn" type="submit">Clear warnings</button></form>{% endif %}</header>

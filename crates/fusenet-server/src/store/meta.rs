@@ -49,6 +49,8 @@ pub enum MetaKey {
     Automation,
     /// Search subscriptions with their recent release fingerprints.
     Subscriptions,
+    /// Whether local download outcomes may break ties between watched releases.
+    ReleaseHistory,
     /// The last successful automatic backup, as a UTC date.
     LastBackup,
     /// Which backup was restored and which holds the previous state.
@@ -74,6 +76,7 @@ impl MetaKey {
             Self::LibraryStrays => "library_strays",
             Self::Automation => "automation",
             Self::Subscriptions => "subscriptions",
+            Self::ReleaseHistory => "release_history",
             Self::LastBackup => "last_backup",
             Self::LastRestore => "last_restore",
         }
