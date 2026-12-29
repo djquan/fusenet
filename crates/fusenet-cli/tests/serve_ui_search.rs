@@ -733,7 +733,7 @@ async fn a_release_that_cannot_be_had_says_why_adds_no_job_and_keeps_its_button(
 const UNDO_AFTER_VERSION_5: &[(&str, &str)] = &[
     (
         "039_server_delivery.sql",
-        "ALTER TABLE server_day DROP COLUMN backup_jobs; ALTER TABLE server_day DROP COLUMN rescued; \
+        "DROP INDEX release_seen; ALTER TABLE server_day DROP COLUMN backup_jobs; ALTER TABLE server_day DROP COLUMN rescued; \
          ALTER TABLE server_day DROP COLUMN supplied;",
     ),
     ("038_undo_activity.sql", "DROP TABLE undo_activity;"),

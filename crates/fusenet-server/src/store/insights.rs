@@ -184,8 +184,9 @@ fn titles(
 ) -> rusqlite::Result<()> {
     let mut statement = conn.prepare(
         "SELECT indexer_id, title FROM
-           (SELECT indexer_id, title, last_seen FROM release ORDER BY id DESC LIMIT ?3)
-         WHERE last_seen BETWEEN ?1 AND ?2 AND length(CAST(title AS BLOB)) BETWEEN 1 AND 512",
+           (SELECT indexer_id, title FROM release INDEXED BY release_seen
+             WHERE last_seen BETWEEN ?1 AND ?2 ORDER BY last_seen DESC, id DESC LIMIT ?3)
+         WHERE length(CAST(title AS BLOB)) BETWEEN 1 AND 512",
     )?;
     let mut rows = statement.query(params![
         now.secs().saturating_sub(WINDOW),

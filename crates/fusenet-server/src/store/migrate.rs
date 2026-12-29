@@ -356,6 +356,7 @@ mod tests {
                 "notice_event_waiting",
                 "notice_message_due",
                 "notice_message_last",
+                "release_seen",
                 "series_folder",
                 "series_grab_episode_episode",
                 "series_grab_live",

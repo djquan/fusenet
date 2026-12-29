@@ -42,7 +42,8 @@ indexer. A successful fetch can still lead to an incomplete download.
 | Downloads completed | Completed jobs out of the qualifying download results below, attributed to the indexer that supplied the NZB. |
 
 A dash means no observations. The window is the last 30 days, capped across
-all indexers at 2,000 request records, 2,000 listings and 500 finished jobs.
+all indexers at the latest 2,000 request records, the 2,000 most recently
+seen listings and 500 finished jobs.
 The data comes from local activity, so a search that selected just one
 indexer can make a title look unique. A provider that was offline or a title
 outside the sample can have the same effect.
