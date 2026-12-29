@@ -4187,6 +4187,8 @@ async fn schedules_validate_before_saving_and_back_up_only_once_a_day() {
     assert!(copies[0].join("fusenet.db").is_file());
     assert!(copies[0].join("config.toml").is_file());
     assert!(copies[0].join(".daily").is_file());
+    assert!(copies[0].join("SHA256SUMS").is_file());
+    fusenet_server::backup::verify(&copies[0]).unwrap();
     for (key, bad) in [
         ("start0", "25:00"),
         ("rate0", "fast"),

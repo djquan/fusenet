@@ -194,7 +194,13 @@ mod what_a_backup_holds {
         assert!(made.is_absolute());
         assert_eq!(
             names(&made),
-            ["config.toml", "fusenet.db", "nzb", "secrets.toml"],
+            [
+                "SHA256SUMS",
+                "config.toml",
+                "fusenet.db",
+                "nzb",
+                "secrets.toml"
+            ],
             "no WAL, no shm, nothing else"
         );
         assert_eq!(names(&rig.data().join("backups")), [STEM]);
@@ -218,7 +224,10 @@ mod what_a_backup_holds {
     async fn without_a_secrets_file_there_is_none_in_the_backup() {
         let rig = rig(false).await;
         let made = rig.back_up(NOW).await.unwrap();
-        assert_eq!(names(&made), ["config.toml", "fusenet.db", "nzb"]);
+        assert_eq!(
+            names(&made),
+            ["SHA256SUMS", "config.toml", "fusenet.db", "nzb"]
+        );
     }
 
     #[tokio::test]
@@ -313,7 +322,7 @@ mod who_may_read_it {
         let made = rig.back_up(NOW).await.unwrap();
         assert_eq!(mode(&rig.data().join("backups")), 0o700);
         assert_eq!(mode(&made), 0o700);
-        for file in ["config.toml", "fusenet.db", "secrets.toml"] {
+        for file in ["config.toml", "fusenet.db", "secrets.toml", "SHA256SUMS"] {
             assert_eq!(mode(&made.join(file)), 0o600, "{file}");
         }
     }
@@ -359,7 +368,13 @@ mod two_in_one_second {
         for dir in [first, second, third] {
             assert_eq!(
                 names(&dir),
-                ["config.toml", "fusenet.db", "nzb", "secrets.toml"]
+                [
+                    "SHA256SUMS",
+                    "config.toml",
+                    "fusenet.db",
+                    "nzb",
+                    "secrets.toml"
+                ]
             );
         }
     }
@@ -386,7 +401,13 @@ mod two_in_one_second {
         for dir in made {
             assert_eq!(
                 names(&dir),
-                ["config.toml", "fusenet.db", "nzb", "secrets.toml"]
+                [
+                    "SHA256SUMS",
+                    "config.toml",
+                    "fusenet.db",
+                    "nzb",
+                    "secrets.toml"
+                ]
             );
         }
     }
