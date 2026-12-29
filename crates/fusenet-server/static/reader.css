@@ -65,7 +65,7 @@
 
 [data-reading] {
   background: var(--selected);
-  box-shadow: inset 3px 0 var(--signal);
+  box-shadow: -3px 0 var(--signal);
 }
 
 #reader {
