@@ -2129,6 +2129,12 @@ async fn a_zero_weekly_replacement_limit_holds_only_the_failed_episodes_for_seve
     let ids: Vec<_> = rig.episodes(id).await.iter().map(|e| e.4).collect();
     rig.store.set_meta(fusenet_server::store::MetaKey::Automation,
         r#"{"period":"month","quota":"","windows":[],"providers":{},"backup":"","replacements":0}"#).await.unwrap();
+    let initial = rig.store.queued_series_searches(10).await.unwrap();
+    assert_eq!(initial.len(), 1);
+    rig.store
+        .finish_series_search(initial[0].id, at(9_999), 1, None)
+        .await
+        .unwrap();
     let job = nzo();
     rig.store
         .record_series_grab(&job, grab(id, &ids[..2]))
