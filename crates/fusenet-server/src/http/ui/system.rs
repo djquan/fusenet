@@ -16,7 +16,7 @@ use askama::Template;
 use axum::body::Body;
 use axum::http::{HeaderValue, Response, StatusCode};
 
-use super::attention::{self, Notices};
+use super::attention::Notices;
 use super::fmt;
 use super::pages::SYSTEM;
 use super::settings::{Stamp, Tab, tabs};
@@ -134,7 +134,7 @@ struct Restarting<'a> {
     next: String,
 }
 
-pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
+pub async fn page(visit: &Visit, chrome: &Chrome, notices: Notices) -> Response<Body> {
     let app = &visit.app;
     let snap = &visit.snap;
     let status = measure::status(app, &snap.dirs).await;
@@ -194,8 +194,6 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
     } else {
         "Running".to_owned()
     };
-
-    let notices = attention::notices(visit, 20).await;
 
     let warnings = warnings
         .unwrap_or_default()

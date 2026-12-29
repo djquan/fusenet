@@ -398,8 +398,11 @@ async fn page(ctx: Ctx, entry: Entry) -> Response<Body> {
             settings::page(which, &Visit::of(&ctx), &chrome).await
         }
         Page::System => {
-            let chrome = frame(&ctx, &entry, Some(Nav::System)).await;
-            system::page(&Visit::of(&ctx), &chrome).await
+            let chrome = Chrome::app(&ctx, &entry, Some(Nav::System));
+            let visit = Visit::of(&ctx);
+            let notices = attention::notices(&visit, 20).await;
+            let chrome = chrome.needing_attention(notices.len());
+            system::page(&visit, &chrome, notices).await
         }
         Page::SystemLog => {
             let chrome = frame(&ctx, &entry, Some(Nav::System)).await;

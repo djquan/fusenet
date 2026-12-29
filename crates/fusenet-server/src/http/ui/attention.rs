@@ -11,8 +11,8 @@
 //! ```
 
 use super::Visit;
-use super::history::model::{Entry, Redo};
-use crate::domain::{NzoId, PauseReason};
+use super::history::model::{Redo, failure_text};
+use crate::domain::{NzoId, Outcome, PauseReason, Phase};
 use crate::indexers::classify;
 use crate::indexers::health::Hold;
 
@@ -240,24 +240,28 @@ pub async fn notices(visit: &Visit, size: usize) -> Notices {
             Default::default()
         }
     };
-    let mut watched = super::watched::of_jobs(app.series(), app.movies(), &pending.jobs).await;
+    let watched = super::watched::of_jobs(app.series(), app.movies(), &pending.jobs).await;
     let mut failures = Vec::with_capacity(pending.jobs.len());
     for job in pending.jobs {
-        let Some(mut entry) = Entry::of(&job) else {
+        let Phase::Finished(Outcome::Failed { kind, finished, .. }) = &job.phase else {
             continue;
         };
-        entry.set_watch(watched.remove(&entry.id));
-        entry.check_script_folder().await;
-        if let Some(redo) = entry.redo() {
-            failures.push(Failure {
-                reason: entry.headline().unwrap_or("Failed"),
-                id: entry.id,
-                name: entry.name,
-                finished: entry.finished,
-                similar: entry.similar.unwrap_or_default(),
-                redo,
-            });
+        let (name, mut similar) = failure_text(&job);
+        if let Some(watch) = watched.get(&job.nzo_id) {
+            super::search::compare_similar(&mut similar, watch);
         }
+        let script_folder = match job.script_folder() {
+            Some(path) => tokio::fs::try_exists(path).await.unwrap_or(false),
+            None => false,
+        };
+        failures.push(Failure {
+            reason: kind.headline(),
+            id: job.nzo_id,
+            name,
+            finished: finished.secs(),
+            similar,
+            redo: Redo::for_failure(*kind, script_folder),
+        });
     }
     Notices {
         rows: notices,

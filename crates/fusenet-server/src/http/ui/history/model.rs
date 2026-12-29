@@ -191,6 +191,16 @@ pub enum Redo {
 }
 
 impl Redo {
+    pub fn for_failure(kind: FailKind, script_folder: bool) -> Self {
+        if script_folder {
+            Self::Script
+        } else if matches!(kind, FailKind::PasswordRequired | FailKind::WrongPassword) {
+            Self::Password
+        } else {
+            Self::Download
+        }
+    }
+
     /// The button's name for a screen reader, which tells the rows apart.
     pub fn name_for(self, job: &str) -> String {
         match self {
@@ -342,6 +352,38 @@ pub struct Entry {
     pub script_folder: Option<String>,
 }
 
+/// The name and search terms shared by History and Needs attention. A link
+/// that never fetched an NZB has no known release title to send to an indexer.
+pub fn failure_text(row: &JobRow) -> (String, String) {
+    if row.release.is_none()
+        && let Phase::Finished(Outcome::Failed {
+            nzb: None,
+            fetch_url: Some(url),
+            ..
+        }) = &row.phase
+    {
+        return (
+            fmt::grab_title(&blank_url_keys(url.expose())),
+            String::new(),
+        );
+    }
+    let query = if matches!(row.source, Source::Url { .. })
+        && row.release.is_none()
+        && matches!(
+            row.phase,
+            Phase::Finished(Outcome::Failed { nzb: None, .. })
+        ) {
+        String::new()
+    } else {
+        let title = row
+            .release
+            .as_ref()
+            .map_or(row.name.as_str(), |release| &release.title);
+        crate::http::ui::search::similar(title)
+    };
+    (row.name.clone(), query)
+}
+
 impl Entry {
     /// The entry of a row, or nothing for a row that is not finished.
     pub fn of(row: &JobRow) -> Option<Self> {
@@ -384,32 +426,18 @@ impl Entry {
             ),
         };
         let source = source_phrase(row);
-        let name = match outcome {
-            Outcome::Failed {
-                nzb: None,
-                fetch_url: Some(url),
-                ..
-            } if row.release.is_none() => fmt::grab_title(&blank_url_keys(url.expose())),
-            _ => row.name.clone(),
+        let (name, similar) = match outcome {
+            Outcome::Completed { .. } => (row.name.clone(), None),
+            Outcome::Failed { .. } => {
+                let (name, query) = failure_text(row);
+                (name, Some(query))
+            }
         };
         Some(Self {
             id: row.nzo_id.clone(),
             has_password: !row.passwords.is_empty(),
             can_sample: super::availability::content(outcome).is_some(),
-            similar: (how == How::Failed).then(|| {
-                let title = row
-                    .release
-                    .as_ref()
-                    .map(|r| r.title.as_str())
-                    .unwrap_or(&name);
-                if matches!(row.source, Source::Url { .. })
-                    && row.release.is_none()
-                    && matches!(outcome, Outcome::Failed { nzb: None, .. })
-                {
-                    return String::new();
-                }
-                crate::http::ui::search::similar(title)
-            }),
+            similar,
             name,
             category: row.category.as_str().to_owned(),
             watched: None,
@@ -468,12 +496,8 @@ impl Entry {
     /// whose files are whole, the password dialog for an archive that needs one, and a download
     /// again for any other failure.
     pub fn redo(&self) -> Option<Redo> {
-        match (self.how, self.kind) {
-            (How::Completed, _) => None,
-            _ if self.script_folder.is_some() => Some(Redo::Script),
-            (_, Some(FailKind::PasswordRequired | FailKind::WrongPassword)) => Some(Redo::Password),
-            (How::Failed, _) => Some(Redo::Download),
-        }
+        self.kind
+            .map(|kind| Redo::for_failure(kind, self.script_folder.is_some()))
     }
 
     /// The folder Delete with files takes, for the question that names it.

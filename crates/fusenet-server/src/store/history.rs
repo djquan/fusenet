@@ -359,8 +359,13 @@ pub(super) fn pending(
     page: usize,
     size: usize,
 ) -> Result<PendingFailures, StoreError> {
-    let tx = conn.unchecked_transaction()?;
-    let total = tx.query_row(
+    // Navigation needs one scalar. Only pages that fetch jobs need a snapshot
+    // spanning both statements.
+    let snapshot = (size > 0)
+        .then(|| conn.unchecked_transaction())
+        .transpose()?;
+    let conn = snapshot.as_deref().unwrap_or(conn);
+    let total = conn.query_row(
         &format!("SELECT count(*) FROM job WHERE {PENDING}"),
         [],
         |row| row.get::<_, i64>(0),
@@ -374,7 +379,7 @@ pub(super) fn pending(
     let size = size.min(HISTORY_LIMIT as usize);
     let page = page.clamp(1, total.div_ceil(size));
     let jobs = job::rows_where(
-        &tx,
+        conn,
         &format!("{PENDING} ORDER BY finished DESC, id DESC LIMIT ? OFFSET ?"),
         vec![
             Value::from(size as i64),
