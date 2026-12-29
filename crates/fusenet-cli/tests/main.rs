@@ -101,6 +101,7 @@ mod serve_ui_home_browser;
 mod serve_ui_import;
 mod serve_ui_indexers;
 mod serve_ui_kit_browser;
+mod serve_ui_library_health;
 mod serve_ui_load;
 mod serve_ui_movies;
 mod serve_ui_notifications;
