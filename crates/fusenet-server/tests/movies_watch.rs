@@ -538,7 +538,7 @@ async fn after_five_blocked_releases_in_a_week_only_a_person_grabs_it() {
     assert!(
         warnings
             .iter()
-            .any(|text| text.starts_with("Quiet Harbor: five of its")),
+            .any(|text| text.starts_with("Quiet Harbor: weekly limit reached")),
         "{warnings:?}"
     );
     world.advance(HOUR);
@@ -1066,4 +1066,39 @@ async fn the_earliest_delayed_movie_that_passes_all_rules_gets_one_new_search() 
     w.advance(600);
     w.step().await;
     assert_eq!(w.downloaded(), [best]);
+}
+
+#[tokio::test]
+async fn a_weekly_replacement_limit_allows_one_alternative_then_only_a_manual_search() {
+    let mut world = world().await;
+    world.store.set_meta(fusenet_server::store::MetaKey::Automation,
+        r#"{"period":"month","quota":"","windows":[],"providers":{},"backup":"","replacements":1}"#).await.unwrap();
+    world
+        .tmdb
+        .set_movies(vec![world.film(7, "Quiet Harbor", -100, Some(-10))]);
+    let titles: Vec<_> = (1..=3)
+        .map(|n| named(&world, -100, &format!("1080p.BluRay.x264.V{n}")))
+        .collect();
+    offer(&world, &titles);
+    world.lose(0);
+    let id = world.add(7).await;
+    for _ in 0..2 {
+        world.step().await;
+        let job = world.job_of(id).await;
+        world.failed(&job).await;
+    }
+    world.step().await;
+    assert_eq!(world.blocks(id).len(), 2);
+    assert_eq!(world.downloaded().len(), 2);
+    assert!(
+        world.warnings().iter().any(|s| s.contains("weekly limit")),
+        "{:?}",
+        world.warnings()
+    );
+    world.advance(DAY);
+    world.step().await;
+    assert_eq!(world.downloaded().len(), 2);
+    world.app.movies().ask_search(id).await.unwrap();
+    world.step().await;
+    assert_eq!(world.downloaded().len(), 3);
 }
