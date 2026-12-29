@@ -137,7 +137,9 @@ impl<'a> Retrier<'a> {
             .await
         {
             Ok(()) => {}
-            Err(StoreError::NoSuchJob(_) | StoreError::JobMoved { .. }) => {
+            Err(
+                StoreError::NoSuchJob(_) | StoreError::JobMoved { .. } | StoreError::ImportPending,
+            ) => {
                 return Err(RetryError::NothingToRetry(old.clone()));
             }
             Err(error) => return Err(error.into()),
@@ -154,6 +156,9 @@ impl<'a> Retrier<'a> {
     async fn prepare(&self, old: &NzoId, batch: &mut Batch) -> Result<Way, RetryError> {
         let nothing = || RetryError::NothingToRetry(old.clone());
         let row = self.store.job(old).await?.ok_or_else(nothing)?;
+        if self.store.import_reserved(old.clone()).await? {
+            return Err(nothing());
+        }
         if let Some(folder) = row.script_folder()
             && tokio::fs::try_exists(folder)
                 .await
@@ -204,7 +209,9 @@ impl<'a> Retrier<'a> {
         }
         match self.store.run_script_again(id).await {
             Ok(()) => {}
-            Err(StoreError::NoSuchJob(_) | StoreError::JobMoved { .. }) => {
+            Err(
+                StoreError::NoSuchJob(_) | StoreError::JobMoved { .. } | StoreError::ImportPending,
+            ) => {
                 return Err(RetryError::NothingToRetry(id.clone()));
             }
             Err(error) => return Err(error.into()),

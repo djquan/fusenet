@@ -299,6 +299,9 @@ pub(super) fn record(conn: &Connection, nzo: &NzoId, grab: &LibraryGrab) -> Resu
 /// so the settling is undone, and the block of its release title and the searches that wait for
 /// what it holds, which that settling wrote, go. Nothing is done when no grab names `old`.
 pub(super) fn follow_retry(conn: &Connection, old: &NzoId, new: &NzoId) -> Result<(), StoreError> {
+    if super::manual::reserved(conn, old)? {
+        return Err(StoreError::ImportPending);
+    }
     series::follow_retry(conn, old, new)?;
     movies::follow_retry(conn, old, new)
 }

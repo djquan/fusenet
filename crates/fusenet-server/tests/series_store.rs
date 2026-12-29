@@ -1042,6 +1042,23 @@ async fn the_job_of_a_shows_grab_and_the_grab_are_written_in_one_commit() {
     assert_eq!(grab.title, "Show.S01E01.1080p.WEB-DL-GRP");
     assert!(grab.settled.is_none());
 
+    // A search can have selected a release before a manual confirmation.
+    // Hold the pending row through the real enqueue and check the savepoint.
+    let another = rig.episodes(id).await[1].4;
+    rig.sql(|conn| {
+        conn.execute(
+            "INSERT INTO manual_import(nzo_id,videos,pending)
+         VALUES(?1,'[]',json_object('request',json_object('target',?2)))",
+            rusqlite::params![job.as_str(), format!("episode-{}", another.get())],
+        )
+        .unwrap()
+    });
+    let reserved = nzo();
+    assert!(matches!(
+        add(reserved.clone(), pick(id, &[another])).await,
+        Err(fusenet_server::store::StoreError::ImportPending)
+    ));
+
     // A grab that cannot be recorded leaves no job behind: one of an episode that is not stored,
     // and one of a show that was removed while the release was fetched.
     let unstored = nzo();
@@ -1056,7 +1073,7 @@ async fn the_job_of_a_shows_grab_and_the_grab_are_written_in_one_commit() {
             .await
             .is_err()
     );
-    for job in [unstored, removed] {
+    for job in [unstored, removed, reserved] {
         assert!(rig.store.job(&job).await.unwrap().is_none(), "{job}");
         assert!(
             rig.store.series_grab(&job).await.unwrap().is_none(),

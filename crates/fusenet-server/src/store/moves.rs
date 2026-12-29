@@ -77,6 +77,9 @@ pub(super) fn retry_each(
     let mut made = Vec::with_capacity(jobs.len());
     let mut due = now.secs();
     for (old, new) in jobs {
+        if super::manual::reserved(conn, old)? {
+            continue;
+        }
         let (row, mut fresh) = match retried(conn, old, new.clone(), now) {
             Ok(rows) => rows,
             Err(StoreError::NoSuchJob(_) | StoreError::JobMoved { .. }) => continue,

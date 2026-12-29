@@ -4,11 +4,13 @@ CREATE TABLE manual_import (
     nzo_id TEXT PRIMARY KEY REFERENCES job(nzo_id) ON DELETE CASCADE,
     videos TEXT NOT NULL,
     dismissed INTEGER NOT NULL DEFAULT 0,
-    pending TEXT
+    pending TEXT,
+    target TEXT GENERATED ALWAYS AS (json_extract(pending,'$.request.target')) VIRTUAL,
+    CHECK(pending IS NULL OR target IS NOT NULL)
 );
 
--- Outstanding confirmations are rare and checked on each watcher step.
-CREATE INDEX manual_pending ON manual_import(nzo_id) WHERE pending IS NOT NULL;
+-- The claim and its reservation appear and disappear in the same write.
+CREATE UNIQUE INDEX manual_pending ON manual_import(target) WHERE target IS NOT NULL;
 
 -- Removing a watched title also removes its grabs. A stale pending row
 -- would otherwise keep a restore waiting for a watcher that cannot find it.

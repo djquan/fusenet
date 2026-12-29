@@ -18,6 +18,9 @@ pub enum StoreError {
     /// A value the database cannot hold: a path that is not UTF-8, a size past `i64::MAX`.
     #[error("{0} cannot be stored")]
     Unrepresentable(&'static str),
+    /// This movie or one of the episodes is being filed by hand.
+    #[error("a manual import is pending for this title")]
+    ImportPending,
     /// No job has this id, so a move on it had nothing to move.
     #[error("no job has the id {0}")]
     NoSuchJob(NzoId),

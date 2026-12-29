@@ -304,8 +304,8 @@ fn free_sql(now: &str) -> String {
 }
 
 /// Whether a live grab is of the movie `m`, in SQL.
-pub(super) const FETCHED: &str =
-    "EXISTS (SELECT 1 FROM movie_grab g WHERE g.movie = m.id AND g.settled IS NULL)";
+pub(super) const FETCHED: &str = "(EXISTS (SELECT 1 FROM movie_grab g WHERE g.movie = m.id AND g.settled IS NULL) \
+     OR EXISTS (SELECT 1 FROM manual_import WHERE target='movie-'||m.id))";
 
 impl Store {
     /// Stores a movie, as [`NewMovie`] says, in one commit, with a search of it queued when it is
@@ -1519,6 +1519,7 @@ pub(super) fn record(
     grab: &NewMovieGrab,
 ) -> Result<(), StoreError> {
     let pick = &grab.pick;
+    super::manual::admit(conn, super::LibraryKind::Movies, [pick.movie.get()])?;
     conn.prepare(
         "INSERT INTO movie_grab (nzo_id, movie, indexer, guid, title, quality, revision, grabbed) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
