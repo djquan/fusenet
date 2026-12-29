@@ -568,3 +568,56 @@ async fn a_queued_library_finding_is_silent_when_the_check_is_off() {
     assert_eq!(phone.waiting().await, 0);
     assert_eq!(phone.asked(), 0);
 }
+
+#[tokio::test]
+async fn a_held_outbox_leaves_the_sqlite_writer_idle_between_checks() {
+    let to = [
+        destination("Digest", &format!("{FINISHED}\ndigest_at = \"07:00\"")),
+        destination(
+            "Quiet",
+            &format!("{FINISHED}\nquiet_start = \"21:00\"\nquiet_end = \"07:00\""),
+        ),
+    ]
+    .concat();
+    let mut phone = phone(&to).await;
+    // Hold all other writers still while counting the sender's transactions.
+    phone.world.dispatcher.stop().await;
+    if let Some(engine) = phone.world.live.engine().get() {
+        engine.shutdown().await;
+    }
+    phone.world.dispatcher.stopped().await;
+    move_to(&phone, 6, 0);
+    phone.finishes(1).await;
+    phone.told().await;
+    assert_eq!(phone.waiting().await, 2);
+    let before = phone.world.store.stats();
+    for _ in 0..5 {
+        phone.world.advance(5);
+        phone.step().await;
+    }
+    assert_eq!(phone.world.store.stats(), before);
+    move_to(&phone, 7, 0);
+    phone.step().await;
+    assert_eq!(phone.asked(), 2);
+}
+
+#[tokio::test]
+async fn a_backlog_after_quiet_hours_gives_each_destination_a_turn() {
+    let to = ["phone", "tablet"].map(|device| {
+        destination(device, &format!("{FINISHED}\nquiet_start = \"21:00\"\nquiet_end = \"07:00\"\ndevice = \"{device}\""))
+    }).concat();
+    let mut phone = phone(&to).await;
+    move_to(&phone, 6, 0);
+    for n in 1..=3 {
+        phone.finishes(n).await;
+        phone.told().await;
+    }
+    move_to(&phone, 7, 0);
+    phone.step().await;
+    let messages = phone.messages();
+    assert_eq!(messages.len(), 6);
+    for pair in messages.chunks_exact(2) {
+        assert_eq!(said(&pair[0]), said(&pair[1]));
+        assert_ne!(pair[0].field("device"), pair[1].field("device"));
+    }
+}
