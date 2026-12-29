@@ -6,6 +6,7 @@ use std::io::{self, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
+use fusenet_config::MAX_SETTINGS_BYTES;
 use rusqlite::{Connection, OpenFlags, config::DbConfig};
 
 use super::checksums;
@@ -108,10 +109,9 @@ pub fn verify(dir: &Path) -> Result<Verified, VerifyError> {
         return Err(Incomplete);
     }
     let secrets = dir.join("secrets.toml");
-    const MAX_SETTINGS: u64 = 16 * 1024 * 1024;
-    let config = read_text(&config, MAX_SETTINGS).map_err(|_| Settings)?;
+    let config = read_text(&config, MAX_SETTINGS_BYTES).map_err(|_| Settings)?;
     let secrets = present(&secrets)?
-        .then(|| read_text(&secrets, MAX_SETTINGS))
+        .then(|| read_text(&secrets, MAX_SETTINGS_BYTES))
         .transpose()
         .map_err(|_| Settings)?;
     fusenet_config::ConfigFile::check_backup(&config, secrets.as_deref()).map_err(|_| Settings)?;

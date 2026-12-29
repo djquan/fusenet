@@ -12,8 +12,8 @@ use sha2::{Digest, Sha256};
 use crate::error::WriteError;
 use crate::sys;
 
-/// A settings file larger than this is not one.
-const MAX_BYTES: u64 = 16 * 1024 * 1024;
+/// Maximum size of each settings file, including the local secrets file.
+pub const MAX_SETTINGS_BYTES: u64 = 16 * 1024 * 1024;
 
 /// A file's identity when it was read: `(inode, size, mtime_ns, SHA-256)`. A write is built on
 /// a read, and is refused if the file is no longer the one that was read.
@@ -62,8 +62,8 @@ pub(crate) fn read(path: &Path, missing_ok: bool) -> io::Result<Option<Disk>> {
     };
     let meta = file.metadata()?;
     let mut bytes = Vec::new();
-    (&mut file).take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_BYTES {
+    (&mut file).take(MAX_SETTINGS_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_SETTINGS_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "the file is larger than 16 MiB",

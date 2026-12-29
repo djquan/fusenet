@@ -37,7 +37,7 @@ pub(crate) fn backup_settings(path: &Path) -> io::Result<Vec<u8>> {
     let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK;
     let file = File::from(open(path, flags, Mode::empty())?);
     let meta = file.metadata()?;
-    if !meta.is_file() {
+    if !meta.is_file() || meta.len() > fusenet_config::MAX_SETTINGS_BYTES {
         return Err(io::ErrorKind::InvalidData.into());
     }
     let mut bytes = Vec::new();
