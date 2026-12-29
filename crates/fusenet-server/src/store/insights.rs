@@ -260,6 +260,30 @@ mod tests {
     }
 
     #[test]
+    fn refreshed_listings_count_even_after_thousands_of_other_titles_arrive() {
+        let (mut db, _dir) = with_history(1);
+        db.execute_batch(
+            "INSERT INTO release(indexer_id, guid, title, upstream_url, last_seen)
+                VALUES (1, 'first', 'Same.Title', '', 1);
+             WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 10000)
+                INSERT INTO release(indexer_id, guid, title, upstream_url, last_seen)
+                SELECT 2, i, 'Other.' || i, '', 1 FROM n;
+             UPDATE release SET last_seen=3 WHERE guid='first';
+             INSERT INTO release(indexer_id, guid, title, upstream_url, last_seen)
+                VALUES (2, 'second', 'SAME title', '', 2), (3, 'future', 'Future', '', 4);",
+        )
+        .unwrap();
+        let mut totals = HashMap::new();
+        let steps = steps_of(&mut db, |conn| {
+            titles(conn, Timestamp::from_secs(3), &mut totals).unwrap();
+        });
+        assert_eq!(totals.len(), 2);
+        assert_eq!((totals[&1].titles, totals[&1].unique), (1, 0));
+        assert_eq!((totals[&2].titles, totals[&2].unique), (1_999, 1_998));
+        assert!(steps < 60_000, "{steps} steps on the latest 2,000 listings");
+    }
+
+    #[test]
     fn failed_requests_and_zero_durations_count_but_caps_and_unknown_times_do_not_skew_the_mean() {
         let (db, _dir) = with_history(1);
         db.execute_batch(
