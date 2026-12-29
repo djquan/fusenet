@@ -656,6 +656,11 @@ A phone's navigation has six places. `Nav::is_under_more` names the ones that ar
 - It is made for one request at a time, and answers that are sent at once share one text (`calendar::Feed`): the link is in the hands of a calendar service, and a flood of requests by it leaves the store's readers to the pages. It has at most 20,000 episodes, the soonest.
 - The key opens nothing else, and no other key and no session opens the feed. A new one (Settings, Security) closes the old link and ends no session. The log blanks it as every `key=`. A phone that polls the old link is written down once a day for each address.
 
+A bulk action accepts up to 1,000 distinct job IDs. A larger selection is rejected
+before any job changes. Priority changes share one transaction and follow selection
+order, just as if the priorities had been set individually. The notice counts
+jobs still in the queue when the action reaches them.
+
 ### Adding an NZB from the Queue page
 
 Add NZB is the Queue page's first control: a button in the page's header that opens the file picker (`.nzb` and `.nzb.gz`, several files at once), and a drop of files anywhere on the page does the same, with a dashed frame and "Drop NZB files to add them" while the files are over it. **Link or options** is a disclosure beside it with one form: the link field, then the category, the priority, the password and the name, and **Add link** under them. A link is a job that fetches its NZB, as `addurl` is. The files that Add NZB sends take the same options, and the form is empty again after each add, because it is out of sight.
