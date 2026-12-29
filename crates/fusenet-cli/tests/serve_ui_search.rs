@@ -752,7 +752,7 @@ async fn a_release_that_cannot_be_had_says_why_adds_no_job_and_keeps_its_button(
 const UNDO_AFTER_VERSION_5: &[(&str, &str)] = &[
     (
         "041_recipient.sql",
-        "ALTER TABLE notice_message DROP COLUMN recipient;",
+        "DROP TABLE notice_subscription; ALTER TABLE notice_message DROP COLUMN recipient;",
     ),
     (
         "040_manual_import.sql",

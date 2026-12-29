@@ -55,7 +55,12 @@ pub fn changes(before: &Health, now: &Health) -> Vec<Event> {
             }),
         }
     });
-    let new = |(about, _): &(&Matter, &String)| !before.matters.contains_key(*about);
+    let new = |(about, text): &(&Matter, &String)| {
+        before
+            .matters
+            .get(*about)
+            .is_none_or(|was| **about == Matter::Library && was != *text)
+    };
     let matters = now.matters.iter().filter(new);
     services
         .chain(matters.map(|(about, text)| Event::Attention {
@@ -179,23 +184,43 @@ async fn health(app: &AppState, snap: &Snapshot) -> Health {
             health.services.insert(service, state);
         }
     }
-    let paused = app.store().pause_state().await;
-    if paused.is_ok_and(|pause| pause.has(PauseReason::Disk)) {
-        let limit = snap.settings.downloads.download_free;
-        let limit = fmt::bytes(limit.map_or(0, |limit| limit.bytes()));
-        let text = format!("Less than {limit} is free.");
-        health.matters.insert(Matter::Disk, text);
-    }
-    if let Some(error) = app.live().engine_error() {
-        health.matters.insert(Matter::Engine, error);
-    }
-    if let Ok(Some(summary)) = crate::collect::maintenance::attention(app, snap).await {
-        health.matters.insert(Matter::Library, summary);
+    for about in [Matter::Disk, Matter::Engine, Matter::Library] {
+        if let Ok(Some(summary)) = current(app, snap, &about).await {
+            health.matters.insert(about, summary);
+        }
     }
     for (name, why) in app.apps().trouble() {
         health.matters.insert(Matter::App(name), why);
     }
     health
+}
+
+/// Recheck state alerts before a deferred send. Service transitions are
+/// separate events and retain their history for logging destinations.
+pub(super) async fn current(
+    app: &AppState,
+    snap: &Snapshot,
+    about: &Matter,
+) -> Result<Option<String>, crate::store::StoreError> {
+    Ok(match about {
+        Matter::Library => return crate::collect::maintenance::attention(app, snap).await,
+        Matter::Engine => app.live().engine_error(),
+        Matter::App(app_name) => app
+            .apps()
+            .trouble()
+            .into_iter()
+            .find_map(|(name, why)| (&name == app_name).then_some(why)),
+        Matter::Disk => app
+            .store()
+            .pause_state()
+            .await?
+            .has(PauseReason::Disk)
+            .then(|| {
+                let limit = snap.settings.downloads.download_free;
+                let limit = fmt::bytes(limit.map_or(0, |limit| limit.bytes()));
+                format!("Less than {limit} is free.")
+            }),
+    })
 }
 
 #[cfg(test)]

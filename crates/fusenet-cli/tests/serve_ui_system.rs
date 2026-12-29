@@ -1488,3 +1488,46 @@ async fn an_older_history_bookmark_finds_the_job_on_a_phone_and_stays_closed_whe
     );
     browser.assert_clean("job link after a new failure").await;
 }
+
+#[tokio::test]
+async fn signing_in_from_a_notification_opens_the_old_job_instead_of_page_one() {
+    let stack = stack("history-login-target", false, "").await;
+    failed_rows(&stack, 'a', 100, 500, false);
+    let id = "SABnzbd_nzo_a0000001";
+    let target = format!("/history?job={id}");
+    let next = format!("{target}#job-{id}");
+    let signed_out = stack.serve.send(&Req::get(&target)).await;
+    let login = signed_out.header("location").unwrap();
+    assert_eq!(login, format!("/login?next={}", urlencode(&next)));
+    let form = stack.serve.send(&Req::get(login)).await.text();
+    assert!(form.contains(&format!("name=\"next\" value=\"{next}\"")));
+    let signed_in = stack
+        .serve
+        .send(
+            &Req::post("/login")
+                .header("Origin", &format!("http://{}", stack.serve.addr))
+                .form(&[("password", UI_PASSWORD), ("next", &next)]),
+        )
+        .await;
+    assert_eq!(signed_in.header("location"), Some(next.as_str()));
+    let session = signed_in.session_cookie().unwrap();
+    let first = stack
+        .serve
+        .send(&Req::get("/history").cookie(&session))
+        .await
+        .text();
+    assert!(!first.contains(&format!("id=\"job-{id}\"")));
+    let page = stack
+        .serve
+        .send(&Req::get(&target).cookie(&session))
+        .await
+        .text();
+    let row = page
+        .split(&format!("id=\"job-{id}\""))
+        .nth(1)
+        .unwrap()
+        .split("</li>")
+        .next()
+        .unwrap();
+    assert!(row.contains("<details class=\"entry-panel\" open>"));
+}
