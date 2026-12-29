@@ -552,6 +552,9 @@ async fn the_password_dialog_names_its_job_and_opens_with_the_password_that_was_
         browser
             .click(&format!("#job-{id} button[data-retry-password]"))
             .await;
+        browser
+            .wait_for("document.getElementById('retry-job').open", 10)
+            .await;
         assert_eq!(
             browser
                 .eval("[document.getElementById('retry-title').textContent, document.getElementById('retry-password').value, document.activeElement.id, document.getElementById('retry-job').scrollWidth <= document.getElementById('retry-job').clientWidth]")
@@ -559,6 +562,9 @@ async fn the_password_dialog_names_its_job_and_opens_with_the_password_that_was_
             json!([title, tried, "retry-password", true])
         );
         browser.click("#retry-job button[value=no]").await;
+        browser
+            .wait_for("document.getElementById('retry-password').value === ''", 10)
+            .await;
     }
     browser.assert_clean("the password dialog").await;
 }

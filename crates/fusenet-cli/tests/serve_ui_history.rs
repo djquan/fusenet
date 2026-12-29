@@ -1394,15 +1394,24 @@ async fn a_failed_row_offers_the_retry_its_kind_of_failure_can_use() {
     stack.failed(&missing).await;
 
     let html = page(&stack, &visit, "").await;
+    assert!(
+        !html.contains("not-it"),
+        "keep tried passwords out of History"
+    );
     for (id, name, headline, tried) in [
         (&needs, "Locked.Needs", "Needs a password", ""),
         (&wrong, "Locked.Wrong", "Wrong password", "not-it"),
     ] {
+        let path = format!("/history/{id}/password");
+        let response = stack.serve.send(&visit.htmx(&stack, &path)).await;
+        assert_eq!(response.status, 200);
+        assert_eq!(response.header("cache-control"), Some("no-store"));
+        assert_eq!(response.text(), format!(r#"{{"password":"{tried}"}}"#));
         let row = row_of(&html, id);
         assert_eq!(field(&row, "headline"), headline, "{row}");
         assert!(
             row.contains(&format!(
-                "data-retry-password=\"{tried}\" aria-label=\"Retry {name} with a password\"><span>Retry<span class=\"wide\"> with password</span>…</span></button>"
+                "data-retry-password aria-label=\"Retry {name} with a password\"><span>Retry<span class=\"wide\"> with password</span>…</span></button>"
             )),
             "the row's own button asks for the password: {row}"
         );
@@ -1411,6 +1420,11 @@ async fn a_failed_row_offers_the_retry_its_kind_of_failure_can_use() {
             "a Retry with no password fails the same way: {row}"
         );
     }
+    let unavailable = stack
+        .serve
+        .send(&visit.htmx(&stack, &format!("/history/{missing}/password")))
+        .await;
+    assert_eq!(unavailable.status, 404);
     let row = row_of(&html, &missing);
     assert_eq!(field(&row, "headline"), "Missing articles");
     assert!(

@@ -1822,12 +1822,39 @@ async fn a_rename_keeps_the_password_unless_the_form_sends_one() {
     };
     let page = stack.serve.send(&visit.get("/queue")).await.text();
     assert!(
-        page.contains("data-password=\"hunter22\""),
-        "the dialog opens with the password the job has: {page}"
+        !page.contains("hunter22"),
+        "keep passwords out of the initial page"
     );
+    let mut events = stream(&stack, &visit).await;
+    let frame = events.event_named("queue", within()).await.unwrap();
+    assert!(
+        !frame.data.contains("hunter22"),
+        "live updates carry no passwords"
+    );
+    let path = format!("/queue/{id}/password");
+    for denied in [
+        visit.get(&path),
+        Req::post(&path)
+            .cookie(&visit.session)
+            .header("Origin", &format!("http://{}", stack.serve.addr)),
+        Req::post(&path)
+            .cookie(&visit.session)
+            .header("Origin", "https://other.invalid")
+            .header("X-CSRF-Token", &visit.token),
+        visit.htmx(&stack, &format!("/history/{id}/password")),
+    ] {
+        let answer = stack.serve.send(&denied).await;
+        assert_ne!(answer.status, 200);
+        assert!(!answer.text().contains("hunter22"));
+    }
+    let answer = stack.serve.send(&visit.htmx(&stack, &path)).await;
+    assert_eq!(answer.status, 200);
+    assert_eq!(answer.header("cache-control"), Some("no-store"));
+    assert_eq!(answer.text(), r#"{"password":"hunter22"}"#);
 
     let renamed = rename(vec![("name", "Alpha.Renamed")]).await;
     assert_eq!(renamed.status, 200, "{}", renamed.text());
+    assert!(!renamed.text().contains("hunter22"));
     let slot = api_slot(&stack, &id).await.unwrap();
     assert_eq!(
         (slot.get("filename").str(), slot.get("password").str()),
