@@ -174,7 +174,9 @@ pub(super) async fn run(
         }
         Err(_) => return unavailable(),
     };
-    if v.app.live().restart_pending()
+    if !v.snap.password_set() {
+        preview.approval = Err("No current password");
+    } else if v.app.live().restart_pending()
         || v.app.writer().changed_on_disk().await
         || v.app.snapshot().credentials_digest() != v.snap.credentials_digest()
     {

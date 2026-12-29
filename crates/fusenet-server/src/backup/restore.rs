@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 
 use super::verify::{database, present, read_text};
 use super::{Verified, VerifyError, verify};
-use crate::store::{SCHEMA_VERSION, restore::Counts};
+use crate::store::{SCHEMA_VERSION, restore::Counts, stream_nzb};
 
 #[derive(Debug)]
 pub(crate) struct CopyInfo {
@@ -172,7 +172,20 @@ pub(crate) fn preview(
     current: Counts,
 ) -> Result<Preview, VerifyError> {
     let dir = directory(data, name)?;
-    let (checked, sums) = verify::checked(&dir)?;
+    let inputs = data.join("nzb");
+    let ready = inputs.symlink_metadata().is_ok_and(|m| m.is_dir())
+        && inputs
+            .join("tmp")
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_dir());
+    let mut conflict = false;
+    let (checked, sums) = verify::checked(&dir, |id| {
+        if ready && !conflict {
+            let target = inputs.join(format!("{id}.nzb"));
+            conflict = !matches!(present(&target), Ok(false))
+                && stream_nzb(&target, id, io::sink()).is_err();
+        }
+    })?;
     let saved = if checked.schema as usize == SCHEMA_VERSION {
         let db = database(&dir.join("fusenet.db")).map_err(|_| VerifyError::Database)?;
         Some(Counts::read(&db).map_err(|_| VerifyError::Database)?)
@@ -183,6 +196,9 @@ pub(crate) fn preview(
         (None, _) => Err("Different database version"),
         (_, None) => Err("No checksums"),
         _ if current.queue != 0 => Err("Current queue must be empty"),
+        _ if !checked.password_source => Err("No saved password"),
+        _ if !ready => Err("NZB folder unavailable"),
+        _ if conflict => Err("NZB conflict in the data folder"),
         (Some(saved), _) if saved.in_progress || current.in_progress => {
             Err("Unfinished import, fetch or recovery")
         }

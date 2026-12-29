@@ -18,6 +18,7 @@ pub struct Verified {
     pub schema: u32,
     pub queued_nzbs: u64,
     pub secrets: bool,
+    pub(super) password_source: bool,
     pub checksums: bool,
 }
 
@@ -89,10 +90,13 @@ pub(super) fn database(path: &Path) -> rusqlite::Result<Connection> {
 /// Verify a stationary backup directory before restoring it. The check covers
 /// the files in a directory backup, not media, external secrets or work files.
 pub fn verify(dir: &Path) -> Result<Verified, VerifyError> {
-    checked(dir).map(|(summary, _)| summary)
+    checked(dir, |_| {}).map(|(summary, _)| summary)
 }
 
-pub(super) fn checked(dir: &Path) -> Result<(Verified, Option<String>), VerifyError> {
+pub(super) fn checked(
+    dir: &Path,
+    mut visit: impl FnMut(fusenet::JobId),
+) -> Result<(Verified, Option<String>), VerifyError> {
     use VerifyError::{Database, Incomplete, Queue, Settings};
     if !dir.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
         return Err(Incomplete);
@@ -118,7 +122,9 @@ pub(super) fn checked(dir: &Path) -> Result<(Verified, Option<String>), VerifyEr
         .then(|| read_text(&secrets, MAX_SETTINGS_BYTES))
         .transpose()
         .map_err(|_| Settings)?;
-    fusenet_config::ConfigFile::check_backup(&config, secrets.as_deref()).map_err(|_| Settings)?;
+    let password_source =
+        fusenet_config::ConfigFile::backup_has_password_source(&config, secrets.as_deref())
+            .map_err(|_| Settings)?;
 
     let path = dir.join("fusenet.db");
     if !path.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
@@ -145,6 +151,7 @@ pub(super) fn checked(dir: &Path) -> Result<(Verified, Option<String>), VerifyEr
     inspect_queue(&db, |content| {
         stream_nzb(&nzbs.join(format!("{content}.nzb")), content, io::sink())
             .inspect_err(|_| failure = Queue)?;
+        visit(content);
         queued_nzbs += 1;
         Ok(())
     })
@@ -167,6 +174,7 @@ pub(super) fn checked(dir: &Path) -> Result<(Verified, Option<String>), VerifyEr
             schema,
             queued_nzbs,
             secrets: secrets.is_some(),
+            password_source,
         },
         manifest,
     ))

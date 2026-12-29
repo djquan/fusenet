@@ -111,7 +111,7 @@ fn snapshot(data: &Path, config: &Path, dir: &Path) -> io::Result<String> {
         create_new_private(&dir.join("fusenet.db"))?,
     )?;
     complete(dir, data, config, None).map_err(io::Error::other)?;
-    let (_, sums) = verify::checked(dir).map_err(io::Error::other)?;
+    let (_, sums) = verify::checked(dir, |_| {}).map_err(io::Error::other)?;
     sums.ok_or_else(invalid)
 }
 
