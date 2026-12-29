@@ -177,6 +177,12 @@ pub(crate) fn percent_decode(text: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// Whether a decoded name still contains at least one percent escape.
+pub(crate) fn has_escape(text: &str) -> bool {
+    text.match_indices('%')
+        .any(|(at, _)| escape(text.as_bytes(), at).is_some())
+}
+
 /// One percent escape. Inspect the marker before converting either digit.
 fn escape(bytes: &[u8], at: usize) -> Option<u8> {
     if bytes.get(at) != Some(&b'%') {

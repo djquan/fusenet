@@ -34,10 +34,16 @@ pub(crate) fn similar(title: &str) -> String {
     // A title may be a manually entered password or a URL-encoded link. Do
     // not send either to the indexers, even when a parser would accept it.
     let unsafe_terms = |s: &str| s.contains(['/', '\\', '?', '=']) || s.contains("{{");
-    if unsafe_terms(title)
-        || (title.contains('%') && unsafe_terms(&crate::redact::percent_decode(title)))
-    {
+    if unsafe_terms(title) {
         return String::new();
+    }
+    if title.contains('%') {
+        // An escape remaining after one pass is ambiguous. Skip the
+        // suggestion instead of repeatedly decoding untrusted input.
+        let decoded = crate::redact::percent_decode(title);
+        if unsafe_terms(&decoded) || crate::redact::has_escape(&decoded) {
+            return String::new();
+        }
     }
     let mut fields = Vec::new();
     let query = if let Some(tv) =

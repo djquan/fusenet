@@ -246,8 +246,22 @@ pub fn blank_url_keys(url: &str) -> String {
 /// A link can carry the same archive password as an uploaded NZB name. Remove
 /// it only from the display copy. Keep any classic indexer parameters after it.
 fn blank_archive_password(location: &str) -> std::borrow::Cow<'_, str> {
-    let end = location.find('&').unwrap_or(location.len());
-    let (path, tail) = location.split_at(end);
+    // An ampersand can be part of the title or password. Only split
+    // after an NZB extension, decoding each piece at most once.
+    let mut start = 0;
+    let end = location.match_indices('&').find_map(|(at, _)| {
+        let part = &location[start..at];
+        start = at + 1;
+        let decoded;
+        let part = if part.contains('%') {
+            decoded = percent_decode(part);
+            decoded.as_str()
+        } else {
+            part
+        };
+        (without_nzb_extension(part).len() < part.len()).then_some(at)
+    });
+    let (path, tail) = location.split_at(end.unwrap_or(location.len()));
     if let Some((dir, file)) = path.rsplit_once('/')
         && dir.contains("://")
     {
@@ -256,7 +270,7 @@ fn blank_archive_password(location: &str) -> std::borrow::Cow<'_, str> {
         if stem.len() < decoded.len() {
             let (title, password) = scan_password(stem);
             if password.is_some() {
-                let name = crate::redact::percent_encode(&title, false);
+                let name = crate::redact::percent_encode(&blank_pairs(&title), false);
                 return format!("{dir}/{name}{}{tail}", &decoded[stem.len()..]).into();
             }
         }
