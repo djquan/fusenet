@@ -122,8 +122,11 @@ job=$(jq -r '.nzo_ids[0]' "$d/addfile.json")
 path="/history?job=$job#job-$job"
 expect "the notification offers the job, with no key or token" \
   jq -e --arg url "$site$path" '.url == $url and .url_title == "Review download"' "$d/finished.json"
-expect "the review link still requires a session" \
-  test "$(curl -s -m 30 -o /dev/null -w '%{http_code}' "$WEB_URL$path")" = 303
+next=$(jq -nr --arg path "$path" '$path | @uri')
+expect "the review link still requires a session and remembers the job" \
+  test "$(curl -s -m 30 -o /dev/null -w '%{http_code} %{redirect_url}' "$WEB_URL/history?job=$job")" = "303 $WEB_URL/login?next=$next"
+expect "signing in returns to the job and its open panel" \
+  test "$(curl -s -m 30 -o /dev/null -w '%{http_code} %{redirect_url}' -H "Origin: $WEB_URL" --data-urlencode "password=$password" --data-urlencode "next=$path" "$WEB_URL/login")" = "303 $WEB_URL$path"
 page "$path" > "$d/page-history.html"
 expect "the job details are open" grep -q 'class="entry-panel" open' "$d/page-history.html"
 

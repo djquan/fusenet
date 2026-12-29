@@ -4,9 +4,9 @@
 
 This version uses database schema 41. After the upgrade, older unarchived failures can appear in **Needs attention** even if you already viewed History. On the first start with an older, populated database, the server saves a copy of the database and its settings under `backups/` in the data directory before it migrates. The startup log gives the backup path. Protect these copies because they can contain credentials. Use a real directory for `backups/`. If that path is a symlink, backups and upgrades stop before writing through it.
 
-**Upgrading from a schema before 41 skips pending notifications.** Those messages
-record only the destination name, so Fusenet cannot confirm who would receive
-them. Delivery history stays available. See [Delivery times](#delivery-times)
+**Upgrades from a schema before 41 skip pending notifications.** This includes
+events still waiting to be grouped. Earlier versions did not record who was
+subscribed when those events happened. Delivery history stays available. See [Delivery times](#delivery-times)
 for how later changes affect queued messages.
 
 ## Make and check a backup
@@ -312,12 +312,17 @@ one day, or up to three days when a schedule or snooze can delay them.
 
 Changing a webhook URL, token, chat, device, server or library section cancels
 messages waiting for that recipient, even if the name stays the same. This
-includes changes to a secret file while Fusenet is stopped. Changing just the
+includes changes to a secret file while Fusenet is stopped. New and re-enabled
+destinations receive only events that happen after they subscribe. This also
+applies when you add an event to an existing destination. Changing just the
 delivery times or sound keeps queued messages and retry deadlines.
 
+Fusenet checks held disk, engine, app and library alerts again before sending.
+Resolved alerts drop out. Service outages and recoveries keep their own records.
+
 Set `[web] public_url` to the address you use to open Fusenet to include links.
-A single download opens its History details. From there you can review the error
-and choose an action after signing in. A [daily library check](library-health.md#schedule-a-daily-check)
+A single download opens its History details, even if you need to sign in first.
+From there you can review the error and choose an action. A [daily library check](library-health.md#schedule-a-daily-check)
 opens the latest report. A digest links to the first problem it shows, or to Home.
 Webhook deliveries include the link label in `action` and use `kind = "digest"`
 for grouped updates.
