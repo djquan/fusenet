@@ -952,6 +952,59 @@ fn ranking_a_better_source_wins_over_more_episodes() {
 }
 
 #[test]
+fn local_history_breaks_age_ties_but_never_outweighs_a_rule_or_an_explicit_priority() {
+    let first = offer("Show.Name.S01E02.1080p.WEB-DL-ONE");
+    let second = Offer {
+        indexer: 2,
+        posted: Some(NOW + 60),
+        ..offer("Show.Name.S01E02.1080p.WEB-DL-TWO")
+    };
+    let picked = |a: Offer, b: Offer| {
+        let offers = [a, b];
+        let picks = choose::choose_with_history(&show(), &one((1, 2)), &offers, NOW, |offer| {
+            if offer.indexer == 2 { 127 } else { -127 }
+        });
+        assert_eq!(picks.len(), 1);
+        picks[0].offer
+    };
+    assert_eq!(
+        picks(&show(), &one((1, 2)), &[first.clone(), second.clone()]),
+        [0]
+    );
+    assert_eq!(picked(first.clone(), second.clone()), 1);
+    assert_eq!(
+        picked(
+            first.clone(),
+            Offer {
+                blocked: true,
+                ..second.clone()
+            }
+        ),
+        0
+    );
+    assert_eq!(
+        picked(
+            first.clone(),
+            Offer {
+                priority: 26,
+                ..second.clone()
+            }
+        ),
+        0
+    );
+    assert_eq!(
+        picked(
+            first,
+            Offer {
+                title: "Show.Name.S01E02.720p.WEB-DL-TWO".into(),
+                ..second
+            }
+        ),
+        0
+    );
+}
+
+#[test]
 fn ranking_more_wanted_episodes_win_over_a_better_priority() {
     let single = Offer {
         priority: 1,
