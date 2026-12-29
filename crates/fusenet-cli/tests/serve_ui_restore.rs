@@ -63,6 +63,7 @@ async fn preview(stack: &Stack, user: &Visit, copy: &Path) -> String {
         page.contains("Verified") && page.contains(RESTORE),
         "{page}"
     );
+    assert!(page.contains("Discard pending notifications"));
     assert!(!page.contains(&stack.key()) && !page.contains(PASSWORD));
     assert!(!page.contains(&stack.serve.data_dir().display().to_string()));
     attr(page.split_once("name=\"preview\"").unwrap().1, "value").unwrap()
@@ -360,6 +361,48 @@ async fn a_paused_queue_cannot_protect_media_from_a_saved_import_or_replacement(
 }
 
 #[tokio::test]
+async fn a_restore_keeps_delivery_history_without_replaying_old_notifications() {
+    let stack = stack("restore-notices", true, "").await;
+    let user = Visit::of(&stack).await;
+    let copy = backup(&stack).await;
+    let db = rusqlite::Connection::open(copy.join("fusenet.db")).unwrap();
+    // A future due time keeps the sender from consuming the evidence.
+    db.execute_batch(
+        r#"INSERT INTO notice_event(topic, data, at, routed, told)
+           VALUES ('saved-event', '{"event":"movie_ready","movie":1,"title":"A","year":null}',
+                   unixepoch() + 86400, NULL, 0);
+           INSERT INTO notice_message(destination, data, at, due)
+              SELECT 'saved-destination', data, at, at FROM notice_event WHERE topic='saved-event';
+           INSERT INTO notice_event(topic, data, at, routed, told)
+              SELECT topic, data, at, at, 1 FROM notice_event WHERE topic='saved-event';
+           INSERT INTO notice_message(destination, data, at, due, ended)
+              SELECT destination, data, at, due, at FROM notice_message WHERE destination='saved-destination'"#,
+    ).unwrap();
+    drop(db);
+    reseal(&copy);
+    let stamp = preview(&stack, &user, &copy).await;
+    let response = restore(&stack, &user, &copy, &stamp, PASSWORD, "yes").await;
+    assert_eq!(response.status, 200);
+    listening(&stack, 2).await;
+    let rows = |root: &Path| {
+        let db = rusqlite::Connection::open_with_flags(
+            root.join("fusenet.db"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        db.query_row(
+            "SELECT (SELECT count(*) FROM notice_event WHERE topic='saved-event' AND routed IS NULL),
+                    (SELECT count(*) FROM notice_event WHERE topic='saved-event' AND told=1),
+                    (SELECT count(*) FROM notice_message WHERE destination='saved-destination' AND ended IS NULL),
+                    (SELECT count(*) FROM notice_message WHERE destination='saved-destination' AND ended IS NOT NULL)",
+            [], |row| Ok([row.get::<_,i64>(0)?, row.get(1)?, row.get(2)?, row.get(3)?]),
+        ).unwrap()
+    };
+    assert_eq!(rows(&stack.serve.data_dir()), [0, 1, 0, 1]);
+    assert_eq!(rows(&copy), [1, 1, 1, 1]);
+}
+
+#[tokio::test]
 async fn the_rollback_copy_recovers_the_pre_restore_password_and_secrets_file() {
     let mut stack = stack("restore-credentials", true, "").await;
     let first = backup(&stack).await;
@@ -594,6 +637,23 @@ async fn a_crash_during_a_restore_puts_the_original_settings_and_database_back_a
         set_password(&stack);
         let user = Visit::of(&stack).await;
         let copy = backup(&stack).await;
+        // The first rename installs a config that needs the new secrets file.
+        // At mid_restore there is no usable password until rollback succeeds.
+        let settings = copy.join("config.toml");
+        let text = fs::read_to_string(&settings).unwrap();
+        let hash = text
+            .lines()
+            .find(|line| line.starts_with("password_hash = "))
+            .unwrap();
+        fs::write(copy.join("secrets.toml"), format!("[web]\n{hash}\n")).unwrap();
+        fs::write(
+            &settings,
+            text.replace(hash, "password_hash_env = \"FUSENET_TEST_RESTORE_UNSET\""),
+        )
+        .unwrap();
+        reseal(&copy);
+        let secrets = stack.serve.data_dir().join("secrets.toml");
+        assert!(!secrets.exists());
         stack
             .call("mode=set_config&section=misc&keyword=default_pp&value=1")
             .await;
@@ -607,8 +667,10 @@ async fn a_crash_during_a_restore_puts_the_original_settings_and_database_back_a
         );
         assert_eq!(stack.serve.exit_status().await.signal(), Some(6));
         assert_ne!(fs::read(&stack.serve.config).unwrap(), before);
+        assert_eq!(secrets.exists(), point == "before_restore_commit");
         stack.serve.set_env("FUSENET_CRASH_AT", "");
         stack.serve.restart().await;
+        assert!(!secrets.exists());
         assert_eq!(fs::read(&stack.serve.config).unwrap(), before);
         let response = stack.serve.send(&user.get(LIST)).await;
         assert_eq!(response.status, 200);
