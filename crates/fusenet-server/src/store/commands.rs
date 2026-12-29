@@ -256,7 +256,7 @@ impl Store {
         &self,
         ids: Vec<NzoId>,
         paused: bool,
-    ) -> Result<usize, StoreError> {
+    ) -> Result<job::EditedJobs, StoreError> {
         self.sql(move |conn| job::apply_selected(conn, &ids, |row| row.set_paused(paused)))
             .await
     }
@@ -274,7 +274,7 @@ impl Store {
         &self,
         ids: Vec<NzoId>,
         priority: Priority,
-    ) -> Result<usize, StoreError> {
+    ) -> Result<job::EditedJobs, StoreError> {
         self.sql(move |conn| moves::set_priorities(conn, &ids, priority))
             .await
     }

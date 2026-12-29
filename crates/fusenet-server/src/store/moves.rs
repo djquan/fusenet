@@ -157,7 +157,7 @@ pub(super) fn set_priorities(
     conn: &Connection,
     ids: &[NzoId],
     priority: Priority,
-) -> Result<usize, StoreError> {
+) -> Result<job::EditedJobs, StoreError> {
     let mut range = job::position_range(conn)?;
     job::apply_selected(conn, ids, |row| {
         let position = place_for(range, row, priority);

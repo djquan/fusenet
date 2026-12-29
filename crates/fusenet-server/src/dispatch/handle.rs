@@ -14,7 +14,7 @@ use crate::domain::{NzoId, PauseState, Timestamp};
 use crate::live::Board;
 use crate::server_status::ServerStatus;
 use crate::settings::EngineSlot;
-use crate::store::{MetaKey, Removal, Removed, Store, StoreError};
+use crate::store::{EditedJobs, MetaKey, Removal, Removed, Store, StoreError};
 
 /// How long [`Dispatcher::stop`] waits for the dispatcher's task to take the stop, as the stop of
 /// `fusenet serve` waits for the engine and the followers no longer than their own deadlines.
@@ -107,7 +107,7 @@ pub(super) enum Command {
     PauseSelected {
         ids: Vec<NzoId>,
         paused: bool,
-        reply: Reply<usize>,
+        reply: Reply<EditedJobs>,
     },
     PauseAll {
         until: Option<Timestamp>,
@@ -297,7 +297,7 @@ impl Dispatcher {
         &self,
         ids: Vec<NzoId>,
         paused: bool,
-    ) -> Result<usize, DispatchError> {
+    ) -> Result<EditedJobs, DispatchError> {
         self.ask(|reply| Command::PauseSelected { ids, paused, reply })
             .await
     }

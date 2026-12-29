@@ -427,14 +427,14 @@ async fn bulk(visit: &Visit, what: Bulk, fields: &[(String, String)]) -> Respons
         match what {
             Bulk::Pause | Bulk::Resume => {
                 let paused = what == Bulk::Pause;
-                done = dispatcher.pause_selected(ids, paused).await?;
+                done = dispatcher.pause_selected(ids, paused).await?.count;
                 Ok(if paused { "Paused" } else { "Resumed" })
             }
             Bulk::Priority => {
                 let Some(priority) = value.parse().ok().and_then(Priority::from_number) else {
                     return Ok("");
                 };
-                done = visit.app.store().set_priorities(ids, priority).await?;
+                done = visit.app.store().set_priorities(ids, priority).await?.count;
                 dispatcher.wake();
                 Ok("Set the priority of")
             }

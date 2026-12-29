@@ -76,6 +76,7 @@ pub use indexers::{
     EVENT_KEEP_SECS, EventKind, GrabLink, GrabRecord, NZB_KEEP_SECS, NewEvent, NewRelease, Pruned,
     RELEASE_KEEP_SECS, ReleaseRow, StateRow, WARNING_KEEP,
 };
+pub(crate) use job::EditedJobs;
 pub use job::{Added, Fetch, JobRelease, NewGrab, NewJob};
 pub(crate) use library::BelowCutoff;
 pub use library::{LibraryGrab, LibraryKind, LibraryPick, Placing};

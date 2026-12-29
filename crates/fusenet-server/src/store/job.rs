@@ -472,23 +472,37 @@ pub(super) fn apply<T>(
     Changes::new(conn)?.apply(id, change)
 }
 
+/// The page reports a count. SABnzbd priority replies give the position
+/// of the final requested job, even if the request also named it earlier.
+pub(crate) struct EditedJobs {
+    pub count: usize,
+    pub last_position: Option<u64>,
+}
+
 /// Apply an edit to a selection in the same writer command. Skip jobs
 /// that have left the queue. A write failure rolls back the whole command.
 pub(super) fn apply_selected(
     conn: &Connection,
     ids: &[NzoId],
     mut change: impl FnMut(&mut JobRow) -> Result<(), WrongStage>,
-) -> Result<usize, StoreError> {
+) -> Result<EditedJobs, StoreError> {
     let mut changes = Changes::new(conn)?;
-    let mut done = 0;
+    let mut count = 0;
+    let mut last = None;
     for id in ids {
-        match changes.apply(id, &mut change) {
-            Ok(()) => done += 1,
-            Err(StoreError::NoSuchJob(_) | StoreError::JobMoved { .. }) => {}
+        last = match changes.apply(id, &mut change) {
+            Ok(()) => {
+                count += 1;
+                Some(id)
+            }
+            Err(StoreError::NoSuchJob(_) | StoreError::JobMoved { .. }) => None,
             Err(error) => return Err(error),
-        }
+        };
     }
-    Ok(done)
+    Ok(EditedJobs {
+        count,
+        last_position: last.map(|id| queue_index(conn, id)).transpose()?,
+    })
 }
 
 /// Keep both statements for the duration of one writer command. Each
