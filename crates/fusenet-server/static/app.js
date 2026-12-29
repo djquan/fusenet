@@ -1583,14 +1583,16 @@
     });
   }
 
-  // Keep the selected tab in view when the strip changes width. Scrolling it by hand
-  // or opening the on-screen keyboard leaves the reader's position alone.
+  // A font or language change can move the selected tab without resizing the strip.
+  // Leave manual scrolling and the on-screen keyboard alone.
   for (const tab of document.querySelectorAll('.tabs a[aria-current]')) {
     const line = tab.parentElement;
-    new ResizeObserver(() => {
+    const observer = new ResizeObserver(() => {
       const current = line.querySelector('a:focus') ?? tab;
       line.scrollLeft = current.offsetLeft - line.offsetLeft - (line.clientWidth - current.offsetWidth) / 2;
-    }).observe(line);
+    });
+    observer.observe(line);
+    for (const link of line.querySelectorAll('a')) observer.observe(link);
   }
 
   // The numbers of the live stream: a message a second at most, naming only what moved.
