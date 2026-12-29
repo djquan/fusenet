@@ -16,6 +16,7 @@ pub(super) async fn send(
         "title": message.title,
         "body": message.body,
         "link": message.link,
+        "action": message.link.as_ref().map(|_| message.action),
         "timestamp": message.at.secs(),
     });
     post(client, endpoint(url.expose())?, body)

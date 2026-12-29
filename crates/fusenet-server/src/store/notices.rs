@@ -12,6 +12,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use fusenet_config::NoticeKind;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::{Store, StoreError, library};
@@ -191,8 +192,51 @@ impl Store {
         most: u32,
         wait: fn(u32) -> i64,
     ) -> Result<Option<ClaimedMessage>, StoreError> {
-        self.sql(move |conn| claim(conn, &destinations, now, most, wait))
+        self.sql(move |conn| Ok(claim(conn, &destinations, now, most, wait, None)?.pop()))
             .await
+    }
+
+    /// Claim one destination's next digest in a single transaction. The first
+    /// attempt waits for the digest cutoff. Retries use their normal deadlines.
+    pub(crate) async fn claim_digest(
+        &self,
+        destination: String,
+        now: Timestamp,
+        most: u32,
+        wait: fn(u32) -> i64,
+        cutoff: Timestamp,
+    ) -> Result<Vec<ClaimedMessage>, StoreError> {
+        self.sql(move |conn| claim(conn, &[destination], now, most, wait, Some(cutoff)))
+            .await
+    }
+
+    /// On a settings change, forget disabled kinds even when the destination
+    /// is asleep. Re-enabling a kind later should only deliver new events.
+    pub(crate) async fn cancel_unwanted(
+        &self,
+        wanted: BTreeMap<String, Vec<NoticeKind>>,
+    ) -> Result<(), StoreError> {
+        self.sql(move |conn| {
+            let mut remove = Vec::new();
+            let mut query = conn
+                .prepare("SELECT id, destination, data FROM notice_message WHERE ended IS NULL")?;
+            let mut rows = query.query([])?;
+            while let Some(row) = rows.next()? {
+                let destination: String = row.get(1)?;
+                let event = event_at(row, 2)?;
+                if !wanted
+                    .get(&destination)
+                    .is_some_and(|kinds| event.is_some_and(|event| kinds.contains(&event.kind())))
+                {
+                    remove.push(row.get::<_, i64>(0)?);
+                }
+            }
+            for id in remove {
+                discard(conn, id)?;
+            }
+            Ok(())
+        })
+        .await
     }
 
     /// Revalidate before each attempt. Dropping a message must not mark an
@@ -249,11 +293,22 @@ impl Store {
         now: Timestamp,
         error: Option<String>,
     ) -> Result<(), StoreError> {
+        self.end_messages(vec![id], now, error).await
+    }
+
+    /// End every part of one delivery together, even if the server is stopped.
+    pub(crate) async fn end_messages(
+        &self,
+        ids: Vec<i64>,
+        now: Timestamp,
+        error: Option<String>,
+    ) -> Result<(), StoreError> {
         self.sql(move |conn| {
+            let ids = serde_json::Value::from(ids).to_string();
             conn.prepare(
-                "UPDATE notice_message SET ended = ?2, error = ?3 WHERE id = ?1 AND ended IS NULL",
+                "UPDATE notice_message SET ended = ?2, error = ?3 WHERE id IN (SELECT value FROM json_each(?1)) AND ended IS NULL",
             )?
-            .execute(params![id, now.secs(), error])?;
+            .execute(params![ids, now.secs(), error])?;
             Ok(())
         })
         .await
@@ -387,47 +442,59 @@ fn claim(
     now: Timestamp,
     most: u32,
     wait: fn(u32) -> i64,
-) -> Result<Option<ClaimedMessage>, StoreError> {
+    cutoff: Option<Timestamp>,
+) -> Result<Vec<ClaimedMessage>, StoreError> {
     let latest = now.secs().saturating_add(wait(most));
     conn.prepare(
         "UPDATE notice_message SET ended = ?1, error = 'fusenet stopped while it was sent.' \
          WHERE ended IS NULL AND (due <= ?1 OR due > ?3) AND tries >= ?2",
     )?
     .execute(params![now.secs(), most, latest])?;
-    let found = conn
-        .prepare(
-            "SELECT id, destination, data, at, tries FROM notice_message \
-             WHERE ended IS NULL AND (due <= ?1 OR due > ?3) \
-               AND destination IN (SELECT value FROM json_each(?2)) \
-             ORDER BY due, id LIMIT 1",
-        )?
-        .query_row(params![now.secs(), names(destinations), latest], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, String>(1)?,
-                event_at(row, 2)?,
-                Timestamp::from_secs(row.get(3)?),
-                row.get::<_, u32>(4)? + 1,
-            ))
-        })
-        .optional()?;
-    let Some((id, destination, event, at, tries)) = found else {
-        return Ok(None);
-    };
-    let Some(event) = event else {
-        conn.prepare("DELETE FROM notice_message WHERE id = ?1")?
-            .execute([id])?;
-        return Ok(None);
-    };
-    conn.prepare("UPDATE notice_message SET tries = ?2, due = ?3 WHERE id = ?1")?
-        .execute(params![id, tries, now.secs().saturating_add(wait(tries))])?;
-    Ok(Some(ClaimedMessage {
-        id,
-        destination,
-        event,
-        at,
-        tries,
-    }))
+    // Bound a digest so one busy service cannot monopolize the writer.
+    let limit = if cutoff.is_some() { 100 } else { 1 };
+    let mut select = conn.prepare(
+        "SELECT id, destination, data, at, tries FROM notice_message \
+         WHERE ended IS NULL AND (due <= ?1 OR due > ?3) \
+           AND (tries > 0 OR due <= ?4 OR due > ?3) \
+           AND destination IN (SELECT value FROM json_each(?2)) \
+         ORDER BY due, id LIMIT ?5",
+    )?;
+    let mut rows = select.query(params![
+        now.secs(),
+        names(destinations),
+        latest,
+        cutoff.unwrap_or(now).secs(),
+        limit,
+    ])?;
+    let mut messages = Vec::new();
+    let mut invalid = Vec::new();
+    while let Some(row) = rows.next()? {
+        let id = row.get(0)?;
+        if let Some(event) = event_at(row, 2)? {
+            messages.push(ClaimedMessage {
+                id,
+                destination: row.get(1)?,
+                event,
+                at: Timestamp::from_secs(row.get(3)?),
+                tries: row.get::<_, u32>(4)? + 1,
+            });
+        } else {
+            invalid.push(id);
+        }
+    }
+    for id in invalid {
+        discard(conn, id)?;
+    }
+    let mut update =
+        conn.prepare("UPDATE notice_message SET tries = ?2, due = ?3 WHERE id = ?1")?;
+    for message in &messages {
+        update.execute(params![
+            message.id,
+            message.tries,
+            now.secs().saturating_add(wait(message.tries))
+        ])?;
+    }
+    Ok(messages)
 }
 
 fn names(destinations: &[String]) -> String {

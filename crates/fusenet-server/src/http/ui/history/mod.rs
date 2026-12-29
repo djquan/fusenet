@@ -88,7 +88,7 @@ pub fn parse(path: &str) -> Option<Action> {
 
 /// Both the server and the browser need the id. The server finds the page
 /// and tab, then the browser scrolls to the row.
-pub(super) fn job_link(id: &NzoId) -> String {
+pub(crate) fn job_link(id: &NzoId) -> String {
     format!("/history?job={id}#job-{id}")
 }
 

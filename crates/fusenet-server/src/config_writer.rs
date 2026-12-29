@@ -216,6 +216,14 @@ impl ConfigWriter {
         if applied.credentials_changed {
             self.end_sessions().await?;
         }
+        // A destination can be enabled again before the sender's next tick.
+        // Retire the old messages before returning control to the caller.
+        if applied.notifications_withdrawn {
+            let wanted = crate::notify::subscriptions(&self.live.snapshot());
+            if let Err(error) = self.store.cancel_unwanted(wanted).await {
+                tracing::warn!(%error, "queued notifications could not be cancelled");
+            }
+        }
         if applied.apps {
             self.resync_apps();
         }

@@ -23,6 +23,8 @@ pub struct Outgoing {
     pub body: String,
     /// The page of it, as a phone opens it.
     pub link: Option<String>,
+    /// The authenticated action offered by the linked page.
+    pub action: &'static str,
     /// When what it tells of happened.
     pub at: Timestamp,
 }
@@ -244,13 +246,15 @@ impl Transport {
 
 impl Outgoing {
     pub(super) fn text(&self, limit: usize) -> String {
-        let mut text = format!("{}\n{}", self.title, self.body);
-        if let Some(link) = &self.link {
-            text.push('\n');
-            text.push_str(link);
-        }
-        // UTF-16 units also bound the character count for clients that count scalar values.
-        let mut left = limit;
+        let text = format!("{}\n{}", self.title, self.body);
+        let suffix = self
+            .link
+            .as_ref()
+            .map(|link| format!("\n{} · {link}", self.action))
+            .filter(|link| link.encode_utf16().count() < limit)
+            .unwrap_or_default();
+        // Keep the action whole, even when a title occupies the entire message.
+        let mut left = limit - suffix.encode_utf16().count();
         text.chars()
             .take_while(|c| {
                 let Some(rem) = left.checked_sub(c.len_utf16()) else {
@@ -259,6 +263,7 @@ impl Outgoing {
                 left = rem;
                 true
             })
+            .chain(suffix.chars())
             .collect()
     }
 }

@@ -90,6 +90,13 @@ pub struct EndedJob {
     pub why: Option<String>,
 }
 
+impl EndedJob {
+    fn label(&self) -> String {
+        // Older outboxes may include an archive password in the release.
+        cut(&plain(&crate::add::name::display_release(&self.name)), NAME)
+    }
+}
+
 /// What stops and works again.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "name", rename_all = "snake_case")]
@@ -218,7 +225,7 @@ impl Event {
         Self::DownloadsFailed {
             jobs: vec![EndedJob {
                 job: job.to_string(),
-                name: name.to_owned(),
+                name: crate::add::name::display_release(name),
                 why: Some(kind.as_str().to_owned()),
             }],
         }
@@ -229,7 +236,7 @@ impl Event {
         Self::DownloadsFailed {
             jobs: vec![EndedJob {
                 job: job.to_string(),
-                name: name.to_owned(),
+                name: crate::add::name::display_release(name),
                 why: None,
             }],
         }
@@ -240,7 +247,7 @@ impl Event {
         Self::DownloadsFinished {
             jobs: vec![EndedJob {
                 job: job.to_string(),
-                name: name.to_owned(),
+                name: crate::add::name::display_release(name),
                 why: None,
             }],
         }
@@ -331,10 +338,7 @@ impl Event {
                 .and_then(FailKind::parse)
                 .map(FailKind::headline)
                 .unwrap_or("No matching video");
-            groups
-                .entry(why)
-                .or_default()
-                .push(cut(&plain(&job.name), NAME));
+            groups.entry(why).or_default().push(job.label());
         }
         let mut lines: Vec<_> = groups
             .into_iter()
@@ -392,7 +396,7 @@ impl Event {
             Self::DownloadsFailed { jobs } => Told::new(
                 &counted(jobs.len(), "failed"),
                 listed(jobs, |job| {
-                    let name = cut(&plain(&job.name), NAME);
+                    let name = job.label();
                     match job.why.as_deref().and_then(FailKind::parse) {
                         Some(kind) => format!("{name}: {}", kind.headline()),
                         None => name,
@@ -402,7 +406,7 @@ impl Event {
             ),
             Self::DownloadsFinished { jobs } => Told::new(
                 &counted(jobs.len(), "finished"),
-                listed(jobs, |job| cut(&plain(&job.name), NAME)),
+                listed(jobs, EndedJob::label),
                 "/history",
             ),
             Self::Stopped { service, why } => Told::new(

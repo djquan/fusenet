@@ -23,7 +23,7 @@ pub mod transport;
 mod webhook;
 pub mod window;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -32,7 +32,7 @@ use tokio::task::JoinHandle;
 
 use crate::app::AppState;
 use crate::domain::Timestamp;
-use crate::domain::notice::Event;
+use crate::domain::notice::{Event, Matter, cut, plain};
 use crate::redact::Redactor;
 use crate::settings::Snapshot;
 use crate::store::{ClaimedMessage, StoreError};
@@ -113,11 +113,23 @@ impl Notify {
             self.app.store().add_notice(event, now).await?;
         }
         self.route(&snap, now).await?;
-        let on: Vec<String> = wanting(&snap).map(|to| to.name.clone()).collect();
-        let since = Timestamp::from_secs(now.secs().saturating_sub(STALE_SECS));
-        if !self.app.store().waiting_messages().await?.is_empty() {
+        let waiting = self.app.store().waiting_messages().await?;
+        if !waiting.is_empty() {
+            let snap = self.app.snapshot();
+            if self.pruned.is_none() {
+                // The file may have changed while the server was down.
+                self.app
+                    .store()
+                    .cancel_unwanted(subscriptions(&snap))
+                    .await?;
+            }
+            let on = wanting(&snap).map(|to| to.name.clone()).collect();
+            let since = wanting(&snap)
+                .map(|to| oldest(to, now))
+                .min()
+                .unwrap_or(now);
             self.app.store().forget_messages(on, since).await?;
-            self.send_due(&snap, now).await?;
+            self.send_due(&snap, &waiting).await?;
         }
         if self
             .pruned
@@ -169,75 +181,145 @@ impl Notify {
         Ok(())
     }
 
-    /// Sends the messages that are due, one after the other. A destination whose service does not
-    /// answer is left until the next step, so that many messages for it do not keep the others
-    /// waiting, and none of them spends a try on an outage that is known.
-    async fn send_due(&self, snap: &Arc<Snapshot>, now: Timestamp) -> Result<(), StoreError> {
+    /// A transport outage spends one try for this destination in this step.
+    /// Recheck settings and the clock between sends. One slow service can take
+    /// us into quiet hours or leave an old address disabled while it waits.
+    async fn send_due(
+        &self,
+        snap: &Arc<Snapshot>,
+        waiting: &HashMap<String, u32>,
+    ) -> Result<(), StoreError> {
         let Some(clients) = &self.clients else {
             return Ok(());
         };
         let store = self.app.store();
-        let mut reached: BTreeMap<&str, &Destination> =
-            wanting(snap).map(|to| (to.name.as_str(), to)).collect();
-        while !reached.is_empty() {
-            let names = reached.keys().map(|name| (*name).to_owned()).collect();
-            let Some(message) = store
-                .claim_message(names, now, MOST_TRIES, retry_after)
-                .await?
-            else {
-                break;
-            };
-            let Some(to) = reached.get(message.destination.as_str()) else {
-                continue;
-            };
-            if !to.events.contains(&message.event.kind()) {
-                store.discard_message(message.id).await?;
-                continue;
-            }
-            let message =
-                if to.unresolved_only && matches!(message.event, Event::DownloadsFailed { .. }) {
-                    let Some(message) = store.unresolved(message).await? else {
-                        continue;
-                    };
-                    message
-                } else {
-                    message
-                };
-            let sent = match Transport::of(clients, snap, to) {
-                Ok(transport) => {
-                    let outgoing = outgoing(
-                        snap,
-                        self.app.live().redactor(),
-                        &message,
-                        to.unresolved_only,
-                    );
-                    transport.send(&outgoing).await
+        for to in wanting(snap).filter(|to| waiting.contains_key(&to.name)) {
+            loop {
+                let now = self.app.indexers().clock().now();
+                if quiet(to, now) || !Arc::ptr_eq(snap, &self.app.snapshot()) {
+                    break;
                 }
-                Err(error) => Err(error),
-            };
-            let Err(error) = sent else {
-                store.end_message(message.id, now, None).await?;
-                continue;
-            };
-            let destination = message.destination.as_str();
-            let later = matches!(error, SendError::Later(_));
-            if later {
-                reached.remove(destination);
-            }
-            if later && message.tries < MOST_TRIES {
-                tracing::info!(
-                    destination,
-                    why = error.why(),
-                    "a notification is sent again later"
-                );
-            } else {
-                tracing::warn!(destination, why = error.why(), "a notification is given up");
-                let why = error.why().to_owned();
-                store.end_message(message.id, now, Some(why)).await?;
+                let claimed = if let Some(at) = to.delivery.digest_at {
+                    let cutoff = digest_cutoff(at, now);
+                    store
+                        .claim_digest(to.name.clone(), now, MOST_TRIES, retry_after, cutoff)
+                        .await?
+                } else {
+                    store
+                        .claim_message(vec![to.name.clone()], now, MOST_TRIES, retry_after)
+                        .await?
+                        .into_iter()
+                        .collect()
+                };
+                if claimed.is_empty() {
+                    break;
+                }
+                let mut messages = Vec::with_capacity(claimed.len());
+                for mut message in claimed {
+                    if !to.events.contains(&message.event.kind()) || message.at < oldest(to, now) {
+                        store.discard_message(message.id).await?;
+                    } else if to.unresolved_only
+                        && matches!(message.event, Event::DownloadsFailed { .. })
+                    {
+                        messages.extend(store.unresolved(message).await?);
+                    } else {
+                        if let Event::Attention {
+                            about: Matter::Library,
+                            text,
+                        } = &mut message.event
+                        {
+                            let Some(current) =
+                                crate::collect::maintenance::attention(&self.app, snap).await?
+                            else {
+                                store.discard_message(message.id).await?;
+                                continue;
+                            };
+                            *text = current;
+                        }
+                        messages.push(message);
+                    }
+                }
+                let Some(first) = messages.first() else {
+                    continue;
+                };
+                if !Arc::ptr_eq(snap, &self.app.snapshot()) {
+                    return Ok(());
+                }
+                let sent = match Transport::of(clients, snap, to) {
+                    Ok(transport) => {
+                        let redactor = self.app.live().redactor();
+                        let outgoing = if messages.len() == 1 {
+                            outgoing(snap, redactor, first, to.unresolved_only)
+                        } else {
+                            digest(snap, redactor, &mut messages, to.unresolved_only, now)
+                        };
+                        transport.send(&outgoing).await
+                    }
+                    Err(error) => Err(error),
+                };
+                let destination = to.name.as_str();
+                let later = matches!(sent, Err(SendError::Later(_)));
+                let ended: Vec<_> = messages
+                    .iter()
+                    .filter(|m| !later || m.tries >= MOST_TRIES)
+                    .map(|m| m.id)
+                    .collect();
+                if !ended.is_empty() {
+                    let error = sent.err().map(|error| {
+                        tracing::warn!(
+                            destination,
+                            why = error.why(),
+                            "a notification is given up"
+                        );
+                        error.why().to_owned()
+                    });
+                    store.end_messages(ended, now, error).await?;
+                }
+                if later {
+                    break;
+                }
             }
         }
         Ok(())
     }
+}
+
+fn oldest(to: &Destination, now: Timestamp) -> Timestamp {
+    // Allow a daily cutoff, an overnight hold and a one-day snooze to overlap.
+    let delayed = to.delivery != Default::default()
+        || to
+            .snooze_until
+            .is_some_and(|until| until >= now.secs().saturating_sub(STALE_SECS));
+    let age = if delayed { 3 * STALE_SECS } else { STALE_SECS };
+    Timestamp::from_secs(now.secs().saturating_sub(age))
+}
+
+fn quiet(to: &Destination, now: Timestamp) -> bool {
+    if to.snooze_until.is_some_and(|until| until > now.secs()) {
+        return true;
+    }
+    let Some((start, end)) = to.delivery.quiet else {
+        return false;
+    };
+    let minute = now.secs().rem_euclid(86_400) / 60;
+    if start < end {
+        (start.minutes()..end.minutes()).contains(&minute)
+    } else {
+        minute >= start.minutes() || minute < end.minutes()
+    }
+}
+
+/// Midnight is a real cutoff. Work due after the last cutoff belongs to
+/// tomorrow, even when quiet hours delayed today's send.
+fn digest_cutoff(at: fusenet_config::UtcTime, now: Timestamp) -> Timestamp {
+    let elapsed = (now.secs().rem_euclid(86_400) - at.minutes() * 60).rem_euclid(86_400);
+    Timestamp::from_secs(now.secs().saturating_sub(elapsed))
+}
+
+pub(crate) fn subscriptions(snap: &Snapshot) -> BTreeMap<String, Vec<fusenet_config::NoticeKind>> {
+    wanting(snap)
+        .map(|to| (to.name.clone(), to.events.clone()))
+        .collect()
 }
 
 /// The destinations that are turned on.
@@ -266,12 +348,80 @@ fn outgoing(
     } else {
         message.event.told()
     };
+    let mut path = told.path;
+    let action = match &message.event {
+        Event::DownloadsFailed { jobs } if jobs.iter().all(|job| job.why.is_none()) => {
+            path = "/movies/wanted".into();
+            "Review wanted movies"
+        }
+        Event::DownloadsFailed { jobs } | Event::DownloadsFinished { jobs } => {
+            if let [job] = jobs.as_slice()
+                && let Some(id) = crate::domain::NzoId::parse(&job.job)
+            {
+                path = crate::http::ui::job_link(&id);
+                "Review download"
+            } else {
+                "Review downloads"
+            }
+        }
+        Event::EpisodesReady { .. } => "Open series",
+        Event::MovieReady { .. } => "Open movie",
+        Event::Stopped { .. } | Event::Works { .. } => "Review service",
+        Event::Attention {
+            about: Matter::Library,
+            ..
+        } => "Review files",
+        Event::Attention { .. } => "Review issues",
+    };
     Outgoing {
+        action,
         kind: message.event.kind().name(),
         title: redactor.redact(&told.title).into_owned(),
         body: redactor.redact(&told.body).into_owned(),
-        link: link(snap, &told.path),
+        link: link(snap, &path),
         at: message.at,
+    }
+}
+
+/// Summarize only after rechecking subscriptions and unresolved failures.
+/// The link goes straight to the most urgent action, or Home for a mixed
+/// delivery of completed downloads.
+fn digest(
+    snap: &Snapshot,
+    redactor: &Redactor,
+    messages: &mut [ClaimedMessage],
+    unresolved_only: bool,
+    now: Timestamp,
+) -> Outgoing {
+    const LINES: usize = 5;
+    let mut lines = Vec::new();
+    let mut action = "Open fusenet";
+    let mut url = link(snap, "/");
+    let urgent = |message: &ClaimedMessage| {
+        matches!(
+            message.event,
+            Event::DownloadsFailed { .. } | Event::Attention { .. } | Event::Stopped { .. }
+        )
+    };
+    messages.sort_by_key(|message| !urgent(message));
+    for message in messages.iter().take(LINES) {
+        let next = outgoing(snap, redactor, message, unresolved_only);
+        if lines.is_empty() && urgent(message) {
+            action = next.action;
+            url = next.link;
+        }
+        lines.push(cut(&plain(&format!("{} · {}", next.title, next.body)), 165));
+    }
+    if messages.len() > LINES {
+        lines.push(format!("and {} more", messages.len() - LINES));
+    }
+    Outgoing {
+        kind: "digest",
+        title: format!("Digest · {} updates", messages.len()),
+        body: lines.join("\n"),
+        link: url,
+        action,
+        at: now,
     }
 }
 
@@ -286,6 +436,7 @@ pub async fn test(app: &AppState, snap: &Snapshot, transport: &Transport) -> Res
     transport
         .send(&Outgoing {
             kind: "test",
+            action: "Open notifications",
             title: "fusenet".to_owned(),
             body: "Test".to_owned(),
             link: link(snap, "/settings/notifications"),

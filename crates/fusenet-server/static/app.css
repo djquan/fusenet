@@ -1766,6 +1766,7 @@ a.chip {
   max-width: 44rem;
 }
 
+.destinations-bar,
 .indexers-bar {
   display: flex;
   flex-wrap: wrap;
@@ -1774,10 +1775,12 @@ a.chip {
   margin: 0 0 var(--space-4);
 }
 
+.destinations-bar > .add-box,
 .indexers-bar > .add-box {
   margin: 0;
 }
 
+.destinations-bar > .add-box[open],
 .indexers-bar > .add-box[open] {
   flex: 1 1 100%;
 }
@@ -4294,6 +4297,15 @@ input:disabled {
 }
 
 /* Notifications: what a destination is sent, a box to tick for each. */
+
+#destinations .steps {
+  align-items: center;
+  justify-content: flex-end;
+}
+
+#destinations .steps select {
+  width: auto;
+}
 
 .notify-kinds {
   grid-column: 1 / -1;
