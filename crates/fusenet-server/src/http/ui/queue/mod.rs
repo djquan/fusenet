@@ -16,6 +16,8 @@
 pub mod model;
 pub mod view;
 
+use std::collections::HashSet;
+
 use axum::body::Body;
 use axum::http::{HeaderMap, HeaderValue, Response, StatusCode};
 
@@ -420,14 +422,15 @@ async fn step_job(visit: &Visit, id: &NzoId, step: Step) -> Result<(), DispatchE
 /// What the bar over a selection does: the same change the row's own button makes, to each job
 /// of `ids`. A job that is gone is skipped. The answer is a notice that says how many.
 async fn bulk(visit: &Visit, what: Bulk, fields: &[(String, String)]) -> Response<Body> {
-    let mut ids: Vec<NzoId> = Vec::new();
-    for id in field(fields, "ids").split(',').filter_map(NzoId::parse) {
-        if !ids.contains(&id) && ids.len() < BULK_MOST {
-            ids.push(id);
-        }
-    }
-    if ids.is_empty() {
-        return reply::text(StatusCode::BAD_REQUEST, "Select a job first.");
+    let mut seen = HashSet::new();
+    let ids: Vec<_> = field(fields, "ids")
+        .split(',')
+        .filter(|id| seen.insert(*id))
+        .filter_map(NzoId::parse)
+        .take(BULK_MOST + 1)
+        .collect();
+    if ids.is_empty() || ids.len() > BULK_MOST {
+        return reply::text(StatusCode::BAD_REQUEST, "Select 1 to 1,000 jobs.");
     }
     let value = field(fields, "value");
     let dispatcher = visit.app.dispatcher();
@@ -450,18 +453,7 @@ async fn bulk(visit: &Visit, what: Bulk, fields: &[(String, String)]) -> Respons
                 let Some(priority) = value.parse().ok().and_then(Priority::from_number) else {
                     return Ok("");
                 };
-                for id in &ids {
-                    tally(
-                        &mut done,
-                        visit
-                            .app
-                            .store()
-                            .set_priority(id, priority)
-                            .await
-                            .map(|_| ())
-                            .map_err(DispatchError::from),
-                    )?;
-                }
+                done = visit.app.store().set_priorities(ids, priority).await?;
                 dispatcher.wake();
                 Ok("Set the priority of")
             }
@@ -470,16 +462,11 @@ async fn bulk(visit: &Visit, what: Bulk, fields: &[(String, String)]) -> Respons
                     return Ok("");
                 }
                 let call = Call::inside(&visit.app, &visit.snap);
-                let names: Vec<String> = ids.iter().map(|id| id.as_str().to_owned()).collect();
-                edits::change_category(&call, &names, value).await?;
-                done = ids.len();
+                done = edits::change_category(&call, &ids, value).await?;
                 Ok("Moved")
             }
             Bulk::Delete => {
-                done = dispatcher
-                    .delete_queued(ids.clone(), Files::Delete)
-                    .await?
-                    .len();
+                done = dispatcher.delete_queued(ids, Files::Delete).await?.len();
                 Ok("Deleted")
             }
         }
@@ -528,7 +515,9 @@ async fn edit(
                     "That category is not in the settings.",
                 );
             }
-            edits::change_category(&call, &ids, value).await
+            edits::change_category(&call, std::slice::from_ref(id), value)
+                .await
+                .map(|count| count != 0)
         }
         JobAction::Pp => match value.parse().ok().and_then(Pp::from_number) {
             Some(pp) => edits::change_pp(&call, &ids, pp).await,

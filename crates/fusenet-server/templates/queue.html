@@ -46,7 +46,7 @@
 <div class="field"><label for="queue-cat">Category</label><select id="queue-cat" aria-label="Show one category"><option value="">All categories</option><option value="*">Default</option>{% for name in categories %}<option value="{{ name }}">{{ name }}</option>{% endfor %}</select></div>
 </div>
 </div>
-<div id="bulk" class="bulkbar" role="region" aria-label="Selected jobs" hidden>
+<div id="bulk" class="bulkbar" data-limit="{{ super::BULK_MOST }}" role="region" aria-label="Selected jobs" hidden>
 <span id="bulk-count" class="bulk-count">0 selected</span>
 <button class="btn btn--quiet" type="button" data-bulk="pause">Pause</button>
 <button class="btn btn--quiet" type="button" data-bulk="resume">Resume</button>

@@ -259,6 +259,16 @@ impl Store {
             .await
     }
 
+    /// Set the selected priorities in one transaction. Skip jobs that have finished or left.
+    pub(crate) async fn set_priorities(
+        &self,
+        ids: Vec<NzoId>,
+        priority: Priority,
+    ) -> Result<usize, StoreError> {
+        self.sql(move |conn| moves::set_priorities(conn, &ids, priority))
+            .await
+    }
+
     /// Puts a job first or last within its priority.
     pub async fn move_job(&self, id: &NzoId, place: Place) -> Result<(), StoreError> {
         let id = id.clone();

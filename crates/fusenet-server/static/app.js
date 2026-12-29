@@ -1144,9 +1144,9 @@
     });
     // A question names the jobs it is about: three at most, then how many more.
     const named = (ids) => {
-      const names = ids.map((id) => document.querySelector(`#job-${id} [data-f="name"]`)?.textContent ?? id);
-      const shown = names.slice(0, 3);
-      if (names.length > 3) return `${shown.join(', ')} and ${names.length - 3} more`;
+      const shown = ids.slice(0, 3).map((id) =>
+        document.getElementById(`job-${id}`)?.querySelector('[data-f="name"]')?.textContent ?? id);
+      if (ids.length > 3) return `${shown.join(', ')} and ${ids.length - 3} more`;
       if (shown.length === 1) return shown[0];
       return `${shown.slice(0, -1).join(', ')} and ${shown[shown.length - 1]}`;
     };
@@ -1156,6 +1156,11 @@
       const what = button.dataset.bulk;
       if (what === 'clear') {
         clear();
+        return;
+      }
+      const limit = Number(bar.dataset.limit);
+      if (picked.size > limit) {
+        say(`Select at most ${limit.toLocaleString('en-US')} jobs.`);
         return;
       }
       const ids = [...picked];
