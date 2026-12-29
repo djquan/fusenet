@@ -404,6 +404,37 @@ mod a_failed_job_with_an_nzb {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn with_a_changed_nzb_keeps_its_failure_and_work_until_the_file_is_restored() {
+        let rig = failing_rig().await;
+        let links = links(&rig, "");
+        let old = rig.add(1, 0).await;
+        rig.failed(&old).await;
+        clear(&rig);
+        rig.store.distrust_journals().await.unwrap();
+        let marker = mark_work_dir(&rig.work_dir_of(&old).await);
+        let failed = rig.row(&old).await;
+        let path = rig.store.nzb_path(&failed.nzb().unwrap().content);
+        let original = std::fs::read(&path).unwrap();
+        let mut changed = original.clone();
+        changed[0] ^= 1;
+        std::fs::write(&path, changed).unwrap();
+        let retrier = retrier(&rig, &links);
+        let result = retrier.retry(&old, None).await;
+        assert!(
+            matches!(&result, Err(RetryError::NothingToRetry(job)) if *job == old),
+            "{result:?}"
+        );
+        assert!(marker.exists());
+        assert_eq!(rig.row(&old).await, failed);
+        assert!(rig.store.queue(0, 10).await.unwrap().is_empty());
+
+        std::fs::write(&path, original).unwrap();
+        let new = downloaded(retrier.retry(&old, None).await.unwrap());
+        rig.completed(&new).await;
+        assert!(!marker.exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn whose_nzb_file_is_gone_is_nothing_to_retry_and_stays_as_it_is() {
         let rig = failing_rig().await;
         let links = links(&rig, "");
@@ -829,9 +860,16 @@ mod retry_all {
             .unwrap();
         holder.try_lock().unwrap();
 
+        // The fourth file is a symlink, even though the bytes at its target match.
+        let fourth = rig.row(&ids[3]).await;
+        let path = rig.store.nzb_path(&fourth.nzb().unwrap().content);
+        let moved = path.with_extension("moved");
+        std::fs::rename(&path, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &path).unwrap();
+
         let new = retrier(&rig, &links).retry_all().await.unwrap();
-        assert_eq!(new.len(), 3, "jobs 4, 5 and 6: {new:?}");
-        for skipped in &ids[..3] {
+        assert_eq!(new.len(), 2, "jobs 5 and 6: {new:?}");
+        for skipped in &ids[..4] {
             let row = rig.row(skipped).await;
             assert_eq!(
                 row.kind(),
