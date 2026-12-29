@@ -500,3 +500,26 @@ fn pick_victim(conns: &HashMap<u64, Arc<Conn>>) -> Option<u64> {
         })
         .map(|(id, ..)| id)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncReadExt;
+
+    #[tokio::test]
+    async fn a_large_receive_buffer_cannot_pull_a_whole_upload_ahead_of_the_body_reader() {
+        let bytes: Vec<_> = (0..=255u8).cycle().take(256 * 1024).collect();
+        let mut io = Watched {
+            inner: bytes.as_slice(),
+            conn: Conn::new(std::net::Ipv4Addr::LOCALHOST.into()),
+        };
+        let mut out = vec![0; bytes.len()];
+        let mut copied = 0;
+        while copied < out.len() {
+            let n = io.read(&mut out[copied..]).await.unwrap();
+            assert!((1..=16 * 1024).contains(&n), "{n} bytes in one read");
+            copied += n;
+        }
+        assert_eq!(out, bytes);
+    }
+}
