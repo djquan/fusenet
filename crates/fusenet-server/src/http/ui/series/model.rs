@@ -1322,7 +1322,6 @@ mod tests {
     use fusenet_tv::{Quality, Resolution, Source};
 
     use super::*;
-    use crate::add::name::display_release;
     use crate::domain::{FailKind, SearchNote};
 
     const NOW: Timestamp = Timestamp::from_secs(1_000_000);

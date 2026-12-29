@@ -315,6 +315,7 @@ mod tests {
                 "server_day",
                 "session",
                 "sqlite_sequence",
+                "undo_activity",
                 "upgrade",
                 "warning"
             ]
@@ -348,6 +349,7 @@ mod tests {
                 "movie_member_due",
                 "movie_missing",
                 "movie_replace",
+                "movie_search_history",
                 "movie_search_once",
                 "notice_event_told",
                 "notice_event_waiting",
@@ -361,6 +363,8 @@ mod tests {
                 "series_search_once",
                 "series_search_series",
                 "server_day_period",
+                "undo_activity_episode",
+                "undo_activity_movie",
                 "upgrade_episode",
                 "upgrade_movie"
             ]
