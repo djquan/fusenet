@@ -122,6 +122,7 @@ mod serve_ui_settings;
 mod serve_ui_settings_browser;
 mod serve_ui_sources;
 mod serve_ui_sources_browser;
+mod serve_ui_storage;
 mod serve_ui_system;
 mod serve_ui_upload;
 mod serve_umask;
