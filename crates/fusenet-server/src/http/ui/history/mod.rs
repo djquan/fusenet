@@ -503,7 +503,7 @@ async fn retry(visit: &Visit, id: &NzoId, password: &str, back: &str) -> Respons
         Ok(_) => reply::redirect(&visit.at(back)),
         Err(RetryError::NothingToRetry(_)) => reply::text(
             StatusCode::NOT_FOUND,
-            "That job cannot be retried: it is not a failed job, or its NZB is gone.",
+            "That job cannot be retried. Check that it failed and its saved NZB is intact.",
         ),
         Err(error @ RetryError::NoEngine(_)) => {
             tracing::warn!(%error, "a job could not be retried");

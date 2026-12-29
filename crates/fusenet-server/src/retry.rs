@@ -17,7 +17,8 @@
 //! engine's work directory, which the power-loss rule marked untrusted and so must go before the
 //! new job can be submitted, and telling whoever runs the new job that it exists.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::io;
 
 use fusenet::{DiscardError, Engine, JobId};
 
@@ -30,7 +31,7 @@ use crate::store::{HISTORY_LIMIT, HistoryQuery, Store, StoreError};
 /// Why a job was not retried. In each of these but the last the store is as it was.
 #[derive(Debug, thiserror::Error)]
 pub enum RetryError {
-    /// No such job, or it is not a failure, or its NZB file is gone.
+    /// No such job, or it is not a failure, or its saved NZB cannot be verified.
     #[error("no failed job {0} can be retried")]
     NothingToRetry(NzoId),
     /// The engine has to discard the job's work directory, or to acknowledge the job before its
@@ -79,6 +80,13 @@ enum Way {
     Nzb,
 }
 
+/// File checks shared only by retries in one request.
+#[derive(Default)]
+struct Batch {
+    checked: HashMap<JobId, bool>,
+    in_use: Option<HashSet<JobId>>,
+}
+
 /// What a retry needs: the store for the rows, the engine for a work directory that cannot be
 /// trusted, the grabber that fetches a link again, and the dispatcher to wake.
 #[derive(Clone, Copy)]
@@ -117,7 +125,7 @@ impl<'a> Retrier<'a> {
     /// failed job's. A discard that does not happen leaves the old row, so that the retry can
     /// be asked for again.
     pub async fn retry(&self, old: &NzoId, password: Option<&str>) -> Result<Retried, RetryError> {
-        let way = self.prepare(old, &mut None).await?;
+        let way = self.prepare(old, &mut Batch::default()).await?;
         if way == Way::Script {
             self.run_script_again(old).await?;
             return Ok(Retried::Script(old.clone()));
@@ -142,13 +150,8 @@ impl<'a> Retrier<'a> {
         Ok(Retried::Download(new))
     }
 
-    /// Everything a retry of `old` needs before its row changes, and how it runs again. `in_use`
-    /// is the NZBs of the jobs that are not finished, read once however many jobs are prepared.
-    async fn prepare(
-        &self,
-        old: &NzoId,
-        in_use: &mut Option<HashSet<JobId>>,
-    ) -> Result<Way, RetryError> {
+    /// Everything a retry of `old` needs before its row changes, and how it runs again.
+    async fn prepare(&self, old: &NzoId, batch: &mut Batch) -> Result<Way, RetryError> {
         let nothing = || RetryError::NothingToRetry(old.clone());
         let row = self.store.job(old).await?.ok_or_else(nothing)?;
         if let Some(folder) = row.script_folder()
@@ -169,14 +172,26 @@ impl<'a> Retrier<'a> {
         let Some(nzb) = nzb else {
             return Ok(Way::Link);
         };
-        let kept = tokio::fs::try_exists(self.store.nzb_path(&nzb.content))
-            .await
-            .map_err(StoreError::from)?;
-        if !kept {
+        // Check the saved bytes before discarding work or replacing the only
+        // record of the failure. Dispatch still checks again at the point of use.
+        let content = nzb.content;
+        let valid = match batch.checked.entry(content) {
+            std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let path = self.store.nzb_path(&content);
+                let checked = tokio::task::spawn_blocking(move || {
+                    crate::store::stream_nzb(&path, content, io::sink())
+                })
+                .await
+                .map_err(|_| StoreError::Closed)?;
+                *entry.insert(checked.is_ok())
+            }
+        };
+        if !valid {
             return Err(nothing());
         }
         if *journal_untrusted {
-            self.discard(old, nzb.content, in_use).await?;
+            self.discard(old, content, &mut batch.in_use).await?;
         }
         Ok(Way::Nzb)
     }
@@ -228,12 +243,12 @@ impl<'a> Retrier<'a> {
     /// comes back at once or, when the store fails, not at all. The jobs whose script runs again
     /// are one write each before it.
     pub async fn retry_each(&self, ids: &[NzoId]) -> Result<Vec<NzoId>, StoreError> {
-        let mut in_use = None;
+        let mut batch = Batch::default();
         let mut runs = Vec::with_capacity(ids.len());
         let mut fresh = Vec::new();
         let mut links = HashSet::new();
         for old in ids {
-            let way = match self.prepare(old, &mut in_use).await {
+            let way = match self.prepare(old, &mut batch).await {
                 Ok(Way::Script) => self.run_script_again(old).await.map(|()| Way::Script),
                 way => way,
             };
