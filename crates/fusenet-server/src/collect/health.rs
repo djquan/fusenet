@@ -1,6 +1,6 @@
 //! Compare an observed library with the catalogue, without opening videos or changing files.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -37,7 +37,7 @@ pub(crate) enum Problem {
 pub(crate) struct Finding {
     pub path: String,
     pub title: Option<i64>,
-    pub preview: Option<usize>,
+    pub preview: Option<String>,
     pub problem: Problem,
 }
 
@@ -49,7 +49,7 @@ pub(crate) struct Report {
 
 #[derive(Default)]
 struct Disk {
-    folders: Vec<String>,
+    folders: HashSet<String>,
     videos: BTreeMap<PathBuf, u64>,
     links: BTreeSet<PathBuf>,
     partial: bool,
@@ -67,7 +67,7 @@ impl Disk {
         let mut left = inventory::ENTRIES;
         let complete = inventory::walk(root, &mut left, |path, info| {
             let name = path.file_name().unwrap_or_default();
-            if name.as_encoded_bytes().starts_with(b".") {
+            if name.as_encoded_bytes().starts_with(b".") || known.other_folders.contains(path) {
                 return false;
             }
             match FileType::from_raw_mode(info.st_mode) {
@@ -75,7 +75,7 @@ impl Disk {
                     if path.parent() == Some(Path::new(""))
                         && let Some(folder) = name.to_str().filter(|n| scan::importable(n))
                     {
-                        disk.folders.push(folder.to_owned());
+                        disk.folders.insert(folder.to_owned());
                     }
                     return true;
                 }
@@ -96,7 +96,7 @@ impl Disk {
             false
         })?;
         disk.partial = !complete;
-        disk.folders.sort();
+
         if !known.files.is_empty()
             && disk.folders.is_empty()
             && disk.videos.is_empty()
@@ -120,7 +120,16 @@ fn mismatch(recorded: Quality, named: Quality, target: Option<Resolution>) -> bo
 }
 
 pub(crate) fn check(root: &Path, kind: LibraryKind, known: Catalogue) -> io::Result<Report> {
-    let disk = Disk::read(root, &known)?;
+    let mut disk = Disk::read(root, &known)?;
+    // If both catalogues claim a folder, an omission cannot prove that a video went missing.
+    let shared_titles: HashSet<_> = known
+        .other_folders
+        .iter()
+        .filter_map(|p| p.iter().next()?.to_str())
+        .collect();
+    disk.partial |= shared_titles
+        .iter()
+        .any(|name| known.titles.contains_key(*name));
     let mut findings = Vec::new();
     let finding = |folder: Option<&str>, path: String, problem| Finding {
         path,
@@ -128,7 +137,9 @@ pub(crate) fn check(root: &Path, kind: LibraryKind, known: Catalogue) -> io::Res
         preview: if disk.partial || known.partial || matches!(problem, Problem::Link) {
             None
         } else {
-            folder.and_then(|f| disk.folders.binary_search_by(|s| s.as_str().cmp(f)).ok())
+            folder
+                .filter(|f| disk.folders.contains(*f) && !shared_titles.contains(*f))
+                .map(str::to_owned)
         },
         problem,
     };

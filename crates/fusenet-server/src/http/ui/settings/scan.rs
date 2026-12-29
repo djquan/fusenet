@@ -27,6 +27,7 @@ struct Preview<'a> {
     chrome: &'a Chrome,
     frame: Frame,
     source: &'a str,
+    focus: Option<String>,
     selected: Option<crate::store::Root>,
     movies: bool,
     stamp: String,
@@ -321,8 +322,18 @@ pub(super) async fn run(
     .at(selected.as_ref().map(|r| r.path.as_str()))
     .root()
     .to_owned();
-    let start = field(fields, "start").parse::<usize>().unwrap_or(0);
-    let Ok(Ok(scan)) = tokio::task::spawn_blocking(move || scan::page(root, movies, start)).await
+    let focus = fields
+        .iter()
+        .find(|(name, _)| name == "focus")
+        .map(|(_, folder)| folder.clone());
+    let start = if focus.is_some() {
+        0
+    } else {
+        field(fields, "start").parse::<usize>().unwrap_or(0)
+    };
+    let name = focus.clone();
+    let Ok(Ok(scan)) =
+        tokio::task::spawn_blocking(move || scan::page(root, movies, start, name)).await
     else {
         return reply::text(
             StatusCode::CONFLICT,
@@ -418,6 +429,7 @@ pub(super) async fn run(
             chrome,
             frame: Frame::of(v, "import").await,
             source,
+            focus,
             selected,
             movies,
             stamp,

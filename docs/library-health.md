@@ -19,12 +19,13 @@ Select an issue type to filter the results. Each page shows up to 50 findings.
 | Quality mismatch | The filename and record disagree on a known resolution or source, or the known resolution falls below the target. Check the media details on the title page. |
 | Broken import | An import has failed and awaits another attempt, or a download contained no matching video and the title still lacks a file. Open the title to review its downloads and search options. |
 
+When two categories share a root, each check skips the other catalogue’s title folders. A nested library has its own check.
 A multi-episode file counts once. The check uses existing episode assignments before it considers the filename.
 It does not decode video, compare file contents or assume that two editions can replace one another.
 
 ## Review a repair
 
-1. Choose **Preview folder** beside the finding. Check the title and the paths in the fresh [Import preview](library-and-automation.md#bring-in-existing-files).
+1. Choose **Preview folder** beside the finding. Only that folder opens. Check the title and the paths in the fresh [Import preview](library-and-automation.md#bring-in-existing-files).
 2. For a series, expand **Episodes** to correct a match. For a new movie, choose its main video.
 3. Select only the rows you want to change. Check **Forget missing files** only to clear an obsolete association. This can make a monitored title wanted again.
 4. Choose **Apply selected**. Review any conflict before you try again. Run **Check files** to see what remains.

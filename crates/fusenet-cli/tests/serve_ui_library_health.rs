@@ -306,7 +306,7 @@ async fn a_shared_folder_does_not_offer_a_movie_as_an_unrecognized_episode() {
         let stack = stack(
             &format!("library-{label}-categories"),
             true,
-            &format!("\n[[category]]\nname = \"series\"\ndir = \"Media\"\n[[category]]\nname = \"movies\"\ndir = \"{movie_dir}\"\n"),
+            &format!("\n[[category]]\nname = \"series\"\ndir = \"Media\"\n[[category]]\nname = \"films\"\ndir = \"{movie_dir}\"\n"),
         )
         .await;
         let visit = Visit::of(&stack).await;
@@ -321,6 +321,7 @@ async fn a_shared_folder_does_not_offer_a_movie_as_an_unrecognized_episode() {
         db.execute("INSERT INTO movie(tmdb,title,status,folder,resolution,monitored,added,file,file_size,file_quality)
             VALUES (603,'Harbor','Released','Harbor (2020)','any',0,0,'Harbor (2020)/Harbor.2020.1080p.mkv',4,'720p')", []).unwrap();
         let page = stack.serve.send(&visit.get(CHECK)).await.text();
+        assert!(page.contains("Folders · 2"), "{page}");
         assert!(
             page.contains("pilot.mkv") && !page.contains("Harbor.2020"),
             "{page}"
