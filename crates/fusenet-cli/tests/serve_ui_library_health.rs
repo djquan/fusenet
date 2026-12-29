@@ -248,3 +248,42 @@ async fn a_shared_episode_file_is_checked_once_and_the_next_page_is_reachable() 
     let page = w.get(&format!("{CHECK}&page=2")).await.text();
     assert!(page.contains("Page 2 of 2") && page.contains("unmatched-50.mkv"));
 }
+
+#[tokio::test]
+async fn forgetting_a_missing_file_requires_the_folder_that_was_reviewed() {
+    let w = World::start("health-stale-folder").await;
+    let title = w.library().join("The Office (2005)");
+    let season = title.join("Season 01");
+    fs::create_dir_all(&season).unwrap();
+    let video = season.join("The Office (2005) - S01E01 - Pilot [720p].mkv");
+    fs::write(&video, b"mine").unwrap();
+    let series = w.add(526, "any", "none").await;
+    let episode = w.episode(series, 1, 1);
+    fs::rename(&video, w.library.root.join("saved.mkv")).unwrap();
+    let source = ("source", "series");
+    let preview = w.form("/settings/library/preview", &[source]).await.text();
+    assert!(preview.contains("Forget missing files"));
+    let stamp = preview
+        .split_once("name=\"stamp\" value=\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    fs::rename(&title, w.library.root.join("previous")).unwrap();
+    fs::create_dir(&title).unwrap();
+    let response = w
+        .form(
+            "/settings/library/apply",
+            &[source, ("stamp", stamp), ("pick", "0"), ("forget-0", "yes")],
+        )
+        .await;
+    assert_eq!(response.status, 409);
+    let stored: String = w
+        .db()
+        .query_row("SELECT file FROM episode WHERE id=?1", [episode], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(w.library().join(stored), video);
+}
