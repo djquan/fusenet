@@ -8,6 +8,7 @@ jobs, 300 shows of 50 episodes and one of 800, 1,000 movies, 200,000 releases an
   phone     each page in Chrome as a phone at a quarter of the CPU, the first visit and the next: the
             time to its first paint and to its load, and the main thread's time, layouts and elements
   priority  change all 500 paused jobs between Normal and High, checking the full order (opt in)
+  pause     pause and resume the same 500 jobs, checking every status and the full order (opt in)
   open      CPU, reads and memory over --seconds with nobody there, and with 1 and 5 open
             pages of each kind
 
@@ -449,8 +450,22 @@ def spread(values, digits=1):
 
 
 def part_priority(args, apps, results):
+    bulk_edit(args, apps, results, "priority")
+
+
+def part_pause(args, apps, results):
+    bulk_edit(args, apps, results, "pause")
+
+
+def bulk_edit(args, apps, results, part):
     """Compare a real bulk edit. Keep login, rendering and verification outside the timer."""
-    out = results["priority"] = {}
+    out = results[part] = {}
+    if part == "priority":
+        field, initial = "priority", "Normal"
+        steps = [("priority", {"value": 1}, "High"), ("priority", {"value": 0}, "Normal")]
+    else:
+        field, initial = "status", "Queued"
+        steps = [("pause", {}, "Paused"), ("resume", {}, "Queued")]
     requests = {}
 
     def queue(app):
@@ -471,27 +486,27 @@ def part_priority(args, apps, results):
                         "Content-Type": "application/x-www-form-urlencoded"})
         jobs = queue(app)
         ids = [row["nzo_id"] for row in jobs]
-        if len(set(ids)) != QUEUED or any(row["priority"] != "Normal" for row in jobs):
-            raise SystemExit(f"{app.label}: expected {QUEUED} normal jobs")
+        if len(ids) != QUEUED or len(set(ids)) != QUEUED or any(row[field] != initial for row in jobs):
+            raise SystemExit(f"{app.label}: expected {QUEUED} jobs with {field} {initial}")
         requests[app.label] = headers, ids
         out[app.label] = {"ms": [], "cpu_ms": [], "load": [], "jobs": len(ids)}
 
-    # Warm up each build, then alternate the priority so every job changes on every pass.
+    # Alternate after the warm-up so every job changes on every pass.
     for i in range(args.rounds + 1):
-        value, expected = (0, "Normal") if i % 2 else (1, "High")
+        action, fields, expected = steps[i % 2]
         for app in apps:
             headers, ids = requests[app.label]
-            form = urllib.parse.urlencode({"ids": ",".join(ids), "value": value}).encode()
+            form = urllib.parse.urlencode({"ids": ",".join(ids), **fields}).encode()
             load = run.load_average()[0]
             cpu = app.usage()["run_ms"]
             start = time.perf_counter()
-            status, _, response = app.get("/queue/bulk/priority", headers, method="POST", body=form)
+            status, _, response = app.get(f"/queue/bulk/{action}", headers, method="POST", body=form)
             elapsed = (time.perf_counter() - start) * 1000
             used = app.usage()["run_ms"] - cpu
             jobs = queue(app)
             if (status != 200 or f"{len(ids)} jobs" not in response.get("HX-Trigger", "")
                     or [row["nzo_id"] for row in jobs] != ids
-                    or any(row["priority"] != expected for row in jobs)):
+                    or any(row[field] != expected for row in jobs)):
                 raise SystemExit(f"{app.label}: incomplete bulk edit or unexpected order ({status})")
             if i:
                 out[app.label]["ms"].append(elapsed)
@@ -710,7 +725,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("parts", nargs="*", metavar="PART",
-                        help="migrate, pages, phone, open (default), priority (opt in)")
+                        help="migrate, pages, phone, open (default), priority, pause (opt in)")
     for name in ("--scratch", "--base", "--new", "--examples"):
         parser.add_argument(name, type=Path, required=True)
     parser.add_argument("--rounds", type=int, default=5)
@@ -728,8 +743,8 @@ def main():
     args.scratch = args.scratch.resolve()
     args.scratch.mkdir(parents=True, exist_ok=True)
     parts = args.parts or ["migrate", "pages", "phone", "open"]
-    if "priority" in parts and (args.reuse or args.rounds < 5):
-        parser.error("priority needs fresh benchmark stores and at least five rounds")
+    if {"priority", "pause"}.intersection(parts) and (args.reuse or args.rounds < 5):
+        parser.error("bulk edits need fresh benchmark stores and at least five rounds")
     results = {"load": [run.load_average()], "started": time.strftime("%F %T")}
     fakes = Fakes(args.examples.resolve(), args.scratch)
     apps = []
@@ -746,7 +761,7 @@ def main():
             print(f"start on a store of {made['db_mb']:.0f} MB: migrated in {made['first_s']:.2f} s, "
                   f"then {spread(made['after_s'], 3)} s, base {spread(made['base_s'], 3)} s")
         for name, part in (("pages", part_pages), ("phone", part_phone), ("open", part_open),
-                           ("priority", part_priority)):
+                           ("priority", part_priority), ("pause", part_pause)):
             if name in parts:
                 print(f"{name}, load {run.load_average()}")
                 part(args, apps, results)

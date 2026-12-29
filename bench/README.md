@@ -21,13 +21,15 @@ python3 -I bench/pages.py --base OLD/fusenet --new target/release/fusenet \
 
 Use a dedicated scratch directory for both tools. `pages.py` replaces the `base` and `new` benchmark stores unless you pass `--reuse`. Put any results you want to keep elsewhere before the next run. Both tools create temporary directories for the test servers, and the cross-disk copy uses a temporary directory inside `--other`. Give each build in `busy.py` a distinct, single directory name like `old` or `new`. The first build seeds the library. Adding a build copies the first store and leaves earlier stores in place.
 
-To measure a bulk priority edit, run `pages.py priority` with the same options and
-a fresh scratch directory. After a warm-up, each build changes the 500 paused
-jobs between High and Normal in turn. The harness times the authenticated HTTP
-request through its response and records the server process’s CPU time. It checks
-the notice and reads back the complete queue outside the timer. Every priority
-must change and all IDs must stay in order. This part requires at least five
-rounds and refuses `--reuse`.
+To measure bulk edits, run `pages.py priority pause` with the same options and
+a fresh scratch directory. You can select either part alone. The whole queue
+stays paused. After a warm-up, `priority` alternates the 500 jobs between High
+and Normal. The `pause` part sets and clears each job’s own pause flag, starting
+with a pause for the warm-up. The harness times the authenticated HTTP request
+through its response and records the server process’s CPU time. It checks the
+notice and reads back the complete queue outside the timer. Every selected
+field must change and all IDs must stay in order. Both parts require at least
+five rounds and refuse `--reuse`.
 
 `busy.py` measures what the library costs a download and what the work costs a page, on the same stores and with as many builds as you name: the posts of `run.py` through each build with Home open, the pages while a post downloads and repairs, unpacks, a film is copied to another file system, 20 searches run or five phones have Home open, and the server at rest in windows of a minute.
 
