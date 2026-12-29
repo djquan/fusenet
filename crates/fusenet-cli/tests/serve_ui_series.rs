@@ -5061,6 +5061,11 @@ async fn another_disk(w: &World) -> Option<(Scratch, i64)> {
     let root = disk.join(w.library.root.file_name().unwrap());
     std::fs::create_dir(&root).unwrap();
     let extra = Scratch { root };
+    let episode = show_in_extra_root(w, &extra).await;
+    Some((extra, episode))
+}
+
+async fn show_in_extra_root(w: &World, extra: &Scratch) -> i64 {
     let path = extra.root.to_str().unwrap();
     let add = w
         .form(
@@ -5079,7 +5084,7 @@ async fn another_disk(w: &World) -> Option<(Scratch, i64)> {
         .trim_start_matches("/series/")
         .parse()
         .unwrap();
-    Some((extra, w.episode(id, 4, 1)))
+    w.episode(id, 4, 1)
 }
 
 #[cfg(target_os = "linux")]
@@ -5126,4 +5131,77 @@ async fn manual_import_hands_the_chosen_video_to_a_title_on_another_disk() {
         .unwrap();
     assert_eq!(std::fs::read(extra.root.join(&path)).unwrap(), original);
     assert!(!w.library().join(path).exists());
+}
+
+#[tokio::test]
+async fn manual_import_refuses_a_different_disk_under_the_previewed_root() {
+    let (w, job, folder, _) = unmatched_download("recover-replaced-root").await;
+    let extra = Scratch::new("recover-root");
+    let episode = show_in_extra_root(&w, &extra).await;
+    let source = folder.join("Disc.A.S01E07.mkv");
+    let original = std::fs::read(&source).unwrap();
+    let target = format!("episode-{episode}");
+    let html = w
+        .get(&format!(
+            "/system/recover?job={job}&video=0&target={target}"
+        ))
+        .await
+        .text();
+    let check = html
+        .split_once("name=\"check\" value=\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    let held = extra.root.with_extension("away");
+    std::fs::rename(&extra.root, &held).unwrap();
+    std::fs::create_dir(&extra.root).unwrap();
+    let old = Scratch { root: held };
+    let answer = w
+        .form(
+            "/system/recover",
+            &[
+                ("job", &job),
+                ("video", "0"),
+                ("target", &target),
+                ("check", check),
+            ],
+        )
+        .await;
+    assert_eq!(answer.status, 409);
+    assert_eq!(std::fs::read(source).unwrap(), original);
+    for root in [extra, old] {
+        assert!(!root.root.join("Sherlock (2010)").exists());
+    }
+}
+
+#[tokio::test]
+async fn manual_import_forgets_a_removed_owner_and_leaves_its_files() {
+    let (world, job, folder, episode) = unmatched_download("recover-unwatch").await;
+    let id: i64 = world
+        .db()
+        .query_row("SELECT series FROM episode WHERE id=?1", [episode], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let source = folder.join("Disc.A.S01E07.mkv");
+    let original = std::fs::read(&source).unwrap();
+    assert_eq!(world.count("manual_import"), 1);
+    assert_eq!(
+        world
+            .form(&format!("/series/{id}/remove"), &[])
+            .await
+            .status,
+        303
+    );
+    assert_eq!(world.count("manual_import"), 0);
+    assert_eq!(
+        world
+            .get(&format!("/system/recover?job={job}"))
+            .await
+            .status,
+        409
+    );
+    assert_eq!(std::fs::read(source).unwrap(), original);
 }
