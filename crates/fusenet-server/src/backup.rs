@@ -25,7 +25,7 @@ use crate::domain::Timestamp;
 use crate::store::files::{
     backup_secrets, backup_settings, create_new_private, prepare_private_dir, restrict, sync_dir,
 };
-use crate::store::{Store, StoreError, backup_queue, read_nzb};
+use crate::store::{Store, StoreError, backup_queue, stream_nzb};
 
 mod retention;
 mod verify;
@@ -142,10 +142,11 @@ async fn fill(
             }
             let name = format!("{content}.nzb");
             let target = nzb.join(&name);
-            let bytes = read_nzb(&data_dir.join("nzb").join(name), content)?;
-            write_synced(&target, &bytes)?;
-            drop(bytes);
-            read_nzb(&target, content)?;
+            let mut copy = create_new_private(&target)?;
+            stream_nzb(&data_dir.join("nzb").join(name), content, &mut copy)?;
+            copy.sync_all()?;
+            drop(copy);
+            stream_nzb(&target, content, io::sink())?;
             Ok(())
         })?;
         if created {

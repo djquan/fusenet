@@ -96,9 +96,8 @@ pub(super) fn stage(layout: &Layout, bytes: &[u8]) -> io::Result<StagedNzb> {
     Ok(staged)
 }
 
-/// Read a stored NZB without trusting the name or size of a file restored from disk.
-/// Blocking. Only the bytes that produced the job's id may reach the engine.
-pub(crate) fn read_nzb(path: &Path, content: JobId) -> io::Result<Vec<u8>> {
+/// Check the directory and file through the handles used to read the NZB.
+fn open_nzb(path: &Path) -> io::Result<(fs::File, usize)> {
     use crate::add::NZB_CAP;
     use rustix::fs::{Mode, OFlags, open, openat};
 
@@ -113,12 +112,44 @@ pub(crate) fn read_nzb(path: &Path, content: JobId) -> io::Result<Vec<u8>> {
     if !meta.is_file() || meta.len() > NZB_CAP as u64 {
         return Err(io::ErrorKind::InvalidData.into());
     }
-    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    Ok((file, meta.len() as usize))
+}
+
+/// Read a stored NZB without trusting the name or size of a file restored from disk.
+/// Blocking. Only the bytes that produced the job's id may reach the engine.
+pub(crate) fn read_nzb(path: &Path, content: JobId) -> io::Result<Vec<u8>> {
+    use crate::add::NZB_CAP;
+    let (file, size) = open_nzb(path)?;
+    let mut bytes = Vec::with_capacity(size);
     file.take(NZB_CAP as u64 + 1).read_to_end(&mut bytes)?;
     if bytes.len() > NZB_CAP || JobId::from_nzb_bytes(&bytes) != content {
         return Err(io::ErrorKind::InvalidData.into());
     }
     Ok(bytes)
+}
+
+/// Copy into an unpublished backup or a sink. The destination must be
+/// discarded on error, since only the final digest proves the content id.
+pub(crate) fn stream_nzb(path: &Path, content: JobId, mut out: impl Write) -> io::Result<()> {
+    use sha2::{Digest, Sha256};
+    let (file, size) = open_nzb(path)?;
+    let mut input = file.take(size as u64 + 1);
+    let mut digest = Sha256::new();
+    let mut buffer = [0; 32 * 1024];
+    loop {
+        let n = match input.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        digest.update(&buffer[..n]);
+        out.write_all(&buffer[..n])?;
+    }
+    if input.limit() != 1 || digest.finalize()[..] != content.as_bytes()[..] {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(())
 }
 
 /// Replace even an existing file: it may be a damaged copy from a restore.

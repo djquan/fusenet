@@ -8,7 +8,7 @@ use std::path::Path;
 
 use rusqlite::{Connection, OpenFlags, config::DbConfig};
 
-use crate::store::{SCHEMA_VERSION, inspect_queue, read_nzb};
+use crate::store::{SCHEMA_VERSION, inspect_queue, stream_nzb};
 
 /// What was present in the checked copy. No settings or identifiers leave the check.
 #[derive(Debug)]
@@ -140,7 +140,8 @@ pub fn verify(dir: &Path) -> Result<Verified, VerifyError> {
     let mut queued_nzbs = 0;
     let mut failure = Database;
     inspect_queue(&db, |content| {
-        read_nzb(&nzbs.join(format!("{content}.nzb")), content).inspect_err(|_| failure = Queue)?;
+        stream_nzb(&nzbs.join(format!("{content}.nzb")), content, io::sink())
+            .inspect_err(|_| failure = Queue)?;
         queued_nzbs += 1;
         Ok(())
     })
