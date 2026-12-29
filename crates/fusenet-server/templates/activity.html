@@ -1,7 +1,7 @@
 {% extends "app.html" %}
 {% block title %}Activity - {{ title }} - fusenet{% endblock %}
 {% block content %}
-<div class="page-head"><h1>Activity</h1><a class="btn btn--quiet" href="{{ chrome.base }}{{ back }}">{{ title }}</a></div>
+<div class="page-head"><h1>Activity</h1><a class="btn btn--quiet" translate="no" href="{{ chrome.base }}{{ back }}">{{ title }}</a></div>
 <section class="panel activity">
 <div class="panel-head"><h2>Next search</h2>
 {% if queued %}<span class="chip">Queued</span>{% else if due %}<span class="chip">Due</span>

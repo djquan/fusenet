@@ -39,12 +39,17 @@
     Copy: 'Copiar', Clear: 'Borrar', Test: 'Probar', Restart: 'Reiniciar', Filters: 'Filtros',
     'Media info': 'Información multimedia', 'Log out': 'Cerrar sesión',
     'Search similar': 'Buscar similares', 'Check availability': 'Comprobar disponibilidad',
-    'Only failures still unresolved after 5 min': 'Solo fallos sin resolver después de 5 min',
-    'Unresolved failures': 'Fallos sin resolver',
-    'Upgrade undone': 'Mejora deshecha',
-    Activity: 'Actividad', 'Next search': 'Próxima búsqueda', 'Search completed': 'Búsqueda completada',
-    'None scheduled': 'Sin programar', 'Release blocked': 'Publicación bloqueada', 'Download added': 'Descarga añadida',
-    'Automatic alternatives per movie or episode · 7 days': 'Alternativas automáticas por película o episodio · 7 días',
+    Activity: 'Actividad', 'Undo upgrade': 'Deshacer mejora', Restore: 'Restaurar',
+    'Library health': 'Estado de la biblioteca', Storage: 'Almacenamiento',
+    'Manage folders': 'Gestionar carpetas', 'Check files': 'Comprobar archivos',
+    'Check again': 'Volver a comprobar', 'All issues': 'Todos los problemas',
+    'Open title': 'Abrir título', 'Preview folder': 'Vista previa de la carpeta',
+    'Review leftovers': 'Revisar restos', 'Measure folders': 'Medir carpetas',
+    'News servers': 'Servidores de noticias', Previous: 'Anterior', Next: 'Siguiente',
+    Backups: 'Copias de seguridad', 'Browse backups': 'Ver copias de seguridad',
+    'All backups': 'Todas las copias', 'Verify and preview': 'Verificar y previsualizar',
+    'Restore and restart': 'Restaurar y reiniciar',
+    'Schedules, quotas and backups': 'Horarios, cuotas y copias de seguridad',
     'Back up now': 'Crear copia ahora', 'Run script again': 'Repetir script', Dismiss: 'Descartar',
     'Add server': 'Añadir servidor', 'Add indexer': 'Añadir indexador',
     'Add category': 'Añadir categoría', 'Add movie': 'Añadir película', 'Add series': 'Añadir serie',
@@ -52,7 +57,7 @@
     'Pause all': 'Pausar todo', 'Resume all': 'Reanudar todo', 'Skip to content': 'Ir al contenido',
     'Navigation and common actions only': 'Solo navegación y acciones frecuentes',
   }));
-  const controls = '.nav a, .places a, .tabs a, .skip, .btn:not([data-value]):not([data-grab-into]), #language-scope';
+  const controls = '.nav a, .places a, .tabs a, .skip, .btn:not([data-value],[data-grab-into],[translate=no]), #language-scope';
   const originals = new WeakMap();
   const translate = (element) => {
     for (const node of element.childNodes) {
