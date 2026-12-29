@@ -467,8 +467,8 @@ pub struct Job {
     pub look: &'static str,
     /// Why it stands still, when the Queue says why.
     pub note: String,
-    /// The page that lists it.
-    page: &'static str,
+    /// Whether History now lists the job.
+    finished: bool,
 }
 
 /// The jobs that fetch the episodes of a page.
@@ -479,7 +479,7 @@ impl Job {
         word: "Queued",
         look: "wait",
         note: String::new(),
-        page: "/queue",
+        finished: false,
     };
 
     /// The job `id` as `queue` lists it. A job the queue does not have yet is `Queued`.
@@ -500,17 +500,21 @@ impl Job {
                 note if note.is_empty() && waits_for_a_resume => "queue paused".to_owned(),
                 note => note,
             },
-            page: "/queue",
+            finished: false,
         }
     }
 
     /// The row of the job `id` on the page that lists it.
-    fn row(&self, id: &NzoId) -> String {
-        format!("{}#job-{id}", self.page)
+    pub(in crate::http::ui) fn row(&self, id: &NzoId) -> String {
+        if self.finished {
+            crate::http::ui::history::job_link(id)
+        } else {
+            format!("/queue#job-{id}")
+        }
     }
 
     /// Why it stands still, when the Queue says why.
-    fn notes(&self) -> Vec<Note> {
+    pub(in crate::http::ui) fn notes(&self) -> Vec<Note> {
         (!self.note.is_empty())
             .then(|| Note::plain(self.note.clone()))
             .into_iter()
@@ -523,13 +527,13 @@ impl Job {
             word: if failed { "Failed" } else { "Completed" },
             look: if failed { "bad" } else { "post" },
             note: String::new(),
-            page: "/history",
+            finished: true,
         }
     }
 }
 
 /// The job `id` of `jobs`. One that no page lists yet is queued.
-fn job_of(jobs: &Jobs, id: &NzoId) -> Job {
+pub(in crate::http::ui) fn job_of(jobs: &Jobs, id: &NzoId) -> Job {
     jobs.get(id).cloned().unwrap_or(Job::QUEUED)
 }
 
@@ -600,7 +604,7 @@ impl Note {
 /// The row in History of a settled grab's job, while it is there.
 fn history_row(last: &SettledGrab) -> Option<String> {
     last.in_history
-        .then(|| format!("/history#job-{}", last.nzo_id))
+        .then(|| crate::http::ui::history::job_link(&last.nzo_id))
 }
 
 /// Why a release was blocked, in History's words when its job failed (D24).
@@ -1700,7 +1704,7 @@ mod tests {
                     word: "Downloading",
                     look: "run",
                     note: "queue paused".to_owned(),
-                    page: "/queue",
+                    finished: false,
                 },
             ),
             (done.clone(), Job::over(false)),
@@ -1714,7 +1718,7 @@ mod tests {
         assert_eq!(seen.word, "Completed");
         assert_eq!(
             seen.job.as_deref(),
-            Some("/history#job-SABnzbd_nzo_bbbbbbbb")
+            Some("/history?job=SABnzbd_nzo_bbbbbbbb#job-SABnzbd_nzo_bbbbbbbb")
         );
         assert_eq!(Job::over(true).word, "Failed");
         let unlisted = at(job("SABnzbd_nzo_cccccccc"));
@@ -1772,7 +1776,7 @@ mod tests {
         );
         let why = Note {
             text: "no video for S01E08".to_owned(),
-            href: Some("/history#job-SABnzbd_nzo_cccccccc".to_owned()),
+            href: Some("/history?job=SABnzbd_nzo_cccccccc#job-SABnzbd_nzo_cccccccc".to_owned()),
             at: None,
         };
         let not_found = Note {
@@ -1825,7 +1829,7 @@ mod tests {
         let seen = shown(&have, Some(&imported), Some(SearchNote::NothingFound));
         assert_eq!(
             seen.job.as_deref(),
-            Some("/history#job-SABnzbd_nzo_cccccccc")
+            Some("/history?job=SABnzbd_nzo_cccccccc#job-SABnzbd_nzo_cccccccc")
         );
         assert_eq!(seen.notes, []);
         let pruned = settled(GrabOutcome::Imported, false);

@@ -51,6 +51,7 @@ pub struct Live {
     pub bar: Option<u16>,
     pub percent: String,
     pub speed: String,
+    pub missing: String,
     pub left: String,
 }
 
@@ -66,6 +67,7 @@ impl Download {
                 bar: row.bar(),
                 percent: row.percent(),
                 speed: row.speed_text(),
+                missing: row.missing_text(),
                 left: row.eta_text(),
             }),
         }
@@ -85,7 +87,7 @@ impl Download {
             name: row.name.clone(),
             status,
             look,
-            path: format!("/history#job-{}", row.nzo_id),
+            path: crate::http::ui::history::job_link(&row.nzo_id),
             live: None,
         })
     }

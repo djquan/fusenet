@@ -1017,6 +1017,19 @@ fn render() -> String {
     job_warning_cases(&mut list);
     check_cases(&mut list);
     serve_cases(&mut list);
+    list.section("backup verify");
+    use fusenet_server::backup::VerifyError;
+    for error in [
+        VerifyError::Incomplete,
+        VerifyError::Settings,
+        VerifyError::Database,
+        VerifyError::Newer,
+        VerifyError::Queue,
+        VerifyError::Checksum,
+    ] {
+        let failure = crate::backup::failure(error);
+        list.failure(failure.kind, &failure);
+    }
     list.failure("a panic", &Failure::panic());
     let _ = std::fs::remove_dir_all(&list.scratch);
     list.finish()

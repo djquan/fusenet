@@ -70,6 +70,40 @@ fn read(v: &Visit, fields: &[(String, String)]) -> Option<Plan> {
     Some(plan)
 }
 
+/// The operator may navigate away after pressing the button. Finish the copy
+/// even if the request disappears while SQLite is writing the database.
+pub(super) async fn backup(visit: &Visit) -> Response<Body> {
+    let app = visit.app.clone();
+    let result = tokio::spawn(async move {
+        let Some(_guard) = app.try_manual_backup() else {
+            return String::from("Backup already running");
+        };
+        let startup = app.startup();
+        match crate::backup::create(
+            app.store(),
+            &startup.data_dir,
+            &startup.config_path,
+            Timestamp::now(),
+        )
+        .await
+        {
+            Ok(dir) => {
+                // The generated basename contains only a version, timestamp and counter.
+                let name = dir.file_name().unwrap_or_default().to_string_lossy();
+                tracing::info!(%name, "a backup was made from Schedules");
+                format!("Saved · backups/{name}")
+            }
+            Err(error) => {
+                tracing::warn!(%error, "the backup from Schedules failed");
+                String::from("Backup failed")
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| String::from("Backup failed"));
+    reply::message(StatusCode::OK, result)
+}
+
 pub(super) async fn run(
     v: &Visit,
     chrome: &Chrome,

@@ -65,6 +65,19 @@ check "Home: Ordinary Comets is at home within 7 days" part_has coming 'Ordinary
 check "Home: an episode and a movie are wanted" part_has wanted '1 episode.*1 movie'
 check "Home: the Tablet needs attention" wait_until 120 part_has attention 'Tablet: The user key is not valid'
 
+# Follow the actual link so this also catches a query that lost the film's year.
+check "Home offers recovery for the failed copy of The Long Field" \
+  part_has attention 'The[. ]Long[. ]Field.*Retry.*Search similar.*Dismiss'
+similar_films() {
+  local link results
+  link=$(part attention | grep -o 'href="/search?[^"]*The+Long+Field+2021[^"]*">Search similar' \
+    | cut -d '"' -f2 | sed -e 's/&#38;/\&/g' -e 's/&amp;/\&/g') || return 1
+  [[ $link == /search\?*'&cat=2000' ]] || return 1
+  results=$(curl -fsS -m 30 -b "$jar" -H 'HX-Request: true' "$url$link") || return 1
+  [[ $results == *The.Long.Field.2021.1080p* && $results == *The.Long.Field.2021.2160p* ]]
+}
+check "Search similar lists both replacements for The Long Field" similar_films
+
 # --- shows
 check "/series lists Night Harbor" page_has /series 'Night Harbor'
 check "/series lists The Quiet Coast" page_has /series 'The Quiet Coast'

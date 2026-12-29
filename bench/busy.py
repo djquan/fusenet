@@ -440,8 +440,8 @@ def main():
     fakes = pages.Fakes(args.examples, args.scratch)
     apps = []
     try:
-        for number, (label, binary) in enumerate(builds.items()):
-            apps.append(Busy(label, binary, args.scratch / label, 18311 + number, fakes))
+        for port, (label, binary) in zip(pages.ports(len(builds)), builds.items(), strict=True):
+            apps.append(Busy(label, binary, args.scratch / label, port, fakes))
         prepare_stores(apps)
         for name, part in (("posts", part_posts), ("pages", part_pages),
                            ("idle", part_idle)):

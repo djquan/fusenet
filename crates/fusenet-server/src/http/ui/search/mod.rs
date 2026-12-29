@@ -41,6 +41,7 @@ use fusenet_newznab::{STANDARD_CATEGORIES, category_name};
 use fusenet_tv::movie;
 
 use super::queue::model::QueueState;
+use super::watched::Watched;
 use super::{Chrome, Visit, fmt};
 use crate::add::choice::grab_category;
 use crate::collect::offers::offers;
@@ -55,6 +56,20 @@ use crate::store::{LibraryPick, ReleaseMark, ReleaseRow, Standing};
 use form::{Asked, PAGE_SIZE, Typed};
 use order::{Column, WINDOW};
 use sources::{MAX_COPIES, Sources, Whose};
+
+/// Open a comparison only when a real watch still owns this job. Its local id
+/// selects the profile on the results page and is never part of the indexer query.
+pub(super) fn compare_similar(query: &mut String, watched: &Watched) {
+    if query.is_empty() {
+        return;
+    }
+    let target = match watched {
+        Watched::Show(show) => Whose::Show(show.series),
+        Watched::Movie(movie) => Whose::Movie(movie.movie),
+    };
+    query.push_str("&compare=");
+    query.push_str(&target.to_string());
+}
 use view::{
     CategoryGroup, CategoryOption, Choice, CopyRow, Failed, FormView, Found, Head, Into, Mark,
     Note, Outcome, Pending, ResultRow, Sentence,

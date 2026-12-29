@@ -37,6 +37,8 @@
     Details: 'Detalles', Keep: 'Conservar', Replace: 'Reemplazar', Grab: 'Descargar',
     Copy: 'Copiar', Clear: 'Borrar', Test: 'Probar', Restart: 'Reiniciar', Filters: 'Filtros',
     'Media info': 'Información multimedia', 'Log out': 'Cerrar sesión',
+    'Search similar': 'Buscar similares', 'Check availability': 'Comprobar disponibilidad',
+    'Back up now': 'Crear copia ahora', 'Run script again': 'Repetir script', Dismiss: 'Descartar',
     'Add server': 'Añadir servidor', 'Add indexer': 'Añadir indexador',
     'Add category': 'Añadir categoría', 'Add movie': 'Añadir película', 'Add series': 'Añadir serie',
     'Test connection': 'Probar conexión', 'Reload config': 'Recargar configuración',
@@ -448,6 +450,12 @@
   const openMenu = (button) => {
     menuRow = button.closest('li');
     button.setAttribute('aria-expanded', 'true');
+    const similar = menu.querySelector('a[data-similar]');
+    if (similar) {
+      similar.hidden = !button.dataset.similar;
+      if (similar.hidden) similar.removeAttribute('href');
+      else similar.href = `${base}/search?${button.dataset.similar}`;
+    }
     for (const part of menu.querySelectorAll('[data-move]')) part.hidden = button.dataset.move !== 'true';
     for (const part of menu.querySelectorAll('[data-for]')) part.hidden = part.dataset.for !== button.dataset.kind;
     for (const item of menu.querySelectorAll('[data-group]')) {
@@ -475,15 +483,49 @@
     }
   });
 
+  // Only an explicit dialog request reads a saved password. A later click or
+  // navigation supersedes one still waiting for the server.
+  let pendingPassword;
+  document.addEventListener('click', () => pendingPassword?.abort(), true);
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') pendingPassword?.abort();
+  });
+  const loadPassword = async (area, row) => {
+    pendingPassword?.abort();
+    const request = new AbortController();
+    pendingPassword = request;
+    try {
+      const answer = await fetch(`${base}/${area}/${row.id.slice(4)}/password`, {
+        method: 'POST', cache: 'no-store', mode: 'same-origin', redirect: 'error',
+        headers: { ...JSON.parse(body.getAttribute('hx-headers')), 'HX-Request': 'true' },
+        signal: request.signal,
+      });
+      if (!answer.ok) {
+        if (answer.status === 401) location.reload();
+        else say(`The server answered ${answer.status}.`);
+        return;
+      }
+      const { password } = await answer.json();
+      if (!request.signal.aborted && document.getElementById(row.id)) return password;
+    } catch {
+      if (!request.signal.aborted) say('The server did not answer. Check that fusenet is running.');
+    } finally {
+      if (pendingPassword === request) pendingPassword = null;
+    }
+  };
+
   // The dialog that renames a job and sets its password: its form posts for the row it was opened
   // from, and the answer replaces the row. The password goes only when it was changed, so a job
   // keeps every password it has, not only the first the dialog shows.
   const editJob = document.getElementById('edit-job');
-  const openEdit = (row) => {
+  let originalPassword = '';
+  const openEdit = async (row) => {
+    const password = row.querySelector('[data-has-password]') ? await loadPassword('queue', row) : '';
+    if (password === undefined) return;
     editJob.dataset.row = row.id;
-    editJob.dataset.password = row.querySelector('[data-menu]')?.dataset.password ?? '';
-    document.getElementById('edit-name').value = row.querySelector('[data-f="name"]')?.textContent ?? '';
-    document.getElementById('edit-password').value = editJob.dataset.password;
+    originalPassword = password;
+    document.getElementById('edit-name').value = document.getElementById(row.id).querySelector('[data-f="name"]')?.textContent ?? '';
+    document.getElementById('edit-password').value = password;
     editJob.showModal();
     document.getElementById('edit-name').select();
   };
@@ -496,7 +538,7 @@
     if (row) {
       const values = { name: document.getElementById('edit-name').value };
       const password = document.getElementById('edit-password').value;
-      if (password !== editJob.dataset.password) values.password = password;
+      if (password !== originalPassword) values.password = password;
       act(`${base}/queue/${row.id.slice(4)}/rename`, null, row, null, values);
     }
     editJob.close();
@@ -504,11 +546,14 @@
 
   // The same for a failed job of History that is retried with a password.
   const retryJob = document.getElementById('retry-job');
-  const openRetry = (button) => {
-    retryJob.dataset.row = button.closest('li').id;
+  const openRetry = async (button) => {
+    const row = button.closest('li');
+    const tried = button.hasAttribute('data-has-password') ? await loadPassword('history', row) : '';
+    if (tried === undefined) return;
+    retryJob.dataset.row = row.id;
     document.getElementById('retry-title').textContent = button.getAttribute('aria-label');
     const password = document.getElementById('retry-password');
-    password.value = button.dataset.retryPassword;
+    password.value = tried;
     retryJob.showModal();
     password.select();
   };
@@ -522,6 +567,58 @@
       act(`${base}/history/${row.id.slice(4)}/retry`, null, row, null, { password: document.getElementById('retry-password').value });
     }
     retryJob.close();
+  });
+
+  const forgetPassword = (dialog) => {
+    if (!dialog) return;
+    dialog.querySelector('[name=password]').value = '';
+    originalPassword = '';
+  };
+  for (const dialog of [editJob, retryJob]) {
+    dialog?.addEventListener('close', () => forgetPassword(dialog));
+  }
+  window.addEventListener('pagehide', () => {
+    pendingPassword?.abort();
+    for (const dialog of [editJob, retryJob]) {
+      if (dialog?.open) dialog.close();
+      forgetPassword(dialog);
+    }
+  });
+
+  body.addEventListener('click', async (event) => {
+    const button = event.target.closest('button[data-check-availability]');
+    if (!button || button.disabled) return;
+    const row = button.closest('li.entry');
+    const result = row.querySelector('[data-sample]');
+    button.disabled = true;
+    result.textContent = 'Checking sample…';
+    try {
+      const response = await fetch(`${base}/history/${row.id.slice(4)}/availability`, {
+        method: 'POST', cache: 'no-store', mode: 'same-origin', redirect: 'error',
+        headers: { ...JSON.parse(body.getAttribute('hx-headers')), 'HX-Request': 'true' },
+      });
+      if (!response.ok) {
+        if (response.status === 401) location.reload();
+        const reason = {
+          404: 'NZB unavailable',
+          409: 'Check when downloads are idle',
+          422: 'No articles to check',
+          429: 'Another check is running',
+          503: 'No news servers available',
+        };
+        result.textContent = reason[response.status] ?? 'Check unavailable';
+        return;
+      }
+      const { sampled, available, missing, unknown } = await response.json();
+      const parts = [`Sample · ${available} of ${sampled} available`];
+      if (missing) parts.push(`${missing} missing`);
+      if (unknown) parts.push(`${unknown} unknown`);
+      result.textContent = parts.join(' · ');
+    } catch {
+      result.textContent = 'Check unavailable';
+    } finally {
+      button.disabled = false;
+    }
   });
 
   // The row button of a job whose archive needs a password opens the same dialog.
@@ -1049,9 +1146,9 @@
     });
     // A question names the jobs it is about: three at most, then how many more.
     const named = (ids) => {
-      const names = ids.map((id) => document.querySelector(`#job-${id} [data-f="name"]`)?.textContent ?? id);
-      const shown = names.slice(0, 3);
-      if (names.length > 3) return `${shown.join(', ')} and ${names.length - 3} more`;
+      const shown = ids.slice(0, 3).map((id) =>
+        document.getElementById(`job-${id}`)?.querySelector('[data-f="name"]')?.textContent ?? id);
+      if (ids.length > 3) return `${shown.join(', ')} and ${ids.length - 3} more`;
       if (shown.length === 1) return shown[0];
       return `${shown.slice(0, -1).join(', ')} and ${shown[shown.length - 1]}`;
     };
@@ -1061,6 +1158,11 @@
       const what = button.dataset.bulk;
       if (what === 'clear') {
         clear();
+        return;
+      }
+      const limit = Number(bar.dataset.limit);
+      if (picked.size > limit) {
+        say(`Select at most ${limit.toLocaleString('en-US')} jobs.`);
         return;
       }
       const ids = [...picked];
@@ -1210,6 +1312,15 @@
   };
   const nameRow = () => {
     const id = location.hash.slice(1);
+    // Earlier releases linked to History with just a fragment. Recover the
+    // page and archive tab once, even if that job has since been removed.
+    if (document.getElementById('history') && /^job-SABnzbd_nzo_[a-z0-9_]{8}$/.test(id)
+        && !location.search) {
+      const panel = document.getElementById(id)?.querySelector('.entry-panel');
+      if (panel) panel.open = true;
+      else location.replace(`${base}/history?job=${id.slice(4)}#${id}`);
+      return;
+    }
     named = id && !history.state?.told ? { id } : null;
     goToNamed();
   };
@@ -1359,23 +1470,44 @@
     });
   }
 
-  // A filter that changes the address in place (History, Add show) is a step of the browser's
-  // history. htmx keeps no copy of the page, whose rows hold passwords: Back and Forward load it
-  // again, and it goes to where it was left, which the browser forgets when the list it leaves is
-  // the shorter one.
-  const stored = (key) => JSON.parse(sessionStorage.getItem(key) ?? 'null');
-  body.addEventListener('htmx:beforeHistorySave', (event) => {
-    sessionStorage.setItem('places', JSON.stringify({ ...stored('places'), [event.detail.path]: seenAt }));
-  });
-  window.addEventListener('popstate', (event) => {
-    if (event.state?.htmx) sessionStorage.setItem('returning', 'true');
-  });
-  if (stored('returning')) {
-    sessionStorage.removeItem('returning');
-    history.scrollRestoration = 'manual';
-    scrollTo({ top: stored('places')?.[location.pathname + location.search] ?? 0, behavior: 'instant' });
-    // Not before: the browser puts its own place back as late as the end of the load.
-    window.addEventListener('pagehide', () => { history.scrollRestoration = 'auto'; });
+  // Back and Forward reload filtered pages. Remember only opaque history
+  // entry keys and scroll offsets, never the filter or the page contents.
+  const positions = `fusenet.positions:${base}`;
+  const returning = `fusenet.returning:${base}`;
+  let entry;
+  const entered = () => {
+    entry = window.navigation?.currentEntry?.key;
+    // htmx writes this path even with historyCacheSize=0. Without it htmx
+    // uses the current URL, which is enough when the page always reloads.
+    try { sessionStorage.removeItem('htmx-current-path-for-history'); } catch { /* optional */ }
+  };
+  entered();
+  body.addEventListener('htmx:pushedIntoHistory', entered);
+  body.addEventListener('htmx:replacedInHistory', entered);
+  if (entry) {
+    let places = new Map();
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(positions));
+      if (Array.isArray(saved)) places = new Map(saved.slice(-64));
+      const back = sessionStorage.getItem(returning);
+      sessionStorage.removeItem(returning);
+      const top = places.get(entry);
+      if (entry === back && Number.isFinite(top)) {
+        history.scrollRestoration = 'manual';
+        scrollTo({ top, behavior: 'instant' });
+        window.addEventListener('pagehide', () => { history.scrollRestoration = 'auto'; });
+      }
+    } catch { /* Let the browser restore the page when storage is unavailable. */ }
+    body.addEventListener('htmx:beforeHistorySave', () => {
+      places.delete(entry);
+      places.set(entry, seenAt);
+      if (places.size > 64) places.delete(places.keys().next().value);
+      try { sessionStorage.setItem(positions, JSON.stringify([...places])); } catch { /* optional */ }
+    });
+    window.addEventListener('popstate', (event) => {
+      if (!event.state?.htmx) return;
+      try { sessionStorage.setItem(returning, window.navigation.currentEntry.key); } catch { /* optional */ }
+    });
   }
 
   // Keep the selected tab in view when the strip changes width. Scrolling it by hand
@@ -1422,7 +1554,7 @@
       for (const field of ['speed', 'left', 'size_left', 'free', 'limit']) write(readouts, field, numbers[field]);
       retitle();
     }
-    for (const [id, permille, percent, done, speed, eta] of numbers.rows) {
+    for (const [id, permille, percent, done, speed, eta, missing = ''] of numbers.rows) {
       const row = document.getElementById(`job-${id}`);
       if (!row) continue;
       const bar = row.querySelector('[data-f="bar"]');
@@ -1432,6 +1564,7 @@
       write(row, 'done', done);
       write(row, 'speed', speed);
       write(row, 'eta', eta);
+      write(row, 'missing', missing);
       row.querySelector('.job-meters')?.classList.toggle('fixed-lines', !eta.includes(' '));
     }
   };
@@ -1813,13 +1946,14 @@
   if (!document.querySelector('.seasons')) return;
   const all = () => document.querySelectorAll('.seasons > .season');
   const fold = (left) => {
-    for (const season of all()) if (season.id in left) season.open = left[season.id];
+    for (const season of all()) if (typeof left[season.id] === 'boolean') season.open = left[season.id];
   };
 
   const key = `folds ${location.pathname}`;
   let chosen = {};
   try {
-    chosen = JSON.parse(sessionStorage.getItem(key)) ?? {};
+    const saved = JSON.parse(sessionStorage.getItem(key));
+    if (saved && typeof saved === 'object' && !Array.isArray(saved)) chosen = saved;
   } catch { /* no storage: a reload has the folds of the page */ }
   document.addEventListener('click', (event) => {
     const head = event.target.closest('.season-head');
@@ -1897,6 +2031,11 @@
   };
   fold(chosen);
   if (performance.getEntriesByType('navigation')[0]?.type === 'navigate') goToNamed();
-  else if (document.querySelector(absent)) left = JSON.parse(sessionStorage.getItem(place));
+  else if (document.querySelector(absent)) {
+    try {
+      const top = JSON.parse(sessionStorage.getItem(place));
+      if (Number.isFinite(top)) left = top;
+    } catch { /* Leave the native scroll position alone. */ }
+  }
   window.addEventListener('hashchange', goToNamed);
 })();

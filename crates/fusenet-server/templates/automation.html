@@ -39,6 +39,10 @@
 <label>Time · UTC<input type="time" name="backup" value="{{ plan.backup }}"></label>
 <label>Copies to keep<input type="number" id="keep" name="keep" min="1" max="365" required value="{{ plan.copies() }}"></label>
 </div>
+<div class="actions">
+<button type="button" class="btn" data-backup-now hx-post="{{ chrome.base }}/settings/downloads/backup" hx-params="none" hx-target="#backup-result" hx-disabled-elt="this">Back up now</button>
+<span id="backup-result" role="status"></span>
+</div>
 {% if let Some(day) = last_backup %}<p class="hint">Last backup · {{ day }} UTC</p>{% endif %}
 </fieldset>
 <p class="actions"><button type="submit" class="btn btn--primary" data-busy="Saving…">Save</button></p>

@@ -15,6 +15,8 @@
 //! NZB left out the size of any of its articles, that size is a guess, so the volume counts
 //! for as many blocks as any loss needs.
 
+use std::collections::HashSet;
+
 use fusenet_nzb::{FileKind, Nzb};
 
 use crate::options::PostProcess;
@@ -34,12 +36,11 @@ pub(super) enum Loss {
 }
 
 /// The slices a set file loses to `ranges`, each slice counted once.
-fn slices_in(ranges: &[(u64, u64)], slice_size: u64) -> u64 {
+fn slices_in(ranges: &mut [(u64, u64)], slice_size: u64) -> u64 {
     let mut counted_through: Option<u64> = None;
     let mut slices = 0;
-    let mut ordered = ranges.to_vec();
-    ordered.sort_unstable();
-    for (start, end) in ordered {
+    ranges.sort_unstable();
+    for &(start, end) in ranges.iter() {
         if end <= start {
             continue;
         }
@@ -56,6 +57,8 @@ fn slices_in(ranges: &[(u64, u64)], slice_size: u64) -> u64 {
 /// The running count of lost slices against recovery blocks on offer.
 pub(super) struct FailFast {
     enabled: bool,
+    /// Another file of the post can supply what a missing one of that name did not.
+    ambiguous: HashSet<String>,
     available: u32,
     /// The NZB's sizes of the volumes whose names do not say how many blocks they hold, or
     /// `None` for one whose size the NZB guessed at.
@@ -86,8 +89,20 @@ impl FailFast {
                 FileKind::Par2Index | FileKind::Payload => {}
             }
         }
+        let enabled = matches!(mode, PostProcess::Repair | PostProcess::Unpack)
+            && (available > 0 || !uncounted.is_empty());
+        let mut ambiguous = HashSet::new();
+        if enabled {
+            let mut seen = HashSet::new();
+            for name in nzb.files.iter().filter_map(|file| file.name_guess.as_ref()) {
+                if !seen.insert(name) {
+                    ambiguous.insert(name.clone());
+                }
+            }
+        }
         Self {
-            enabled: matches!(mode, PostProcess::Repair | PostProcess::Unpack),
+            enabled,
+            ambiguous,
             available,
             uncounted,
             index: None,
@@ -96,16 +111,29 @@ impl FailFast {
         }
     }
 
+    /// Without a possible verdict the scheduler can skip collecting names and holes.
+    pub(super) fn enabled(&self) -> bool {
+        self.enabled
+    }
+
     /// The index the caller read. Returns `(needed, available)` if repair cannot work.
     pub(super) fn index_read(&mut self, index: IndexFacts) -> Option<(u32, u32)> {
+        if !self.enabled {
+            return None;
+        }
         for bytes in std::mem::take(&mut self.uncounted) {
             self.available = self.available.saturating_add(
                 bytes.map_or(u32::MAX, |bytes| blocks_at_most(bytes, index.slice_size)),
             );
         }
+        if self.available == 0 || self.available == u32::MAX {
+            self.enabled = false;
+            self.waiting = Vec::new();
+            return None;
+        }
         self.index = Some(index);
         for loss in std::mem::take(&mut self.waiting) {
-            self.count(&loss);
+            self.count(loss);
         }
         self.verdict()
     }
@@ -117,35 +145,35 @@ impl FailFast {
             return None;
         }
         if self.index.is_some() {
-            self.count(&loss);
+            self.count(loss);
         } else {
             self.waiting.push(loss);
         }
         self.verdict()
     }
 
-    fn count(&mut self, loss: &Loss) {
-        let Some(index) = &self.index else {
+    fn count(&mut self, loss: Loss) {
+        let Some(index) = &mut self.index else {
             return;
         };
-        let (name, size, whole) = match loss {
-            Loss::Whole { name } => (name, None, true),
-            Loss::Holes { name, size, .. } => (name, Some(*size), false),
+        let (name, holes) = match loss {
+            Loss::Whole { name } => (name, None),
+            Loss::Holes { name, size, ranges } => (name, Some((size, ranges))),
         };
-        let Some(&(_, length)) = index
-            .files
-            .iter()
-            .find(|(set_name, length)| set_name == name && size.is_none_or(|size| size == *length))
-        else {
+        let Some(Some(length)) = index.files.get(&name).copied() else {
             return;
         };
-        self.needed += if whole {
-            length.div_ceil(index.slice_size)
-        } else if let Loss::Holes { ranges, .. } = loss {
-            slices_in(ranges, index.slice_size)
-        } else {
-            0
+        if self.ambiguous.contains(&name) {
+            return;
+        }
+        let lost = match holes {
+            Some((size, _)) if size != length => return,
+            Some((_, mut ranges)) => slices_in(&mut ranges, index.slice_size),
+            None => length.div_ceil(index.slice_size),
         };
+        // A second report of the same name cannot prove a second loss of these slices.
+        index.files.remove(&name);
+        self.needed = self.needed.saturating_add(lost);
     }
 
     /// A post with no recovery blocks is left to post-processing, which says what is missing.
@@ -162,7 +190,11 @@ mod tests {
     fn index() -> IndexFacts {
         IndexFacts {
             slice_size: 8_000,
-            files: vec![("a.bin".into(), 150_000), ("b.bin".into(), 70_000)],
+            files: [
+                ("a.bin".into(), Some(150_000)),
+                ("b.bin".into(), Some(70_000)),
+            ]
+            .into(),
         }
     }
 
@@ -180,16 +212,22 @@ mod tests {
 
     #[test]
     fn slices_are_counted_once_however_many_holes_touch_them() {
-        assert_eq!(slices_in(&[(20_000, 30_000)], 8_000), 2);
-        assert_eq!(slices_in(&[(16_000, 16_001)], 8_000), 1);
-        assert_eq!(slices_in(&[(7_999, 8_001)], 8_000), 2);
+        assert_eq!(slices_in(&mut [(20_000, 30_000)], 8_000), 2);
+        assert_eq!(slices_in(&mut [(16_000, 16_001)], 8_000), 1);
+        assert_eq!(slices_in(&mut [(7_999, 8_001)], 8_000), 2);
         assert_eq!(
-            slices_in(&[(100, 200), (300, 400), (7_000, 7_100)], 8_000),
+            slices_in(&mut [(100, 200), (300, 400), (7_000, 7_100)], 8_000),
             1
         );
-        assert_eq!(slices_in(&[(20_000, 30_000), (30_000, 40_000)], 8_000), 3);
-        assert_eq!(slices_in(&[(24_000, 32_000), (20_000, 30_000)], 8_000), 2);
-        assert_eq!(slices_in(&[(5, 5)], 8_000), 0);
+        assert_eq!(
+            slices_in(&mut [(20_000, 30_000), (30_000, 40_000)], 8_000),
+            3
+        );
+        assert_eq!(
+            slices_in(&mut [(24_000, 32_000), (20_000, 30_000)], 8_000),
+            2
+        );
+        assert_eq!(slices_in(&mut [(5, 5)], 8_000), 0);
     }
 
     #[test]
@@ -280,7 +318,7 @@ mod tests {
     fn a_volume_whose_name_gives_no_count_and_whose_nzb_size_is_a_guess_could_hold_enough() {
         let index = IndexFacts {
             slice_size: 1_000_000,
-            files: vec![("a.bin".into(), 30_000_000)],
+            files: [("a.bin".into(), Some(30_000_000))].into(),
         };
         let segment = |number: u32, bytes: Option<u64>| {
             let bytes = bytes.map_or_else(String::new, |bytes| format!(" bytes=\"{bytes}\""));
@@ -320,6 +358,43 @@ mod tests {
     }
 
     #[test]
+    fn a_second_copy_of_a_file_may_cover_the_one_that_was_lost() {
+        let mut post = nzb(&[1]);
+        for _ in 0..2 {
+            let mut payload = post.files[0].clone();
+            payload.name_guess = Some("a.bin".into());
+            payload.kind = FileKind::Payload;
+            post.files.push(payload);
+        }
+        let mut fast = FailFast::new(&post, PostProcess::Repair);
+        fast.index_read(index());
+        assert_eq!(
+            fast.lost(Loss::Whole {
+                name: "a.bin".into()
+            }),
+            None
+        );
+        assert_eq!(
+            fast.lost(Loss::Whole {
+                name: "b.bin".into()
+            }),
+            Some((9, 1))
+        );
+    }
+
+    #[test]
+    fn a_set_file_can_only_spend_its_repair_budget_once() {
+        let mut fast = FailFast::new(&nzb(&[20]), PostProcess::Repair);
+        for _ in 0..2 {
+            fast.lost(Loss::Whole {
+                name: "a.bin".into(),
+            });
+        }
+        assert_eq!(fast.index_read(index()), None);
+        assert_eq!(fast.needed, 19);
+    }
+
+    #[test]
     fn jobs_that_do_not_repair_never_fail_fast() {
         for mode in [PostProcess::DownloadOnly, PostProcess::Verify] {
             let mut fast = FailFast::new(&nzb(&[1]), mode);
@@ -336,6 +411,13 @@ mod tests {
         )
         .unwrap();
         let mut no_volumes = FailFast::new(&payload_only, PostProcess::Unpack);
+        no_volumes.lost(Loss::Whole {
+            name: "a.bin".into(),
+        });
+        assert!(
+            no_volumes.waiting.is_empty(),
+            "without volumes, no index can give a verdict"
+        );
         assert_eq!(no_volumes.index_read(index()), None);
         assert_eq!(
             no_volumes.lost(Loss::Whole {

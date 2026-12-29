@@ -4,6 +4,42 @@
 
 This version uses database schema 34. After the upgrade, older unarchived failures can appear in **Needs attention** even if you already viewed History. On the first start with an older, populated database, the server saves a copy of the database and its settings under `backups/` in the data directory before it migrates. The startup log gives the backup path. Protect these copies because they can contain credentials. Use a real directory for `backups/`. If that path is a symlink, backups and upgrades stop before writing through it.
 
+## Make and check a backup
+
+Open **Settings → Downloads → Schedules, quotas and backups** and select **Back up now**.
+The result names a directory under `backups/` in the data folder. The button copies the
+saved settings. It leaves unsaved edits on screen and the daily schedule unchanged.
+Manual backups stay outside daily rotation. Both `config.toml` and `secrets.toml`
+must fit within 16 MiB each, the same limit used when loading them.
+Copy the whole directory to another disk and protect it like the live credentials.
+
+To check the copy, use a completed directory with no process writing to it.
+
+```sh
+fusenet backup verify /mnt/backups/fusenet-0.1.0-2027.01.15_08.00.00
+```
+
+The check reads the settings, optional local secrets, SQLite database and each distinct
+queued NZB. It checks the database for the tables, columns, views, indexes and
+triggers expected at the saved version, then checks SQLite integrity, foreign keys
+and the content ID of every queued file. It leaves the copy untouched.
+
+New manual and scheduled backups include `SHA256SUMS`. It covers `config.toml`,
+`fusenet.db` and `secrets.toml` when present. Verify the copy before editing paths
+or starting the server. Even a valid edit changes the checksum. If a checksum
+fails, compare the copy with the original or use a different backup.
+
+Use `--json` for a script. Exit 0 means the checks passed and exit 2 means the
+copy could not be verified. If `SHA256SUMS` is missing, the older checks still
+run and the report says `"checksums": false`. In that case a missing optional
+secrets file can go unnoticed. For new backups, look for both `"valid": true`
+and `"checksums": true`.
+
+The check cannot confirm that the credentials work or prove a backup came
+from a trusted source. Keep the matching external secrets,
+media, unfinished downloads and history NZBs separately. For pre-upgrade snapshots,
+follow the file list below.
+
 ## Restore a backup
 
 For a rollback, choose the snapshot taken immediately before the upgrade. A backup made by the newer version can already contain a schema the older version cannot read.
@@ -13,9 +49,11 @@ Fusenet needs the configured settings file to make a backup. If `secrets.toml` i
 | Backup | How to recognize a complete set in `backups/` |
 | --- | --- |
 | Before a database upgrade | Files with the same prefix, such as `fusenet-v32-1798175419.config.toml`, optional `.secrets.toml` and `.db`. The number after `v` is the old schema version. Fusenet writes the database last. |
-| Scheduled or requested through the API | A directory named for the Fusenet version and UTC time. It contains `fusenet.db`, `nzb/` when queued jobs have NZBs, optional `secrets.toml` and `config.toml`. Fusenet writes the configuration last. |
+| Scheduled, **Back up now** or API | A directory named for the Fusenet version and UTC time. It contains `fusenet.db`, `nzb/` when queued jobs have NZBs, optional `secrets.toml` and `config.toml`. New backups also contain `SHA256SUMS`. Fusenet publishes `config.toml` last. |
 
-If two backups share a timestamp, a numeric suffix distinguishes them. Keep each set together. Scheduled copies have a hidden `.daily` marker for rotation. To keep one indefinitely, copy the entire directory outside `backups/`. Skip any backup directory that contains `unfinished` or lacks `config.toml`. Check that the settings are complete before restoring, especially for older backups where a crash could leave a partial `config.toml`.
+If two backups share a timestamp, a numeric suffix distinguishes them. Keep each set together. Scheduled copies have a hidden `.daily` marker for rotation. To keep one indefinitely, copy the entire directory outside `backups/`. Skip any backup directory that contains `unfinished` or lacks `config.toml`.
+
+For a directory backup, [check the copy](#make-and-check-a-backup) **before stopping the live service**. Keep the verified copy unchanged while you restore. The separate files made before a database upgrade use a different format and cannot be checked with `backup verify`.
 
 1. Stop the service. Keep the current configuration and the entire data directory together, including `fusenet.db-wal` and `fusenet.db-shm` if present. Leave that copy untouched.
 2. Prepare an empty data directory for the restored server. Copy the snapshot database there as `fusenet.db`. Leave out SQLite side files from other databases.
@@ -29,13 +67,45 @@ If a job reports **NZB file lost**, check for a missing file or a copy whose con
 
 Before publishing each backup, Fusenet parses the saved settings and local secrets, opens the copied database read-only, checks SQLite integrity and foreign keys and verifies every queued NZB against its content ID. The checks run locally without resolving external credentials or contacting providers. Jobs still fetching their NZB have only their database record. Back up unfinished downloads, media, history NZBs and external secrets separately. Keep a copy on a different disk in case this one fails. A rollback loses database changes made after the snapshot and leaves newer media files on disk. Never run the two versions against the same folders at once.
 
+## Edit several queued downloads
+
+Select up to 1,000 jobs in **Queue** and choose an action from the selection bar.
+For a larger queue, work in batches. If you select more than 1,000 jobs, Fusenet
+leaves the entire selection unchanged. Jobs that finish before you apply the
+action are skipped. Pause, resume and priority changes each save the selection
+in one transaction. If a write fails, the previous settings stay in effect.
+
 ## Recover a failed download
 
-Home shows the five most recent unresolved failures. Open **System → Needs attention** for the full list. Each entry shows the reason and offers three actions.
+Home and Queue show a live count when articles are missing. PAR2 recovery can still
+repair the job. While the download runs, **Queue → More → Search similar** opens
+a separate search and leaves the job running.
 
-- **Retry** tries the same download again. For an encrypted archive, enter the password. If only a script failed and the downloaded files are still available, choose **Run script again**.
-- **Search similar** opens Search so you can choose another release. Fusenet keeps the episode or movie year when it recognizes one. You can also open this search from **History → Details**.
+Home shows the five most recent unresolved failures. Open **System → Needs attention** for the full list. Select a failed download’s name to open its details in History, even after it moves to an older page. Each alert shows the reason and offers these actions.
+
+- **Retry** tries the same download again. Fusenet checks a saved NZB against the original content ID before replacing the failed job or discarding work. If the file is missing or damaged, restore it or use **Search similar**. For an encrypted archive, enter the password. If only a script failed and the downloaded files are still available, choose **Run script again**.
+- **Search similar** opens Search so you can choose another release. Fusenet keeps the episode or movie year when it recognizes one. For a watched movie or series, the results compare releases with its profile. A link with no usable title opens an empty search. You can also open this search from **History → Details**.
 - **Dismiss** clears just that alert. The job and its files stay in History.
+
+For missing or damaged articles, a failed repair with too little recovery data, or
+a provider failure, open **History → Details → Check availability** while downloads
+are idle. This sends up to 12 article IDs from across the payload to your news servers
+using NNTP `STAT`. It skips PAR2 files and never requests article bodies or retries the job.
+
+- **Available** means at least one provider reported the article present.
+- **Missing** means every enabled provider reported it absent.
+- **Unknown** means no provider reported it present and at least one could not answer.
+  Fusenet skips logins the provider already refused.
+
+If a download starts, the check stops. You see any answers already received.
+If none arrived, try again when downloads are idle.
+
+A sample can miss gaps. A server may still fail to deliver an article it lists.
+For failures recorded after this update, History also keeps the bytes received and
+time spent downloading and processing. Older entries retain their original values.
+
+On System, **Dismiss … download alerts** asks for confirmation and clears only the
+failed downloads shown on that page. New failures and other pages stay visible.
 
 Reading History leaves alerts in place. A retry, archiving or deleting the job, or a successful replacement in a watched library clears the alert. For a failed pack, all affected episodes need replacements. Downloads without a library match stay visible until you act on them.
 

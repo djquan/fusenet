@@ -703,7 +703,7 @@ fn judged(n: u32) -> super::Judging {
                 message: "lost to the servers".into(),
             },
         },
-        bytes_now: 0,
+        attempt: Default::default(),
     }
 }
 

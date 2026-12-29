@@ -146,6 +146,7 @@ Usage: fusenet [OPTIONS] <COMMAND>
 Commands:
   download  Download the files of an NZB
   inspect   Print a summary of an NZB: files, sizes, PAR2 blocks, groups and warnings
+  backup    Check a backup of the web server
   config    Work with the config file
   serve     Run the web server, which speaks the SABnzbd and Prowlarr APIs
   auth      Change a credential of the web server from a shell
@@ -959,6 +960,32 @@ fusenet: the password must have at least 8 characters
 ## the config file cannot be replaced
 exit 2 config
 fusenet: cannot replace /config/config.toml: it is a mount point (a single file mounted into a container); mount its directory instead, or edit the file by hand
+
+# backup verify
+
+## incomplete
+exit 2 incomplete
+fusenet: the backup is incomplete or has SQLite side files
+
+## settings
+exit 2 settings
+fusenet: the saved configuration or secrets file is unreadable or invalid
+
+## database
+exit 2 database
+fusenet: the backup database could not be read or failed its integrity checks
+
+## newer_schema
+exit 2 newer_schema
+fusenet: the database schema is newer than this version of fusenet
+
+## queue
+exit 2 queue
+fusenet: a queued NZB is missing, unreadable or has different contents
+
+## checksum
+exit 2 checksum
+fusenet: the backup checksums are unreadable or do not match the saved files
 
 ## a panic
 exit 1 internal

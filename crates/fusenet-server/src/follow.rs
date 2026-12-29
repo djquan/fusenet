@@ -24,15 +24,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use fusenet::{
-    Engine, JobError, JobEvent, JobHandle, JobState, JobWarning, Progress, ServerArticles,
-    ServerFailure, ServerId, Tuning,
+    Engine, JobError, JobEvent, JobHandle, JobWarning, Progress, ServerArticles, ServerFailure,
+    ServerId, Tuning,
 };
 use tokio::sync::Notify;
 use tokio::time::{Instant, MissedTickBehavior};
 
 use crate::dispatch::Rules;
 use crate::domain::stats::{Calendar, DayCount};
-use crate::domain::{JobRow, Target, Timestamp};
+use crate::domain::{FailKind, JobRow, Report, Source, Target, Timestamp};
 use crate::live::Board;
 use crate::plain;
 use crate::post::{PostError, Step};
@@ -74,12 +74,56 @@ pub(crate) enum Followed {
     /// The engine finished while the job was being removed, so the step did not run. The
     /// dispatcher removes what the engine made.
     Finished,
-    /// The engine ended the job with an error, after fetching `bytes_done` bytes.
-    Ended { error: JobError, bytes_done: u64 },
+    /// The engine stopped, with the last counters for this run.
+    Ended { error: JobError, attempt: Attempt },
     /// The engine finished but the server step failed.
     PostFailed(PostError),
     /// The row was deleted or moved by someone else while the job ran.
     RowGone,
+}
+
+/// Decoded progress includes resumed segments. Only wire bytes fetched in this run
+/// belong to its history report. Keep both across a server probe.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Attempt {
+    pub bytes_done: u64,
+    fetched: u64,
+    time: fusenet::RunTime,
+    missing: u32,
+    total: u32,
+}
+
+impl Attempt {
+    fn of(last: &Progress) -> Self {
+        Self {
+            bytes_done: last.bytes_done,
+            fetched: last
+                .server_bytes
+                .iter()
+                .copied()
+                .fold(0, u64::saturating_add),
+            time: last.stopped_after.unwrap_or_default(),
+            missing: last.segments_missing,
+            total: last.segments_total,
+        }
+    }
+
+    pub fn failed(self, source: &Source, kind: FailKind, message: &str) -> Report {
+        let mut report = Report::failed(source, message, self.fetched);
+        report.download_secs = self.time.download.as_secs();
+        report.postproc_secs = self.time.processing.as_secs();
+        // Incomplete already names the missing segments. Unrepairable names repair blocks.
+        if kind == FailKind::Unrepairable
+            && self.missing > 0
+            && let Some(download) = report.stage_log.last_mut()
+        {
+            download.actions.push(format!(
+                "{} of {} articles missing",
+                self.missing, self.total
+            ));
+        }
+        report
+    }
 }
 
 /// What the events say that is worth a line in the stage log or a warning on the System page.
@@ -228,7 +272,7 @@ pub(crate) async fn follow(job: Follow) -> Followed {
     flush_clock.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut events = handle.events();
     let mut progress = handle.progress();
-    let (mut listening, mut sampling, mut verified) = (true, true, false);
+    let (mut listening, mut sampling) = (true, true);
     let mut stage = (true, false);
     let mut notes = Notes::default();
     let wait = handle.wait();
@@ -249,8 +293,7 @@ pub(crate) async fn follow(job: Follow) -> Followed {
             changed = progress.changed(), if sampling => match changed {
                 Ok(()) => {
                     let latest = progress.borrow_and_update().clone();
-                    verified |= latest.state == JobState::Verifying;
-                    board.progress(&nzo, &latest, verified);
+                    board.progress(&nzo, &latest);
                     health.progress(&latest);
                     let now = (latest.first_pass, latest.waiting_to_post);
                     if std::mem::replace(&mut stage, now) != now {
@@ -267,15 +310,17 @@ pub(crate) async fn follow(job: Follow) -> Followed {
     while let Ok(Some(event)) = tokio::time::timeout(Duration::ZERO, events.recv()).await {
         see(&event, &mut health, &mut notes, &store).await;
     }
-    let (bytes_done, latest) = {
-        let latest = progress.borrow().clone();
-        (latest.bytes_done, latest)
-    };
+    let latest = progress.borrow().clone();
     counting.flush(&store, &latest).await;
     health.progress(&latest);
     let report = match result {
         Ok(report) => report,
-        Err(error) => return Followed::Ended { error, bytes_done },
+        Err(error) => {
+            return Followed::Ended {
+                error,
+                attempt: Attempt::of(&latest),
+            };
+        }
     };
     crash_point!("after_wait_ok");
     #[cfg(test)]
@@ -408,6 +453,32 @@ impl Counting {
 mod tests {
     use super::*;
     use fusenet::ServerConfig;
+
+    #[test]
+    fn a_stopped_run_reports_wire_bytes_and_times_separately_from_resumed_progress() {
+        let mut attempt = Attempt {
+            bytes_done: 1_000_000,
+            fetched: 42_000,
+            ..Attempt::default()
+        };
+        attempt.time.download = Duration::from_secs(6_457);
+        attempt.time.processing = Duration::from_secs(29);
+        let source = Source::Upload {
+            file_name: "a.nzb".into(),
+        };
+        let report = attempt.failed(&source, FailKind::Unrepairable, "not enough repair data");
+        assert_eq!(report.bytes_fetched, 42_000);
+        assert_eq!(report.download_secs, 6_457);
+        assert_eq!(report.postproc_secs, 29);
+        assert_eq!(report.stage_log[1].actions, ["not enough repair data"]);
+        attempt.missing = 4;
+        attempt.total = 5;
+        let failed = attempt.failed(&source, FailKind::Unrepairable, "not enough repair data");
+        assert_eq!(
+            failed.stage_log[1].actions,
+            ["not enough repair data", "4 of 5 articles missing"]
+        );
+    }
 
     fn engine_server(host: &str, port: u16) -> ServerConfig {
         ServerConfig::new(host, port)

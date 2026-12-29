@@ -514,6 +514,12 @@ impl ServerStatus {
         self.known().usable()
     }
 
+    /// Keep a refused login in the count without attempting it again.
+    pub fn sample_targets(&self) -> (usize, Vec<NewsServer>) {
+        let known = self.known();
+        (known.servers.len(), known.usable())
+    }
+
     /// Every enabled server, as the settings give it now.
     pub fn servers(&self) -> Vec<NewsServer> {
         self.known().servers.clone()

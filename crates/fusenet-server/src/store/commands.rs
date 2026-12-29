@@ -169,9 +169,27 @@ impl Store {
     /// Ends a job that has not finished as failed. A fetching job keeps its URL for a retry, and a
     /// queued one its NZB and target.
     pub async fn fail(&self, id: &NzoId, failure: Failure) -> Result<(), StoreError> {
+        self.fail_with_progress(id, failure, None).await
+    }
+
+    /// Save a stopped attempt and its failure together. A restart cannot rerun a job
+    /// between writing the last progress counters and moving the row to history.
+    pub(crate) async fn fail_with_progress(
+        &self,
+        id: &NzoId,
+        failure: Failure,
+        progress: Option<Progress>,
+    ) -> Result<(), StoreError> {
         let id = id.clone();
-        self.sql(move |conn| job::apply(conn, &id, |row| row.fail(failure)))
-            .await
+        self.sql(move |conn| {
+            job::apply(conn, &id, |row| {
+                if let Some(progress) = progress {
+                    row.record_progress(progress)?;
+                }
+                row.fail(failure)
+            })
+        })
+        .await
     }
 
     /// Changes where a queued job's folder goes, and says the folder it got. The caller knows the
@@ -233,11 +251,31 @@ impl Store {
             .await
     }
 
+    /// Change all selected flags before the dispatcher chooses the next job.
+    pub(crate) async fn pause_selected(
+        &self,
+        ids: Vec<NzoId>,
+        paused: bool,
+    ) -> Result<job::EditedJobs, StoreError> {
+        self.sql(move |conn| job::apply_selected(conn, &ids, |row| row.set_paused(paused)))
+            .await
+    }
+
     /// Gives a job a priority, and says how many jobs now run before it. A job that changes
     /// priority goes first among the jobs of a `Force` priority and last among the others.
     pub async fn set_priority(&self, id: &NzoId, priority: Priority) -> Result<u64, StoreError> {
         let id = id.clone();
         self.sql(move |conn| moves::set_priority(conn, &id, priority))
+            .await
+    }
+
+    /// Set the selected priorities in one transaction. Skip jobs that have finished or left.
+    pub(crate) async fn set_priorities(
+        &self,
+        ids: Vec<NzoId>,
+        priority: Priority,
+    ) -> Result<job::EditedJobs, StoreError> {
+        self.sql(move |conn| moves::set_priorities(conn, &ids, priority))
             .await
     }
 
@@ -345,6 +383,19 @@ impl Store {
             .await
     }
 
+    /// The page and archive tab holding a finished job, from one store read.
+    pub(crate) async fn history_containing(
+        &self,
+        id: NzoId,
+        size: u32,
+    ) -> Result<Option<(u32, bool, HistoryPage)>, StoreError> {
+        let kept = Arc::clone(&self.inner.kept);
+        self.inner
+            .readers
+            .read(move |conn| history::containing(conn, &id, size, &kept))
+            .await
+    }
+
     /// What a bulk act of the History page would take of the jobs that match `query`, whatever
     /// its page.
     pub async fn count_history(
@@ -392,9 +443,15 @@ impl Store {
 
     /// Dismiss this occurrence only, preserving the job and its files.
     pub async fn dismiss_failure(&self, id: &NzoId, finished: i64) -> Result<bool, StoreError> {
-        let id = id.clone();
-        self.sql(move |conn| history::dismiss(conn, &id, finished))
-            .await
+        Ok(self.dismiss_failures(vec![(id.clone(), finished)]).await? == 1)
+    }
+
+    /// Acknowledge a page in one write, matching each job and its original finish time.
+    pub(crate) async fn dismiss_failures(
+        &self,
+        shown: Vec<(NzoId, i64)>,
+    ) -> Result<usize, StoreError> {
+        self.sql(move |conn| history::dismiss(conn, &shown)).await
     }
 
     /// SABnzbd's `last_history_update`: how many times history changed.

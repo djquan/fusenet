@@ -9,7 +9,7 @@
 <li class="home-row job--{{ row.look }}" id="job-{{ row.id }}">
 <a class="row-name" href="{{ base }}{{ row.path }}">{{ row.name }}</a>
 {% if let Some(live) = row.live %}<span class="home-when" data-f="eta">{{ live.left }}</span>
-<span class="row-facts"><span class="chip">{{ row.status }}</span><span data-f="pct">{{ live.percent }}</span><span data-f="speed">{{ live.speed }}</span></span>
+<span class="row-facts"><span class="chip">{{ row.status }}</span><span class="job-missing" data-f="missing">{{ live.missing }}</span><span data-f="pct">{{ live.percent }}</span><span data-f="speed">{{ live.speed }}</span></span>
 <progress max="1000"{% if let Some(bar) = live.bar %} value="{{ bar }}"{% endif %} data-f="bar" aria-label="Progress of {{ row.name }}"></progress>
 {% else %}<span class="row-facts"><span class="chip chip--{{ row.look }}">{{ row.status }}</span></span>
 {% endif %}</li>

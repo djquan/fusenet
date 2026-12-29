@@ -22,7 +22,7 @@
 <label for="add-priority">Priority</label>
 <select id="add-priority" name="priority"><option value="">Default</option><option value="2">Force</option><option value="1">High</option><option value="0">Normal</option><option value="-1">Low</option></select>
 <label for="add-password">Password</label>
-<input id="add-password" name="password" type="text" autocomplete="off">
+<input id="add-password" name="password" type="password" autocomplete="off">
 <label for="add-name">Name</label>
 <input id="add-name" name="nzbname" type="text" autocomplete="off">
 <button class="btn btn--primary" type="submit">Add link</button>
@@ -46,7 +46,7 @@
 <div class="field"><label for="queue-cat">Category</label><select id="queue-cat" aria-label="Show one category"><option value="">All categories</option><option value="*">Default</option>{% for name in categories %}<option value="{{ name }}">{{ name }}</option>{% endfor %}</select></div>
 </div>
 </div>
-<div id="bulk" class="bulkbar" role="region" aria-label="Selected jobs" hidden>
+<div id="bulk" class="bulkbar" data-limit="{{ super::BULK_MOST }}" role="region" aria-label="Selected jobs" hidden>
 <span id="bulk-count" class="bulk-count">0 selected</span>
 <button class="btn btn--quiet" type="button" data-bulk="pause">Pause</button>
 <button class="btn btn--quiet" type="button" data-bulk="resume">Resume</button>
@@ -93,6 +93,7 @@
 <button class="btn btn--quiet" type="button" role="menuitemradio" data-act="pp" data-send data-group="pp" data-value="3">Repair, unpack, delete archives</button>
 </details>
 <button class="btn btn--quiet" type="button" role="menuitem" data-move data-open="edit-job">Rename or set password…</button>
+<a class="btn btn--quiet" role="menuitem" data-similar hidden>Search similar</a>
 <p class="menu-title">Remove</p>
 <button class="btn btn--quiet btn--danger" type="button" role="menuitem" data-for="job" data-act="delete" data-confirm="Delete {name}? What it downloaded so far is deleted too.">Delete…</button>
 <button class="btn btn--quiet btn--danger" type="button" role="menuitem" data-for="grabbing" data-act="delete" data-confirm="Give up on {name}? The job is deleted.">Give up…</button>
@@ -103,7 +104,7 @@
 <label for="edit-name">Name</label>
 <input id="edit-name" name="name" type="text" required autocomplete="off">
 <label for="edit-password">Password of the archive</label>
-<input id="edit-password" name="password" type="text" autocomplete="off">
+<input id="edit-password" name="password" type="password" autocomplete="off">
 <div class="actions confirm-actions"><button class="btn" type="button" value="no">Cancel</button><button class="btn btn--primary" type="submit">Save</button></div>
 </form>
 </dialog>

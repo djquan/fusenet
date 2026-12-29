@@ -1822,12 +1822,39 @@ async fn a_rename_keeps_the_password_unless_the_form_sends_one() {
     };
     let page = stack.serve.send(&visit.get("/queue")).await.text();
     assert!(
-        page.contains("data-password=\"hunter22\""),
-        "the dialog opens with the password the job has: {page}"
+        !page.contains("hunter22"),
+        "keep passwords out of the initial page"
     );
+    let mut events = stream(&stack, &visit).await;
+    let frame = events.event_named("queue", within()).await.unwrap();
+    assert!(
+        !frame.data.contains("hunter22"),
+        "live updates carry no passwords"
+    );
+    let path = format!("/queue/{id}/password");
+    for denied in [
+        visit.get(&path),
+        Req::post(&path)
+            .cookie(&visit.session)
+            .header("Origin", &format!("http://{}", stack.serve.addr)),
+        Req::post(&path)
+            .cookie(&visit.session)
+            .header("Origin", "https://other.invalid")
+            .header("X-CSRF-Token", &visit.token),
+        visit.htmx(&stack, &format!("/history/{id}/password")),
+    ] {
+        let answer = stack.serve.send(&denied).await;
+        assert_ne!(answer.status, 200);
+        assert!(!answer.text().contains("hunter22"));
+    }
+    let answer = stack.serve.send(&visit.htmx(&stack, &path)).await;
+    assert_eq!(answer.status, 200);
+    assert_eq!(answer.header("cache-control"), Some("no-store"));
+    assert_eq!(answer.text(), r#"{"password":"hunter22"}"#);
 
     let renamed = rename(vec![("name", "Alpha.Renamed")]).await;
     assert_eq!(renamed.status, 200, "{}", renamed.text());
+    assert!(!renamed.text().contains("hunter22"));
     let slot = api_slot(&stack, &id).await.unwrap();
     assert_eq!(
         (slot.get("filename").str(), slot.get("password").str()),
@@ -1930,4 +1957,159 @@ async fn a_link_that_answers_404_is_an_error_notice_on_the_stream() {
         notice.get("text").str(),
         format!("Could not fetch the NZB from {host}: the server answered 404 Not Found.")
     );
+}
+
+#[tokio::test]
+async fn an_oversize_bulk_delete_leaves_the_entire_selection_alone() {
+    let stack = stack("queue-large-selection", true, "").await;
+    let visit = Visit::of(&stack).await;
+    let id = add(&stack, "Must.Stay", "stay").await;
+    let mut ids = vec![id.clone()];
+    ids.extend((0..1000).map(|i| format!("SABnzbd_nzo_{i:08}")));
+    let reply = stack
+        .serve
+        .send(
+            &visit
+                .htmx(&stack, "/queue/bulk/delete")
+                .form(&[("ids", &ids.join(","))]),
+        )
+        .await;
+    assert_eq!(reply.status, 400, "{}", reply.text());
+    assert!(reply.text().contains("1,000"));
+    assert_eq!(api_order(&stack).await, [id]);
+}
+
+#[tokio::test]
+async fn bulk_category_counts_only_distinct_jobs_still_in_the_queue() {
+    let stack = stack("queue-bulk-count", true, "").await;
+    let visit = Visit::of(&stack).await;
+    let id = add(&stack, "One.Job", "one").await;
+    let ids = format!("{id},SABnzbd_nzo_00000000,{id}");
+    let reply = stack
+        .serve
+        .send(
+            &visit
+                .htmx(&stack, "/queue/bulk/category")
+                .form(&[("ids", &ids), ("value", "movies")]),
+        )
+        .await;
+    assert_eq!(reply.status, 200, "{}", reply.text());
+    assert_eq!(category_and_folder(&stack, &id).0, "movies");
+    let notice = reply.header("hx-trigger").unwrap();
+    assert!(notice.contains("Moved 1 job."), "{notice}");
+}
+
+#[tokio::test]
+async fn a_bulk_priority_change_rolls_back_on_error_and_skips_jobs_that_left() {
+    let stack = stack("queue-bulk-priority", true, "").await;
+    let visit = Visit::of(&stack).await;
+    let a = add(&stack, "First", "one").await;
+    let b = add(&stack, "Second", "two").await;
+    let c = add(&stack, "Third", "three").await;
+    let db = Connection::open(stack.serve.data_dir().join("fusenet.db")).unwrap();
+    db.execute_batch(&format!(
+        "CREATE TRIGGER reject_second BEFORE UPDATE OF priority ON job
+        WHEN OLD.nzo_id = '{b}' AND NEW.priority <> OLD.priority
+        BEGIN SELECT RAISE(ABORT, 'cannot save priority'); END;"
+    ))
+    .unwrap();
+    let ids = format!("{a},SABnzbd_nzo_00000000,{b},{a}");
+    let post = |value: &str| {
+        visit
+            .htmx(&stack, "/queue/bulk/priority")
+            .form(&[("ids", ids.as_str()), ("value", value)])
+    };
+    let before = api_slot(&stack, &a)
+        .await
+        .unwrap()
+        .get("priority")
+        .str()
+        .to_owned();
+    let failed = stack.serve.send(&post("1")).await;
+    assert!(failed.status >= 400, "{}", failed.text());
+    assert_eq!(
+        api_slot(&stack, &a).await.unwrap().get("priority").str(),
+        before
+    );
+    db.execute_batch("DROP TRIGGER reject_second").unwrap();
+    let saved = stack.serve.send(&post("1")).await;
+    assert_eq!(saved.status, 200);
+    assert!(saved.header("hx-trigger").unwrap().contains("2 jobs."));
+    assert_eq!(api_order(&stack).await, [a.clone(), b.clone(), c.clone()]);
+    assert_eq!(stack.serve.send(&post("2")).await.status, 200);
+    assert_eq!(api_order(&stack).await, [b, a, c]);
+}
+
+#[tokio::test]
+async fn bulk_pause_and_resume_roll_back_on_the_queue_page() {
+    pause_selection("queue-bulk-paused", false).await;
+}
+
+#[tokio::test]
+async fn bulk_pause_and_resume_roll_back_in_the_api() {
+    pause_selection("api-bulk-paused", true).await;
+}
+
+async fn pause_selection(label: &str, api: bool) {
+    let stack = stack(label, true, "").await;
+    let visit = Visit::of(&stack).await;
+    let a = add(&stack, "First", "one").await;
+    let b = add(&stack, "Second", "two").await;
+    let c = add(&stack, "Third", "three").await;
+    let db = Connection::open(stack.serve.data_dir().join("fusenet.db")).unwrap();
+    let paused = |id: &str| {
+        db.query_row("SELECT paused FROM job WHERE nzo_id = ?1", [id], |row| {
+            row.get::<_, bool>(0)
+        })
+        .unwrap()
+    };
+    let ids = format!("{a},SABnzbd_nzo_00000000,{b},{a}");
+    for (action, wanted) in [("pause", true), ("resume", false)] {
+        let request = if api {
+            Req::get(&format!(
+                "/api?mode=queue&name={action}&value={ids}&output=json&apikey={}",
+                stack.key()
+            ))
+        } else {
+            visit
+                .htmx(&stack, &format!("/queue/bulk/{action}"))
+                .form(&[("ids", ids.as_str())])
+        };
+        db.execute_batch(&format!(
+            "CREATE TRIGGER reject_second BEFORE UPDATE OF paused ON job
+             WHEN OLD.nzo_id = '{b}' AND NEW.paused <> OLD.paused
+             BEGIN SELECT RAISE(ABORT, 'cannot save pause'); END;"
+        ))
+        .unwrap();
+        let failed = stack.serve.send(&request).await;
+        assert_eq!(failed.status, 500, "{}", failed.text());
+        assert_eq!(
+            [paused(&a), paused(&b), paused(&c)],
+            [!wanted, !wanted, false],
+            "{action}"
+        );
+        db.execute_batch("DROP TRIGGER reject_second").unwrap();
+        let saved = stack.serve.send(&request).await;
+        assert_eq!(saved.status, 200, "{}", saved.text());
+        if api {
+            let echoed = saved.json();
+            assert_eq!(
+                echoed
+                    .get("nzo_ids")
+                    .arr()
+                    .iter()
+                    .map(Json::str)
+                    .collect::<Vec<_>>()
+                    .join(","),
+                ids
+            );
+        } else {
+            assert!(saved.header("hx-trigger").unwrap().contains("2 jobs."));
+        }
+        assert_eq!(
+            [paused(&a), paused(&b), paused(&c)],
+            [wanted, wanted, false],
+            "{action}"
+        );
+    }
 }

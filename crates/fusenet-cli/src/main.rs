@@ -1,6 +1,7 @@
 //! The `fusenet` command-line binary: a thin consumer of the `fusenet` engine crate.
 
 mod auth;
+mod backup;
 mod check;
 mod config;
 mod download;
@@ -46,6 +47,11 @@ enum Command {
         /// The NZB file to read.
         file: PathBuf,
     },
+    /// Check a backup of the web server.
+    Backup {
+        #[command(subcommand)]
+        command: backup::BackupCommand,
+    },
     /// Work with the config file.
     Config {
         #[command(subcommand)]
@@ -89,6 +95,9 @@ fn main() -> ExitCode {
     }
     let json = match &cli.command {
         Command::Download(args) => args.json,
+        Command::Backup {
+            command: backup::BackupCommand::Verify { json, .. },
+        } => *json,
         Command::Config {
             command: ConfigCommand::Check(args),
         } => args.json,
@@ -116,6 +125,7 @@ fn run(command: Command, verbosity: u8) -> ExitCode {
     match command {
         Command::Serve(args) => serve::run(args, verbosity),
         Command::Auth { command } => auth::run(command),
+        Command::Backup { command } => backup::run(command),
         Command::Import { command } => import::run(command),
         Command::Health(args) => health::run(&args),
         Command::Download(args) => download::run(args),

@@ -1531,9 +1531,12 @@ async fn a_row_that_has_a_job_offers_a_quiet_grab_again_once_it_is_completed() {
         !fragment.contains("data-grab"),
         "it is not the grab of a release nobody has"
     );
+    let jobs = fleet.jobs_named(&row.title);
+    assert_eq!(jobs.len(), 1);
+    let id = &jobs[0];
     assert!(
-        fragment.contains("href=\"/history\""),
-        "the chip of a finished job links to History: {fragment}"
+        fragment.contains(&format!("href=\"/history?job={id}#job-{id}\"")),
+        "the chip of a finished job links to its History row: {fragment}"
     );
 }
 
@@ -1897,7 +1900,9 @@ fn note_links(html: &str) -> Vec<(String, Option<String>)> {
 async fn a_failing_indexer_is_failing_on_every_page_and_each_note_links_only_where_a_click_mends_it()
  {
     let fleet = Fleet::start(
-        "ui-search-failing-words",
+        // The status page also prints data paths. Its indexer wording
+        // must be independent of the words in those paths.
+        "ui-search-paused-words",
         vec![
             Spec::new(1, "Alpha", 1001),
             Spec::new(2, "Beta", 1002).faults(refused_key()),
@@ -1964,7 +1969,12 @@ async fn a_failing_indexer_is_failing_on_every_page_and_each_note_links_only_whe
         .send(&visit.get("/system/status"))
         .await
         .text();
-    let said = system
+    let notices = system
+        .split_once(r#"<ul class="notices">"#)
+        .and_then(|(_, list)| list.split_once("</ul>"))
+        .map(|(items, _)| items)
+        .expect("System lists the indexer notices");
+    let said = notices
         .split("<p>Fake 3 ")
         .nth(1)
         .and_then(|rest| rest.split("</p>").next())
@@ -1975,7 +1985,7 @@ async fn a_failing_indexer_is_failing_on_every_page_and_each_note_links_only_whe
             && said.ends_with(" fusenet tries again in 5 minutes."),
         "System says it as Search does (D17): {system}"
     );
-    assert!(!system.to_lowercase().contains("paused"), "{system}");
+    assert!(!notices.to_lowercase().contains("paused"), "{notices}");
 }
 
 #[tokio::test]

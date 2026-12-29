@@ -7,6 +7,8 @@ jobs, 300 shows of 50 episodes and one of 800, 1,000 movies, 200,000 releases an
   pages     each page and poll over HTTP: its time and its bytes, --rounds times, the builds in turn
   phone     each page in Chrome as a phone at a quarter of the CPU, the first visit and the next: the
             time to its first paint and to its load, and the main thread's time, layouts and elements
+  priority  change all 500 paused jobs between Normal and High, checking the full order (opt in)
+  pause     pause and resume the same 500 jobs, checking every status and the full order (opt in)
   open      CPU, reads and memory over --seconds with nobody there, and with 1 and 5 open
             pages of each kind
 
@@ -24,6 +26,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import sqlite3
 import statistics
 import subprocess
@@ -226,6 +229,15 @@ class Fakes:
         self.resources.close()
 
 
+def ports(count):
+    """Choose distinct loopback ports. A child still has to prove it bound its own."""
+    with contextlib.ExitStack() as stack:
+        sockets = [stack.enter_context(socket.socket()) for _ in range(count)]
+        for sock in sockets:
+            sock.bind(("127.0.0.1", 0))
+        return [sock.getsockname()[1] for sock in sockets]
+
+
 class App:
     """`fusenet serve` of one build in one home."""
 
@@ -280,10 +292,13 @@ class App:
             self.process = subprocess.Popen(
                 [str(self.binary), "serve", "--config", str(self.home / "config.toml")],
                 stdout=log, stderr=subprocess.STDOUT, env=dict(os.environ, **run.package_env()))
+        # Another benchmark may have taken this port before the child could
+        # bind. Never send requests until this exact process records its listener.
+        lock = self.home / "fusenet.lock"
+        expected = f"{self.process.pid}\n127.0.0.1:{self.port}\n".encode()
         while True:
             try:
-                status, _, _ = self.get("/ping", timeout=1)
-                if status == 200:
+                if lock.read_bytes() == expected and self.get("/ping", timeout=1)[0] == 200:
                     break
             except OSError:
                 pass
@@ -401,7 +416,8 @@ def prepare(args, base, new, results):
             app.stop()
 
 
-PAGES = ["/", "/queue", "/history", "/history?page=400", "/history?q=Harbor", "/search",
+HISTORY_FIND = "/history?search=Harbor"
+PAGES = ["/", "/queue", "/history", "/history?page=400", HISTORY_FIND, "/search",
          "/search?q=show", "/series", "/series/wanted", "/series/upcoming", "/series/1",
          f"/series/{SHOWS + 1}", "/movies",
          "/movies/wanted", "/movies/1", "/more", "/settings/servers", "/settings/indexers",
@@ -431,6 +447,76 @@ def spread(values, digits=1):
     values = sorted(values)
     return (f"{statistics.median(values):.{digits}f} "
             f"({values[0]:.{digits}f} to {values[-1]:.{digits}f})")
+
+
+def part_priority(args, apps, results):
+    bulk_edit(args, apps, results, "priority")
+
+
+def part_pause(args, apps, results):
+    bulk_edit(args, apps, results, "pause")
+
+
+def bulk_edit(args, apps, results, part):
+    """Compare a real bulk edit. Keep login, rendering and verification outside the timer."""
+    out = results[part] = {}
+    if part == "priority":
+        field, initial = "priority", "Normal"
+        steps = [("priority", {"value": 1}, "High"), ("priority", {"value": 0}, "Normal")]
+    else:
+        field, initial = "status", "Queued"
+        steps = [("pause", {}, "Paused"), ("resume", {}, "Queued")]
+    requests = {}
+
+    def queue(app):
+        return app.api(mode="queue", limit=0)["queue"]["slots"]
+
+    for app in apps:
+        app.start()
+        app.login()
+    time.sleep(args.settle)
+    for app in apps:
+        _, status, page = app.page("/queue")
+        form = re.search(rb'hx-headers="([^"]+)"', page)
+        if status != 200 or not form:
+            raise SystemExit(f"{app.label}: cannot read the authenticated queue")
+        headers = json.loads(html.unescape(form[1].decode()))
+        headers.update({"Cookie": f"fusenet_session={app.cookie}", "HX-Request": "true",
+                        "Origin": f"http://127.0.0.1:{app.port}",
+                        "Content-Type": "application/x-www-form-urlencoded"})
+        jobs = queue(app)
+        ids = [row["nzo_id"] for row in jobs]
+        if len(ids) != QUEUED or len(set(ids)) != QUEUED or any(row[field] != initial for row in jobs):
+            raise SystemExit(f"{app.label}: expected {QUEUED} jobs with {field} {initial}")
+        requests[app.label] = headers, ids
+        out[app.label] = {"ms": [], "cpu_ms": [], "load": [], "jobs": len(ids)}
+
+    # Alternate after the warm-up so every job changes on every pass.
+    for i in range(args.rounds + 1):
+        action, fields, expected = steps[i % 2]
+        for app in apps:
+            headers, ids = requests[app.label]
+            form = urllib.parse.urlencode({"ids": ",".join(ids), **fields}).encode()
+            load = run.load_average()[0]
+            cpu = app.usage()["run_ms"]
+            start = time.perf_counter()
+            status, _, response = app.get(f"/queue/bulk/{action}", headers, method="POST", body=form)
+            elapsed = (time.perf_counter() - start) * 1000
+            used = app.usage()["run_ms"] - cpu
+            jobs = queue(app)
+            if (status != 200 or f"{len(ids)} jobs" not in response.get("HX-Trigger", "")
+                    or [row["nzo_id"] for row in jobs] != ids
+                    or any(row[field] != expected for row in jobs)):
+                raise SystemExit(f"{app.label}: incomplete bulk edit or unexpected order ({status})")
+            if i:
+                out[app.label]["ms"].append(elapsed)
+                out[app.label]["cpu_ms"].append(used)
+                out[app.label]["load"].append(load)
+    for app in apps:
+        app.stop()
+        row = out[app.label]
+        print(f"  {app.label}: {row['jobs']} jobs, {spread(row['ms'])} ms, "
+              f"{spread(row['cpu_ms'])} ms CPU", flush=True)
 
 
 def part_pages(args, apps, results):
@@ -466,6 +552,9 @@ def part_pages(args, apps, results):
                 took, status, body = app.page(paths[app.label])
                 if status in (401, 403):
                     raise SystemExit(f"{app.label} {name} refused the benchmark request ({status})")
+                if name == HISTORY_FIND and not re.search(
+                        rb'<input [^>]*id="history-search"[^>]*value="Harbor"', body):
+                    raise SystemExit(f"{app.label} did not apply the History filter")
                 rows[app.label].append(took)
                 seen[app.label] = (status, len(body))
         out[name] = {label: {"ms": took[1:], "status": seen[label][0], "bytes": seen[label][1]}
@@ -529,7 +618,7 @@ def visit(chrome, url):
 
 def part_phone(args, apps, results):
     out = results["phone"] = {}
-    chrome = Chrome(19222)
+    chrome = Chrome(ports(1)[0])
     try:
         for app in apps:
             app.start()
@@ -636,7 +725,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("parts", nargs="*", metavar="PART",
-                        help="migrate, pages, phone, open (default: all)")
+                        help="migrate, pages, phone, open (default), priority, pause (opt in)")
     for name in ("--scratch", "--base", "--new", "--examples"):
         parser.add_argument(name, type=Path, required=True)
     parser.add_argument("--rounds", type=int, default=5)
@@ -654,12 +743,15 @@ def main():
     args.scratch = args.scratch.resolve()
     args.scratch.mkdir(parents=True, exist_ok=True)
     parts = args.parts or ["migrate", "pages", "phone", "open"]
+    if {"priority", "pause"}.intersection(parts) and (args.reuse or args.rounds < 5):
+        parser.error("bulk edits need fresh benchmark stores and at least five rounds")
     results = {"load": [run.load_average()], "started": time.strftime("%F %T")}
     fakes = Fakes(args.examples.resolve(), args.scratch)
     apps = []
     try:
-        apps.append(App("base", args.base, args.scratch / "base", 18301, fakes))
-        apps.append(App("new", args.new, args.scratch / "new", 18302, fakes))
+        base_port, new_port = ports(2)
+        apps.append(App("base", args.base, args.scratch / "base", base_port, fakes))
+        apps.append(App("new", args.new, args.scratch / "new", new_port, fakes))
         if not args.reuse:
             prepare(args, *apps, results)
         for app in apps:
@@ -668,7 +760,8 @@ def main():
             made = results["migrate"]
             print(f"start on a store of {made['db_mb']:.0f} MB: migrated in {made['first_s']:.2f} s, "
                   f"then {spread(made['after_s'], 3)} s, base {spread(made['base_s'], 3)} s")
-        for name, part in (("pages", part_pages), ("phone", part_phone), ("open", part_open)):
+        for name, part in (("pages", part_pages), ("phone", part_phone), ("open", part_open),
+                           ("priority", part_priority), ("pause", part_pause)):
             if name in parts:
                 print(f"{name}, load {run.load_average()}")
                 part(args, apps, results)

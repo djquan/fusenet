@@ -47,6 +47,68 @@ fn status(id: &str) -> String {
     format!("document.querySelector('#job-{id} [data-f=status]').textContent")
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn missing_articles_are_visible_on_home_and_queue_while_the_job_is_running() {
+    let Some(browser) = Browser::start(344, 844, "dark").await else {
+        return;
+    };
+    let stack = Stack::start(
+        "queue-browser-missing",
+        Make {
+            files: vec![("a.bin", 1_000_000)],
+            part_size: 20_000,
+            ..Make::default()
+        },
+    )
+    .await;
+    set_password(&stack);
+    stack.news.set_faults(Faults {
+        missing: [stack.source.message_id(0, 2), stack.source.message_id(0, 3)].into(),
+        hold: [support::last_article(&stack.source, 0)].into(),
+        ..Faults::default()
+    });
+    let url = format!("http://{}", stack.serve.addr);
+    browser
+        .sign_in(&url, &Visit::of(&stack).await.session)
+        .await;
+    browser.goto(&format!("{url}/")).await;
+    let id = stack.add("Harbor.Lights.S02E05").await;
+    let count = format!("document.querySelector('#job-{id} [data-f=missing]')");
+    for path in ["/", "/queue"] {
+        if path != "/" {
+            browser.goto(&format!("{url}{path}")).await;
+        }
+        browser
+            .wait_for(&format!("{count}?.textContent === '2 missing'"), 30)
+            .await;
+        for face in FACES {
+            browser.face(face).await;
+            let fits = browser.eval(&format!(
+                "(() => {{ const r = {count}.getBoundingClientRect(); return r.width > 0 && r.right <= innerWidth && document.documentElement.scrollWidth <= innerWidth; }})()"
+            )).await;
+            assert_eq!(fits, true, "{path} {face}");
+        }
+    }
+    browser.click(&format!("#job-{id} button[data-menu]")).await;
+    let link = browser
+        .eval("document.querySelector('#row-menu a[data-similar]')?.getAttribute('href') ?? ''")
+        .await;
+    let href = link.as_str().unwrap();
+    assert!(
+        href.starts_with("/search?q=Harbor+Lights")
+            && href.contains("season=2")
+            && href.contains("ep=5"),
+        "{href}"
+    );
+    browser.click("#row-menu a[data-similar]").await;
+    browser.wait_for("location.pathname.endsWith('/search') && new URLSearchParams(location.search).get('ep') === '5'", 15).await;
+    assert_eq!(
+        stack.find(&id).await.unwrap().1.get("status").str(),
+        "Downloading"
+    );
+    stack.news.set_faults(Faults::default());
+}
+
 /// Four jobs of which the first downloads, from a news server so slow that none ends while the
 /// test runs: 6 MB on four connections of 20 KB a second each.
 async fn slow_queue(name: &str) -> (Stack, [String; 4]) {

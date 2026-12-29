@@ -1394,15 +1394,24 @@ async fn a_failed_row_offers_the_retry_its_kind_of_failure_can_use() {
     stack.failed(&missing).await;
 
     let html = page(&stack, &visit, "").await;
+    assert!(
+        !html.contains("not-it"),
+        "keep tried passwords out of History"
+    );
     for (id, name, headline, tried) in [
         (&needs, "Locked.Needs", "Needs a password", ""),
         (&wrong, "Locked.Wrong", "Wrong password", "not-it"),
     ] {
+        let path = format!("/history/{id}/password");
+        let response = stack.serve.send(&visit.htmx(&stack, &path)).await;
+        assert_eq!(response.status, 200);
+        assert_eq!(response.header("cache-control"), Some("no-store"));
+        assert_eq!(response.text(), format!(r#"{{"password":"{tried}"}}"#));
         let row = row_of(&html, id);
         assert_eq!(field(&row, "headline"), headline, "{row}");
         assert!(
             row.contains(&format!(
-                "data-retry-password=\"{tried}\" aria-label=\"Retry {name} with a password\"><span>Retry<span class=\"wide\"> with password</span>…</span></button>"
+                "data-retry-password aria-label=\"Retry {name} with a password\"><span>Retry<span class=\"wide\"> with password</span>…</span></button>"
             )),
             "the row's own button asks for the password: {row}"
         );
@@ -1411,6 +1420,25 @@ async fn a_failed_row_offers_the_retry_its_kind_of_failure_can_use() {
             "a Retry with no password fails the same way: {row}"
         );
     }
+    let archive = visit.htmx(&stack, &format!("/history/{wrong}/archive"));
+    let archived = stack.serve.send(&archive).await;
+    assert!((200..300).contains(&archived.status));
+    let archived_html = page(&stack, &visit, "archived=1").await;
+    assert!(row_of(&archived_html, &wrong).contains("data-retry-password"));
+    assert!(!archived_html.contains("not-it"));
+    let archived_dialog = stack
+        .serve
+        .send(&visit.htmx(&stack, &format!("/history/{wrong}/password")))
+        .await;
+    assert_eq!(
+        archived_dialog.status, 200,
+        "Archive offers the same Retry dialog"
+    );
+    let unavailable = stack
+        .serve
+        .send(&visit.htmx(&stack, &format!("/history/{missing}/password")))
+        .await;
+    assert_eq!(unavailable.status, 404);
     let row = row_of(&html, &missing);
     assert_eq!(field(&row, "headline"), "Missing articles");
     assert!(
@@ -1869,6 +1897,11 @@ async fn a_link_that_never_brought_an_nzb_is_named_by_its_file_or_id_and_where_f
     let html = page(&stack, &visit, "").await;
     assert!(!html.contains("apikey="), "{html}");
     assert!(!html.contains("s3cret"));
+    assert!(
+        !html.contains("Search similar"),
+        "a failed URL has no safe search terms"
+    );
+    assert!(html.contains("href=\"/search\">Search</a>"));
     for (id, name) in ids.iter().zip([
         format!("Dead.Link.S01E01 from {host}"),
         format!("tvdb81189s1e7 from {host}"),
@@ -2082,4 +2115,108 @@ async fn the_line_of_a_retry_asks_how_the_job_ended_and_is_told_once_it_has() {
         .send(&Req::get(&format!("/history/{done}/ended")))
         .await;
     assert_eq!(stranger.status, 303, "{}", stranger.text());
+}
+
+#[tokio::test]
+async fn checking_availability_in_history_is_explicit_and_leaves_the_job_alone() {
+    let stack = history_stack("history-availability").await;
+    let done = completed_in(&stack, "Done.One", "tv").await;
+    let broken = failed_in(&stack, "Broken.One", "broken", "tv").await;
+    let visit = Visit::of(&stack).await;
+    let before = stack.news.stats();
+    let html = page(&stack, &visit, "").await;
+    let listed = rows(&html);
+    let offers = |id: &str| {
+        listed
+            .iter()
+            .find(|row| row.id == id)
+            .unwrap()
+            .html
+            .contains("data-check-availability")
+    };
+    assert!(offers(&broken));
+    assert!(!offers(&done));
+    let path = format!("/history/{broken}/availability");
+    let no_token = Req::post(&path)
+        .cookie(&visit.session)
+        .header("Origin", &format!("http://{}", stack.serve.addr));
+    assert_eq!(stack.serve.send(&no_token).await.status, 403);
+    let complete = visit.htmx(&stack, &format!("/history/{done}/availability"));
+    assert_eq!(stack.serve.send(&complete).await.status, 404);
+    assert_eq!(stack.news.stats().stats, before.stats);
+    let reply = stack.serve.send(&visit.htmx(&stack, &path)).await;
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.header("cache-control"), Some("no-store"));
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&reply.text()).unwrap(),
+        serde_json::json!({"sampled":2,"available":0,"missing":2,"unknown":0})
+    );
+    let after = stack.news.stats();
+    assert_eq!(after.bodies_read, before.bodies_read);
+    for id in ["broken.1@x.test", "broken.2@x.test"] {
+        assert_eq!(
+            after.stats[id],
+            before.stats.get(id).copied().unwrap_or(0) + 1
+        );
+    }
+    assert_eq!(ids(&page(&stack, &visit, "").await), ids(&html));
+}
+
+#[tokio::test]
+async fn a_second_availability_check_does_not_open_another_connection() {
+    use fusenet_testserver::Faults;
+    let stack = history_stack("sample-busy").await;
+    let id = failed_in(&stack, "Busy.One", "busy", "tv").await;
+    let visit = Visit::of(&stack).await;
+    let article = "busy.1@x.test";
+    let asks = || stack.news.stats().stats.get(article).copied().unwrap_or(0);
+    let before = asks();
+    stack.news.set_faults(Faults {
+        hold: [article.into()].into(),
+        ..Faults::default()
+    });
+    let request = visit.htmx(&stack, &format!("/history/{id}/availability"));
+    let (first, second) = tokio::join!(stack.serve.send(&request), async {
+        support::eventually("the check reaches the server", || asks() > before).await;
+        let result = stack.serve.send(&request).await;
+        stack.news.set_faults(Faults::default());
+        result
+    });
+    assert_eq!(second.status, 429);
+    assert_eq!(first.status, 200);
+    assert_eq!(asks(), before + 1);
+}
+
+#[tokio::test]
+async fn a_download_interrupts_a_pending_sample_and_blocks_a_new_one() {
+    use fusenet_testserver::Faults;
+    let stack = history_stack("sample-yields").await;
+    let id = failed_in(&stack, "Broken.One", "yield", "tv").await;
+    let visit = Visit::of(&stack).await;
+    let request = visit.htmx(&stack, &format!("/history/{id}/availability"));
+    let sample = "yield.1@x.test";
+    let before = stack.news.stats();
+    let asks = || stack.news.stats().stats.get(sample).copied().unwrap_or(0);
+    let initial = asks();
+    // Hold the first STAT and the last BODY independently. Neither operation
+    // can finish of its own accord before the other starts.
+    stack.news.set_faults(Faults {
+        hold: [sample.into(), support::last_article(&stack.source, 0)].into(),
+        ..Faults::default()
+    });
+    let (interrupted, running) = tokio::join!(stack.serve.send(&request), async {
+        support::eventually("a pending STAT", || asks() > initial).await;
+        let running = stack.add("Foreground.Job").await;
+        support::eventually("the download starts", || {
+            stack.news.stats().bodies_read > before.bodies_read
+        })
+        .await;
+        running
+    });
+    let blocked = stack.serve.send(&request).await;
+    stack.news.set_faults(Faults::default());
+    stack.completed(&running).await;
+    assert_eq!(interrupted.status, 409);
+    assert_eq!(blocked.status, 409);
+    assert_eq!(asks(), initial + 1);
 }

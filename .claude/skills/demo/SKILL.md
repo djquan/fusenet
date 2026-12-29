@@ -69,11 +69,11 @@ Give each demo a distinct service prefix, home and ports. Export the same variab
 | --- | --- |
 | Home and Queue | `The.Winter.Archive.2022`, 18 GB at 600 kB/s, downloads for eight hours at Low priority. Whatever the operator adds goes first, within half a minute. The album `Marrow.Bay-Low.Tide` waits paused |
 | Home, Arrived | The season packs of The Quiet Coast, one row each, and The Glass Orchard |
-| Home, Needs attention | The Tablet, whose user key is wrong |
+| Home, Needs attention | The Tablet has a bad key. The old 720p copy of The Long Field has two missing articles. **Search similar** finds a 1080p and a 2160p copy. |
 | Settings, Notifications | The Phone, which works, and the Tablet. The right user key for the Tablet is `PUSHOVER_USER` in `up.sh` |
 | Settings, Movies | The key of the fake TMDB |
 | Upcoming of Series and of Movies | **Copy link**. The link starts with `http://fusenet.example`, the demo's `public_url`, so no page or message says where this machine is. To subscribe to it, put the demo's own address in that place |
-| History | The jobs of all of these, and the film `Paper.Lanterns.2019` |
+| History | The jobs of all of these, and the film `Paper.Lanterns.2019`. To try **Check availability** on The Long Field, pause The Winter Archive until downloads are idle, then resume it afterwards. |
 
 Each release downloads small files from the news server. The files are named like the release, so a download completes and the watcher imports it into `~/fusenet-demo/state/library/` or `films/`. Files that gave way are in `.fusenet/replaced/` there. The links to TVmaze and TMDB leave the demo: TVmaze has other shows under these numbers, and TMDB has no films.
 

@@ -159,6 +159,10 @@ In **Settings**, choose **Language / Idioma** to use English or Spanish for navi
 
 See [Library and download automation](docs/library-and-automation.md) for importing a library, following movies, comparing releases, scheduling downloads and backups, setting quotas and subscribing to RSS.
 
+Before a restore, run `fusenet backup verify <directory>` on a copy of a manual or daily backup.
+See [Make and check a backup](docs/library-and-automation.md#make-and-check-a-backup) and
+[Recover a failed download](docs/library-and-automation.md#recover-a-failed-download).
+
 ### Moving from SABnzbd and Prowlarr
 
 `fusenet import` brings what you set up in SABnzbd and Prowlarr into the config file, so Sonarr and Radarr go on working without being touched. Each command takes `--dry-run` (say what would be imported and what would not, and write nothing), `--replace` (use the imported value where the config has another) and `--config`:

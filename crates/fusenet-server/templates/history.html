@@ -36,8 +36,8 @@
 <span class="row-name" title="{{ entry.name }}" data-f="name">{{ entry.name_breaks() }}</span>
 <span class="row-facts"><span class="chip" data-f="status">{{ entry.status() }}</span>{% if let Some(words) = entry.headline() %}<span class="entry-headline" data-f="headline">{{ words }}</span>{% endif %}<span data-f="size">{{ entry.size_text() }}</span><span class="entry-when">{% call q::category(entry.category_label(), entry.watched, chrome.base) %}{% endcall %}<time data-f="finished" datetime="{{ entry.iso() }}" data-ts="{{ entry.finished }}">{{ entry.when_text() }}</time></span></span>
 </div>
-<div class="row-actions">{% if let Some(redo) = entry.redo() %}{% if redo.asks_password() %}<button class="btn btn--quiet" type="button" data-retry-password="{{ entry.password }}" aria-label="{{ redo.name_for(entry.name) }}"><span>Retry<span class="wide"> with password</span>…</span></button>{% else %}<button class="btn btn--quiet" type="button" data-post="{{ chrome.base }}/history/{{ entry.id }}/retry" aria-label="{{ redo.name_for(entry.name) }}">{% if redo.runs_script() %}<span>Run script<span class="wide"> again</span></span>{% else %}Retry{% endif %}</button>{% endif %}{% endif %}<button class="btn btn--quiet" type="button" data-menu data-kind="{{ entry.kind() }}" aria-label="More actions for {{ entry.name }}" aria-haspopup="menu" aria-expanded="false">More</button></div>
-<details class="entry-panel"><summary class="btn btn--quiet">Details<span class="sr-only"> of {{ entry.name }}</span></summary>
+<div class="row-actions">{% if let Some(redo) = entry.redo() %}{% if redo.asks_password() %}<button class="btn btn--quiet" type="button" {% if entry.has_password %}data-has-password {% endif %}data-retry-password aria-label="{{ redo.name_for(entry.name) }}"><span>Retry<span class="wide"> with password</span>…</span></button>{% else %}<button class="btn btn--quiet" type="button" data-post="{{ chrome.base }}/history/{{ entry.id }}/retry" aria-label="{{ redo.name_for(entry.name) }}">{% if redo.runs_script() %}<span>Run script<span class="wide"> again</span></span>{% else %}Retry{% endif %}</button>{% endif %}{% endif %}<button class="btn btn--quiet" type="button" data-menu data-kind="{{ entry.kind() }}" aria-label="More actions for {{ entry.name }}" aria-haspopup="menu" aria-expanded="false">More</button></div>
+<details class="entry-panel"{% if self.expanded(entry.id) %} open{% endif %}><summary class="btn btn--quiet">Details<span class="sr-only"> of {{ entry.name }}</span></summary>
 <div class="entry-detail">
 <dl class="facts">
 <div><dt>Name</dt><dd>{{ entry.name_breaks() }}</dd></div>
@@ -50,6 +50,10 @@
 {% if let Some(reason) = entry.reason() %}<div><dt>Why it failed</dt><dd data-f="reason">{{ reason }}{% if let Some(raw) = entry.raw_message() %}<span class="entry-message" data-f="message">{{ raw }}</span>{% endif %}</dd></div>{% endif %}
 {% if entry.folder().is_some() %}<div><dt>Folder</dt><dd><code class="entry-storage" data-f="storage">{{ entry.folder_breaks() }}</code> <button class="btn btn--quiet" type="button" data-copy aria-label="Copy the folder">Copy</button></dd></div>{% endif %}
 </dl>
+{% if entry.can_sample %}<div class="availability" id="sample-{{ entry.id }}-{{ entry.finished }}" hx-preserve>
+<button type="button" class="btn btn--quiet" data-check-availability>Check availability</button>
+<div role="status" data-sample></div>
+</div>{% endif %}
 {% if let Some(query) = entry.similar.as_ref() %}{% call f::similar(chrome.base, query) %}{% endcall %}{% endif %}
 {% if let Some(script) = entry.script.as_ref() %}{% if script.log.is_empty() %}<p class="entry-script" data-f="script">Script: {{ script.line }}</p>{% else %}<details class="entry-script" data-f="script"><summary>Script: {{ script.line }}</summary><pre class="script-log" data-f="script-log">{{ script.log }}</pre></details>{% endif %}{% endif %}
 {% let stages = entry.shown_stages() %}{% if !stages.is_empty() %}<ol class="stages">{% for stage in stages %}<li><b>{{ stage.name }}</b>{% for action in stage.actions %}<span>{{ action }}</span>{% endfor %}</li>{% endfor %}</ol>{% endif %}
@@ -71,7 +75,7 @@
 <form id="retry-form" class="edit-form">
 <p id="retry-title" class="confirm-text"></p>
 <label for="retry-password">Password of the archive</label>
-<input id="retry-password" name="password" type="text" autocomplete="off" required>
+<input id="retry-password" name="password" type="password" autocomplete="off" required>
 <div class="actions confirm-actions"><button class="btn" type="button" value="no">Cancel</button><button class="btn btn--primary" type="submit">Retry</button></div>
 </form>
 </dialog>

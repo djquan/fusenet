@@ -76,6 +76,7 @@ pub use indexers::{
     EVENT_KEEP_SECS, EventKind, GrabLink, GrabRecord, NZB_KEEP_SECS, NewEvent, NewRelease, Pruned,
     RELEASE_KEEP_SECS, ReleaseRow, StateRow, WARNING_KEEP,
 };
+pub(crate) use job::EditedJobs;
 pub use job::{Added, Fetch, JobRelease, NewGrab, NewJob};
 pub(crate) use library::BelowCutoff;
 pub use library::{LibraryGrab, LibraryKind, LibraryPick, Placing};
@@ -86,6 +87,7 @@ pub use lock::{
 pub use marks::{ReleaseMark, Standing};
 pub use meta::MetaKey;
 pub use metrics::Scrape;
+pub(crate) use migrate::matches_schema;
 pub use moves::{Place, Removal, Removed};
 pub use movies::{
     MovieAdded, MovieEnd, MovieFile, MovieGrab, MoviePick, MovieReplace, MovieRow, MovieSearch,
@@ -93,7 +95,8 @@ pub use movies::{
 };
 pub use notices::{ClaimedMessage, NoticeTopic, WaitingEvent};
 pub use nzb::StagedNzb;
-pub(crate) use nzb::{backup_queue, read_nzb};
+pub(crate) use nzb::{backup_queue, inspect_queue, read_nzb, stream_nzb};
+pub(crate) const SCHEMA_VERSION: usize = migrate::MIGRATIONS.len();
 pub(crate) use profiles::{ProfileChange, ReleaseProfile};
 pub use replaced::{GaveWay, ReplacedFile};
 pub(crate) use roots::Root;

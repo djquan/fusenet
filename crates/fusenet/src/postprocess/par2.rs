@@ -152,8 +152,9 @@ pub(super) fn build_set(scans: &[Scanned]) -> Result<Described, JobError> {
 pub(crate) struct IndexFacts {
     /// Bytes per slice.
     pub(crate) slice_size: u64,
-    /// The protected files by the name each gets on disk, with their length.
-    pub(crate) files: Vec<(String, u64)>,
+    /// File length by safe on-disk name. A collision after normalisation has no
+    /// unambiguous length, so it cannot support a verdict before verification.
+    pub(crate) files: HashMap<String, Option<u64>>,
 }
 
 /// The recovery set a PAR2 file describes, if it is one that holds one. A file is not scanned
@@ -169,13 +170,18 @@ pub(crate) fn read_index(path: &Path) -> Option<RecoverySet> {
 
 impl IndexFacts {
     pub(crate) fn of(set: &RecoverySet) -> Self {
+        let mut files = HashMap::with_capacity(set.files.len());
+        for file in &set.files {
+            if let Some(name) = par2_file_name(&file.name) {
+                files
+                    .entry(name)
+                    .and_modify(|length| *length = None)
+                    .or_insert(Some(file.length));
+            }
+        }
         Self {
             slice_size: set.slice_size,
-            files: set
-                .files
-                .iter()
-                .filter_map(|file| Some((par2_file_name(&file.name)?, file.length)))
-                .collect(),
+            files,
         }
     }
 }

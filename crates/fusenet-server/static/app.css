@@ -1021,6 +1021,12 @@ textarea:focus-visible {
   padding-left: 2.1rem;
 }
 
+#backup-result {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--text-small);
+}
+
 .btn.htmx-request {
   opacity: 0.55;
   pointer-events: none;
@@ -1164,6 +1170,7 @@ textarea:focus-visible {
 .home-row > .row-facts {
   grid-column: 1 / -1;
   flex-wrap: nowrap;
+  overflow: hidden;
   min-height: 1.45em;
   white-space: nowrap;
 }
@@ -2657,10 +2664,12 @@ a.chip {
   align-items: flex-end;
 }
 
+.job-missing,
 .job-note {
   color: var(--amber);
 }
 
+.job-missing:empty,
 .job-note:empty {
   display: none;
 }
@@ -3183,6 +3192,21 @@ progress::-moz-progress-bar {
 .entry-headline {
   color: var(--red);
   font-weight: 600;
+}
+
+.availability {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.entry-detail > a.btn {
+  justify-self: start;
+}
+
+[data-sample]:empty {
+  display: none;
 }
 
 .entry-detail > .facts {

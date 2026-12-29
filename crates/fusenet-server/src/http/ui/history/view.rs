@@ -23,6 +23,7 @@ pub struct Page<'a> {
     pub chrome: &'a Chrome,
     pub filter: &'a Filter,
     pub listing: &'a Listing,
+    pub open: Option<&'a str>,
     /// The number of times history had changed when the list was read: the stream's start.
     pub counter: u64,
     /// The address of this page of the list, which a `history` event fetches again.
@@ -172,6 +173,10 @@ impl Retrying<'_> {
 }
 
 impl Page<'_> {
+    pub fn expanded(&self, id: &NzoId) -> bool {
+        self.open == Some(id.as_str())
+    }
+
     /// Where the History tab goes, and where the Archive tab does.
     pub fn history_href(&self) -> String {
         Filter {
@@ -326,6 +331,7 @@ mod tests {
         let chrome = chrome(base);
         let listing = listing();
         let page = Page {
+            open: None,
             chrome: &chrome,
             refresh: filter.href(base, 1),
             previous: None,
@@ -410,6 +416,7 @@ mod tests {
         let listing = Listing::new(rows, rows.len() as u64, 1);
         let filter = Filter::default();
         let page = Page {
+            open: None,
             chrome: &chrome,
             refresh: filter.href("", 1),
             previous: None,

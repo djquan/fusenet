@@ -10,6 +10,7 @@
 //!       fusenet.db                 0600, VACUUM INTO a file made empty (`Store::copy_database`)
 //!       nzb/<content>.nzb          0600, once per queued NZB, in a 0700 directory if needed
 //!       secrets.toml               0600, if the data directory has one
+//!       SHA256SUMS                 0600, database, settings and any local secrets
 //!       config.toml                0600, renamed from unfinished last, once all files are synced
 //! ```
 //!
@@ -25,10 +26,13 @@ use crate::domain::Timestamp;
 use crate::store::files::{
     backup_secrets, backup_settings, create_new_private, prepare_private_dir, restrict, sync_dir,
 };
-use crate::store::{Store, StoreError, backup_queue, read_nzb};
+use crate::store::{Store, StoreError, backup_queue, stream_nzb};
 
+mod checksums;
 mod retention;
+mod verify;
 pub(crate) use retention::prune;
+pub use verify::{Verified, VerifyError, verify};
 
 /// How many backups of one second there may be. A server that makes this many in a second is not
 /// one a person asked.
@@ -140,10 +144,11 @@ async fn fill(
             }
             let name = format!("{content}.nzb");
             let target = nzb.join(&name);
-            let bytes = read_nzb(&data_dir.join("nzb").join(name), content)?;
-            write_synced(&target, &bytes)?;
-            drop(bytes);
-            read_nzb(&target, content)?;
+            let mut copy = create_new_private(&target)?;
+            stream_nzb(&data_dir.join("nzb").join(name), content, &mut copy)?;
+            copy.sync_all()?;
+            drop(copy);
+            stream_nzb(&target, content, io::sink())?;
             Ok(())
         })?;
         if created {
@@ -166,6 +171,9 @@ async fn fill(
         let saved = fs::read_to_string(&unfinished).map_err(io_error("read", &unfinished))?;
         fusenet_config::ConfigFile::check_backup(&saved, saved_secrets.as_deref())
             .map_err(|_| BackupError::InvalidSettings)?;
+        let sums = checksums::render(&dir.join("fusenet.db"), &saved, saved_secrets.as_deref())
+            .map_err(io_error("checksum", &dir))?;
+        write_private(&dir.join(checksums::NAME), sums.as_bytes())?;
         if let Some(now) = daily {
             retention::mark(&dir, now)?;
         }
@@ -220,6 +228,17 @@ fn make_private_directory(dir: &Path) -> io::Result<()> {
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     builder.create(dir)?;
     restrict(dir, 0o700)
+}
+
+// Never follow a link out of the copy or wait on a named pipe.
+fn regular_file(path: &Path) -> io::Result<fs::File> {
+    use rustix::fs::{Mode, OFlags, open};
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
+    let file = fs::File::from(open(path, flags, Mode::empty())?);
+    if !file.metadata()?.is_file() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(file)
 }
 
 /// A new file of mode 0600 with these bytes in it, synced.

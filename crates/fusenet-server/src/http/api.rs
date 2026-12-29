@@ -482,45 +482,39 @@ async fn pause_for(call: &Call<'_>, minutes: i64) -> SabAnswer {
 /// `queue` `pause` and `resume`: the jobs the ids name, and the answer says every id it was given,
 /// as SABnzbd does for ids it does not know.
 async fn pause_jobs(call: &Call<'_>, ids: &[String], pause: bool) -> SabAnswer {
-    let dispatcher = call.app.dispatcher();
-    for id in parsed(ids) {
-        let done = if pause {
-            dispatcher.pause_job(&id).await
-        } else {
-            dispatcher.resume_job(&id).await
-        };
-        if let Err(error) = done
-            && !is_gone(&error)
-        {
-            return dispatch_failed(&error);
-        }
+    let mut seen = std::collections::HashSet::new();
+    let jobs = ids
+        .iter()
+        .filter(|id| seen.insert(id.as_str()))
+        .filter_map(|id| NzoId::parse(id))
+        .collect();
+    match call.app.dispatcher().pause_selected(jobs, pause).await {
+        Ok(_) => act::handled(ids),
+        Err(error) => dispatch_failed(&error),
     }
-    act::handled(ids)
 }
 
 /// `queue` `priority`: each job gets the priority, and the answer is where the last one stands, or
 /// -1 when it is not a job. -2 is SABnzbd's number for paused, and a number outside -2 to 2 is
 /// Normal, as it is for an add.
 async fn set_priority(call: &Call<'_>, ids: &[String], number: i64) -> SabAnswer {
-    let mut place = -1;
-    for id in parsed(ids) {
-        match place_after(call, &id, number).await {
-            Ok(index) => place = i64::try_from(index).unwrap_or(i64::MAX),
-            Err(error) if is_gone(&error) => place = -1,
-            Err(error) => return dispatch_failed(&error),
-        }
+    let jobs = parsed(ids);
+    let dispatcher = call.app.dispatcher();
+    let result = if number == -2 {
+        dispatcher.pause_selected(jobs, true).await
+    } else {
+        let priority = Priority::from_number(number).unwrap_or(Priority::Normal);
+        let edited = call.app.store().set_priorities(jobs, priority).await;
+        dispatcher.wake();
+        edited.map_err(DispatchError::from)
+    };
+    match result {
+        Ok(edited) => act::position(
+            edited
+                .last_position
+                .and_then(|n| i64::try_from(n).ok())
+                .unwrap_or(-1),
+        ),
+        Err(error) => dispatch_failed(&error),
     }
-    call.app.dispatcher().wake();
-    act::position(place)
-}
-
-/// Gives one job the priority `number` names, and says how many jobs run before it.
-async fn place_after(call: &Call<'_>, id: &NzoId, number: i64) -> Result<u64, DispatchError> {
-    let store = call.app.store();
-    if number == -2 {
-        call.app.dispatcher().pause_job(id).await?;
-        return Ok(store.queue_index(id).await?);
-    }
-    let priority = Priority::from_number(number).unwrap_or(Priority::Normal);
-    Ok(store.set_priority(id, priority).await?)
 }

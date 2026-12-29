@@ -346,7 +346,7 @@ impl Actor {
     ) -> Result<PostCancel, StoreError> {
         let Ok(Followed::Ended {
             error: JobError::Suspended { .. },
-            bytes_done,
+            attempt,
         }) = joined
         else {
             self.followed(nzo.clone(), joined).await?;
@@ -355,12 +355,11 @@ impl Actor {
         let Some(row) = self.store.job(nzo).await? else {
             return Ok(PostCancel::Cancelled);
         };
-        self.record(&row, bytes_done).await?;
         let failing = Failing {
             kind: FailKind::Cancelled,
             message: "post-processing was cancelled".into(),
         };
-        self.fail(&row, failing).await?;
+        self.fail_attempt(&row, failing, attempt).await?;
         Ok(PostCancel::Cancelled)
     }
 }

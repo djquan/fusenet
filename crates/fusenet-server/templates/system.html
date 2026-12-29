@@ -11,6 +11,14 @@
 {% if !notices.is_empty() %}<ul class="notices">{% for notice in notices.rows %}<li class="alert"><p>{{ notice.text }}</p>{% if !notice.link.is_empty() %}<a class="btn" href="{{ notice.link }}">{{ notice.link_text }}{% if !notice.subject.is_empty() %}<span class="sr-only"> {{ notice.subject }}</span>{% endif %}</a>{% endif %}{% if notice.reload %}{% call m::reload(reload, chrome.csrf) %}{% endcall %}{% endif %}{% if notice.restart %}{% call m::restart_button(restart, chrome.csrf) %}{% endcall %}{% endif %}</li>
 {% endfor %}
 {% for row in notices.failures %}<li class="alert failure-notice">{% call f::failure(row, chrome, "system", notices.page) %}{% endcall %}</li>{% endfor %}</ul>
+{% if notices.failures.len() > 1 %}
+<form id="dismiss-shown" method="post" action="{{ chrome.base }}/history/bulk/dismiss">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}"><input type="hidden" name="from" value="system">
+{% if notices.page > 1 %}<input type="hidden" name="failures" value="{{ notices.page }}">{% endif %}
+{% for row in notices.failures %}<input type="hidden" name="occurrence" value="{{ row.id }}:{{ row.finished }}">{% endfor %}
+<button type="submit" class="btn btn--quiet" data-confirm="Dismiss {{ notices.failures.len() }} failed download alerts?" data-confirm-yes="Dismiss" data-confirm-safe>Dismiss {{ notices.failures.len() }} download alerts</button>
+</form>
+{% endif %}
 {% if notices.pages > 1 %}<nav class="pager" aria-label="Failed downloads">
 {% if notices.page > 1 %}<a href="{{ chrome.base }}/system/status?failures={{ notices.page - 1 }}#health" rel="prev">Newer</a>{% endif %}
 <span>Page {{ notices.page }} of {{ notices.pages }}</span>

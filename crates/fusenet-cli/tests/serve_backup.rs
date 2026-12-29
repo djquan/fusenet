@@ -129,7 +129,13 @@ async fn a_backup_is_a_directory_with_the_database_the_settings_and_the_secrets_
     );
     assert_eq!(
         names(&dir),
-        ["config.toml", "fusenet.db", "nzb", "secrets.toml"]
+        [
+            "SHA256SUMS",
+            "config.toml",
+            "fusenet.db",
+            "nzb",
+            "secrets.toml"
+        ]
     );
     assert_eq!(
         names(&backups(&serve)),
@@ -329,7 +335,13 @@ async fn several_at_once_are_several_complete_directories() {
     for dir in &dirs {
         assert_eq!(
             names(dir),
-            ["config.toml", "fusenet.db", "nzb", "secrets.toml"],
+            [
+                "SHA256SUMS",
+                "config.toml",
+                "fusenet.db",
+                "nzb",
+                "secrets.toml"
+            ],
             "{dir:?}"
         );
         assert_eq!(mode(dir), 0o700);
@@ -486,4 +498,233 @@ async fn check_upgrade(filename: &str) {
     assert!(serve.stop().await.success());
     serve.restart().await;
     assert_eq!(names(&backups(&serve)), kept, "only a migration keeps one");
+}
+
+fn verify_backup(dir: &Path) -> serde_json::Value {
+    let output = std::process::Command::new(support::fusenet_binary())
+        .args(["backup", "verify", "--json"])
+        .arg(dir)
+        .env_remove("FUSENET_TEST_API_KEY")
+        .output()
+        .unwrap();
+    assert!(
+        output.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let valid = report["valid"].as_bool().unwrap();
+    assert_eq!(output.status.code(), Some(if valid { 0 } else { 2 }));
+    report
+}
+
+#[tokio::test]
+async fn offline_verification_checks_a_moved_backup_without_changing_it_or_resolving_secrets() {
+    let serve = start("backup-verify").await;
+    let old = made(&call(&serve, "mode=config&name=create_backup").await.text());
+    let dir = old.with_file_name("copy #1 ?mode=rwc%2F");
+    std::fs::rename(old, &dir).unwrap();
+    let before = names(&dir);
+    let db = dir.join("fusenet.db");
+    let digest = support::sha256_file(&db);
+    let report = verify_backup(&dir);
+    assert_eq!(report["valid"], true, "{report}");
+    assert_eq!(report["queued_nzbs"], 1);
+    assert_eq!(report["secrets"], true);
+    assert_eq!(report["checksums"], true);
+    assert!(report["schema"].as_u64().unwrap() > 0);
+    assert!(!report.to_string().contains(&serve.key("api_key")));
+    assert_eq!(names(&dir), before);
+    assert_eq!(support::sha256_file(&db), digest);
+    let plain = std::process::Command::new(support::fusenet_binary())
+        .args(["backup", "verify"])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(plain.status.success());
+    assert!(
+        String::from_utf8(plain.stdout)
+            .unwrap()
+            .contains("1 queued NZB")
+    );
+    let nzb = dir.join("nzb").join(&names(&dir.join("nzb"))[0]);
+    std::fs::write(&nzb, b"wrong NZB").unwrap();
+    assert_eq!(verify_backup(&dir)["error"], "queue");
+    std::fs::remove_file(&nzb).unwrap();
+    assert_eq!(verify_backup(&dir)["error"], "queue");
+    std::fs::write(db, b"not a database").unwrap();
+    assert_eq!(verify_backup(&dir)["error"], "database");
+}
+
+#[tokio::test]
+async fn offline_verification_refuses_incomplete_sets_links_and_unreadable_settings() {
+    use std::os::unix::fs::symlink;
+    let serve = start("backup-verify-private").await;
+    let dir = made(&call(&serve, "mode=config&name=create_backup").await.text());
+    for file in [
+        "unfinished",
+        "fusenet.db-wal",
+        "fusenet.db-shm",
+        "fusenet.db-journal",
+    ] {
+        let path = dir.join(file);
+        std::fs::write(&path, b"").unwrap();
+        assert_eq!(verify_backup(&dir)["error"], "incomplete");
+        std::fs::remove_file(path).unwrap();
+    }
+    for file in [
+        "secrets.toml",
+        "config.toml",
+        "fusenet.db",
+        "nzb",
+        "SHA256SUMS",
+    ] {
+        let path = dir.join(file);
+        let target = dir.join("outside");
+        std::fs::rename(&path, &target).unwrap();
+        symlink(&target, &path).unwrap();
+        assert_eq!(verify_backup(&dir)["valid"], false, "{file}");
+        std::fs::remove_file(&path).unwrap();
+        std::fs::rename(target, path).unwrap();
+    }
+    for file in ["secrets.toml", "config.toml"] {
+        let path = dir.join(file);
+        let saved = std::fs::read(&path).unwrap();
+        std::fs::write(&path, "key = 'secret-value-never-printed").unwrap();
+        let report = verify_backup(&dir);
+        assert_eq!(report["error"], "settings");
+        assert!(!report.to_string().contains("secret-value-never-printed"));
+        std::fs::write(path, saved).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn backup_checks_the_end_of_a_large_nzb_and_never_publishes_a_damaged_copy() {
+    let serve = Serve::start("backup-stream", Opts::default()).await;
+    let mut data = nzb("large", None);
+    data.extend_from_slice(b"<!--");
+    data.extend(std::iter::repeat_n(b'x', 512 * 1024 + 17));
+    data.extend_from_slice(b"-->");
+    let added = upload(
+        &serve,
+        "mode=addfile",
+        &serve.key("nzb_key"),
+        &[("name", "Large.nzb", &data)],
+    )
+    .await;
+    assert!(added.get("status").bool(), "{added:?}");
+    let dir = made(&call(&serve, "mode=config&name=create_backup").await.text());
+    let name = &names(&dir.join("nzb"))[0];
+    let copy = dir.join("nzb").join(name);
+    assert_eq!(std::fs::read(&copy).unwrap(), data);
+    assert_eq!(verify_backup(&dir)["queued_nzbs"], 1);
+    let last = data.len() - 4;
+    data[last] = b'y';
+    std::fs::write(&copy, &data).unwrap();
+    assert_eq!(verify_backup(&dir)["error"], "queue");
+    std::fs::write(serve.data_dir().join("nzb").join(name), &data).unwrap();
+    let failed = call(&serve, "mode=config&name=create_backup").await;
+    assert_eq!(failed.text(), FAILED);
+    assert_eq!(names(&backups(&serve)).len(), 1);
+}
+
+#[tokio::test]
+async fn offline_verification_checks_the_structure_for_the_saved_version_without_migrating() {
+    let serve = Serve::start("backup-structure", Opts::default()).await;
+    let dir = made(&call(&serve, "mode=config&name=create_backup").await.text());
+    let db = dir.join("fusenet.db");
+    let report = verify_backup(&dir);
+    assert_eq!(report["queued_nzbs"], 0);
+    let version = report["schema"].as_i64().unwrap();
+
+    // Each change leaves a valid SQLite file and an empty queue.
+    let pristine = std::fs::read(&db).unwrap();
+    for edit in [
+        "DROP TABLE warning",
+        "ALTER TABLE warning RENAME COLUMN text TO other",
+        "DROP TRIGGER reset_failure",
+    ] {
+        let writer = rusqlite::Connection::open(&db).unwrap();
+        writer.execute_batch(edit).unwrap();
+        drop(writer);
+        assert_eq!(verify_backup(&dir)["error"], "database", "{edit}");
+        std::fs::write(&db, &pristine).unwrap();
+    }
+
+    let writer = rusqlite::Connection::open(&db).unwrap();
+    writer
+        .pragma_update(None, "user_version", version + 1)
+        .unwrap();
+    drop(writer);
+    assert_eq!(verify_backup(&dir)["error"], "newer_schema");
+
+    std::fs::remove_file(&db).unwrap();
+    std::fs::remove_file(dir.join("SHA256SUMS")).unwrap();
+    database_of_version_13(&db);
+    let before = support::sha256_file(&db);
+    let report = verify_backup(&dir);
+    assert_eq!(report["valid"], true, "{report}");
+    assert_eq!(report["schema"], 13);
+    assert_eq!(report["checksums"], false);
+    assert_eq!(support::sha256_file(&db), before);
+}
+
+#[tokio::test]
+async fn offline_verification_refuses_a_link_in_place_of_an_empty_queue_directory() {
+    let serve = Serve::start("backup-empty-nzb", Opts::default()).await;
+    let dir = made(&call(&serve, "mode=config&name=create_backup").await.text());
+    let nzbs = dir.join("nzb");
+    assert!(!nzbs.exists());
+    std::os::unix::fs::symlink("missing", &nzbs).unwrap();
+    assert_eq!(verify_backup(&dir)["error"], "queue");
+    std::fs::remove_file(&nzbs).unwrap();
+    std::fs::create_dir(&nzbs).unwrap();
+    assert_eq!(verify_backup(&dir)["valid"], true);
+}
+
+#[tokio::test]
+async fn verification_detects_lost_secrets_and_swapped_but_valid_files() {
+    let serve = start("verify-checksums").await;
+    let dir = made(&call(&serve, "mode=config&name=create_backup").await.text());
+    let manifest = dir.join("SHA256SUMS");
+    let expected = ["config.toml", "fusenet.db", "secrets.toml"]
+        .map(|name| {
+            let digest = support::sha256_file(&dir.join(name));
+            let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+            format!("{hex}  {name}\n")
+        })
+        .concat();
+    assert_eq!(std::fs::read_to_string(&manifest).unwrap(), expected);
+    let secrets = dir.join("secrets.toml");
+    let local = std::fs::read(&secrets).unwrap();
+    std::fs::remove_file(&secrets).unwrap();
+    assert_eq!(verify_backup(&dir)["error"], "checksum");
+    std::fs::write(&secrets, local).unwrap();
+    for name in ["config.toml", "secrets.toml"] {
+        let path = dir.join(name);
+        let original = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, format!("{original}\n# edited\n")).unwrap();
+        assert_eq!(verify_backup(&dir)["error"], "checksum", "{name}");
+        std::fs::write(path, original).unwrap();
+    }
+    for damaged in [
+        String::new(),
+        expected.replace("config.toml", "../other"),
+        "x".repeat(1024),
+    ] {
+        std::fs::write(&manifest, damaged).unwrap();
+        assert_eq!(verify_backup(&dir)["error"], "checksum");
+    }
+    std::fs::write(&manifest, expected).unwrap();
+    assert_eq!(verify_backup(&dir)["checksums"], true);
+    let db = rusqlite::Connection::open(dir.join("fusenet.db")).unwrap();
+    db.execute("UPDATE job SET name = 'Another job'", [])
+        .unwrap();
+    drop(db);
+    assert_eq!(verify_backup(&dir)["error"], "checksum");
+    // Before checksums, this was a complete, valid snapshot.
+    std::fs::remove_file(manifest).unwrap();
+    let report = verify_backup(&dir);
+    assert_eq!(report["valid"], true);
+    assert_eq!(report["checksums"], false);
 }

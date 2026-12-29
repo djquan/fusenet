@@ -227,8 +227,8 @@ backup=$(jq -r '.value.message' <<< "$answer")
 expect "t3-backup: create_backup answers {\"value\":{\"result\":true,\"message\":<a directory under backups/>}}" \
   test "$(jq -r '.value.result' <<< "$answer")" = true -a -d "$backup" -a "$(dirname "$backup")" = "$backups" \
     -a "$(basename "$backup" | grep -cE '^fusenet-[0-9.]+-[0-9]{4}\.[0-9]{2}\.[0-9]{2}_[0-9]{2}\.[0-9]{2}\.[0-9]{2}$')" = 1
-expect "t3-backup: the directories are private and the database and settings are 600" \
-  test "$(stat -c %a "$backups" "$backup")" = "$(printf '700\n700')" -a "$(stat -c '%a %n' "$backup"/* | sed "s|$backup/||" | tr '\n' ' ')" = '600 config.toml 600 fusenet.db 700 nzb '
+expect "t3-backup: the directories are private and the checksums, database and settings are 600" \
+  test "$(stat -c %a "$backups" "$backup")" = "$(printf '700\n700')" -a "$(stat -c '%a %n' "$backup"/* | sed "s|$backup/||" | LC_ALL=C sort | tr '\n' ' ')" = '600 SHA256SUMS 600 config.toml 600 fusenet.db 700 nzb '
 queued=$(db_at "$backup/fusenet.db" "SELECT DISTINCT lower(hex(content)) || '.nzb' FROM job WHERE phase != 'finished' AND content IS NOT NULL ORDER BY 1")
 expect "t3-backup: the snapshot includes exactly the NZBs its queue references" \
   test -n "$queued" -a "$(ls "$backup/nzb")" = "$queued"
@@ -245,6 +245,28 @@ expect "t3-backup: the log has the line that says a backup was made, after the p
 ask backup-nzb "$(web_value nzb_key)" 'mode=config&name=create_backup'
 expect "t3-backup: the NZB key is a 403 and makes no backup" refused backup-nzb
 expect "t3-backup: there is one backup" test "$(ls "$backups" | wc -l | tr -d ' ')" = 1
+
+# Check a relocated copy before introducing damage into that copy only.
+copy=$(mktemp -d "$d/offline-copy.XXXXXXXX") || exit 1
+[ -n "$queued" ] && [ -d "$backup" ] && cp -R "$backup/." "$copy/" || exit 1
+check_copy() {
+  local label=$1 status=0
+  printf '%q ' "$FUSENET" backup verify --json "$copy" > "$d/$label.command"
+  "$FUSENET" backup verify --json "$copy" > "$d/$label.json" 2> "$d/$label.stderr" || status=$?
+  echo "$status" > "$d/$label.exit"
+}
+check_copy verified
+expect "t3-backup: the offline check verifies every distinct queued NZB" \
+  test "$(cat "$d/verified.exit")" = 0 -a ! -s "$d/verified.stderr" \
+    -a "$(jq -r .valid "$d/verified.json")" = true \
+    -a "$(jq -r .checksums "$d/verified.json")" = true \
+    -a "$(jq -r .queued_nzbs "$d/verified.json")" = "$(wc -l <<< "$queued")"
+printf 'damaged' >> "$copy/nzb/${queued%%$'\n'*}"
+check_copy damaged
+expect "t3-backup: the offline check rejects a changed NZB without printing a key" \
+  test "$(cat "$d/damaged.exit")" = 2 -a ! -s "$d/damaged.stderr" \
+    -a "$(jq -r .error "$d/damaged.json")" = queue \
+    -a "$(cat "$d"/{verified,damaged}.json | grep -c "$(web_key)")" = 0
 
 # --- t3-bulk: queue delete with value=all, and the three words of history delete
 add Tier.Three.Q2 "$(variant q2)" > /dev/null

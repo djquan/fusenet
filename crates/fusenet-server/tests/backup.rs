@@ -194,7 +194,13 @@ mod what_a_backup_holds {
         assert!(made.is_absolute());
         assert_eq!(
             names(&made),
-            ["config.toml", "fusenet.db", "nzb", "secrets.toml"],
+            [
+                "SHA256SUMS",
+                "config.toml",
+                "fusenet.db",
+                "nzb",
+                "secrets.toml"
+            ],
             "no WAL, no shm, nothing else"
         );
         assert_eq!(names(&rig.data().join("backups")), [STEM]);
@@ -218,7 +224,10 @@ mod what_a_backup_holds {
     async fn without_a_secrets_file_there_is_none_in_the_backup() {
         let rig = rig(false).await;
         let made = rig.back_up(NOW).await.unwrap();
-        assert_eq!(names(&made), ["config.toml", "fusenet.db", "nzb"]);
+        assert_eq!(
+            names(&made),
+            ["SHA256SUMS", "config.toml", "fusenet.db", "nzb"]
+        );
     }
 
     #[tokio::test]
@@ -313,7 +322,7 @@ mod who_may_read_it {
         let made = rig.back_up(NOW).await.unwrap();
         assert_eq!(mode(&rig.data().join("backups")), 0o700);
         assert_eq!(mode(&made), 0o700);
-        for file in ["config.toml", "fusenet.db", "secrets.toml"] {
+        for file in ["config.toml", "fusenet.db", "secrets.toml", "SHA256SUMS"] {
             assert_eq!(mode(&made.join(file)), 0o600, "{file}");
         }
     }
@@ -359,7 +368,13 @@ mod two_in_one_second {
         for dir in [first, second, third] {
             assert_eq!(
                 names(&dir),
-                ["config.toml", "fusenet.db", "nzb", "secrets.toml"]
+                [
+                    "SHA256SUMS",
+                    "config.toml",
+                    "fusenet.db",
+                    "nzb",
+                    "secrets.toml"
+                ]
             );
         }
     }
@@ -386,7 +401,13 @@ mod two_in_one_second {
         for dir in made {
             assert_eq!(
                 names(&dir),
-                ["config.toml", "fusenet.db", "nzb", "secrets.toml"]
+                [
+                    "SHA256SUMS",
+                    "config.toml",
+                    "fusenet.db",
+                    "nzb",
+                    "secrets.toml"
+                ]
             );
         }
     }
@@ -406,6 +427,23 @@ mod two_in_one_second {
 
 mod when_it_cannot_be_made {
     use super::*;
+
+    #[tokio::test]
+    async fn a_backup_cannot_publish_settings_that_exceed_the_restore_limit() {
+        const LIMIT: usize = 16 * 1024 * 1024;
+        let rig = rig(true).await;
+        let mut comment = vec![b'x'; LIMIT + 1];
+        comment[0] = b'#';
+        for file in [rig.config(), rig.data().join("secrets.toml")] {
+            let saved = std::fs::read(&file).unwrap();
+            std::fs::write(&file, &comment).unwrap();
+            assert!(rig.back_up(NOW).await.is_err(), "{file:?}");
+            assert!(names(&rig.data().join("backups")).is_empty());
+            std::fs::write(&file, saved).unwrap();
+        }
+        std::fs::write(rig.config(), &comment[..LIMIT]).unwrap();
+        backup::verify(&rig.back_up(NOW).await.unwrap()).unwrap();
+    }
 
     #[tokio::test]
     async fn a_backup_rejects_settings_or_local_secrets_the_server_cannot_open() {

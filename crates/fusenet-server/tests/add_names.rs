@@ -310,6 +310,69 @@ mod links {
     }
 
     #[test]
+    fn signed_links_and_archive_names_do_not_publish_their_secrets() {
+        for (url, shown) in [
+            (
+                "https://h/get?id=1&api_key=hidden#token=hidden",
+                "https://h/get?id=1&api_key=#token=",
+            ),
+            (
+                "https://h/path#go?access_token=hidden&item=2",
+                "https://h/path#go?access_token=&item=2",
+            ),
+            (
+                "https://h/path?X-Amz-Signature=hidden&sig=hidden&auth_token=hidden",
+                "https://h/path?X-Amz-Signature=&sig=&auth_token=",
+            ),
+            (
+                "https://h/post%7B%7Bhidden%7D%7D.nzb.gz?pass%6Bey=hidden",
+                "https://h/post.nzb.gz?pass%6Bey=",
+            ),
+            (
+                "https://h/post{{hidden}}.nzb&r=hidden",
+                "https://h/post.nzb&r=",
+            ),
+            (
+                "https://h/Rock&Roll%7B%7Bhidden%7D%7D.nzb?r=hidden",
+                "https://h/Rock%26Roll.nzb?r=",
+            ),
+            (
+                "https://h/path&more/post{{one&two}}.nzb.gz&i=4&r=hidden",
+                "https://h/path&more/post.nzb.gz&i=4&r=",
+            ),
+            (
+                "https://h/post%20password%3Done&two%2Enzb&id=4&r=hidden",
+                "https://h/post.nzb&id=4&r=",
+            ),
+            (
+                "https://h/show{{hidden}}.nzb&r=hidden/suffix",
+                "https://h/show.nzb&r=",
+            ),
+            ("https://h/Rock&Roll.nzb", "https://h/Rock&Roll.nzb"),
+            (
+                "https://h/show&r=hidden{{secret}}.nzb",
+                "https://h/show%26r%3D.nzb",
+            ),
+            (
+                "https://h/post%20password%3Dhidden.nzb?id=1",
+                "https://h/post.nzb?id=1",
+            ),
+            (
+                "https://h/get?link=https%3A%2F%2Fother%2F%3Ftoken%3Dhidden",
+                "https://h/get?link=",
+            ),
+        ] {
+            let safe = blank_url_keys(url);
+            assert_eq!(safe, shown);
+            assert_eq!(
+                blank_url_keys(&safe),
+                safe,
+                "display filtering is idempotent"
+            );
+        }
+    }
+
+    #[test]
     fn the_password_of_a_user_name_is_taken_out() {
         assert_eq!(
             blank_url_keys("http://user:pw@host:9696/x?apikey=K"),

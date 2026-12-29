@@ -334,7 +334,7 @@ async fn the_buttons_of_the_settings_pages_work_with_htmx_its_confirmations_and_
         "the page is made again, with the note that it was saved: a new key adds no restart cause, whatever else waits for one"
     );
 
-    // A new password through the form, and the browser is still signed in.
+    // The previous save already shows a notice. The new page also has an empty password field.
     browser
         .eval(&format!(
             "document.querySelector('#pw-current').value = {PASSWORD:?}; \
@@ -345,7 +345,7 @@ async fn the_buttons_of_the_settings_pages_work_with_htmx_its_confirmations_and_
         .await;
     browser
         .wait_for(
-            "document.querySelector('[data-done]') !== null && document.querySelector('#pw-new') !== null",
+            "document.querySelector('[data-done]') !== null && document.querySelector('#pw-new')?.value === ''",
             20,
         )
         .await;
@@ -1096,9 +1096,17 @@ async fn the_log_page_filters_its_lines_by_level_and_by_text_and_refresh_reads_t
     );
 
     enter(&browser, "#log-level", "warn", "change").await;
+    // Startup can add warnings of its own, e.g. under a low open-file limit.
     let warned = shown_log_lines(&browser).await;
-    assert_eq!(warned.len(), 2, "{warned:?}");
-    assert!(warned[0].contains("gamma three") && warned[1].contains("beta two"));
+    let is_error = |line: &String| line.contains(" ERROR ");
+    let is_warning = |line: &String| line.contains(" WARN ") || is_error(line);
+    assert_eq!(
+        warned.len(),
+        everything.iter().filter(|line| is_warning(line)).count()
+    );
+    assert!(warned.iter().all(is_warning), "{warned:?}");
+    assert!(warned.iter().any(|line| line.contains("gamma three")));
+    assert!(warned.iter().any(|line| line.contains("beta two")));
     let count = browser
         .eval("document.getElementById('log-count').textContent")
         .await;
@@ -1106,14 +1114,18 @@ async fn the_log_page_filters_its_lines_by_level_and_by_text_and_refresh_reads_t
         count
             .as_str()
             .unwrap()
-            .starts_with(&format!("2 of {total} lines")),
+            .starts_with(&format!("{} of {total} lines", warned.len())),
         "{count}"
     );
 
     enter(&browser, "#log-level", "error", "change").await;
     let errors = shown_log_lines(&browser).await;
-    assert_eq!(errors.len(), 1, "{errors:?}");
-    assert!(errors[0].contains("gamma three"));
+    assert!(errors.iter().any(|line| line.contains("gamma three")));
+    assert_eq!(
+        errors.len(),
+        everything.iter().filter(|line| is_error(line)).count()
+    );
+    assert!(errors.iter().all(is_error), "{errors:?}");
 
     enter(&browser, "#log-level", "", "change").await;
     enter(&browser, "#log-find", "DELTA FOUR", "input").await;
@@ -2420,6 +2432,14 @@ async fn navigation_and_common_actions_can_use_spanish_per_url_base_without_chan
             true
         );
     }
+    browser.click("#automation button:not([formaction])").await;
+    browser
+        .wait_for("!!document.querySelector('[data-backup-now]')", 15)
+        .await;
+    assert_eq!(
+        texts(&browser, "[data-backup-now]").await,
+        ["Crear copia ahora"]
+    );
     browser.eval("htmx.ajax('GET', '/desk/queue', {target:'#nav', select:'#nav', swap:'outerHTML'}); true").await;
     browser
         .wait_for(
@@ -2433,6 +2453,10 @@ async fn navigation_and_common_actions_can_use_spanish_per_url_base_without_chan
         ["Pause"]
     );
     assert_eq!(texts(&browser, "button[data-bulk=pause]").await, ["Pausar"]);
+    assert_eq!(
+        texts(&browser, "#row-menu a[data-similar]").await,
+        ["Buscar similares"]
+    );
     browser.goto(&format!("{origin}/settings/servers")).await;
     assert_eq!(
         texts(&browser, "#nav a").await[0],

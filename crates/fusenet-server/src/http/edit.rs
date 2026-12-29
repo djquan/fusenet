@@ -22,7 +22,9 @@ pub(super) async fn run(call: &Call<'_>, edit: JobEdit) -> SabAnswer {
             .await
             .map(status),
         JobEdit::ChangeCategory { ids, category } => {
-            change_category(call, &ids, &category).await.map(status)
+            change_category(call, &parsed(&ids), &category)
+                .await
+                .map(|done| status(done != 0))
         }
         JobEdit::ChangePp { ids, pp } => change_pp(call, &ids, pp).await.map(status),
         JobEdit::ChangeScript { ids, script } => change_script(call, &ids, script.as_deref())
@@ -70,19 +72,19 @@ pub(super) async fn rename(
 }
 
 /// `change_cat`: each job takes what the category gives, as `cat_to_opts` has it, and the answer
-/// says whether there was a job.
+/// counts jobs that were still in the queue.
 pub(super) async fn change_category(
     call: &Call<'_>,
-    ids: &[String],
+    ids: &[NzoId],
     category: &str,
-) -> Result<bool, DispatchError> {
+) -> Result<usize, DispatchError> {
     let wanted = Wanted {
         cat: Some(category.to_owned()),
         ..Wanted::default()
     };
     let chosen = choose(&call.snap.settings, &call.snap.dirs.complete, &wanted, None);
-    let mut found = false;
-    for id in parsed(ids) {
+    let mut done = 0;
+    for id in ids {
         let change = JobChange::Category {
             category: chosen.category.clone(),
             pp: chosen.pp,
@@ -90,9 +92,9 @@ pub(super) async fn change_category(
             script: chosen.script.clone(),
             output_dir: chosen.output_dir.clone(),
         };
-        found |= changed(call, &id, change).await?;
+        done += usize::from(changed(call, id, change).await?);
     }
-    Ok(found)
+    Ok(done)
 }
 
 /// Sets the pp of each job the queue lists, and says whether there was one.

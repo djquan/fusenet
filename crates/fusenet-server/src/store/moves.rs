@@ -151,6 +151,22 @@ pub(super) fn set_priority(
     job::queue_index(conn, id)
 }
 
+/// Apply the same placement as individual changes in request order. Only
+/// the end we extend matters for subsequent jobs at this same priority.
+pub(super) fn set_priorities(
+    conn: &Connection,
+    ids: &[NzoId],
+    priority: Priority,
+) -> Result<job::EditedJobs, StoreError> {
+    let mut range = job::position_range(conn)?;
+    job::apply_selected(conn, ids, |row| {
+        let position = place_for(range, row, priority);
+        row.set_priority(priority, position)?;
+        range = (range.0.min(position), range.1.max(position));
+        Ok(())
+    })
+}
+
 /// The position `row` takes when it takes `priority`, given the lowest and highest position of the
 /// jobs that are not finished: where it is if it has the priority already, before every job if
 /// the priority is `Force`, and after every job if not.

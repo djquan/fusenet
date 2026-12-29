@@ -550,7 +550,7 @@ Decisions the plan left open: a slot's `script` is the job's script, or `None` (
 
 ## The UI
 
-The UI is server-rendered: askama pages, [htmx](static/VENDOR.md) 2.0.11 with its SSE extension, one stylesheet, and a page script of about 300 lines. There is no Node at build or run time, no web font, no framework CSS and no inline script or style, so the CSP `default-src 'self'; script-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'; object-src 'none'` holds on every page. Spike S6 chose it ([`docs/web-server/spikes.md`](../../docs/web-server/spikes.md#s6-ui-bake-off)). It is M8's foundation: the shell, the assets, sessions and CSRF, the live stream, and the Queue page as the first page that uses them all. History, Search and Indexers are built ([below](#the-search-and-indexers-pages)), and so are [Settings and System](#settings-and-system) and [the Series pages](#the-series-pages); Settings' Import and System's Log and Orphans are [there too](#import-log-and-orphans).
+The UI is server-rendered: askama pages, [htmx](static/VENDOR.md) 2.0.11 with its SSE extension, one stylesheet, and one page script. There is no Node at build or run time, no web font, no framework CSS and no inline script or style, so the CSP `default-src 'self'; script-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'; object-src 'none'` holds on every page. Spike S6 chose it ([`docs/web-server/spikes.md`](../../docs/web-server/spikes.md#s6-ui-bake-off)). It is M8's foundation: the shell, the assets, sessions and CSRF, the live stream, and the Queue page as the first page that uses them all. History, Search and Indexers are built ([below](#the-search-and-indexers-pages)), and so are [Settings and System](#settings-and-system) and [the Series pages](#the-series-pages); Settings' Import and System's Log and Orphans are [there too](#import-log-and-orphans).
 
 ```mermaid
 flowchart LR
@@ -592,7 +592,7 @@ flowchart LR
 - Every state change a visitor makes through the UI needs two things: an `Origin` or `Referer` that names this host (a request with neither passes, since it is no browser's cross-site post), and the visitor's token. The token is `HMAC-SHA256(api_key, "fusenet-csrf-1" | identity)`: nothing is stored, a page that stays open across a restart still posts, and a key rotation ends every token. It goes in the `X-CSRF-Token` header (the `<body>` has it in `hx-headers`, so htmx adds it to every request, and the script's `htmx.ajax` too) or in a form's `csrf` field (the logout forms). Calls by key carry no cookie and are exempt.
 - A visitor with no session is sent to `/login?next=<path>`: the path of the page asked for, or for htmx the page it was on (`HX-Current-URL`), or for a form its `Referer`, on this host only, and never the query (a key can ride in it). The first page (`/`) is not carried. The login goes to `next` only when `ui::landing` passes it: a page of this site under the base the client used, no query, no `//`, no backslash, no control character. `/login` says "Your login ended. Log in again to continue." when it has one and the browser sent a session cookie (a session that ended, not a first visit), and `/login?bye=1`, where a logout goes, says "You are logged out." A wrong password says how to reset it: "run fusenet auth set-password on the server". A page whose stream finds the session ended goes to `/login?next=<its path>`.
 - A post by htmx with no session gets 401 and `HX-Redirect` to the login, because a redirect would be followed and the login page swapped into the page. A form gets the 303.
-- Every page has the CSP above, `X-Frame-Options: SAMEORIGIN`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin` and `Cache-Control: no-store`. `<meta name="htmx-config">` sets `allowEval` and `includeIndicatorStyles` to false: htmx would otherwise inject an inline `<style>`, which the CSP blocks. It sets `historyCacheSize` to 0 and `refreshOnHistoryMiss`: htmx would otherwise keep a copy of the page in the tab's web storage, which outlives a log out, and History's rows hold the password a job was tried with. Back and Forward over a filter load the page again, and `app.js` puts it where it was left.
+- Every page has the CSP above, `X-Frame-Options: SAMEORIGIN`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin` and `Cache-Control: no-store`. `<meta name="htmx-config">` sets `allowEval` and `includeIndicatorStyles` to false: htmx would otherwise inject an inline `<style>`, which the CSP blocks. With `historyCacheSize` set to 0 and `refreshOnHistoryMiss` enabled, Back and Forward over a filter reload the page. The script removes the current path htmx saves in tab storage. On browsers with the Navigation API, it remembers up to 64 scroll positions by opaque entry key. The filter remains in the browser's address and navigation history.
 
 ### The live queue
 
@@ -656,6 +656,11 @@ A phone's navigation has six places. `Nav::is_under_more` names the ones that ar
 - It is made for one request at a time, and answers that are sent at once share one text (`calendar::Feed`): the link is in the hands of a calendar service, and a flood of requests by it leaves the store's readers to the pages. It has at most 20,000 episodes, the soonest.
 - The key opens nothing else, and no other key and no session opens the feed. A new one (Settings, Security) closes the old link and ends no session. The log blanks it as every `key=`. A phone that polls the old link is written down once a day for each address.
 
+A bulk action accepts up to 1,000 distinct job IDs. A larger selection is rejected
+before any job changes. Priority changes share one transaction and follow selection
+order, just as if the priorities had been set individually. The notice counts
+jobs still in the queue when the action reaches them.
+
 ### Adding an NZB from the Queue page
 
 Add NZB is the Queue page's first control: a button in the page's header that opens the file picker (`.nzb` and `.nzb.gz`, several files at once), and a drop of files anywhere on the page does the same, with a dashed frame and "Drop NZB files to add them" while the files are over it. **Link or options** is a disclosure beside it with one form: the link field, then the category, the priority, the password and the name, and **Add link** under them. A link is a job that fetches its NZB, as `addurl` is. The files that Add NZB sends take the same options, and the form is empty again after each add, because it is out of sight.
@@ -678,13 +683,22 @@ sequenceDiagram
 - **The answer is text.** `reply::message` sends one sentence as `text/plain`, with `nosniff`: `Added`; `Not an NZB: …` or the gzip error (422); `The NZB is over 100 MiB once unzipped.` or `That file is over 100 MiB.` (413); `A duplicate of a job that completed, so it was not added.` (409); a request with no `name` (400). The script writes `name: sentence` with `textContent` into one `<li>` of `#upload-results` for each file, so a hostile file name is text. A file larger than the page's `data-max` is refused by the script without a request.
 - **The page's script** sends with `fetch` (`redirect: 'manual'`, so a session that ended is a 303 the script sends to the login, not a login page read as an answer). It sets no inline handler: the button, the picker and the drop are `addEventListener` in `app.js`, and the drop's are on `document`, so a drop anywhere counts.
 
+The Queue and History markup and the event stream omit saved archive passwords.
+Opening an eligible dialog retrieves its first password with a signed-in,
+CSRF-protected POST to `/queue/{id}/password` or `/history/{id}/password`. The
+response has `Cache-Control: no-store`. Closing the dialog clears the field. The
+SABnzbd API keeps its existing password fields.
+
 ### The History page
+
+Links to `/history?job=<id>#job-<id>` select the correct tab and page and open the job details. The store counts newer rows in the same snapshot it uses to fetch the page. The live list follows the target across page boundaries and respects a panel the reader has closed.
 
 `GET /history` reads one page of `store.history` through the filters of the address (`search`, `category`, `failed=1`, `archived=1`, `page`), 50 rows at a time, newest first: the order of `mode=history`, and the same query, but for Find. Find means the same here as on the Queue and on Search: every word is somewhere in the name, in any order and case (`HistoryQuery::words`), where the API's `search` is one text (`HistoryQuery::search`). The rows are finished jobs only. A job in its server step (verifying, repairing, extracting, moving) is on the Queue page, as it is there while the engine downloads it, and comes here when it ends. A page past the last is the last, a category that is no name matches nothing, and anything else that makes no sense reads as the default. The form is a plain `GET` that htmx upgrades: on submit or change it fetches the address, swaps `#history-results` (`hx-select` of the full page, so the answer to a history-restore request is a page too) and pushes the address.
 
 | Button | Posts | Does |
 | --- | --- | --- |
-| Retry (a failed row) | `/history/{id}/retry` | `Retrier::retry`, as `mode=retry`: a new job under a new id, which the Queue page shows. A job that is not a failure, or whose NZB is gone, is a 404 with the reason; a work folder that cannot be discarded is a 409. A job whose archive needs a password asks for it first, in a dialog that names the job and holds the password it tried |
+| Check availability | `/history/{id}/availability` | Checks a sample of payload articles on idle servers, returns only counts, and yields to a new download. See [Recover a failed download](../../docs/library-and-automation.md#recover-a-failed-download) |
+| Retry (a failed row) | `/history/{id}/retry` | `Retrier::retry`, as `mode=retry`: a new job under a new id, which the Queue page shows. A job that has not failed or whose saved NZB cannot be verified returns 404. A work folder that cannot be discarded returns 409. A job whose archive needs a password asks for it first, in a dialog that names the job and holds the password it tried |
 | Archive | `/history/{id}/archive` | `delete_history(Removal::Archive)`: the row is in `archived=1`. Not offered in the archive |
 | Delete | `/history/{id}/delete` | `delete_history(Removal::Delete, Files::Leftovers)`: a failed job's work folder is discarded, and every published folder stays |
 | Delete and its files | `/history/{id}/delete/files` | `delete_history(Removal::Delete, Files::Delete)`, after the page's confirmation |
@@ -1425,7 +1439,7 @@ Startup order, as the plan has it: lock, `Store::open` (creates the database at 
 | `nzb/tmp/<random>` | 0600 | `Store::stage`; swept at every open |
 | `nzb/<content hex>.nzb` | 0600 | The writer replaces the file with each staged copy. Reads check the size limit and the content hash before using it. |
 | `backups/fusenet-v<N>-<epoch>.db`, with `.config.toml` and `.secrets.toml` beside it | 0600, in a 0700 directory | the migration runner: `VACUUM INTO` a file created empty first, called `unfinished` until it is whole, synced, before a migration changes a database that holds data, and the settings files as they are then. [Going back](../../README.md#going-back-to-an-older-version) uses them |
-| `backups/fusenet-<version>-<UTC>/` | 0700, files 0600 | Scheduled and API backups save `fusenet.db`, queued inputs under `nzb/`, optional `secrets.toml` and finally `config.toml`. See [restore a backup](../../docs/library-and-automation.md#restore-a-backup). |
+| `backups/fusenet-<version>-<UTC>/` | 0700, files 0600 | Scheduled and API backups save `fusenet.db`, queued inputs under `nzb/`, optional `secrets.toml`, `SHA256SUMS` and finally `config.toml`. See [restore a backup](../../docs/library-and-automation.md#restore-a-backup). |
 
 Modes are converged at every open, so a directory an older run left looser is fixed. An existing `data_dir` keeps its mode, because `/config` belongs to the operator.
 

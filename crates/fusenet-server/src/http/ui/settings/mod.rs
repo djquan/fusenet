@@ -99,6 +99,7 @@ impl Which {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     Automation(bool),
+    Backup,
     Bulk(bool),
     Rss,
     Scan(bool),
@@ -123,6 +124,7 @@ pub fn parse(path: &str) -> Option<Action> {
     match parts.as_slice() {
         ["servers", rest @ ..] => servers::parse(rest).map(Action::Servers),
         ["categories", rest @ ..] => categories::parse(rest).map(Action::Categories),
+        ["downloads", "backup"] => Some(Action::Backup),
         ["downloads", "automation"] => Some(Action::Automation(false)),
         ["downloads", "schedule"] => Some(Action::Automation(true)),
         ["downloads", "rss"] => Some(Action::Rss),
@@ -284,6 +286,7 @@ pub async fn run(
         Action::Categories(action) => categories::run(visit, chrome, who, action, fields).await,
         Action::Downloads => downloads::run(visit, chrome, fields).await,
         Action::Series => series::run(visit, chrome, fields).await,
+        Action::Backup => automation::backup(visit).await,
         Action::Automation(save) => automation::run(visit, chrome, fields, save).await,
         Action::Rss => rss::run(visit, chrome, fields).await,
         Action::Bulk(apply) => bulk::run(visit, chrome, fields, apply).await,

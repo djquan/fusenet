@@ -20,6 +20,7 @@
 //! A job that is still in its server step is on the Queue page, as it is there while the engine
 //! downloads it. It comes here when it ends.
 
+mod availability;
 pub mod model;
 pub mod view;
 
@@ -44,6 +45,8 @@ pub enum Action {
     /// Run the failed job again, as a new job.
     Retry(NzoId),
     Dismiss(NzoId),
+    DismissShown,
+    Availability(NzoId),
     /// Take the job out of the list and keep it in the archive.
     Archive(NzoId),
     /// Bring an archived job back to the list.
@@ -61,6 +64,7 @@ pub fn parse(path: &str) -> Option<Action> {
     let rest = path.strip_prefix("/history/")?;
     let parts: Vec<&str> = rest.split('/').collect();
     match parts.as_slice() {
+        ["bulk", "dismiss"] => return Some(Action::DismissShown),
         ["bulk", "retry"] => return Some(Action::Bulk(Taking::Retryable)),
         ["bulk", "failed"] => return Some(Action::Bulk(Taking::Failed)),
         ["bulk", "completed"] => return Some(Action::Bulk(Taking::Completed)),
@@ -72,6 +76,7 @@ pub fn parse(path: &str) -> Option<Action> {
     let id = NzoId::parse(id)?;
     match rest {
         ["retry"] => Some(Action::Retry(id)),
+        ["availability"] => Some(Action::Availability(id)),
         ["dismiss"] => Some(Action::Dismiss(id)),
         ["archive"] => Some(Action::Archive(id)),
         ["delete"] => Some(Action::Delete(id, Files::Leftovers)),
@@ -81,27 +86,49 @@ pub fn parse(path: &str) -> Option<Action> {
     }
 }
 
-/// The page `filter` asks for, or the last one when it asks for one past the end.
-async fn read(app: &AppState, filter: &Filter) -> Result<Listing, StoreError> {
-    let mut page = filter.page;
-    loop {
-        let Some(query) = filter.query(page) else {
-            return Ok(Listing::none());
+/// Both the server and the browser need the id. The server finds the page
+/// and tab, then the browser scrolls to the row.
+pub(super) fn job_link(id: &NzoId) -> String {
+    format!("/history?job={id}#job-{id}")
+}
+
+async fn read(
+    app: &AppState,
+    filter: &mut Filter,
+    target: Option<&NzoId>,
+) -> Result<Listing, StoreError> {
+    let store = app.store();
+    let read = if let Some(id) = target
+        && let Some((page, archived, read)) =
+            store.history_containing(id.clone(), filter.size).await?
+    {
+        *filter = Filter {
+            page,
+            archived,
+            size: filter.size,
+            ..Filter::default()
         };
-        let read = app.store().history(query).await?;
-        let last = pages_of(read.total, filter.size);
-        if page > last {
-            page = last;
-            continue;
+        read
+    } else {
+        loop {
+            let Some(query) = filter.query(filter.page) else {
+                return Ok(Listing::none());
+            };
+            let read = store.history(query).await?;
+            let last = pages_of(read.total, filter.size);
+            if filter.page <= last {
+                break read;
+            }
+            filter.page = last;
         }
-        let mut listing = Listing::sized(&read.jobs, read.total, page, filter.size);
-        let mut watched = watched::of_jobs(app.series(), app.movies(), &read.jobs).await;
-        for entry in &mut listing.entries {
-            entry.watched = watched.remove(&entry.id);
-            entry.check_script_folder().await;
-        }
-        return Ok(listing);
+    };
+    let mut listing = Listing::sized(&read.jobs, read.total, filter.page, filter.size);
+    let mut watched = watched::of_jobs(app.series(), app.movies(), &read.jobs).await;
+    for entry in &mut listing.entries {
+        entry.set_watch(watched.remove(&entry.id));
+        entry.check_script_folder().await;
     }
+    Ok(listing)
 }
 
 /// What each bulk act takes of the list `filter` asks for, which is nothing in the archive.
@@ -119,7 +146,8 @@ async fn counts(store: &Store, filter: &Filter) -> Result<view::Counts, StoreErr
 }
 
 pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
-    let filter = Filter::parse(&visit.params);
+    let mut filter = Filter::parse(&visit.params);
+    let target = visit.params.get("job").and_then(NzoId::parse);
     let store = visit.app.store();
     // The counter before the list: a change in between leaves the page with a counter that is
     // behind its list, which the stream answers with one more fetch, and not the other way.
@@ -127,7 +155,7 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
         Ok(counter) => counter,
         Err(error) => return unread(&error),
     };
-    let listing = match read(&visit.app, &filter).await {
+    let listing = match read(&visit.app, &mut filter, target.as_ref()).await {
         Ok(listing) => listing,
         Err(error) => return unread(&error),
     };
@@ -152,7 +180,13 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
         StatusCode::OK,
         render(&view::Page {
             chrome,
-            refresh: filter.href(&chrome.base, listing.page),
+            open: target.as_ref().filter(|_| !visit.htmx).map(NzoId::as_str),
+            refresh: match &target {
+                Some(id) if listing.entries.iter().any(|entry| &entry.id == id) => {
+                    format!("{}/history?job={id}&size={}", chrome.base, filter.size)
+                }
+                _ => filter.href(&chrome.base, listing.page),
+            },
             previous: listing
                 .has_previous()
                 .then(|| filter.href(&chrome.base, listing.page - 1)),
@@ -216,6 +250,23 @@ fn left(visit: &Visit) -> Response<Body> {
     }
 }
 
+/// Take the occurrences the reader confirmed. Reading the page again could
+/// silently substitute a different job, or the next failure of the same job.
+fn occurrences(fields: &[(String, String)]) -> Option<Vec<(NzoId, i64)>> {
+    let mut shown = Vec::new();
+    for (_, value) in fields.iter().filter(|(name, _)| name == "occurrence") {
+        let (id, finished) = value.split_once(':')?;
+        let id = NzoId::parse(id)?;
+        if shown.len() >= super::attention::FAILURE_PAGE
+            || shown.iter().any(|(seen, _)| seen == &id)
+        {
+            return None;
+        }
+        shown.push((id, finished.parse().ok()?));
+    }
+    (!shown.is_empty()).then_some(shown)
+}
+
 /// Does what a button of the page asks, for a request that has passed the gate.
 pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> Response<Body> {
     let app = &visit.app;
@@ -234,6 +285,16 @@ pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> 
         _ => "/history",
     };
     let done = match action {
+        Action::Availability(id) => return availability::check(app, &id).await,
+        Action::DismissShown => {
+            let Some(shown) = occurrences(fields) else {
+                return reply::text(StatusCode::BAD_REQUEST, "Invalid failure list");
+            };
+            return match app.store().dismiss_failures(shown).await {
+                Ok(_) => reply::redirect(&visit.at(back)),
+                Err(error) => failed(&error),
+            };
+        }
         Action::Dismiss(id) => {
             let Ok(finished) = field(fields, "finished").parse::<i64>() else {
                 return reply::text(StatusCode::BAD_REQUEST, "Invalid failure time");
@@ -442,7 +503,7 @@ async fn retry(visit: &Visit, id: &NzoId, password: &str, back: &str) -> Respons
         Ok(_) => reply::redirect(&visit.at(back)),
         Err(RetryError::NothingToRetry(_)) => reply::text(
             StatusCode::NOT_FOUND,
-            "That job cannot be retried: it is not a failed job, or its NZB is gone.",
+            "That job cannot be retried. Check that it failed and its saved NZB is intact.",
         ),
         Err(error @ RetryError::NoEngine(_)) => {
             tracing::warn!(%error, "a job could not be retried");

@@ -183,6 +183,27 @@ item, which its first run of the day had found changed when the feed was written
 | `sabnzbd_ini` | 211,302 | 2504 | 9858 | 1185 | 0 |
 | `prowlarr_backup` | 1,305,742 | 4121 | 15274 | 1568 | 0 |
 
+### Download and recovery checks (2026-12-28 and 29)
+
+Each target ran for 5,400 seconds on Linux with one worker, the documented
+seeds and maximum input sizes, `ASAN_OPTIONS=quarantine_size_mb=8:detect_leaks=0`
+and `-rss_limit_mb=512`. The first two runs used `-verbosity=0`. For those
+rows the execution counts come from the timed run and the coverage, features
+and corpus counts from a separate `-runs=0` replay of the resulting inputs.
+
+| Target | Execs | cov | ft | Corpus | Crashes |
+|---|---:|---:|---:|---:|---:|
+| `nzb_parse` | 10,592,554 | 2718 | 13435 | 2404 | 0 |
+| `journal_replay` | 3,567,878 | 993 | 4837 | 773 | 0 |
+| `nntp_response` | 1,434,099 | 2620 | 9784 | 1052 | 0 |
+| `newznab_rss` | 7,137,515 | 3538 | 18203 | 4486 | 0 |
+| `release_title` | 12,626,940 | 4554 | 21124 | 6206 | 0 |
+| `movie_title` | 3,982,430 | 1651 | 8261 | 3418 | 0 |
+| `newznab_caps` | 27,294,718 | 3277 | 14083 | 4108 | 0 |
+| `tvmaze_show` | 14,481,366 | 5722 | 23709 | 6241 | 0 |
+| `tmdb_movie` | 103,281,090 | 3497 | 12098 | 4560 | 0 |
+| `calendar_feed` | 1,341,785 | 754 | 5043 | 697 | 0 |
+
 ## rar_open
 
 Opens arbitrary bytes as a single RAR volume and extracts every entry, asserting that nothing

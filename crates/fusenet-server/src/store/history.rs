@@ -196,8 +196,50 @@ pub(super) fn page(
     kept: &Mutex<Kept>,
 ) -> Result<HistoryPage, StoreError> {
     let tx = conn.unchecked_transaction()?;
+    read_page(&tx, query, kept)
+}
+
+/// Locate and read a job in one snapshot. Equal finish times have the same
+/// tie-breaker here as in the listing, including on the archive tab.
+pub(super) fn containing(
+    conn: &Connection,
+    id: &NzoId,
+    limit: u32,
+    kept: &Mutex<Kept>,
+) -> Result<Option<(u32, bool, HistoryPage)>, StoreError> {
+    use rusqlite::OptionalExtension;
+    let tx = conn.unchecked_transaction()?;
+    let rank = tx
+        .query_row(
+            "SELECT j.archived, (SELECT count(*) FROM job newer
+         WHERE newer.phase = 'finished' AND newer.archived = j.archived
+         AND (newer.finished, newer.id) > (j.finished, j.id))
+         FROM job j WHERE j.nzo_id = ? AND j.phase = 'finished'",
+            [id.as_str()],
+            |row| Ok((row.get::<_, bool>(0)?, row.get::<_, u32>(1)?)),
+        )
+        .optional()?;
+    let Some((archived, rank)) = rank else {
+        return Ok(None);
+    };
+    let limit = limit.clamp(1, HISTORY_LIMIT);
+    let query = HistoryQuery {
+        archived,
+        start: rank - rank % limit,
+        limit,
+        ..HistoryQuery::default()
+    };
+    let page = read_page(&tx, &query, kept)?;
+    Ok(Some(((rank / limit).saturating_add(1), archived, page)))
+}
+
+fn read_page(
+    conn: &Connection,
+    query: &HistoryQuery,
+    kept: &Mutex<Kept>,
+) -> Result<HistoryPage, StoreError> {
     let (conditions, args) = filter(query);
-    let total = Kept::total(kept, &tx, &conditions, &args)?;
+    let total = Kept::total(kept, conn, &conditions, &args)?;
     let limit = match query.limit {
         0 => HISTORY_LIMIT,
         limit => limit.min(HISTORY_LIMIT),
@@ -206,11 +248,11 @@ pub(super) fn page(
     args.push(Value::from(i64::from(limit)));
     args.push(Value::from(i64::from(query.start)));
     let jobs = job::rows_where(
-        &tx,
+        conn,
         &format!("{conditions} ORDER BY finished DESC, id DESC LIMIT ? OFFSET ?"),
         args,
     )?;
-    let active = job::in_phases(&tx, &[PhaseKind::Active])?;
+    let active = job::in_phases(conn, &[PhaseKind::Active])?;
     Ok(HistoryPage {
         total,
         jobs,
@@ -359,8 +401,13 @@ pub(super) fn pending(
     page: usize,
     size: usize,
 ) -> Result<PendingFailures, StoreError> {
-    let tx = conn.unchecked_transaction()?;
-    let total = tx.query_row(
+    // Navigation needs one scalar. Only pages that fetch jobs need a snapshot
+    // spanning both statements.
+    let snapshot = (size > 0)
+        .then(|| conn.unchecked_transaction())
+        .transpose()?;
+    let conn = snapshot.as_deref().unwrap_or(conn);
+    let total = conn.query_row(
         &format!("SELECT count(*) FROM job WHERE {PENDING}"),
         [],
         |row| row.get::<_, i64>(0),
@@ -374,7 +421,7 @@ pub(super) fn pending(
     let size = size.min(HISTORY_LIMIT as usize);
     let page = page.clamp(1, total.div_ceil(size));
     let jobs = job::rows_where(
-        &tx,
+        conn,
         &format!("{PENDING} ORDER BY finished DESC, id DESC LIMIT ? OFFSET ?"),
         vec![
             Value::from(size as i64),
@@ -384,14 +431,22 @@ pub(super) fn pending(
     Ok(PendingFailures { jobs, page, total })
 }
 
-pub(super) fn dismiss(conn: &Connection, id: &NzoId, finished: i64) -> Result<bool, StoreError> {
+pub(super) fn dismiss(conn: &Connection, shown: &[(NzoId, i64)]) -> Result<usize, StoreError> {
+    if shown.is_empty() {
+        return Ok(0);
+    }
+    let pairs = vec!["(?,?)"; shown.len()].join(",");
+    let args = shown
+        .iter()
+        .flat_map(|(id, at)| [Value::from(id.to_string()), Value::from(*at)]);
     Ok(conn.execute(
         &format!(
-            "UPDATE job SET dismissed_failure = finished \
-         WHERE nzo_id = ?1 AND finished = ?2 AND {PENDING}"
+            "WITH shown(job_id, finished_at) AS (VALUES {pairs})
+             UPDATE job SET dismissed_failure = finished FROM shown
+             WHERE nzo_id = job_id AND finished = finished_at AND {PENDING}"
         ),
-        rusqlite::params![id.as_str(), finished],
-    )? == 1)
+        rusqlite::params_from_iter(args),
+    )?)
 }
 
 /// SABnzbd's `last_history_update`: how many times history changed. A client that holds the

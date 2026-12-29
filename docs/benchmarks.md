@@ -90,6 +90,200 @@ python3 -I bench/run.py diff OLD.json NEW.json           # medians, ranges, and 
 - A run found wrong after the fact (the clocks dropped, the machine was busy) can be given an `invalid` field saying why; `report` and `diff` leave it out and `report` says how many it left out.
 - `diff` says "ranges apart" only when every run of one side is outside every run of the other, and "too few runs to tell" when a side has fewer than 3. For criterion rows the range is the 95% confidence interval.
 
+## Queue frames at different host loads (2026-12-29)
+
+Both builds met the 16.7 ms frame budget on a quiet machine. Both missed
+it on a busy one. In each comparison we alternated five release runs per
+build of the same
+`serve_ui_load::the_queue_page_of_300_rows` test. Chrome 159.0.8154.112
+used 4× CPU throttling at 1280 × 900. One job downloaded from a local
+server while another 299 waited. The test counted main-thread tasks over
+budget in a 30 s window and excluded tasks spent mostly in garbage collection.
+
+| Median (range) | f5195044 | 1db43e5f |
+| --- | ---: | ---: |
+| One-minute load before trace | 41.90 (40.73–43.35) | 41.96 (37.54–46.75) |
+| Median core clock, MHz | 2,287 (2,266–2,299) | 2,272 (2,265–2,282) |
+| Tasks over budget | 18 (13–18) | 19 (15–24) |
+| Median time per update, ms | 24.55 (20.79–27.81) | 24.43 (20.93–32.47) |
+| Tasks over budget during a one-row move | 2 (2–5) | 4 (2–6) |
+
+We repeated the five pairs when the one-minute load fell below 9 and the
+five-minute load below 12. The machine grew busy again during the run.
+One baseline trace stayed within budget during the 30 s of progress
+updates. Every trace missed the budget during the separate one-row move.
+
+| Median (range), second run | f5195044 | 1db43e5f |
+| --- | ---: | ---: |
+| One-minute load before trace | 18.98 (8.44–27.33) | 21.35 (9.23–30.11) |
+| Median core clock, MHz | 2,337 (2,292–2,735) | 2,407 (2,273–2,562) |
+| Tasks over budget | 6 (0–16) | 7 (3–12) |
+| Median time per update, ms | 18.46 (11.98–25.65) | 17.97 (14.05–21.41) |
+| Tasks over budget during a one-row move | 2 (1–4) | 1 (1–5) |
+
+For the last comparison we waited until the one-minute load was below
+4 and the five-minute load below 6. The same test passed on all ten runs,
+including the row moves. The task counts use the same garbage collection
+exclusion as above.
+
+| Median (range), quiet host | f5195044 | 94745c23 |
+| --- | ---: | ---: |
+| One-minute load before trace | 2.01 (1.89–2.21) | 1.97 (1.90–2.14) |
+| Median core clock, MHz | 2,339 (1,402–2,355) | 2,347 (1,416–2,364) |
+| Tasks over budget | 0 (0–0) | 0 (0–0) |
+| Median time per update, ms | 7.43 (7.33–7.54) | 7.27 (7.07–7.66) |
+| Tasks over budget during a one-row move | 0 (0–0) | 0 (0–0) |
+
+The machine was a Ryzen AI 9 HX 370 with 24 logical CPUs on Linux,
+amd-pstate-epp, powersave and Rust 1.100.1. The ranges overlap. This
+measurement cannot establish a difference between builds or separate
+time spent waiting for a CPU from time spent rendering.
+
+## Pausing and resuming 500 jobs (2026-12-29)
+
+Measured on Linux on a Ryzen AI 9 HX 370 with 24 logical CPUs. Both builds
+used Rust 1.100.1 in release mode. The governor was powersave on amd-pstate-epp.
+CPU 0 reported 3.06 GHz after setup began and 3.22 GHz after the comparison.
+The one-minute load during the pause and resume requests was 25.79–38.48.
+
+We kept the queue paused on two copies of the same 100 MB test store.
+Each build paused all 500 jobs as a warm-up. We then alternated builds for
+ten pairs of authenticated HTTP requests, five resumes and five pauses per
+build. After every response, outside the timer, the harness checked the
+notice count and read back all job IDs, positions and statuses over the API.
+
+| Median (range), ms | 39f23e27 | cd2d79f4 |
+| --- | ---: | ---: |
+| HTTP request, both actions | 4,498.3 (3,630.8–4,825.5) | 60.4 (41.8–92.6) |
+| HTTP request, pause | 4,775.0 (3,630.8–4,825.5) | 58.5 (41.8–83.1) |
+| HTTP request, resume | 3,890.4 (3,686.9–4,588.9) | 62.4 (54.8–92.6) |
+| Server CPU, both actions | 3,583.2 (3,052.0–3,854.1) | 51.4 (37.9–75.3) |
+
+Previously the dispatcher saved each job separately and reconsidered the
+queue after each write. It now saves the selection in one transaction and
+checks the queue once. The CPU measurements point to repeated server work
+as the main cost. They cannot separate SQLite time from scheduling work
+or predict how long an active download takes to suspend.
+
+The same run also checked priority edits, which already used a single
+transaction. At a load of 15.76 the request times overlapped across ten
+pairs, 42.3 ms (35.6–56.0) and 45.0 ms (36.5–51.6) respectively.
+
+We repeated the comparison on fresh stores after the selection writer
+began returning the final job position for the SABnzbd API. The test
+still used the Queue page endpoints. CPU 0 reported 3.11 GHz before the
+run and 3.24 GHz after it. Load was 15.0–26.5 during pause and resume,
+and 18.1 during priority edits. Each row covers ten pairs on the same
+machine with the same release settings. The priority ranges still overlap.
+
+| Median (range), ms | 39f23e27 | cc0783ec |
+| --- | ---: | ---: |
+| Pause and resume, HTTP request | 3,575.3 (1,819.6–4,677.6) | 70.9 (36.0–83.9) |
+| Pause and resume, server CPU | 3,127.9 (1,601.1–3,829.1) | 61.3 (30.1–70.8) |
+| Priority, HTTP request | 61.4 (37.3–78.5) | 58.5 (46.4–72.8) |
+
+```sh
+python3 -I bench/pages.py priority pause --base /path/to/old/fusenet --new /path/to/new/fusenet \
+  --examples target/release/examples --scratch ~/fusenet-bench/selection --rounds 10 --settle 150
+```
+
+## Changing the priority of 500 paused jobs (2026-12-28)
+
+Measured on Linux, Ryzen AI 9 HX 370, 24 logical CPUs, Rust 1.100.1 release
+builds, amd-pstate-epp with the powersave governor. CPU 0 reported 3.04 GHz
+before the run and 3.06 GHz after it. The one-minute load during the timed
+edits was 16.79–16.94.
+
+Both servers started with copies of the same store and a paused queue.
+After one warm-up, the client alternated builds for nine pairs of requests,
+switching all 500 jobs between Normal and High. The time covers the HTTP
+request through the response. Outside the timer the client checked the notice
+count and read back every job's ID, order and priority after every change.
+
+| Median (range), ms | c070c4df | 4c5493fa |
+| --- | ---: | ---: |
+| HTTP request | 529.1 (491.0–574.0) | 134.3 (116.5–147.7) |
+| Server CPU | 333.9 (299.8–364.9) | 138.9 (120.5–152.2) |
+
+Both ranges are apart. The batch reads the position bounds once and writes
+the changes in one transaction. It skips a queue rank lookup per job that
+the caller used to discard. These changes explain the likely savings in
+database work. The measurement does not separate their contributions or
+cover a queue with active downloads.
+
+```sh
+python3 -I bench/pages.py priority --base /path/to/old/fusenet --new /path/to/new/fusenet \
+  --examples target/release/examples --scratch ~/fusenet-bench/priority --rounds 9 --settle 150
+```
+
+### Reusing the prepared statements in the same edit
+
+A second nine-pair comparison on the same machine and settings measured
+the cost of preparing the job read and update once per transaction. The
+one-minute load was 19.97 throughout the timed requests. CPU 0 reported
+3.04 GHz before and 3.05 GHz after the run.
+
+| Median (range), ms | 4c5493fa | 077e62ea |
+| --- | ---: | ---: |
+| HTTP request | 134.8 (84.1–146.6) | 51.0 (37.0–56.5) |
+| Server CPU | 131.1 (87.3–149.8) | 48.0 (33.2–55.1) |
+
+The ranges are apart. The same checks on all 500 jobs passed. The likely
+saving is in compiling the two SQL statements once instead of 500 times
+each. Both builds still read the current row and check its state on every
+move.
+
+## Peak memory of offline backup verification (2026-12-28)
+
+Measured on Linux, Ryzen AI 9 HX 370, 24 logical CPUs, Rust 1.100.1 release
+builds, amd-pstate-epp with the powersave governor. CPU 0 reported 3.57 GHz
+before the run. The one-minute load was 17.73 for 64 MiB and 17.83 for
+8 MiB, unchanged at the start and end of each run. This measures memory only.
+
+Each cell gives median peak resident memory in KiB and the range over seven
+alternating runs per build after a warm-up. GNU time measures the whole
+`fusenet backup verify --json` process. The server created one snapshot per
+size, with one queued NZB padded by an XML comment, then stopped. Each run
+reported one checked NZB. Changing its last byte made both builds reject it.
+
+| Queued NZB | 495b0ad9, whole file | e49e696b, streaming |
+| --- | ---: | ---: |
+| 8 MiB | 19,660 (19,384–19,964) | 11,864 (10,780–12,264) |
+| 64 MiB | 77,060 (76,636–77,208) | 11,872 (10,896–12,080) |
+
+The ranges are apart at each size. The old check held the entire NZB while
+hashing it. The new check reuses a 32 KiB buffer. In separate diagnostic runs
+at 64 MiB, `strace -c` counted 17 and 2,063 reads respectively. The 2,048
+chunks in the new check explain the increase in reads. The nearly constant
+peak is consistent with removing the file-sized allocation. It says nothing
+about how quickly the disk can serve the reads.
+
+To repeat, point `--base` and `--new` at the two release binaries and repeat
+with `--mib 8`. Omit `--profile` to skip the separate strace runs.
+
+```sh
+python3 -I bench/backup.py --base /path/to/old/fusenet --new /path/to/new/fusenet \
+  --scratch ~/fusenet-bench/backup --mib 64 --rounds 7 --profile
+```
+
+### With the schema and checksum checks enabled
+
+On 2026-12-28 the same machine, profile and governor ran nine pairs at
+64 MiB. CPU 0 reported 3.05 GHz before and after. One-minute load went
+from 22.61 to 22.88. The benchmark creates its snapshot with the first
+binary, so this time `--base` was the later version, 9411c429, and `--new`
+was 495b0ad9. This gave both builds the same backup with `SHA256SUMS`.
+
+| Build | Measured median peak RSS in KiB (range) |
+| --- | ---: |
+| 495b0ad9, whole file | 76,428 (76,340–76,480) |
+| 9411c429, streaming with schema and checksum checks | 12,340 (11,332–12,564) |
+
+The ranges are apart. Both builds detected the damaged final byte. Only
+the later build verifies the checksum list. It also streams the database
+to calculate its digest. Separate diagnostic runs recorded 17 reads for
+495b0ad9 and 2,082 for 9411c429.
+
 ## Two and three queued posts after the M13 review's fixes (2026-12-06)
 
 `suite --only overlap --base-rev 8c7781a`, then `suite --only overlap --overlap-jobs 3 --base-rev 49cae86`, on `web-m13` at `57c28dc` (the harness's `--overlap-jobs` uncommitted then, which is in no binary). `8c7781a` is main before M13, which runs the jobs one after another; `49cae86` is `web-m13` before the review's fixes. Raw results, kept outside the repository: `m13-review-overlap2.json` and `m13-review-overlap3.json`, with their `.log` files and `m13-review-conditions.log` (battery and load every 30 s). Every number is measured unless it says inferred.

@@ -662,6 +662,36 @@ fn categories_of(html: &str, job: &str) -> Vec<String> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_failed_movie_links_to_alternatives_compared_with_its_profile() {
+    let world = World::start("movies-failed-similar", Some(TMDB_KEY)).await;
+    world.stack.news.set_faults(fusenet_testserver::Faults {
+        missing: [world.stack.source.message_id(0, 2)].into(),
+        ..Default::default()
+    });
+    world.add(603).await;
+    world
+        .until("/history", |page| page.contains("Missing articles"))
+        .await;
+    for path in ["/", "/system/status", "/history"] {
+        let html = world.page(path).await;
+        let link = html
+            .split(">Search similar</a>")
+            .next()
+            .unwrap()
+            .rsplit("href=\"")
+            .next()
+            .unwrap();
+        assert!(
+            link.contains("/search?q=Quiet+Harbor") && link.contains("compare=movie-1"),
+            "{path}: {link}"
+        );
+    }
+    world.htmx("/movies/1/remove", &[]).await;
+    let history = world.page("/history").await;
+    assert!(history.contains("Search similar") && !history.contains("compare=movie-1"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_category_of_a_movies_job_links_to_the_movie_in_the_queue_its_stream_and_history() {
     let world = World::start("movies-job", Some(TMDB_KEY)).await;
     let _ = world.stack.call("mode=pause").await;

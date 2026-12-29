@@ -1,7 +1,7 @@
 //! The `job` table: the one place that moves a [`JobRow`] to and from its columns, the writes that
 //! start a job's life, and the reads of the queue.
 //!
-//! Every later change to a row goes through [`apply`]: read the row, run one of the moves of
+//! Every later change to a row goes through [`Changes::apply`]: read the row, run one of the moves of
 //! `domain::lifecycle` on it, write it back. The writer thread runs a command inside one
 //! transaction, so the row cannot change between the read and the write.
 
@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use rusqlite::types::{ToSql, Value};
-use rusqlite::{Connection, OptionalExtension, Row, params_from_iter};
+use rusqlite::{Connection, OptionalExtension, Row, Statement, params_from_iter};
 
 use fusenet_config::NoDupes;
 
@@ -315,7 +315,36 @@ static UPDATE: LazyLock<String> = LazyLock::new(|| {
 
 fn parse(columns: JobColumns) -> Result<JobRow, StoreError> {
     let nzo_id = columns.nzo_id.clone();
-    JobRow::from_columns(columns).map_err(|source| StoreError::CorruptRow { nzo_id, source })
+    let mut row = JobRow::from_columns(columns)
+        .map_err(|source| StoreError::CorruptRow { nzo_id, source })?;
+    if let Source::Url { url } = &mut row.source {
+        // Older stores may have displayed credentials that are now recognised.
+        // Refresh only copies of the old display text, never the private fetch URL.
+        let safe = crate::add::name::blank_url_keys(url);
+        if safe != *url {
+            if row.name == crate::add::name::grab_placeholder(url) {
+                row.name = crate::add::name::grab_placeholder(&safe);
+            }
+            if let Phase::Finished(
+                crate::domain::Outcome::Completed { report, .. }
+                | crate::domain::Outcome::Failed {
+                    report: Some(report),
+                    ..
+                },
+            ) = &mut row.phase
+                && let Some(source) = report.stage_log.first_mut()
+                && source.name == "Source"
+            {
+                for line in &mut source.actions {
+                    if line == url {
+                        line.clone_from(&safe);
+                    }
+                }
+            }
+            *url = safe;
+        }
+    }
+    Ok(row)
 }
 
 fn rows(conn: &Connection, tail: &str, args: Vec<Value>) -> Result<Vec<JobRow>, StoreError> {
@@ -431,16 +460,6 @@ pub(super) fn add_grab(conn: &Connection, grab: &NewGrab) -> Result<(), StoreErr
     Ok(())
 }
 
-fn update(conn: &Connection, row: &JobRow) -> Result<(), StoreError> {
-    let columns = row.columns()?;
-    let changed = conn.prepare(&UPDATE)?.execute(bound(&columns).as_slice())?;
-    if changed == 1 {
-        Ok(())
-    } else {
-        Err(StoreError::NoSuchJob(row.nzo_id.clone()))
-    }
-}
-
 /// Reads the job, runs `change` on it, and writes it back. A job that is not there is
 /// [`StoreError::NoSuchJob`], and one that `change` refuses is [`StoreError::JobMoved`], with
 /// nothing written either way. A change that touches what history shows counts as a change of
@@ -450,17 +469,80 @@ pub(super) fn apply<T>(
     id: &NzoId,
     change: impl FnOnce(&mut JobRow) -> Result<T, WrongStage>,
 ) -> Result<T, StoreError> {
-    let mut row = by_nzo_id(conn, id)?.ok_or_else(|| StoreError::NoSuchJob(id.clone()))?;
-    let was_in_history = row.in_history();
-    let before = row.phase.clone();
-    let value = change(&mut row).map_err(|wrong| moved(id, wrong))?;
-    update(conn, &row)?;
-    narrate::changed(&before, &row);
-    notices::job_ended(conn, &before, &row)?;
-    if was_in_history || row.in_history() {
-        history::touch(conn)?;
+    Changes::new(conn)?.apply(id, change)
+}
+
+/// The page reports a count. SABnzbd priority replies give the position
+/// of the final requested job, even if the request also named it earlier.
+pub(crate) struct EditedJobs {
+    pub count: usize,
+    pub last_position: Option<u64>,
+}
+
+/// Apply an edit to a selection in the same writer command. Skip jobs
+/// that have left the queue. A write failure rolls back the whole command.
+pub(super) fn apply_selected(
+    conn: &Connection,
+    ids: &[NzoId],
+    mut change: impl FnMut(&mut JobRow) -> Result<(), WrongStage>,
+) -> Result<EditedJobs, StoreError> {
+    let mut changes = Changes::new(conn)?;
+    let mut count = 0;
+    let mut last = None;
+    for id in ids {
+        last = match changes.apply(id, &mut change) {
+            Ok(()) => {
+                count += 1;
+                Some(id)
+            }
+            Err(StoreError::NoSuchJob(_) | StoreError::JobMoved { .. }) => None,
+            Err(error) => return Err(error),
+        };
     }
-    Ok(value)
+    Ok(EditedJobs {
+        count,
+        last_position: last.map(|id| queue_index(conn, id)).transpose()?,
+    })
+}
+
+/// Keep both statements for the duration of one writer command. Each
+/// move still reads the result of any earlier move in the transaction.
+pub(super) struct Changes<'a> {
+    conn: &'a Connection,
+    read: Statement<'a>,
+    write: Statement<'a>,
+}
+
+impl<'a> Changes<'a> {
+    pub(super) fn new(conn: &'a Connection) -> Result<Self, StoreError> {
+        Ok(Self {
+            conn,
+            read: select_one(conn)?,
+            write: conn.prepare(&UPDATE)?,
+        })
+    }
+
+    pub(super) fn apply<T>(
+        &mut self,
+        id: &NzoId,
+        change: impl FnOnce(&mut JobRow) -> Result<T, WrongStage>,
+    ) -> Result<T, StoreError> {
+        let mut row =
+            read_one(&mut self.read, id)?.ok_or_else(|| StoreError::NoSuchJob(id.clone()))?;
+        let was_in_history = row.in_history();
+        let before = row.phase.clone();
+        let value = change(&mut row).map_err(|wrong| moved(id, wrong))?;
+        let columns = row.columns()?;
+        if self.write.execute(bound(&columns).as_slice())? != 1 {
+            return Err(StoreError::NoSuchJob(id.clone()));
+        }
+        narrate::changed(&before, &row);
+        notices::job_ended(self.conn, &before, &row)?;
+        if was_in_history || row.in_history() {
+            history::touch(self.conn)?;
+        }
+        Ok(value)
+    }
 }
 
 pub(super) fn moved(id: &NzoId, wrong: WrongStage) -> StoreError {
@@ -479,9 +561,16 @@ pub(super) fn delete(conn: &Connection, id: &NzoId) -> Result<bool, StoreError> 
     Ok(removed == 1)
 }
 
+fn select_one(conn: &Connection) -> rusqlite::Result<Statement<'_>> {
+    conn.prepare(&format!("{} WHERE nzo_id = ?1", *SELECT))
+}
+
 pub(super) fn by_nzo_id(conn: &Connection, id: &NzoId) -> Result<Option<JobRow>, StoreError> {
-    conn.prepare(&format!("{} WHERE nzo_id = ?1", *SELECT))?
-        .query_row([id.as_str()], read_columns)
+    read_one(&mut select_one(conn)?, id)
+}
+
+fn read_one(read: &mut Statement<'_>, id: &NzoId) -> Result<Option<JobRow>, StoreError> {
+    read.query_row([id.as_str()], read_columns)
         .optional()?
         .map(parse)
         .transpose()

@@ -121,13 +121,14 @@ impl Store {
                 return Ok(None);
             };
             let had: HashMap<&NzoId, &JobRow> = rows.iter().map(|row| (&row.nzo_id, row)).collect();
+            let mut changes = job::Changes::new(conn)?;
             for (index, (id, priority)) in order.iter().enumerate() {
                 let position = i64::try_from(index).unwrap_or(i64::MAX).saturating_add(1);
                 let changed = had
                     .get(id)
                     .is_none_or(|row| row.priority != *priority || row.position != position);
                 if changed {
-                    job::apply(conn, id, |row| row.set_priority(*priority, position))?;
+                    changes.apply(id, |row| row.set_priority(*priority, position))?;
                 }
             }
             Ok(Some(answer))

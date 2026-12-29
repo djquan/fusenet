@@ -169,6 +169,11 @@ impl Scheduler {
     }
 
     pub(super) async fn stop(mut self, stop: Stop) -> Result<JobReport, JobError> {
+        let elapsed = self.started.elapsed().saturating_sub(self.waited);
+        self.stopped_after = Some(RunTime {
+            download: elapsed.saturating_sub(self.processing),
+            processing: self.processing,
+        });
         self.direct_stop().await;
         match stop {
             Stop::Cancelled => {

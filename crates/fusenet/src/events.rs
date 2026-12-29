@@ -43,9 +43,15 @@ pub struct Progress {
     /// the moment that download is over: through post-processing and any recovery volumes it
     /// fetches, which also show as [`Downloading`](JobState::Downloading).
     pub first_pass: bool,
+    /// True while downloading PAR2 recovery volumes after the first pass.
+    /// Watch readers can miss the verification step between the two downloads.
+    pub fetching_recovery: bool,
     /// True while the job's download is over and it waits for the post gate, which another
     /// job holds: one job verifies, repairs and unpacks at a time.
     pub waiting_to_post: bool,
+    /// How much of this attempt ran before a failure or cancellation. Successful jobs
+    /// report individual stages in [`JobReport::timings`](crate::JobReport::timings).
+    pub stopped_after: Option<RunTime>,
     /// Bytes read from each server in this run, by the position of the server in
     /// [`JobHandle::servers`](crate::JobHandle::servers): every answer to a `BODY` request after
     /// its status line, whether the article arrived, was rejected, or broke off. A resumed job
@@ -56,6 +62,16 @@ pub struct Progress {
     ///
     /// [`server_bytes`]: Self::server_bytes
     pub server_articles: Arc<[ServerArticles]>,
+}
+
+/// Time spent on a stopped job, excluding waits for a download or post-processing slot.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RunTime {
+    /// Time in the download, including any fetch of recovery volumes.
+    pub download: Duration,
+    /// Time in the post-processor, across all passes.
+    pub processing: Duration,
 }
 
 /// How many articles one server answered in one run of a job.
@@ -87,7 +103,9 @@ impl Progress {
             connections_active: 0,
             stage_fraction: None,
             first_pass: true,
+            fetching_recovery: false,
             waiting_to_post: false,
+            stopped_after: None,
             server_bytes: vec![0; servers].into(),
             server_articles: vec![ServerArticles::default(); servers].into(),
         }
@@ -445,5 +463,6 @@ mod tests {
         assert_eq!(*progress.server_articles, [ServerArticles::default(); 3]);
         assert!(progress.first_pass);
         assert!(!progress.waiting_to_post);
+        assert!(!progress.fetching_recovery);
     }
 }

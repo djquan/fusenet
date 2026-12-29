@@ -4,14 +4,12 @@
 //! Everything here is a function of its text, so the rules that SABnzbd and the plan fix are
 //! held by tests of these functions alone.
 
+use crate::redact::percent_decode;
 use fusenet::{JobId, folder_name};
 
 /// The most bytes a job name keeps. A name is a client's text, and a long one is only cut: the
 /// folder has its own, shorter limit.
 const MAX_NAME_BYTES: usize = 1024;
-
-/// The parameters whose values `source_name` blanks (HP21).
-const KEY_PARAMETERS: [&str; 7] = ["apikey", "api", "r", "token", "nzbkey", "key", "password"];
 
 /// SABnzbd's `scan_password`: the name, and the password the name carries.
 ///
@@ -226,67 +224,85 @@ pub fn blank_url_keys(url: &str) -> String {
         Some((location, query)) => (location, Some(query)),
         None => (head, None),
     };
-    let mut shown = blank_pairs(&blank_userinfo(location));
+    let location = blank_userinfo(location);
+    let mut shown = blank_pairs(&blank_archive_password(&location));
     if let Some(query) = query {
         shown.push('?');
         shown.push_str(&blank_pairs(query));
     }
     if let Some(fragment) = fragment {
         shown.push('#');
-        shown.push_str(fragment);
+        if let Some((path, query)) = fragment.split_once('?') {
+            shown.push_str(&blank_pairs(path));
+            shown.push('?');
+            shown.push_str(&blank_pairs(query));
+        } else {
+            shown.push_str(&blank_pairs(fragment));
+        }
     }
     shown
 }
 
-/// `text` with the value of each `&`-separated key-bearing pair blanked.
+/// A link can carry the same archive password as an uploaded NZB name. Remove
+/// it only from the display copy. Keep any classic indexer parameters after it.
+fn blank_archive_password(location: &str) -> std::borrow::Cow<'_, str> {
+    // An ampersand can be part of the title or password. Only split
+    // after an NZB extension, decoding each piece at most once.
+    let mut start = 0;
+    let end = location.match_indices('&').find_map(|(at, _)| {
+        let part = &location[start..at];
+        start = at + 1;
+        let decoded;
+        let part = if part.contains('%') {
+            decoded = percent_decode(part);
+            decoded.as_str()
+        } else {
+            part
+        };
+        (without_nzb_extension(part).len() < part.len()).then_some(at)
+    });
+    let (path, tail) = location.split_at(end.unwrap_or(location.len()));
+    if let Some((dir, file)) = path.rsplit_once('/')
+        && dir.contains("://")
+    {
+        let decoded = percent_decode(file);
+        let stem = without_nzb_extension(&decoded);
+        if stem.len() < decoded.len() {
+            let (title, password) = scan_password(stem);
+            if password.is_some() {
+                let name = crate::redact::percent_encode(&blank_pairs(&title), false);
+                return format!("{dir}/{name}{}{tail}", &decoded[stem.len()..]).into();
+            }
+        }
+    }
+    location.into()
+}
+
+/// Preserve the spelling and order of parameters. Use the log's list of names
+/// after decoding each key, including in Newznab's `&r=...` path suffix.
 fn blank_pairs(text: &str) -> String {
-    let pairs: Vec<String> = text
-        .split('&')
-        .map(|pair| match pair.split_once('=') {
-            Some((key, _)) if is_key_parameter(key) => format!("{key}="),
-            _ => pair.to_owned(),
-        })
-        .collect();
-    pairs.join("&")
+    let mut safe = String::with_capacity(text.len());
+    for (at, pair) in text.split('&').enumerate() {
+        if at > 0 {
+            safe.push('&');
+        }
+        if let Some((key, _)) = pair.split_once('=')
+            && is_key_parameter(key)
+        {
+            safe.push_str(key);
+            safe.push('=');
+        } else {
+            safe.push_str(pair);
+        }
+    }
+    safe
 }
 
 fn is_key_parameter(key: &str) -> bool {
     let decoded = percent_decode(key);
-    KEY_PARAMETERS
+    crate::redact::NAMES
         .iter()
-        .any(|name| decoded.eq_ignore_ascii_case(name))
-}
-
-/// `%41` as `A`, and `+` as a space, as a query reads its names.
-fn percent_decode(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut at = 0;
-    while at < bytes.len() {
-        let escaped = bytes
-            .get(at + 1)
-            .zip(bytes.get(at + 2))
-            .and_then(|(high, low)| {
-                let high = char::from(*high).to_digit(16)?;
-                let low = char::from(*low).to_digit(16)?;
-                u8::try_from(high * 16 + low).ok()
-            });
-        match (bytes[at], escaped) {
-            (b'%', Some(byte)) => {
-                out.push(byte);
-                at += 3;
-            }
-            (b'+', _) => {
-                out.push(b' ');
-                at += 1;
-            }
-            (byte, _) => {
-                out.push(byte);
-                at += 1;
-            }
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
+        .any(|name| decoded.trim().eq_ignore_ascii_case(name))
 }
 
 /// `scheme://user:password@host/path` as `scheme://user@host/path`.

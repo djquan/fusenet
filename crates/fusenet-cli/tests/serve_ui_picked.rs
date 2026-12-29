@@ -247,13 +247,13 @@ async fn the_page_of_a_show_names_the_file_it_has_and_links_only_to_the_job_that
     world.settled(1).await;
     let has = row().await;
     assert!(has.contains(mine) && has.contains(">Have<"), "{has}");
-    assert!(!has.contains("/history#job-"), "no job brought it: {has}");
+    assert!(!has.contains("/history?job="), "no job brought it: {has}");
 
     world.post(grab("GOOD"), &[]).await;
     world.settled(2).await;
     let has = row().await;
     assert!(has.contains(beside) && !has.contains(mine), "{has}");
-    assert_eq!(has.matches("/history#job-").count(), 1, "{has}");
+    assert_eq!(has.matches("/history?job=").count(), 1, "{has}");
     assert_eq!(world.season(), [beside, mine]);
     let left = std::fs::read(season.join(mine)).unwrap();
     assert_eq!(left, b"a person's own copy");

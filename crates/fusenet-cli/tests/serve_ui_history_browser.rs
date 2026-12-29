@@ -552,6 +552,9 @@ async fn the_password_dialog_names_its_job_and_opens_with_the_password_that_was_
         browser
             .click(&format!("#job-{id} button[data-retry-password]"))
             .await;
+        browser
+            .wait_for("document.getElementById('retry-job').open", 10)
+            .await;
         assert_eq!(
             browser
                 .eval("[document.getElementById('retry-title').textContent, document.getElementById('retry-password').value, document.activeElement.id, document.getElementById('retry-job').scrollWidth <= document.getElementById('retry-job').clientWidth]")
@@ -559,12 +562,14 @@ async fn the_password_dialog_names_its_job_and_opens_with_the_password_that_was_
             json!([title, tried, "retry-password", true])
         );
         browser.click("#retry-job button[value=no]").await;
+        browser
+            .wait_for("document.getElementById('retry-password').value === ''", 10)
+            .await;
     }
     browser.assert_clean("the password dialog").await;
 }
 
-/// The page holds the password a job was tried with, and htmx kept a copy of the page in the web
-/// storage of the tab, where it stayed after the log out.
+/// Back and Forward restore a position without copying the page or the filter into storage.
 #[tokio::test]
 async fn no_password_is_left_in_the_browser_and_back_returns_to_the_list_and_its_place() {
     let Some(browser) = Browser::start(PHONE.0, 500, "light").await else {
@@ -644,6 +649,11 @@ async fn no_password_is_left_in_the_browser_and_back_returns_to_the_list_and_its
         "E03"
     );
 
+    let after = browser.eval(stored).await;
+    assert!(
+        !after.as_str().unwrap().contains("search=E03"),
+        "tab storage must not keep the search query: {after}"
+    );
     browser.assert_clean("Back over the filters").await;
     browser
         .eval("document.querySelector('form[action$=\"/logout\"]').requestSubmit(); true")
@@ -894,4 +904,86 @@ async fn a_job_that_ends_while_a_filtered_list_settles_is_on_the_page() {
     browser.wait_for("swapped", 15).await;
     let second = finished(&stack, 20, 1).await;
     listed(&browser, &second).await;
+}
+
+#[tokio::test]
+async fn a_phone_can_check_a_failed_download_without_retrying() {
+    let Some(browser) = Browser::start(344, 800, "dark").await else {
+        return;
+    };
+    let stack = stack("history-sample", false, "").await;
+    let id = stack.add_nzb("Broken.Show", &nzb("broken", None), "").await;
+    stack.failed(&id).await;
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/history")).await;
+    let row = row_of(&id);
+    browser
+        .eval(&format!("{row}.querySelector('details').open = true"))
+        .await;
+    let button = format!("{row}.querySelector('[data-check-availability]')");
+    browser.eval(&format!("{button}.click()")).await;
+    browser
+        .wait_for(
+            &format!("{row}.textContent.includes('2 missing') && !{button}.disabled"),
+            20,
+        )
+        .await;
+    for face in FACES {
+        browser.face(face).await;
+        assert_eq!(
+            browser
+                .eval("document.documentElement.scrollWidth <= innerWidth")
+                .await,
+            json!(true)
+        );
+    }
+    let next = stack
+        .add_nzb("Another.Show", &nzb("another", None), "")
+        .await;
+    stack.failed(&next).await;
+    browser
+        .wait_for(&format!("{} !== null", row_of(&next)), 45)
+        .await;
+    assert_eq!(
+        browser
+            .eval(&format!("{row}.querySelector('[data-sample]').textContent"))
+            .await,
+        json!("Sample · 0 of 2 available · 2 missing")
+    );
+    assert_eq!(
+        browser
+            .eval(&format!(
+                "{}.querySelector('[data-sample]').textContent",
+                row_of(&next)
+            ))
+            .await,
+        json!("")
+    );
+    browser
+        .eval("localStorage.setItem('fusenet.language:', 'es')")
+        .await;
+    browser.goto(&format!("{url}/history")).await;
+    browser
+        .eval(&format!("{row}.querySelector('details').open = true"))
+        .await;
+    for face in FACES {
+        browser.face(face).await;
+        assert_eq!(
+            browser
+                .eval(&format!(
+                    "Array.from({row}.querySelectorAll('[data-check-availability], .entry-detail > a.btn'), \
+                     e => [e.textContent, e.lang, e.scrollWidth <= e.clientWidth + 1, \
+                     e.getBoundingClientRect().right <= innerWidth])"
+                ))
+                .await,
+            json!([
+                ["Comprobar disponibilidad", "es", true, true],
+                ["Buscar similares", "es", true, true]
+            ]),
+            "{face}"
+        );
+    }
+    browser.assert_clean("the availability sample").await;
 }

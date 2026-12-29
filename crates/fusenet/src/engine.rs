@@ -29,7 +29,9 @@ use crate::messages::Inbound;
 use crate::names::{candidate_passwords, job_name};
 use crate::options::JobOptions;
 use crate::plan::Plan;
-use crate::report::{ArticleCheck, JobReport, OutputFile, ServerCheck, StageTimings};
+use crate::report::{
+    ArticleCheck, ArticleSample, JobReport, OutputFile, ServerCheck, StageTimings,
+};
 use crate::resume::{Resume, reconcile};
 use crate::scheduler::{Job, Resources, Scheduler, Wiring};
 use crate::servers::{ServerList, connector};
@@ -581,6 +583,52 @@ impl Engine {
         Ok(found)
     }
 
+    /// Maximum article count for [an availability check](Self::check_availability).
+    pub const SAMPLE_LIMIT: usize = 12;
+
+    /// Ask one server about articles by message-id, without retrieving their bodies.
+    /// STAT replies do not prove the articles are complete or repairable. An empty list, one
+    /// over [the limit](Self::SAMPLE_LIMIT) or any invalid id yields no answers and makes no
+    /// connection. As for [check_article](Self::check_article), exclude servers that refused
+    /// a previous login.
+    pub async fn check_availability(
+        &self,
+        server: &ServerConfig,
+        ids: &[String],
+    ) -> Result<ArticleSample, ConfigError> {
+        let mut sample = ArticleSample::default();
+        if ids.is_empty() || ids.len() > Self::SAMPLE_LIMIT {
+            return Ok(sample);
+        }
+        let Some(articles) = ids
+            .iter()
+            .map(|id| ArticleId::parse(id))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return Ok(sample);
+        };
+        validate_servers(std::slice::from_ref(server))?;
+        let connector = connector(ServerId::new(0), server, &self.inner.tuning)?;
+        let ask = async {
+            let mut connection = connector.connect().await?;
+            for id in articles {
+                sample.answers.push(connection.stat(&id, None).await?);
+            }
+            let _ = connection.quit().await;
+            Ok::<_, fusenet_nntp::NntpError>(())
+        };
+        // One budget for the entire sample. Keep any replies received before a disconnect.
+        match tokio::time::timeout(Duration::from_secs(12), ask).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => sample.failure = Some(failure_from(&error)),
+            Err(_) if sample.answers.len() < ids.len() => {
+                sample.failure = Some(ServerFailure::Unreachable("article check timed out".into()));
+            }
+            Err(_) => {}
+        }
+        Ok(sample)
+    }
+
     /// Stops every job, keeping their work directories, and waits until they have stopped. Jobs
     /// end with [`JobError::Interrupted`](crate::JobError::Interrupted), and later submits
     /// fail with [`SubmitError::EngineShutDown`].
@@ -1105,6 +1153,7 @@ mod tests {
         for seen in [&waiting, &still] {
             assert_eq!(seen.state, JobState::Downloading);
             assert!(seen.waiting_to_post, "{seen:?}");
+            assert!(!seen.fetching_recovery, "{seen:?}");
             assert_eq!(seen.bytes_done, seen.bytes_total, "{seen:?}");
             assert_eq!(seen.connections_active, 0, "{seen:?}");
             assert_eq!(seen.bytes_per_sec, 0, "{seen:?}");

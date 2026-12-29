@@ -31,8 +31,19 @@ pub(crate) fn similar(title: &str) -> String {
     };
     let file = fusenet::nzb::split_filename_password(title.trim());
     let title = file.stem.trim();
-    if title.contains(['/', '\\', '?']) || title.contains("{{") {
+    // A title may be a manually entered password or a URL-encoded link. Do
+    // not send either to the indexers, even when a parser would accept it.
+    let unsafe_terms = |s: &str| s.contains(['/', '\\', '?', '=']) || s.contains("{{");
+    if unsafe_terms(title) {
         return String::new();
+    }
+    if title.contains('%') {
+        // An escape remaining after one pass is ambiguous. Skip the
+        // suggestion instead of repeatedly decoding untrusted input.
+        let decoded = crate::redact::percent_decode(title);
+        if unsafe_terms(&decoded) || crate::redact::has_escape(&decoded) {
+            return String::new();
+        }
     }
     let mut fields = Vec::new();
     let query = if let Some(tv) =
@@ -530,12 +541,22 @@ mod tests {
         for unsafe_name in [
             "https://example.org/secret",
             "file?token=private",
+            "Series password=private",
+            "Show%7B%7Bprivate%7D%7D.nzb",
+            "https%3A%2F%2Fexample.org%2Fprivate",
+            "file%3ftoken%3dprivate",
+            "Show%257B%257Bprivate%257D%257D.nzb",
+            "https%253A%252F%252Fexample.org%252Fprivate",
+            "film%25253Ftoken%25253Dprivate",
+            "show%25%37%42%25%37%42private%257D%257D",
             "/private/library.nzb",
             r"C:\Users\private.nzb",
             "relative/private.nzb",
         ] {
             assert!(similar(unsafe_name).is_empty());
         }
+        assert_eq!(asked(&similar("100%.Real")).words, "100% Real");
+        assert_eq!(asked(&similar("Rock%20Roll")).words, "Rock%20Roll");
         let plain = asked(&similar("Rock_&_Roll{{private}}.NZB"));
         assert_eq!(plain.words, "Rock & Roll");
         assert_eq!(plain.kind, Kind::Any);

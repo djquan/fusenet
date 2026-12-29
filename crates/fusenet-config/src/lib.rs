@@ -30,6 +30,7 @@ pub use settings::{
 };
 pub use units::{ByteSize, parse_duration, parse_rate, parse_size};
 pub use values::{Cidr, FileMode, HostPattern, HttpUrl, RESERVED_URL_BASES, UrlBase, parse_listen};
+pub use write::MAX_SETTINGS_BYTES;
 
 /// The crate whose document type [`ConfigFile::edit`] hands to its closure.
 pub use toml_edit;
