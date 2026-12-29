@@ -21,7 +21,10 @@ impl Scheduler {
         let direct = self.direct_handoff();
         let mut processor = PostProcessor::new(self.post_input(direct));
         loop {
-            let (spent, outcome) = self.run_processor(processor).await?;
+            let start = Instant::now();
+            let pass = self.run_processor(processor).await;
+            self.processing += start.elapsed();
+            let (spent, outcome) = pass?;
             processor = spent;
             match outcome.map_err(Stop::Failed)? {
                 PostOutcome::Finished(done) => return Ok(done),

@@ -55,7 +55,7 @@ pub use error::{
 };
 pub use events::{
     CorruptReason, DirectUnpackDiscard, FileStage, FileStatus, JobEvent, JobWarning, MissingReason,
-    Progress, ServerArticles, ServerFailure,
+    Progress, RunTime, ServerArticles, ServerFailure,
 };
 pub use fusenet_nzb as nzb;
 pub use fusenet_nzb::FileKind;

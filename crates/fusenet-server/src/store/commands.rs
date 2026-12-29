@@ -169,9 +169,27 @@ impl Store {
     /// Ends a job that has not finished as failed. A fetching job keeps its URL for a retry, and a
     /// queued one its NZB and target.
     pub async fn fail(&self, id: &NzoId, failure: Failure) -> Result<(), StoreError> {
+        self.fail_with_progress(id, failure, None).await
+    }
+
+    /// Save a stopped attempt and its failure together. A restart cannot rerun a job
+    /// between writing the last progress counters and moving the row to history.
+    pub(crate) async fn fail_with_progress(
+        &self,
+        id: &NzoId,
+        failure: Failure,
+        progress: Option<Progress>,
+    ) -> Result<(), StoreError> {
         let id = id.clone();
-        self.sql(move |conn| job::apply(conn, &id, |row| row.fail(failure)))
-            .await
+        self.sql(move |conn| {
+            job::apply(conn, &id, |row| {
+                if let Some(progress) = progress {
+                    row.record_progress(progress)?;
+                }
+                row.fail(failure)
+            })
+        })
+        .await
     }
 
     /// Changes where a queued job's folder goes, and says the folder it got. The caller knows the

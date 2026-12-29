@@ -34,7 +34,7 @@ use crate::config::ByteRate;
 use crate::connection;
 use crate::error::JobError;
 use crate::events::{
-    FileStage, FileStatus, JobEvent, JobWarning, MissingReason, Progress, ServerArticles,
+    FileStage, FileStatus, JobEvent, JobWarning, MissingReason, Progress, RunTime, ServerArticles,
     ServerFailure,
 };
 use crate::finish::{self, PublishError};
@@ -259,6 +259,10 @@ pub(crate) struct Scheduler {
     /// Time spent waiting at a gate since the job first had the slot, which is not download
     /// time.
     waited: Duration,
+    /// Time in the processor, including an unfinished last pass on failure.
+    processing: Duration,
+    /// Frozen before shutdown and published with the terminal state.
+    stopped_after: Option<RunTime>,
     /// `bytes_done` when the run began: what an earlier run left.
     bytes_at_start: u64,
 
@@ -404,6 +408,8 @@ impl Scheduler {
             post: None,
             start_paused: false,
             waited: Duration::ZERO,
+            processing: Duration::ZERO,
+            stopped_after: None,
             bytes_at_start: 0,
             counters,
             meter: RateMeter::new(),
@@ -552,6 +558,17 @@ impl Scheduler {
     /// the slot came back and was asked for again before the job heard.
     async fn await_turn(&mut self) -> Result<(), Stop> {
         let waiting = Instant::now();
+        let turn = self.wait_for_turn().await;
+        // A stop can interrupt the wait. Even then, time in line is not download time.
+        if self.writer_senders.is_empty() {
+            self.started = Instant::now();
+        } else {
+            self.waited += waiting.elapsed();
+        }
+        turn
+    }
+
+    async fn wait_for_turn(&mut self) -> Result<(), Stop> {
         loop {
             if *self.resources.shutdown.borrow() {
                 return Err(Stop::Interrupted);
@@ -560,7 +577,7 @@ impl Scheduler {
                 return Err(internal("a job waits for the slot without a seat"));
             };
             match seat.turn() {
-                Turn::Go => break,
+                Turn::Go => return Ok(()),
                 Turn::Yield => seat.yielded(),
                 Turn::Wait => {}
             }
@@ -573,11 +590,6 @@ impl Scheduler {
                 _ = self.resources.shutdown.changed() => {}
             }
         }
-        // The wait before the download began is not part of it.
-        if !self.writer_senders.is_empty() {
-            self.waited += waiting.elapsed();
-        }
-        Ok(())
     }
 
     /// Gives the slot to a recovery fetch: hands out no more articles, lets the ones in flight
@@ -1152,6 +1164,7 @@ impl Scheduler {
             stage_fraction: self.stage_fraction,
             first_pass: self.first_pass,
             waiting_to_post: self.waiting_to_post,
+            stopped_after: self.stopped_after.filter(|_| self.state.is_terminal()),
             server_bytes: self
                 .servers
                 .iter()

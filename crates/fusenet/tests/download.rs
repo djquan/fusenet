@@ -275,7 +275,13 @@ async fn missing_articles_without_par2_fail_with_the_exact_count_and_keep_the_pa
         .await
         .unwrap();
     let id = handle.id();
+    let progress = handle.progress();
+    assert!(progress.borrow().stopped_after.is_none());
     let error = patiently(handle.wait()).await.unwrap_err();
+    let last = progress.borrow().clone();
+    assert_eq!(last.state, JobState::Failed);
+    assert!(last.stopped_after.is_some());
+    assert_eq!((last.segments_missing, last.segments_total), (2, 7));
     let work_dir = rig.scratch.work().join(id.to_string());
     match error {
         JobError::Incomplete {
@@ -1107,6 +1113,7 @@ async fn progress_ends_complete_and_never_goes_backwards() {
     patiently(handle.wait()).await.unwrap();
     let last = final_progress.borrow().clone();
     assert_eq!(last.state, JobState::Completed);
+    assert!(last.stopped_after.is_none());
     assert_eq!((last.bytes_total, last.bytes_done), (1_000_000, 1_000_000));
     assert_eq!((last.segments_done, last.segments_missing), (20, 0));
     assert_eq!(last.stage_fraction, None);

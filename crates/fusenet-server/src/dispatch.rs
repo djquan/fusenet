@@ -75,7 +75,7 @@ use crate::domain::{
     PostStep, Progress, QueueState, Report, ScriptName, ScriptOutput, StageEntry, Storage, Target,
     Timestamp,
 };
-use crate::follow::{Follow, Followed, follow};
+use crate::follow::{Attempt, Follow, Followed, follow};
 use crate::live::Board;
 use crate::post::{PostError, Step, engine_options};
 use crate::server_status::{NewsServer, ServerStatus};
@@ -206,7 +206,7 @@ struct Judging {
     /// The job's NZB, whose first article of its largest file is asked for.
     content: JobId,
     stopped: Stopped,
-    bytes_now: u64,
+    attempt: Attempt,
 }
 
 /// The questions to the servers: one in flight at a time, and the jobs whose `ServersFailed` ends
@@ -578,7 +578,7 @@ impl Actor {
                         return Ok(None);
                     };
                     if self.status.usable().is_empty() {
-                        self.stop_row(row, refused_logins(), row.bytes_done).await?;
+                        self.stop_row(row, refused_logins(), None).await?;
                     } else {
                         self.submit(row, engine).await?;
                     }
@@ -782,7 +782,7 @@ impl Actor {
             }
         }
         if servers.is_empty() {
-            return self.stop_row(&row, refused_logins(), row.bytes_done).await;
+            return self.stop_row(&row, refused_logins(), None).await;
         }
         let configs: Vec<ServerConfig> = servers.iter().map(|s| s.config.clone()).collect();
         let mut target = nzb.target;
@@ -809,7 +809,7 @@ impl Actor {
                             message: format!("the NZB file cannot be read: {error}"),
                         },
                     };
-                    return self.stop_row(&row, stopped, row.bytes_done).await;
+                    return self.stop_row(&row, stopped, None).await;
                 }
             };
             let mut options = engine_options(&row, &target);
@@ -839,7 +839,7 @@ impl Actor {
                             return Ok(());
                         }
                         Refused::Stop(stopped) => {
-                            return self.stop_row(&row, stopped, row.bytes_done).await;
+                            return self.stop_row(&row, stopped, None).await;
                         }
                         Refused::Fail(failing) => return self.fail(&row, failing).await,
                     }
@@ -1023,9 +1023,11 @@ impl Actor {
                     kind: FailKind::Io,
                     message: format!("the finished files could not be put in place: {error}"),
                 };
-                self.fail_in(&row, failing, published(&row)).await
+                self.fail_in(&row, failing, published(&row), None, None)
+                    .await
             }
-            Followed::Ended { error, bytes_done } => {
+            Followed::Ended { error, attempt } => {
+                let bytes_done = attempt.bytes_done;
                 let Some(row) = self.store.job(&nzo).await? else {
                     return Ok(());
                 };
@@ -1055,17 +1057,14 @@ impl Actor {
                                 *needed = hold::more_than_is_free(path).await.max(*needed);
                             }
                         }
-                        self.stop_row(&row, stopped, bytes_done).await
+                        self.stop_row(&row, stopped, Some(attempt)).await
                     }
                     Ended::AskServers(stopped) => {
-                        self.judge(&row, stopped, bytes_done);
+                        self.judge(&row, stopped, attempt);
                         Ok(())
                     }
                     Ended::Suspended => Ok(()),
-                    Ended::Fail(failing) => {
-                        self.record(&row, bytes_done).await?;
-                        self.fail(&row, failing).await
-                    }
+                    Ended::Fail(failing) => self.fail_attempt(&row, failing, attempt).await,
                 }
             }
         }
@@ -1091,16 +1090,22 @@ impl Actor {
             kind: FailKind::Io,
             message: format!("the finished files could not be put in place: {error}"),
         };
-        self.fail_in(&row, failing, published(&row)).await
+        self.fail_in(&row, failing, published(&row), None, None)
+            .await
     }
 
-    /// Keeps what a job fetched, with its strikes as they were.
-    async fn record(&self, row: &JobRow, bytes_now: u64) -> Result<(), StoreError> {
+    async fn fail_attempt(
+        &self,
+        row: &JobRow,
+        failing: Failing,
+        attempt: Attempt,
+    ) -> Result<(), StoreError> {
         let progress = Progress {
-            bytes_done: row.bytes_done.max(bytes_now),
+            bytes_done: row.bytes_done.max(attempt.bytes_done),
             strikes: row.strikes,
         };
-        self.store.record_progress(&row.nzo_id, progress).await
+        self.fail_work(row, failing, Some(attempt), Some(progress))
+            .await
     }
 
     /// A stop with a cause outside the job: a hold, or the failure of the third strike or of a job
@@ -1109,8 +1114,9 @@ impl Actor {
         &mut self,
         row: &JobRow,
         stopped: Stopped,
-        bytes_now: u64,
+        attempt: Option<Attempt>,
     ) -> Result<(), StoreError> {
+        let bytes_now = attempt.map_or(row.bytes_done, |run| run.bytes_done);
         let before = Progress {
             bytes_done: row.bytes_done,
             strikes: row.strikes,
@@ -1130,8 +1136,8 @@ impl Actor {
         }
         match settled {
             Settled::Fail(progress) => {
-                self.store.record_progress(&row.nzo_id, progress).await?;
-                self.fail(row, stopped.failing).await
+                self.fail_work(row, stopped.failing, attempt, Some(progress))
+                    .await
             }
             Settled::Keep(progress) => {
                 let hold = stopped.cause.hold(
@@ -1192,6 +1198,16 @@ impl Actor {
     }
 
     async fn fail(&self, row: &JobRow, failing: Failing) -> Result<(), StoreError> {
+        self.fail_work(row, failing, None, None).await
+    }
+
+    async fn fail_work(
+        &self,
+        row: &JobRow,
+        failing: Failing,
+        attempt: Option<Attempt>,
+        progress: Option<Progress>,
+    ) -> Result<(), StoreError> {
         let storage = match (self.slot.get(), row.nzb()) {
             (Some(engine), Some(nzb)) => {
                 let dir = engine.work_dir().join(nzb.content.to_string());
@@ -1202,7 +1218,7 @@ impl Actor {
             }
             _ => None,
         };
-        self.fail_in(row, failing, storage).await
+        self.fail_in(row, failing, storage, attempt, progress).await
     }
 
     async fn fail_in(
@@ -1210,22 +1226,25 @@ impl Actor {
         row: &JobRow,
         failing: Failing,
         storage: Option<Storage>,
+        attempt: Option<Attempt>,
+        progress: Option<Progress>,
     ) -> Result<(), StoreError> {
+        let report = attempt.map_or_else(
+            || Report::failed(&row.source, &failing.message, row.bytes_done),
+            |run| run.failed(&row.source, &failing.message),
+        );
         let result = self
             .store
-            .fail(
+            .fail_with_progress(
                 &row.nzo_id,
                 Failure {
                     kind: failing.kind,
                     storage,
                     finished: Timestamp::now(),
-                    report: Some(Report::failed(
-                        &row.source,
-                        &failing.message,
-                        row.bytes_done,
-                    )),
+                    report: Some(report),
                     message: failing.message,
                 },
+                progress,
             )
             .await;
         match result {
@@ -1244,7 +1263,7 @@ impl Actor {
     /// Asks a server for one of the job's own articles before deciding what its `ServersFailed`
     /// end means, once no other question is in flight. The row stays active meanwhile and is not
     /// run again.
-    fn judge(&mut self, row: &JobRow, stopped: Stopped, bytes_now: u64) {
+    fn judge(&mut self, row: &JobRow, stopped: Stopped, attempt: Attempt) {
         let Some(nzb) = row.nzb() else {
             return;
         };
@@ -1252,7 +1271,7 @@ impl Actor {
             nzo: row.nzo_id.clone(),
             content: nzb.content,
             stopped,
-            bytes_now,
+            attempt,
         };
         if let Some(judging) = self.questions.judge(judging) {
             self.ask(judging);
@@ -1314,7 +1333,7 @@ impl Actor {
             Why::Judge(Judging {
                 nzo,
                 stopped,
-                bytes_now,
+                attempt,
                 ..
             }) => {
                 let Some(row) = self.store.job(&nzo).await? else {
@@ -1330,17 +1349,17 @@ impl Actor {
                     return Ok(());
                 }
                 if answer == Probed::Silent {
-                    return self.stop_row(&row, stopped, bytes_now).await;
+                    return self.stop_row(&row, stopped, Some(attempt)).await;
                 }
                 let before = Progress {
                     bytes_done: row.bytes_done,
                     strikes: row.strikes,
                 };
-                match settle(&stopped, before, bytes_now) {
+                match settle(&stopped, before, attempt.bytes_done) {
                     Settled::Keep(progress) => self.store.record_progress(&nzo, progress).await,
                     Settled::Fail(progress) => {
-                        self.store.record_progress(&nzo, progress).await?;
-                        self.fail(&row, stopped.failing).await
+                        self.fail_work(&row, stopped.failing, Some(attempt), Some(progress))
+                            .await
                     }
                 }
             }
