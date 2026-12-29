@@ -228,16 +228,18 @@ impl Store {
                 }
             }
             if kept.is_empty() {
-                conn.execute(
-                    "DELETE FROM notice_message WHERE id=?1 AND ended IS NULL",
-                    [message.id],
-                )?;
+                discard(conn, message.id)?;
                 return Ok(None);
             }
             *jobs = kept;
             Ok(Some(message))
         })
         .await
+    }
+
+    /// An opted-out event is neither a delivery nor a transport error.
+    pub(crate) async fn discard_message(&self, id: i64) -> Result<(), StoreError> {
+        self.sql(move |conn| discard(conn, id)).await
     }
 
     /// Ends a message: it was sent, or it is given up for the reason `error`.
@@ -330,6 +332,14 @@ impl Store {
         })
         .await
     }
+}
+
+fn discard(conn: &Connection, id: i64) -> Result<(), StoreError> {
+    conn.execute(
+        "DELETE FROM notice_message WHERE id=?1 AND ended IS NULL",
+        [id],
+    )?;
+    Ok(())
 }
 
 fn route(

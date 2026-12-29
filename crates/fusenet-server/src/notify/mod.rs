@@ -190,6 +190,10 @@ impl Notify {
             let Some(to) = reached.get(message.destination.as_str()) else {
                 continue;
             };
+            if !to.events.contains(&message.event.kind()) {
+                store.discard_message(message.id).await?;
+                continue;
+            }
             let message =
                 if to.unresolved_only && matches!(message.event, Event::DownloadsFailed { .. }) {
                     let Some(message) = store.unresolved(message).await? else {
