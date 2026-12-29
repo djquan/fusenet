@@ -40,8 +40,8 @@ async fn inspect(browser: &Browser, selector: &str) {
             browser
                 .wait_for(
                     &format!(
-                        "!!document.querySelector('#reader[data-side]') === {}",
-                        width >= 680
+                        "!!document.querySelector('.browse-list[data-reader={}] > #reader')",
+                        if width >= 680 { "side" } else { "tray" }
                     ),
                     10,
                 )
@@ -114,7 +114,7 @@ async fn neighbors(browser: &Browser) {
         title
     );
     browser.press("Escape").await;
-    assert_eq!(browser.eval("!document.querySelector('#reader') && document.activeElement.matches('[data-peek]')").await,true);
+    assert_eq!(browser.eval("!document.querySelector('#reader, [data-reader]') && document.activeElement.matches('[data-peek]')").await,true);
 }
 
 #[tokio::test]
@@ -195,7 +195,7 @@ async fn queue_selection_tracks_a_live_job_and_closes_when_that_job_leaves() {
     stack
         .call(&format!("mode=queue&name=delete&value={id}"))
         .await;
-    browser.wait_for("!document.querySelector('#reader') && document.querySelectorAll('#queue > li').length === 17", 30).await;
+    browser.wait_for("!document.querySelector('#reader, [data-reader]') && document.querySelectorAll('#queue > li').length === 17", 30).await;
     browser.assert_clean("queue details").await;
 }
 
