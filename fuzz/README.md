@@ -199,6 +199,8 @@ and corpus counts from a separate `-runs=0` replay of the resulting inputs.
 | `newznab_rss` | 7,137,515 | 3538 | 18203 | 4486 | 0 |
 | `release_title` | 12,626,940 | 4554 | 21124 | 6206 | 0 |
 | `movie_title` | 3,982,430 | 1651 | 8261 | 3418 | 0 |
+| `newznab_caps` | 27,294,718 | 3277 | 14083 | 4108 | 0 |
+| `tvmaze_show` | 14,481,366 | 5722 | 23709 | 6241 | 0 |
 
 ## rar_open
 
