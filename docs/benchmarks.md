@@ -126,6 +126,41 @@ amd-pstate-epp, powersave and Rust 1.100.1. The ranges overlap. This
 measurement cannot establish a difference between builds or separate
 time spent waiting for a CPU from time spent rendering.
 
+## Pausing and resuming 500 jobs (2026-12-29)
+
+Measured on Linux on a Ryzen AI 9 HX 370 with 24 logical CPUs. Both builds
+used Rust 1.100.1 in release mode. The governor was powersave on amd-pstate-epp.
+CPU 0 reported 3.06 GHz after setup began and 3.22 GHz after the comparison.
+The one-minute load during the pause and resume requests was 25.79–38.48.
+
+We kept the queue paused on two copies of the same 100 MB test store.
+Each build paused all 500 jobs as a warm-up. We then alternated builds for
+ten pairs of authenticated HTTP requests, five resumes and five pauses per
+build. After every response, outside the timer, the harness checked the
+notice count and read back all job IDs, positions and statuses over the API.
+
+| Median (range), ms | 39f23e27 | cd2d79f4 |
+| --- | ---: | ---: |
+| HTTP request, both actions | 4,498.3 (3,630.8–4,825.5) | 60.4 (41.8–92.6) |
+| HTTP request, pause | 4,775.0 (3,630.8–4,825.5) | 58.5 (41.8–83.1) |
+| HTTP request, resume | 3,890.4 (3,686.9–4,588.9) | 62.4 (54.8–92.6) |
+| Server CPU, both actions | 3,583.2 (3,052.0–3,854.1) | 51.4 (37.9–75.3) |
+
+Previously the dispatcher saved each job separately and reconsidered the
+queue after each write. It now saves the selection in one transaction and
+checks the queue once. The CPU measurements point to repeated server work
+as the main cost. They cannot separate SQLite time from scheduling work
+or predict how long an active download takes to suspend.
+
+The same run also checked priority edits, which already used a single
+transaction. At a load of 15.76 the request times overlapped across ten
+pairs, 42.3 ms (35.6–56.0) and 45.0 ms (36.5–51.6) respectively.
+
+```sh
+python3 -I bench/pages.py priority pause --base /path/to/old/fusenet --new /path/to/new/fusenet \
+  --examples target/release/examples --scratch ~/fusenet-bench/selection --rounds 10 --settle 150
+```
+
 ## Changing the priority of 500 paused jobs (2026-12-28)
 
 Measured on Linux, Ryzen AI 9 HX 370, 24 logical CPUs, Rust 1.100.1 release

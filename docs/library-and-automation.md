@@ -72,7 +72,8 @@ Before publishing each backup, Fusenet parses the saved settings and local secre
 Select up to 1,000 jobs in **Queue** and choose an action from the selection bar.
 For a larger queue, work in batches. If you select more than 1,000 jobs, Fusenet
 leaves the entire selection unchanged. Jobs that finish before you apply the
-action are skipped.
+action are skipped. Pause, resume and priority changes each save the selection
+in one transaction. If a write fails, the previous settings stay in effect.
 
 ## Recover a failed download
 
