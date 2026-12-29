@@ -2413,11 +2413,11 @@ async fn navigation_and_common_actions_can_use_spanish_per_url_base_without_chan
             .await,
         "/desk/"
     );
+    browser
+        .goto(&format!("{origin}/desk/settings/downloads"))
+        .await;
     for face in FACES {
         browser.face(face).await;
-        browser
-            .goto(&format!("{origin}/desk/settings/downloads"))
-            .await;
         assert_eq!(texts(&browser, "#nav a").await[1], "Cola");
         assert!(
             texts(&browser, "main button")
@@ -2425,12 +2425,24 @@ async fn navigation_and_common_actions_can_use_spanish_per_url_base_without_chan
                 .iter()
                 .any(|word| word == "Guardar")
         );
-        assert_eq!(
+        for width in [320, 854, 980, 390] {
             browser
-                .eval("document.documentElement.scrollWidth <= innerWidth + 1")
-                .await,
-            true
-        );
+                .call(json!({"cmd": "viewport", "width": width, "height": 844, "mobile": true}))
+                .await;
+            let fits = browser
+                .eval(
+                    r#"(() => {
+                const logout = document.querySelector('.logout button').getBoundingClientRect();
+                const rail = document.querySelector('.rail').getBoundingClientRect();
+                const schedule = document.querySelector('#automation button');
+                return [document.documentElement.scrollWidth <= innerWidth + 1,
+                        logout.left >= rail.left && logout.right <= rail.right,
+                        schedule.scrollWidth <= schedule.clientWidth + 1];
+            })()"#,
+                )
+                .await;
+            assert_eq!(fits, json!([true, true, true]), "{face} at {width}");
+        }
     }
     browser.click("#automation button:not([formaction])").await;
     browser
