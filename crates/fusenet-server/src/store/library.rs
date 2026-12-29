@@ -489,6 +489,69 @@ mod tests {
         assert!(steps < 200, "{steps} steps for 5 of 10,000 jobs");
     }
 
+    /// Both grabs were selected before the manual claim. Their writer
+    /// transactions are ordered after it. A pack cannot take just one of
+    /// its two episodes, and retry cannot reopen an older grab either.
+    #[test]
+    fn a_manual_import_reserves_its_movie_or_episode_at_grab_admission() {
+        use crate::domain::{EpisodeId, SeriesId};
+        let (conn, _dir) = with_history(2);
+        conn.execute_batch(
+            "
+            INSERT INTO movie(id,tmdb,title,status,folder,resolution,monitored,added)
+            VALUES(1,603,'Film','Released','Film','1080p',1,1);
+            INSERT INTO series(id,tvmaze,title,status,folder,resolution,monitored,added)
+            VALUES(1,11,'Show','Ended','Show','1080p',1,1);
+            INSERT INTO episode(id,series,tvmaze,season,number,title,monitored)
+            VALUES(1,1,100,1,1,'Pilot',1),(2,1,101,1,2,'Part Two',1);
+            INSERT INTO manual_import(nzo_id,videos) SELECT nzo_id,'[]' FROM job WHERE id=1;
+        ",
+        )
+        .unwrap();
+        let at = Timestamp::from_secs(11);
+        let film = LibraryPick::Movie(MoviePick {
+            movie: MovieId::new(1),
+            quality: Quality::default(),
+            revision: 1,
+            grabbed: at,
+        })
+        .of_release(1, "film".into(), "Film.1080p".into());
+        let pack = LibraryPick::Series(SeriesPick {
+            series: SeriesId::new(1),
+            episodes: vec![EpisodeId::new(2), EpisodeId::new(1)],
+            quality: Quality::default(),
+            scene: Default::default(),
+            revision: 1,
+            grabbed: at,
+        })
+        .of_release(1, "pack".into(), "Show.S01.1080p".into());
+        let reserve = |key: Option<&str>| {
+            conn.execute("UPDATE manual_import SET pending=CASE WHEN ?1 IS NULL THEN NULL ELSE json_object('request',json_object('target',?1)) END",[key]).unwrap();
+        };
+        for (target, grab, old, new) in [
+            ("movie-1", film, job("aaaaaaa1"), job("bbbbbbb1")),
+            ("episode-1", pack, job("aaaaaaa2"), job("bbbbbbb2")),
+        ] {
+            reserve(Some(target));
+            assert!(record(&conn, &old, &grab).is_err(), "{target} is reserved");
+            assert!(!is_grab(&conn, &old).unwrap());
+            reserve(None);
+            record(&conn, &old, &grab).unwrap();
+            conn.execute_batch(
+                "UPDATE movie_grab SET settled=10, outcome='failed: incomplete';
+                UPDATE series_grab SET settled=10, outcome='failed: incomplete';",
+            )
+            .unwrap();
+            reserve(Some(target));
+            assert!(follow_retry(&conn, &old, &new).is_err());
+            assert!(follow_retry(&conn, &old, &old).is_err());
+            assert!(is_grab(&conn, &old).unwrap() && !is_grab(&conn, &new).unwrap());
+            reserve(None);
+            follow_retry(&conn, &old, &new).unwrap();
+            assert!(!is_grab(&conn, &old).unwrap() && is_grab(&conn, &new).unwrap());
+        }
+    }
+
     /// The grab of a movie, as the one of a show does, follows its job through a retry: it is live
     /// again under the new id, and what its settling wrote is undone.
     #[test]
