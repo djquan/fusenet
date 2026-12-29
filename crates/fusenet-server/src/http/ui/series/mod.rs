@@ -492,6 +492,9 @@ pub async fn add_page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
         Ok(roots) => roots,
         Err(error) => return read_failed(&error.into()),
     };
+    if visit.htmx && visit.params.get("from") == Some("search") {
+        return super::search::titles::shows(&page);
+    }
     reply::html(StatusCode::OK, render(&page))
 }
 

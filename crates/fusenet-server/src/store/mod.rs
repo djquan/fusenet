@@ -52,6 +52,7 @@ mod stats;
 mod target;
 #[cfg(test)]
 pub(crate) mod testing;
+pub(crate) mod title_search;
 mod watchlist;
 mod writer;
 

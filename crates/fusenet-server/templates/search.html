@@ -5,7 +5,8 @@
 <h1>Search</h1>
 <form id="search-form" class="search" method="get" action="{{ chrome.base }}/search" data-indexers="{{ form.asks }}">
 {% if let Some(whose) = compare %}<input type="hidden" name="compare" value="{{ whose }}">{% endif %}
-<fieldset class="search-set"{% if form.closed.is_some() %} disabled{% endif %}>
+{% if titles.is_some() %}<input type="hidden" name="scope" value="all">{% endif %}
+<fieldset class="search-set"{% if form.closed.is_some() && titles.is_none() %} disabled{% endif %}>
 {% if !form.sort.is_empty() %}<input type="hidden" name="sort" value="{{ form.sort }}"><input type="hidden" name="order" value="{{ form.order }}">
 {% endif %}<div class="search-row">
 <label class="sr-only" for="search-q">What to look for</label>
@@ -30,6 +31,18 @@
 {% if let Some(read) = form.read %}<p class="search-read" data-f="read">{{ read }}</p>
 {% endif %}{% if let Some(closed) = form.closed %}<p class="empty" data-f="closed">{{ closed.before }}<a href="{{ chrome.base }}/settings/indexers">{{ closed.link }}</a>{{ closed.after }}</p>
 {% endif %}<p id="search-status" class="search-status" role="status" hidden></p>
+{% if let Some(shelf) = titles %}
+<div class="title-shelf">
+{% if !shelf.local.is_empty() || shelf.unavailable %}<section id="title-library">
+<h2>In library</h2>
+{% if shelf.unavailable %}<p class="alert" role="alert">Library unavailable</p>{% endif %}
+{% for item in shelf.local %}{% if loop.index == 4 %}<details class="other-titles"><summary>More in library</summary>{% endif %}<a class="title-match" href="{{ chrome.base }}/{{ item.kind.source() }}/{{ item.id }}"><span translate="no">{{ item.title }}{% if let Some(year) = item.year %} ({{ year }}){% endif %}</span><small>{% if item.kind.source() == "movies" %}Movie{% else %}Series{% endif %}</small></a>
+{% endfor %}{% if shelf.local.len() > 3 %}</details>{% endif %}</section>{% endif %}
+<section id="title-series" hx-get="{{ chrome.base }}/series/add?{{ shelf.query }}&amp;from=search" hx-trigger="load" aria-live="polite"><a class="btn btn--quiet" href="{{ chrome.base }}/series/add?{{ shelf.query }}">Series</a></section>
+{% if shelf.movies %}<section id="title-movies" hx-get="{{ chrome.base }}/movies/add?{{ shelf.query }}&amp;from=search" hx-trigger="load" aria-live="polite"><a class="btn btn--quiet" href="{{ chrome.base }}/movies/add?{{ shelf.query }}">Movies</a></section>{% endif %}
+</div>
+{% if form.closed.is_none() %}<h2>Releases</h2>{% endif %}
+{% endif %}
 <div id="search-results"{% if let Outcome::Pending(pending) = outcome %} hx-get="{{ chrome.base }}/search?{{ pending.query }}" hx-trigger="load" hx-select="#search-results" hx-target="this" hx-swap="outerHTML" aria-busy="true"{% endif %}>
 {% match outcome %}
 {% when Outcome::Blank %}
@@ -77,4 +90,5 @@
 {% endif %}{% endif %}
 {% endmatch %}
 </div>
+{% if let Some(shelf) = titles %}{% if shelf.movies %}{% include "movies_credit.html" %}{% endif %}{% endif %}
 {% endblock %}

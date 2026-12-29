@@ -82,6 +82,19 @@ leaves the entire selection unchanged. Jobs that finish before you apply the
 action are skipped. Pause, resume and priority changes each save the selection
 in one transaction. If a write fails, the previous settings stay in effect.
 
+## Search from Home
+
+Enter a title on **Home** and press **Search**. Fusenet checks your library, including
+alternate series titles and original movie names, and asks your enabled indexers
+for releases. It also sends the title to TVmaze and, if a movie key is configured,
+TMDB. Each service answers independently. A season or episode number such as
+`S01E03` narrows the lookup to TV. The library still works without indexers.
+
+Select a library match to open it. Expand a new title to choose a resolution,
+monitoring options and the library root before adding it. To search only indexers,
+open **Search** from the navigation. **Compare releases** and **Search similar**
+also keep queries out of the title catalogs.
+
 ## Recover a failed download
 
 For a watched movie or episode that still needs a file, the watcher blocks a failed

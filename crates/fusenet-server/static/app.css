@@ -1349,6 +1349,79 @@ textarea:focus-visible {
   margin: 0 0 var(--space-5);
 }
 
+.title-shelf {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(18rem, 100%), 1fr));
+  align-items: start;
+  gap: var(--space-4) var(--gutter);
+  margin-bottom: var(--space-5);
+}
+.title-shelf h2 {
+  margin: 0;
+}
+.title-heading, .title-match, .title-choice summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-height: 2.75rem;
+  overflow-wrap: anywhere;
+}
+.title-heading > a {
+  display: grid;
+  align-items: center;
+  min-height: 2.75rem;
+  font-size: var(--text-small);
+}
+.other-titles summary {
+  padding-block: var(--space-3);
+  cursor: pointer;
+  color: var(--signal);
+}
+.title-match, .title-choice {
+  border-top: 1px solid var(--rule);
+}
+.title-choice summary {
+  color: var(--signal);
+  cursor: pointer;
+  list-style: none;
+}
+.title-choice summary::-webkit-details-marker {
+  display: none;
+}
+.title-choice summary span:first-child {
+  color: var(--ink);
+}
+.title-match small, .title-choice small {
+  color: var(--ink-soft);
+  font-size: var(--text-small);
+}
+.title-match small, .title-choice summary span:last-child {
+  flex: none;
+}
+.title-choice[open] {
+  background: var(--panel);
+  padding-inline: var(--space-2);
+}
+.title-choice form {
+  display: grid;
+  gap: var(--space-2);
+  padding-bottom: var(--space-3);
+}
+.title-choice label, .title-choice select {
+  min-width: 0;
+  width: 100%;
+}
+.title-choice form:has(option[value="any"]:checked) .show-lower {
+  display: none;
+}
+.title-shelf :is(section, form) {
+  min-width: 0;
+}
+.title-choice summary:hover, .title-match:hover {
+  background: var(--hover);
+}
+
 .search-set {
   min-width: 0;
   margin: 0;

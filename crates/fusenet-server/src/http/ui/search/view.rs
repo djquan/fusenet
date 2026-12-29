@@ -356,6 +356,7 @@ pub struct FormView {
 #[derive(Template)]
 #[template(path = "search.html")]
 pub struct Page<'a> {
+    pub titles: Option<&'a super::titles::Titles>,
     pub compare: Option<Whose>,
     pub chrome: &'a Chrome,
     pub form: &'a FormView,

@@ -30,6 +30,7 @@ mod form;
 pub(super) use form::similar;
 mod order;
 mod sources;
+pub(super) mod titles;
 mod view;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -123,10 +124,12 @@ fn refuse(status: StatusCode, text: String) -> Response<Body> {
 pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
     let settings = &visit.snap.settings;
     let closed = closed(settings);
+    let mut titles = None;
     let (typed, outcome) = match form::read(&visit.params, settings) {
         form::Visit::Blank => (Typed::default(), Outcome::Blank),
         form::Visit::Wrong(typed, problem) => (typed, Outcome::Problem(problem)),
         form::Visit::Search(asked) => {
+            titles = titles::shelf(visit, &asked).await;
             let found = if closed.is_some() {
                 Outcome::Blank
             } else if visit.htmx {
@@ -167,6 +170,7 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
             chrome,
             compare: visit.params.get("compare").and_then(Whose::read),
             form: &form,
+            titles: titles.as_ref(),
             into: &into,
             outcome: &outcome,
         }),

@@ -373,6 +373,9 @@ async fn add_page(visit: &Visit, chrome: &Chrome) -> Result<Response<Body>, Movi
         .store()
         .roots_of(crate::store::LibraryKind::Movies)
         .await?;
+    if visit.htmx && visit.params.get("from") == Some("search") {
+        return Ok(super::search::titles::films(&page));
+    }
     Ok(fragment(&page))
 }
 
