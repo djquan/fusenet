@@ -39,12 +39,12 @@
 </div>
 <div class="actions">
 {% if let Some(id) = row.title %}<a class="btn" href="{{ chrome.base }}/{{ root.kind.source() }}/{{ id }}">Open title<span class="sr-only"> for {{ row.path }}</span></a>{% endif %}
-{% if let Some(start) = row.preview %}
+{% if let Some(focus) = row.preview %}
 <form method="post" action="{{ chrome.base }}/settings/library/preview">
 <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
 <input type="hidden" name="source" value="{{ root.kind.source() }}">
 {% if let Some(id) = root.id %}<input type="hidden" name="root" value="{{ id }}">{% endif %}
-<input type="hidden" name="start" value="{{ start }}">
+<input type="hidden" name="focus" value="{{ focus }}">
 <button type="submit" class="btn">Preview folder<span class="sr-only"> for {{ row.path }}</span></button>
 </form>
 {% endif %}

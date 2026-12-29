@@ -218,8 +218,23 @@ pub(crate) fn read(root: &Path, name: String, movies: bool) -> io::Result<Folder
     })
 }
 
-pub(crate) fn page(root: PathBuf, movies: bool, start: usize) -> io::Result<Scan> {
-    let names = folders(&root)?;
+pub(crate) fn page(
+    root: PathBuf,
+    movies: bool,
+    start: usize,
+    focus: Option<String>,
+) -> io::Result<Scan> {
+    if focus.is_some() && !super::Library::valid_root(&root) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut names = folders(&root)?;
+    if let Some(focus) = focus {
+        // Only a local entry may become a path, even if the form came from a previous check.
+        let index = names
+            .binary_search(&focus)
+            .map_err(|_| io::ErrorKind::NotFound)?;
+        return selected(root, movies, vec![names.swap_remove(index)], 0);
+    }
     selected(root, movies, names, start)
 }
 

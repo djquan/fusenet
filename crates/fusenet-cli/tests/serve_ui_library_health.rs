@@ -171,6 +171,9 @@ async fn a_phone_opens_the_affected_folder_and_reviews_an_episode_match() {
         browser.face(face).await;
         browser.assert_on_screen(face).await;
     }
+    // A click cannot drift to another page when the order changes after the check.
+    fs::create_dir(w.library().join("A new folder")).unwrap();
+    fs::create_dir(w.library().join("Z other show")).unwrap();
     browser
         .click("form[action$='/library/preview'] button")
         .await;
@@ -180,6 +183,12 @@ async fn a_phone_opens_the_affected_folder_and_reviews_an_episode_match() {
             10,
         )
         .await;
+    assert_eq!(
+        browser
+            .eval("Array.from(document.querySelectorAll('form section h3'), h => h.textContent)")
+            .await,
+        serde_json::json!(["The Office (2005)"])
+    );
     browser.eval("document.querySelector('[name=pick]').checked=true; document.querySelector('[name=episode-0-0]').value='S01E01'").await;
     browser.click("button[formaction$='/library/apply']").await;
     browser
@@ -286,4 +295,72 @@ async fn forgetting_a_missing_file_requires_the_folder_that_was_reviewed() {
         })
         .unwrap();
     assert_eq!(w.library().join(stored), video);
+}
+
+#[tokio::test]
+async fn a_shared_folder_does_not_offer_a_movie_as_an_unrecognized_episode() {
+    use crate::support::ui::{Visit, stack};
+    use std::os::unix::fs::MetadataExt;
+
+    for (label, movie_dir) in [("shared", "Media"), ("nested", "Media/Films")] {
+        let stack = stack(
+            &format!("library-{label}-categories"),
+            true,
+            &format!("\n[[category]]\nname = \"series\"\ndir = \"Media\"\n[[category]]\nname = \"films\"\ndir = \"{movie_dir}\"\n"),
+        )
+        .await;
+        let visit = Visit::of(&stack).await;
+        let folder = stack.complete.join(movie_dir).join("Harbor (2020)");
+        fs::create_dir_all(&folder).unwrap();
+        let video = folder.join("Harbor.2020.1080p.mkv");
+        fs::write(&video, b"film").unwrap();
+        let new = stack.complete.join("Media/New Show");
+        fs::create_dir_all(&new).unwrap();
+        fs::write(new.join("pilot.mkv"), b"new").unwrap();
+        let db = rusqlite::Connection::open(stack.serve.data_dir().join("fusenet.db")).unwrap();
+        db.execute("INSERT INTO movie(tmdb,title,status,folder,resolution,monitored,added,file,file_size,file_quality)
+            VALUES (603,'Harbor','Released','Harbor (2020)','any',0,0,'Harbor (2020)/Harbor.2020.1080p.mkv',4,'720p')", []).unwrap();
+        let page = stack.serve.send(&visit.get(CHECK)).await.text();
+        assert!(page.contains("Folders · 2"), "{page}");
+        assert!(
+            page.contains("pilot.mkv") && !page.contains("Harbor.2020"),
+            "{page}"
+        );
+        assert!(page.contains("Videos checked · 1"));
+        assert!(page.contains("name=\"focus\" value=\"New Show\""));
+        let movies = stack
+            .serve
+            .send(&visit.get("/system/library?source=movies"))
+            .await
+            .text();
+        assert!(movies.contains("Harbor.2020") && movies.contains("Quality mismatch"));
+        if label == "shared" {
+            let measured = stack
+                .serve
+                .send(&visit.get("/system/storage?folders=1"))
+                .await
+                .text();
+            let amount = fs::metadata(&video).unwrap().blocks()
+                + fs::metadata(new.join("pilot.mkv")).unwrap().blocks();
+            assert!(measured.contains(&format!(
+                "<dt>Series · Movies</dt><dd><data value=\"{}\"",
+                amount * 512
+            )));
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_preview_rechecks_the_chosen_folder_name_against_the_library() {
+    let w = World::start("health-focus").await;
+    fs::create_dir(w.library().join("Some Show")).unwrap();
+    for name in ["Gone", "../Some Show", ".", "/etc"] {
+        let response = w
+            .form(
+                "/settings/library/preview",
+                &[("source", "series"), ("focus", name)],
+            )
+            .await;
+        assert_eq!(response.status, 409, "{name}");
+    }
 }

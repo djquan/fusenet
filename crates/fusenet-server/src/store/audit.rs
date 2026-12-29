@@ -1,6 +1,6 @@
 //! A single read snapshot for a library check. No connection stays open for the disk walk.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 
 use fusenet_tv::{Quality, Resolution, choose::ResolutionFilter};
@@ -31,6 +31,7 @@ pub(crate) struct Catalogue {
     pub titles: BTreeMap<String, Title>,
     pub files: BTreeMap<PathBuf, File>,
     pub imports: Vec<Import>,
+    pub other_folders: HashSet<PathBuf>,
     pub partial: bool,
 }
 
@@ -59,11 +60,12 @@ impl Store {
         &self,
         kind: LibraryKind,
         root: Option<i64>,
+        shared: Vec<(LibraryKind, Option<i64>)>,
         limit: usize,
     ) -> Result<Catalogue, StoreError> {
         self.inner
             .readers
-            .read(move |conn| read(conn, kind, root, limit))
+            .read(move |conn| read(conn, kind, root, &shared, limit))
             .await
     }
 }
@@ -72,17 +74,17 @@ fn read(
     conn: &Connection,
     kind: LibraryKind,
     root: Option<i64>,
+    shared: &[(LibraryKind, Option<i64>)],
     limit: usize,
 ) -> Result<Catalogue, StoreError> {
-    let (table, rows, missing) = match kind {
+    let table = kind.table();
+    let (rows, missing) = match kind {
         LibraryKind::Movies => (
-            "movie",
             "SELECT file, file_size, file_quality, NULL, NULL FROM movie
              WHERE root_id IS ?1 AND file IS NOT NULL",
             "t.file IS NULL",
         ),
         LibraryKind::Series => (
-            "series",
             "SELECT e.file, e.file_size, e.file_quality, e.season, e.number
              FROM episode e JOIN series s ON s.id=e.series
              WHERE s.root_id IS ?1 AND e.file IS NOT NULL",
@@ -93,6 +95,22 @@ fn read(
     let rows_limit = i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX);
     let tx = conn.unchecked_transaction()?;
     let mut catalogue = Catalogue::default();
+    for (other, id) in shared {
+        let mut query = tx.prepare(&format!(
+            "SELECT folder FROM {} WHERE root_id IS ?1 LIMIT ?2",
+            other.table()
+        ))?;
+        let mut rows = query.query(params![id, rows_limit])?;
+        while let Some(row) = rows.next()? {
+            if catalogue.other_folders.len() == limit {
+                catalogue.partial = true;
+                break;
+            }
+            catalogue
+                .other_folders
+                .insert(PathBuf::from(row.get::<_, String>(0)?));
+        }
+    }
     let mut titles = tx.prepare(&format!(
         "SELECT folder,id,resolution FROM {table} WHERE root_id IS ?1 LIMIT ?2"
     ))?;

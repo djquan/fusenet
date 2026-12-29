@@ -74,7 +74,7 @@ struct Row {
     path: String,
     detail: String,
     title: Option<i64>,
-    preview: Option<usize>,
+    preview: Option<String>,
 }
 
 fn category(problem: &Problem) -> (&'static str, &'static str) {
@@ -186,7 +186,11 @@ struct Page<'a> {
     results: Option<Results>,
 }
 
-async fn check(v: &Visit, location: &Location) -> Result<Option<Report>, StoreError> {
+async fn check(
+    v: &Visit,
+    location: &Location,
+    locations: &[Location],
+) -> Result<Option<Report>, StoreError> {
     let store = v.app.store();
     let Ok(permit) = CHECKS.acquire().await else {
         return Ok(None);
@@ -196,7 +200,22 @@ async fn check(v: &Visit, location: &Location) -> Result<Option<Report>, StoreEr
     }
     let kind = location.kind;
     let root = location.library.root().to_owned();
-    let catalogue = store.audit(kind, location.id, inventory::ENTRIES).await?;
+    let shared = locations
+        .iter()
+        .filter(|l| l.library.root() == root && (l.kind, l.id) != (kind, location.id))
+        .map(|l| (l.kind, l.id))
+        .collect();
+    let mut catalogue = store
+        .audit(kind, location.id, shared, inventory::ENTRIES)
+        .await?;
+    // A category may sit below another one. It has its own check.
+    for other in locations {
+        if let Ok(path) = other.library.root().strip_prefix(&root)
+            && !path.as_os_str().is_empty()
+        {
+            catalogue.other_folders.insert(path.to_owned());
+        }
+    }
     Ok(tokio::task::spawn_blocking(move || {
         let _permit = permit;
         if !Library::valid_root(&root) {
@@ -234,7 +253,7 @@ pub async fn page(v: &Visit, chrome: &Chrome) -> Response<Body> {
             .get("page")
             .and_then(|p| p.parse().ok())
             .unwrap_or(1);
-        let Ok(report) = check(v, selected).await else {
+        let Ok(report) = check(v, selected, &locations).await else {
             return busy();
         };
         view.selected = Some(selected);
