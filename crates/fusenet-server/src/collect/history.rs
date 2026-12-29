@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use fusenet_tv::choose::Offer;
+use fusenet_tv::{choose::Offer, release::group};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Results {
@@ -30,26 +30,6 @@ impl Results {
             0
         }
     }
-}
-
-/// Only an unambiguous trailing group tag. Do not turn "WEB-DL" or a
-/// resolution, codec, source or year into an uploader.
-fn group(title: &str) -> Option<&str> {
-    let (before, suffix) = title.trim().rsplit_once('-')?;
-    let plausible = (2..=24).contains(&suffix.len())
-        && before.bytes().any(|b| b.is_ascii_digit())
-        && suffix.bytes().any(|b| b.is_ascii_alphabetic())
-        && suffix
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_');
-    const TAGS: &[&str] = &[
-        "dl", "rip", "hd", "hdr", "sdr", "web", "remux", "bluray", "h264", "h265", "x264", "x265",
-        "hevc", "av1", "aac", "dts", "480p", "576p", "720p", "1080p", "2160p",
-    ];
-    if !plausible || TAGS.iter().any(|tag| tag.eq_ignore_ascii_case(suffix)) {
-        return None;
-    }
-    Some(suffix)
 }
 
 #[derive(Default)]

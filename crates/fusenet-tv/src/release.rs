@@ -127,11 +127,42 @@ pub(crate) fn labels(name: &str) -> Option<&str> {
         .map(|found| found.end)
         .or_else(|| daily::find(bytes).map(|(found, _)| found.end))
         .or_else(|| absolute::find(bytes).map(|found| found.end))?;
-    let rest = name.get(end..)?;
-    Some(match rest.rsplit_once('-') {
-        Some((before, group)) if group.chars().all(char::is_alphanumeric) => before,
-        _ => rest,
-    })
+    Some(without_group_tag(name.get(end..)?))
+}
+
+/// The trailing group used to aggregate local download results. Unlike an
+/// explicit user-authored group rule, this requires an unambiguous name.
+pub fn group(title: &str) -> Option<&str> {
+    let (before, suffix) = split_group(title.trim())?;
+    ((2..=24).contains(&suffix.len())
+        && before.bytes().any(|b| b.is_ascii_digit())
+        && suffix.is_ascii()
+        && !crate::preferences::is_language(suffix))
+    .then_some(suffix)
+}
+
+/// A final language code can be a group name. Exclude it from both
+/// language scoring and history. Keep compound format tags such as E-AC-3.
+pub(crate) fn without_group_tag(labels: &str) -> &str {
+    split_group(labels).map_or(labels, |(before, _)| before)
+}
+
+fn split_group(name: &str) -> Option<(&str, &str)> {
+    let (before, suffix) = name.rsplit_once('-')?;
+    if !suffix.chars().any(char::is_alphabetic)
+        || !suffix.chars().all(|c| c.is_alphanumeric() || c == '_')
+        || crate::preferences::is_format(suffix)
+    {
+        return None;
+    }
+    const OTHER_TAGS: &[&str] = &[
+        "dl", "rip", "hd", "web", "remux", "bluray", "ac3", "dd", "proper", "repack", "480p",
+        "576p", "720p", "1080p", "2160p",
+    ];
+    (!OTHER_TAGS
+        .iter()
+        .any(|tag| tag.eq_ignore_ascii_case(suffix)))
+    .then_some((before, suffix))
 }
 
 fn words_of(lower: &str) -> Vec<&str> {

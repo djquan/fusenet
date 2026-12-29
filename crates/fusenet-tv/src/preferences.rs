@@ -139,6 +139,22 @@ const FIELDS: [Field; 4] = [
     },
 ];
 
+fn known(fields: &[Field], suffix: &str) -> bool {
+    fields
+        .iter()
+        .flat_map(|field| field.choices)
+        .flat_map(|choice| choice.tags)
+        .any(|tag| suffix.eq_ignore_ascii_case(tag.trim()))
+}
+
+pub(crate) fn is_language(suffix: &str) -> bool {
+    known(&FIELDS[3..], suffix)
+}
+
+pub(crate) fn is_format(suffix: &str) -> bool {
+    known(&FIELDS[..3], suffix)
+}
+
 /// Four independent, validated choices. An empty field has no effect on the ranking.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Preferences {

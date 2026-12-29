@@ -615,10 +615,7 @@ pub(crate) fn edition_labels(name: &str) -> Option<&str> {
     let rest = without_group(name);
     let (prefix, _) = rest.split_once(&release.title)?;
     let labels = rest.get(prefix.len() + start..)?;
-    Some(match labels.rsplit_once('-') {
-        Some((before, group)) if group.chars().all(char::is_alphanumeric) => before,
-        _ => labels,
-    })
+    Some(crate::release::without_group_tag(labels))
 }
 
 /// `name` without the `[Group]` or the address of a site that begins it.
