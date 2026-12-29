@@ -520,3 +520,42 @@ async fn a_phone_can_schedule_review_and_stop_a_library_check() {
         .await;
     browser.assert_clean("daily checks").await;
 }
+
+#[tokio::test]
+async fn deleting_a_root_retires_its_scheduled_findings_from_needs_attention() {
+    let w = World::start("library-check-forgotten").await;
+    fs::create_dir_all(w.library()).unwrap();
+    let other = w.library.root.join("Other");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(other.join("loose.mp4"), b"unmatched").unwrap();
+    let form = [("source", "movies"), ("path", other.to_str().unwrap())];
+    assert_eq!(w.form("/settings/library/roots", &form).await.status, 303);
+    let schedule = "/system/library/schedule";
+    assert_eq!(w.form(schedule, &[("at", "00:00")]).await.status, 303);
+    scheduled_report(&w, "Issues · 1").await;
+    assert!(
+        w.get("/system/status")
+            .await
+            .text()
+            .contains("Library check · 1 issue")
+    );
+    assert_eq!(
+        w.form("/settings/library/roots/remove", &[("root", "1")])
+            .await
+            .status,
+        303
+    );
+    for path in ["/", "/system/status"] {
+        assert!(
+            !w.get(path).await.text().contains("Library check ·"),
+            "{path}"
+        );
+    }
+    assert!(
+        w.get("/system/library")
+            .await
+            .text()
+            .contains("Daily check · 00:00 UTC")
+    );
+    assert_eq!(fs::read(other.join("loose.mp4")).unwrap(), b"unmatched");
+}
