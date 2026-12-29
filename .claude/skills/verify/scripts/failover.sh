@@ -35,5 +35,8 @@ expect "0.2@fusenet.test and 1.1@fusenet.test came from the backup" \
   sh -c "[ \"\$(grep -c '^body \(0.2\|1.1\)@fusenet.test=1\$' '$d/backup-stats.txt')\" = 2 ]"
 expect "the report says the first server lacked two and the second delivered two" \
   jq -es '.[-1] | .servers[0].articles_missing == 2 and .servers[1].articles_fetched == 2' "$d/stdout.txt"
+expect "only the two gaps are credited to the backup as rescues" \
+  jq -es '.[-1].servers | .[0].is_backup == false and .[0].segments_rescued == 0 and
+    .[1].is_backup == true and .[1].segments_supplied == 2 and .[1].segments_rescued == 2' "$d/stdout.txt"
 "$here/reset.sh" "$RUN"
 finish
