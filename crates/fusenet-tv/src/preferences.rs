@@ -165,7 +165,7 @@ impl Preferences {
     }
 
     /// Each field and its selected key, for the editor.
-    pub fn fields(&self) -> impl Iterator<Item = (&'static Field, &'static str)> {
+    pub fn fields(self) -> impl Iterator<Item = (&'static Field, &'static str)> {
         FIELDS
             .iter()
             .zip(self.selected)

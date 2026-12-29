@@ -1,6 +1,18 @@
-{% macro edit(rules, movie) %}
-<details class="release-rules">
+{% macro edit(rules, is_movie, base, id) %}
+<details class="release-rules" id="profile-editor">
 <summary>Release rules</summary>
+<fieldset class="profile-preferences">
+<legend>Preferences · +5 per match</legend>
+<div class="rule-fields">
+{% for (group, selected) in rules.preferences().fields() %}
+<label>{{ group.label }}<select form="resolution-form" name="{{ group.key }}">
+<option value="">Any</option>
+{% for choice in group.choices %}<option value="{{ choice.key }}"{% if choice.key == selected %} selected{% endif %}>{{ choice.label }}</option>{% endfor %}
+</select></label>
+{% endfor %}
+</div>
+<label class="show-lower"><input type="checkbox" form="resolution-form" name="smaller" value="1"{% if rules.preferences().smaller %} checked{% endif %}> Prefer smaller releases on a tie</label>
+</fieldset>
 <div class="rule-fields">
 <label>Upgrade window (days)<input form="resolution-form" type="number" name="window" value="{{ rules.days() }}" min="1" max="90" required></label>
 <label>Delay (minutes)<input form="resolution-form" type="number" name="delay" value="{{ rules.delay() }}" min="0" max="10080"></label>
@@ -11,8 +23,13 @@
 </div>
 <label for="formats">Custom formats, one per line</label>
 <textarea id="formats" rows="4" form="resolution-form" name="formats" maxlength="4096" spellcheck="false" aria-describedby="format-examples">{{ rules.text() }}</textarea>
-<div id="format-examples"><code>require ENG|MULTI</code> <code>+10 HEVC|H.265|x265</code> <code>+5 HDR10|DV</code> <code>+4 TrueHD|Atmos</code> {% if movie %}<code>+8 edition:Director’s Cut|edition:Extended</code> {% endif %} <code>reject group:BAD</code></div>
-<button class="btn" form="resolution-form" type="submit">Save rules</button>
+<div id="format-examples"><code>require ENG|MULTI</code> <code>+10 HEVC|H.265|x265</code> <code>+5 HDR10|DV</code> <code>+4 TrueHD|Atmos</code> {% if is_movie %}<code>+8 edition:Director’s Cut|edition:Extended</code> {% endif %} <code>reject group:BAD</code></div>
+<label class="field" for="profile-sample">Test release name (optional)<input type="text" id="profile-sample" name="sample" maxlength="1024" autocomplete="off" spellcheck="false"></label>
+<div class="row-actions">
+<button class="btn btn--act" form="resolution-form" type="submit">Save rules</button>
+<button type="button" class="btn" data-preview hx-post="{{ base }}/{% if is_movie %}movies/{{ id }}/wish{% else %}series/{{ id }}/resolution{% endif %}" hx-include="#resolution-form, #profile-sample" hx-vals='{"profile_action":"preview"}' hx-target="#profile-preview" hx-sync="this:replace">Preview changes</button>
+</div>
+<div id="profile-preview" role="status"></div>
 </details>
 {% endmacro %}
 
@@ -31,9 +48,11 @@
 <option value="">Choose profile</option>
 {% for profile in profiles %}<option value="{{ profile.id }}">{{ profile.name }}</option>{% endfor %}
 </select></label>
+<button type="button" class="btn" data-preview hx-post="{{ base }}/{{ section }}/{{ id }}/{{ path }}" hx-vals='{"profile_action":"preview_saved"}' hx-target="#saved-preview" hx-sync="this:replace">Preview</button>
 <button class="btn" name="profile_action" value="apply">Apply profile</button>
 <button class="btn btn--quiet btn--danger" name="profile_action" value="delete">Delete profile</button>
 </form>
+<div id="saved-preview" role="status"></div>
 {% endif %}
 </details>
 {% endmacro %}

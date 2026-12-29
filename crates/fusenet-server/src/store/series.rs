@@ -1194,7 +1194,7 @@ fn nzo_id(row: &Row<'_>, index: usize) -> rusqlite::Result<NzoId> {
 }
 
 /// The column `index`, text a type reads.
-fn parsed<T: FromStr>(row: &Row<'_>, index: usize) -> rusqlite::Result<T>
+pub(super) fn parsed<T: FromStr>(row: &Row<'_>, index: usize) -> rusqlite::Result<T>
 where
     T::Err: std::error::Error + Send + Sync + 'static,
 {

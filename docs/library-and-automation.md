@@ -195,6 +195,29 @@ For an existing Sonarr or Radarr installation, configure its URL and API key in 
 
 On a series page, **Options** jumps to the release settings. Open **Release rules** for size, score, age and upgrade limits. A minimum age schedules another search when an eligible release reaches that age. The last search shows **Waiting for minimum age** if it scheduled a retry and grabbed nothing. Size limits apply to the entire release, including season packs. **Cutoff unmet** shows files below the requested quality.
 
+### Preview quality preferences
+
+Open **Release rules** on a movie or series. Pick a video codec, dynamic range,
+audio format or language. Each matching field adds five points once, even if the
+release lists both `x265` and `HEVC`. **Any** leaves that field unscored. These
+preferences use release-name tags. They cannot verify the tracks in the download.
+An explicit language preference can admit a movie marked as dubbed in that language.
+Use **Prefer smaller releases on a tie** to favor a known, smaller download at the
+same resolution and format rank. A smaller size alone never replaces a file.
+
+Keep the editor open to include a change of resolution or upgrades in the draft.
+Select **Preview changes** to see how many monitored files would be searched for
+again under the proposed rules. Up to 12 examples appear, with changes first.
+These are eligible files, not a count of requests or guaranteed replacements.
+Paste a **Test release name** to compare its score. The preview also uses recent
+rejected names when available. Name scores exclude posting age and archive size.
+The preview uses local data and leaves the settings, queue and files unchanged.
+
+Choose **Save rules** to use the changes. You can also preview a saved profile
+on another title before applying it.
+
+### Compare releases and control upgrades
+
 Use **Compare releases** on a movie or season to check the results on that page without starting a download. Expand a comparison to see matching score rules, the rule that rejected a release or the preference that decided between eligible copies. **Winning release** takes you to the chosen row. For example, a format score can outweigh the preferred source at the same resolution. If the quality stays the same, an upgrade can still improve the score or replace a file with a corrected revision.
 
 Two episodes can have different winners. A season pack competes with the first chosen release that covers one of its episodes. The comparison uses current settings and the releases on the page, so an earlier automatic search can have a different outcome.

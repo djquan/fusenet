@@ -256,7 +256,13 @@ impl Rules {
         {
             return Err(Refusal::Size);
         }
-        let (score, refusal) = self.evaluate(&offer.title);
+        self.score_name(&offer.title)
+    }
+
+    /// Apply only rules that can be checked from a release name, without
+    /// assuming a post time or equating archive size with video file size.
+    pub fn score_name(&self, title: &str) -> Result<i32, Refusal> {
+        let (score, refusal) = self.evaluate(title);
         refusal.map_or(Ok(score), Err)
     }
 

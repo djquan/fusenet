@@ -235,7 +235,7 @@
 {% call poller(base, show.poller(), false) %}{% endcall %}
 {% call seasons(base, show) %}{% endcall %}
 <section id="show-rules" aria-label="Show options">
-{% call rules::edit(show.resolution.rules(), false) %}{% endcall %}
+{% call rules::edit(show.resolution.rules(), false, base, show.id) %}{% endcall %}
 {% call rules::saved(profiles, base, csrf, "series", show.id, "resolution") %}{% endcall %}
 <details class="release-rules">
 <summary>Scene numbering</summary>

@@ -25,6 +25,7 @@ mod events;
 pub(crate) mod files;
 mod follows;
 mod history;
+pub(crate) mod impact;
 mod indexers;
 mod job;
 mod library;

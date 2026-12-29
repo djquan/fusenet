@@ -5993,7 +5993,67 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   margin-block: var(--space-3);
 }
 
+.profile-preferences {
+  min-width: 0;
+  margin: var(--space-3) 0;
+  padding: var(--space-3);
+  border: 1px solid var(--rule);
+  border-radius: 0.45rem;
+}
+
+.profile-preferences .show-lower, .title-choice .show-lower {
+  white-space: normal;
+  max-width: 100%;
+}
+
+.profile-preferences legend {
+  padding-inline: var(--space-2);
+  font-weight: 600;
+}
+
+.rule-fields label, .rule-fields select {
+  min-width: 0;
+}
+
+.profile-impact {
+  margin-block: var(--space-3);
+  padding: var(--space-3);
+  background: var(--panel);
+  overflow-wrap: anywhere;
+}
+
+.profile-impact :is(h3, h4, ul) {
+  margin: 0;
+  padding: 0;
+}
+
+.profile-impact :is(h4, ul) {
+  margin-top: var(--space-3);
+}
+
+.impact-count, .impact-tags, .profile-impact li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  align-items: center;
+  padding-block: var(--space-2);
+}
+
+.profile-impact li {
+  border-top: 1px solid var(--rule);
+}
+
+.profile-impact li > :first-child {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+
+.profile-impact b {
+  color: var(--signal);
+}
+
 .rule-fields input,
+.rule-fields select,
 .release-rules textarea {
   display: block;
   width: 100%;

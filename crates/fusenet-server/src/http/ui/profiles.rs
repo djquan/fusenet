@@ -1,5 +1,6 @@
 //! The saved profiles on movie and series detail pages.
 
+mod preview;
 use axum::body::Body;
 use axum::http::{Response, StatusCode};
 
@@ -16,6 +17,7 @@ pub(super) async fn edit(
     let invalid = || reply::text(StatusCode::BAD_REQUEST, "Invalid release profile");
     let action = field(fields, "profile_action");
     let change = match action {
+        "preview" | "preview_saved" => return preview::show(visit, library, item, fields).await,
         "save" => {
             let name = field(fields, "profile_name").trim();
             if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {

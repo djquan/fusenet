@@ -842,6 +842,12 @@ pub(super) fn wish_of(resolution: ResolutionFilter, fields: &[(String, String)])
         "" => None,
         value => Some(value.parse().ok()?),
     };
+    let smaller = match field(fields, "smaller") {
+        "" => false,
+        "1" => true,
+        _ => return None,
+    };
+    let prefs = fusenet_tv::preferences::Preferences::read(|key| field(fields, key), smaller)?;
     let rules = fusenet_tv::formats::Rules::read(
         read("window", 14)?.try_into().ok()?,
         read("delay", 0)?.try_into().ok()?,
@@ -850,7 +856,8 @@ pub(super) fn wish_of(resolution: ResolutionFilter, fields: &[(String, String)])
         minimum,
         field(fields, "formats"),
     )?
-    .with_score_cutoff(score_cutoff);
+    .with_score_cutoff(score_cutoff)
+    .with_preferences(prefs);
     Some(Wish {
         upgrade: resolution != ResolutionFilter::Any && !field(fields, "upgrade").is_empty(),
         resolution: resolution.with_rules(rules),
