@@ -58,7 +58,8 @@ async fn inspect(browser: &Browser, selector: &str) {
                 if (document.documentElement.clientWidth < document.documentElement.scrollWidth) return 'page too wide';
                 const facts = selected.closest('.job')?.querySelector('.row-facts');
                 if (facts && innerWidth >= 680) {
-                    const words = [...facts.children].map(el => el.getBoundingClientRect()).filter(b => b.width > 1);
+                    const words = [...facts.querySelectorAll('[data-f=status], [data-f=category], [data-f=priority]')]
+                        .map(el => el.getBoundingClientRect()).filter(b => b.width > 1 && b.height);
                     if (words.length < 2 || words.slice(1).some((b, i) => b.left <= words[i].right)) return ['labels', facts.innerText];
                 }
                 if (row.bottom < 0 || row.top >= innerHeight || row.right>innerWidth+1) return ['row',row.toJSON()];
