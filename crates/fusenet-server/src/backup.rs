@@ -26,9 +26,10 @@ use crate::domain::Timestamp;
 use crate::store::files::{
     backup_secrets, backup_settings, create_new_private, prepare_private_dir, restrict, sync_dir,
 };
-use crate::store::{Store, StoreError, backup_queue, stream_nzb};
+use crate::store::{Store, StoreError, stream_nzb};
 
 mod checksums;
+pub mod restore;
 mod retention;
 mod verify;
 pub(crate) use retention::prune;
@@ -134,59 +135,75 @@ async fn fill(
 ) -> Result<(), BackupError> {
     store.copy_database(&dir.join("fusenet.db")).await?;
     let (dir, data_dir, config) = (dir.to_owned(), data_dir.to_owned(), config.to_owned());
-    blocking(move || {
-        let nzb = dir.join("nzb");
-        let mut created = false;
-        backup_queue(&dir.join("fusenet.db"), |content| {
-            if !created {
-                make_private_directory(&nzb)?;
-                created = true;
-            }
-            let name = format!("{content}.nzb");
-            let target = nzb.join(&name);
-            let mut copy = create_new_private(&target)?;
-            stream_nzb(&data_dir.join("nzb").join(name), content, &mut copy)?;
-            copy.sync_all()?;
-            drop(copy);
-            stream_nzb(&target, content, io::sink())?;
-            Ok(())
-        })?;
-        if created {
-            sync_dir(&nzb).map_err(io_error("sync", &nzb))?;
+    blocking(move || complete(&dir, &data_dir, &config, daily)).await
+}
+
+/// Read the queue from the independent snapshot. The live queue can already have
+/// moved on by the time VACUUM finishes. Visit one content id at a time.
+fn backup_queue(
+    database: &Path,
+    visit: impl FnMut(fusenet::JobId) -> io::Result<()>,
+) -> Result<(), StoreError> {
+    let db = verify::database(database)?;
+    crate::store::inspect_queue(&db, visit)
+}
+
+fn complete(
+    dir: &Path,
+    data_dir: &Path,
+    config: &Path,
+    daily: Option<Timestamp>,
+) -> Result<(), BackupError> {
+    let nzb = dir.join("nzb");
+    let mut created = false;
+    backup_queue(&dir.join("fusenet.db"), |content| {
+        if !created {
+            make_private_directory(&nzb)?;
+            created = true;
         }
-        let secrets = data_dir.join("secrets.toml");
-        let local = backup_secrets(&secrets).map_err(io_error("read", &secrets))?;
-        let saved_secrets = local
-            .map(|bytes| {
-                let path = dir.join("secrets.toml");
-                write_private(&path, &bytes)?;
-                fs::read_to_string(&path).map_err(io_error("read", &path))
-            })
-            .transpose()?;
-        let bytes = backup_settings(&config).map_err(io_error("read", &config))?;
-        // The name config.toml marks the set complete. Persist the other entries before
-        // publishing it so a crash cannot leave a partial file under that name.
-        let unfinished = dir.join("unfinished");
-        write_private(&unfinished, &bytes)?;
-        let saved = fs::read_to_string(&unfinished).map_err(io_error("read", &unfinished))?;
-        fusenet_config::ConfigFile::check_backup(&saved, saved_secrets.as_deref())
-            .map_err(|_| BackupError::InvalidSettings)?;
-        let sums = checksums::render(&dir.join("fusenet.db"), &saved, saved_secrets.as_deref())
-            .map_err(io_error("checksum", &dir))?;
-        write_private(&dir.join(checksums::NAME), sums.as_bytes())?;
-        if let Some(now) = daily {
-            retention::mark(&dir, now)?;
-        }
-        sync_dir(&dir).map_err(io_error("sync", &dir))?;
-        let settings = dir.join("config.toml");
-        fs::rename(&unfinished, &settings).map_err(io_error("rename", &settings))?;
-        sync_dir(&dir).map_err(io_error("sync", &dir))?;
-        if let Some(backups) = dir.parent() {
-            sync_dir(backups).map_err(io_error("sync", backups))?;
-        }
+        let name = format!("{content}.nzb");
+        let target = nzb.join(&name);
+        let mut copy = create_new_private(&target)?;
+        stream_nzb(&data_dir.join("nzb").join(name), content, &mut copy)?;
+        copy.sync_all()?;
+        drop(copy);
+        stream_nzb(&target, content, io::sink())?;
         Ok(())
-    })
-    .await
+    })?;
+    if created {
+        sync_dir(&nzb).map_err(io_error("sync", &nzb))?;
+    }
+    let secrets = data_dir.join("secrets.toml");
+    let local = backup_secrets(&secrets).map_err(io_error("read", &secrets))?;
+    let saved_secrets = local
+        .map(|bytes| {
+            let path = dir.join("secrets.toml");
+            write_private(&path, &bytes)?;
+            fs::read_to_string(&path).map_err(io_error("read", &path))
+        })
+        .transpose()?;
+    let bytes = backup_settings(config).map_err(io_error("read", config))?;
+    // The name config.toml marks the set complete. Persist the other entries before
+    // publishing it so a crash cannot leave a partial file under that name.
+    let unfinished = dir.join("unfinished");
+    write_private(&unfinished, &bytes)?;
+    let saved = fs::read_to_string(&unfinished).map_err(io_error("read", &unfinished))?;
+    fusenet_config::ConfigFile::check_backup(&saved, saved_secrets.as_deref())
+        .map_err(|_| BackupError::InvalidSettings)?;
+    let sums = checksums::render(&dir.join("fusenet.db"), &saved, saved_secrets.as_deref())
+        .map_err(io_error("checksum", dir))?;
+    write_private(&dir.join(checksums::NAME), sums.as_bytes())?;
+    if let Some(now) = daily {
+        retention::mark(dir, now)?;
+    }
+    sync_dir(dir).map_err(io_error("sync", dir))?;
+    let settings = dir.join("config.toml");
+    fs::rename(&unfinished, &settings).map_err(io_error("rename", &settings))?;
+    sync_dir(dir).map_err(io_error("sync", dir))?;
+    if let Some(backups) = dir.parent() {
+        sync_dir(backups).map_err(io_error("sync", backups))?;
+    }
+    Ok(())
 }
 
 /// `<data_dir>/backups/` if it is missing, 0700, and in it the first directory of the second's name

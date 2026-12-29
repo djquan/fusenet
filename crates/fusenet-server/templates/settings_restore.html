@@ -1,0 +1,44 @@
+{% extends "app.html" %}
+{% block title %}Restore preview - fusenet{% endblock %}
+{% block content %}
+<div class="page-head"><h1>Restore preview</h1><a class="btn" href="{{ chrome.base }}/settings/downloads/backups">Backups</a></div>
+<div class="alert alert--ok" role="status">Verified · {{ fmt::name_breaks(name) }}</div>
+<dl class="facts">
+<div><dt>Database</dt><dd>Schema {{ preview.checked.schema }} · Integrity checked</dd></div>
+<div><dt>Checksums</dt><dd>{% if preview.checked.checksums %}Match{% else %}Unavailable{% endif %}</dd></div>
+<div><dt>Queued NZBs</dt><dd>{{ preview.checked.queued_nzbs }} verified</dd></div>
+<div><dt>Settings</dt><dd>Replace configuration and credentials</dd></div>
+<div><dt>Alerts</dt><dd>Discard pending notifications</dd></div>
+<div><dt>Local secrets</dt><dd>{% if preview.checked.secrets %}Restore saved file{% else %}No saved file · Remove current file{% endif %}</dd></div>
+<div><dt>Unchanged</dt><dd>Media, work folders and external secrets</dd></div>
+</dl>
+{% if let Some(saved) = preview.saved %}
+<h2>Current → Backup</h2>
+<dl class="facts">
+<div><dt>Queue</dt><dd>{{ preview.current.queue }} → {{ saved.queue }} · Paused after restore</dd></div>
+<div><dt>History</dt><dd>{{ preview.current.history }} → {{ saved.history }}</dd></div>
+<div><dt>Series</dt><dd>{{ preview.current.series }} → {{ saved.series }}</dd></div>
+<div><dt>Movies</dt><dd>{{ preview.current.movies }} → {{ saved.movies }}</dd></div>
+</dl>
+{% endif %}
+{% match token %}
+{% when Ok with (stamp) %}
+<form method="post" action="{{ chrome.base }}/settings/downloads/backups/restore">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+<input type="hidden" name="copy" value="{{ name }}">
+<input type="hidden" name="preview" value="{{ stamp }}">
+<fieldset class="group"><legend>Restore and restart</legend>
+<dl class="facts">
+<div><dt>Rollback</dt><dd>New manual backup of current data</dd></div>
+<div><dt>Sign-in</dt><dd>All sessions end · Backup password required</dd></div>
+</dl>
+<div class="fields">
+<label>Current password<input type="password" name="password" autocomplete="current-password" required></label>
+<label class="check"><input type="checkbox" name="confirm" value="yes" required> Replace current settings and database with this backup</label>
+</div>
+<div class="actions"><button type="submit" class="btn btn--danger" data-busy="Restoring…">Restore and restart</button><a class="btn" href="{{ chrome.base }}/settings/downloads/backups">Cancel</a></div>
+</fieldset></form>
+{% when Err with (reason) %}
+<div class="alert" role="alert">Restore unavailable · {{ reason }}</div>
+{% endmatch %}
+{% endblock %}

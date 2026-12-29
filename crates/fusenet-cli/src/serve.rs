@@ -69,17 +69,44 @@ pub fn run(args: ServeArgs, verbosity: u8) -> ExitCode {
         Err(code) => return code,
     };
     let options = ServeOptions {
-        config: args.config,
+        config: args.config.clone(),
         listen: args.listen,
         verbosity,
     };
     match runtime.block_on(fusenet_server::run(options)) {
         Ok(Stopped::Shutdown) => ExitCode::SUCCESS,
         Ok(Stopped::Restart) => ExitCode::from(exit::RESTART),
+        Ok(Stopped::Restore(approval)) => {
+            // Drop the last readers and workers before taking the data lock again.
+            drop(runtime);
+            if fusenet_server::backup::restore::apply(approval, args.config.as_deref()).is_err() {
+                eprintln!("fusenet: backup restore failed");
+            }
+            restart_after_restore()
+        }
         Err(error) => {
             let failure = failure(&error);
             eprintln!("{}", failure.text());
             ExitCode::from(failure.code)
         }
     }
+}
+
+/// A browser restore works with or without a supervisor. The approval never
+/// reaches the new process. A failed exec uses the normal restart exit code.
+fn restart_after_restore() -> ExitCode {
+    use std::os::unix::process::CommandExt;
+    let executable = if cfg!(target_os = "linux") {
+        Ok(PathBuf::from("/proc/self/exe"))
+    } else {
+        std::env::current_exe()
+    };
+    let error = match executable {
+        Ok(path) => std::process::Command::new(path)
+            .args(std::env::args_os().skip(1))
+            .exec(),
+        Err(error) => error,
+    };
+    eprintln!("fusenet: could not restart after restore: {error}");
+    ExitCode::from(exit::RESTART)
 }

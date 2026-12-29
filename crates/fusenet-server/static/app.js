@@ -1866,7 +1866,8 @@
     };
     const look = async () => {
       if (await alive()) {
-        if (wentDown) {
+        // A restore starts a fresh process directly. It can be back before the first poll.
+        if (wentDown || restarting.hasAttribute('data-restore')) {
           location.assign(restarting.dataset.next);
           return;
         }
