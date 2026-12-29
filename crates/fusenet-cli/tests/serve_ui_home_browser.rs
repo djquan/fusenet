@@ -10,11 +10,14 @@ use crate::support;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use fusenet_testserver::Faults;
+use fusenet_testserver::{
+    FakeMovie, FakeShow, Faults, HttpFaults, TmdbConfig, TmdbServer, TvmazeConfig, TvmazeServer,
+};
 use serde_json::json;
 use support::browser::Browser;
 use support::fleet::{Fleet, Spec};
 use support::sab::nzb;
+use support::stack::Make;
 use support::ui::{Visit, set_password};
 
 const DAY: i64 = 86_400;
@@ -93,11 +96,50 @@ async fn full(name: &str) -> World {
 }
 
 #[tokio::test]
-async fn home_search_sends_only_the_words_and_only_on_submit() {
+async fn home_search_asks_for_titles_and_releases_only_on_submit() {
     let Some(browser) = Browser::start(416, 657, "dark").await else {
         return;
     };
-    let fleet = Fleet::start("home-search", vec![Spec::new(1, "Comets", 1001)]).await;
+    let maze = TvmazeServer::start(TvmazeConfig::new(vec![
+        FakeShow::new(41, "Comets", Some("2025-01-01")).episode(1, 1, "Pilot", None),
+        FakeShow::new(42, "Comets Return", Some("2024-01-01")).episode(1, 1, "Return", None),
+    ]))
+    .await
+    .unwrap();
+    let key = "00112233445566778899aabbccddeeff";
+    let tmdb = TmdbServer::start(TmdbConfig::new(
+        key,
+        vec![FakeMovie::new(41, "Comets Forever", Some("2030-01-02"))],
+    ))
+    .await
+    .unwrap();
+    let fleet = Fleet::start_with(
+        "home-search",
+        vec![Spec::new(1, "Comets", 1001)],
+        Make {
+            downloads: format!(
+                r#"
+[series]
+metadata_url = "{}"
+[movies]
+metadata_url = "{}"
+api_key = "{key}"
+"#,
+                maze.url(),
+                tmdb.url()
+            ),
+            ..Make::default()
+        },
+    )
+    .await;
+    let db =
+        rusqlite::Connection::open(fleet.stack.serve.config.with_file_name("fusenet.db")).unwrap();
+    db.execute("INSERT INTO series (id, tvmaze, title, year, status, folder, resolution, monitored, added, refreshed)
+        VALUES (17, 41, 'Comets', 2025, 'Ended', 'Comets', 'any', 0, 1, ?1)", [now()]).unwrap();
+    maze.set_faults(HttpFaults {
+        hold: true,
+        ..HttpFaults::default()
+    });
     set_password(&fleet.stack);
     let visit = Visit::of(&fleet.stack).await;
     let url = format!("http://{}", fleet.stack.serve.addr);
@@ -135,9 +177,69 @@ async fn home_search_sends_only_the_words_and_only_on_submit() {
         }
     }
     assert!(fleet.searches(1).is_empty());
+    assert!(maze.requests().is_empty());
+    assert!(tmdb.requests().is_empty());
     browser.press("Enter").await;
     browser.wait_for("location.pathname === '/search' && document.querySelector('#results .release') !== null", 30).await;
-    assert_eq!(browser.eval("location.search").await, "?q=Comets");
+    assert_eq!(browser.eval("location.search").await, "?q=Comets&scope=all");
+    browser
+        .wait_for(
+            r#"!!document.querySelector('#title-movies form[action="/movies/add/41"]')"#,
+            30,
+        )
+        .await;
+    assert_eq!(browser.eval(r#"document.querySelector('#title-library a[href="/series/17"]').innerText.includes('Comets')"#).await, true);
+    assert_eq!(
+        browser
+            .eval("document.querySelectorAll('#title-series form').length")
+            .await,
+        0
+    );
+    maze.set_faults(HttpFaults::default());
+    browser
+        .wait_for(
+            r#"!!document.querySelector('#title-series form[action="/series/add/42"]')"#,
+            30,
+        )
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.querySelectorAll('#title-series form').length")
+            .await,
+        1
+    );
+    assert!(
+        !browser
+            .eval("document.body.innerHTML")
+            .await
+            .as_str()
+            .unwrap()
+            .contains(key)
+    );
+    for face in support::browser::FACES {
+        browser.face(face).await;
+        for width in [320, 854, 416] {
+            size(&browser, (width, 740, true)).await;
+            browser
+                .assert_on_screen("search for a movie, a series and releases")
+                .await;
+        }
+    }
+    browser.click("#title-series details summary").await;
+    browser
+        .eval("document.querySelector('#title-series select[name=monitor]').value = 'none'")
+        .await;
+    browser.click("#title-series button[type=submit]").await;
+    browser
+        .wait_for("location.pathname === '/series/18'", 30)
+        .await;
+    assert_eq!(
+        db.query_row("SELECT monitored FROM series WHERE tvmaze=42", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap(),
+        0
+    );
     assert_eq!(fleet.searches(1).len(), 1);
     browser.assert_clean("search from Home").await;
 }
