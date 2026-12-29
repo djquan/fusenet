@@ -320,6 +320,43 @@ mod tests {
     }
 
     #[test]
+    fn a_second_copy_of_a_file_may_cover_the_one_that_was_lost() {
+        let mut post = nzb(&[1]);
+        for _ in 0..2 {
+            let mut payload = post.files[0].clone();
+            payload.name_guess = Some("a.bin".into());
+            payload.kind = FileKind::Payload;
+            post.files.push(payload);
+        }
+        let mut fast = FailFast::new(&post, PostProcess::Repair);
+        fast.index_read(index());
+        assert_eq!(
+            fast.lost(Loss::Whole {
+                name: "a.bin".into()
+            }),
+            None
+        );
+        assert_eq!(
+            fast.lost(Loss::Whole {
+                name: "b.bin".into()
+            }),
+            Some((9, 1))
+        );
+    }
+
+    #[test]
+    fn a_set_file_can_only_spend_its_repair_budget_once() {
+        let mut fast = FailFast::new(&nzb(&[20]), PostProcess::Repair);
+        for _ in 0..2 {
+            fast.lost(Loss::Whole {
+                name: "a.bin".into(),
+            });
+        }
+        assert_eq!(fast.index_read(index()), None);
+        assert_eq!(fast.needed, 19);
+    }
+
+    #[test]
     fn jobs_that_do_not_repair_never_fail_fast() {
         for mode in [PostProcess::DownloadOnly, PostProcess::Verify] {
             let mut fast = FailFast::new(&nzb(&[1]), mode);
@@ -336,6 +373,13 @@ mod tests {
         )
         .unwrap();
         let mut no_volumes = FailFast::new(&payload_only, PostProcess::Unpack);
+        no_volumes.lost(Loss::Whole {
+            name: "a.bin".into(),
+        });
+        assert!(
+            no_volumes.waiting.is_empty(),
+            "without volumes, no index can give a verdict"
+        );
         assert_eq!(no_volumes.index_read(index()), None);
         assert_eq!(
             no_volumes.lost(Loss::Whole {
