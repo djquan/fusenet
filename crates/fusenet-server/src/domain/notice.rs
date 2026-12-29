@@ -108,6 +108,8 @@ pub enum Matter {
     Disk,
     /// The engine cannot use the servers in the settings.
     Engine,
+    /// The latest scheduled library check found a problem.
+    Library,
     /// The app of this name is out of step.
     App(String),
 }
@@ -269,6 +271,7 @@ impl Event {
             },
             Self::Attention { about, .. } => match about {
                 Matter::Disk => "attention:disk".to_owned(),
+                Matter::Library => "attention:library".to_owned(),
                 Matter::Engine => "attention:engine".to_owned(),
                 Matter::App(name) => format!("attention:app:{name}"),
             },
@@ -415,11 +418,16 @@ impl Event {
             Self::Attention { about, text } => Told::new(
                 &match about {
                     Matter::Disk => "Downloads are paused".to_owned(),
+                    Matter::Library => "Library check".to_owned(),
                     Matter::Engine => "Downloads cannot start".to_owned(),
                     Matter::App(name) => format!("{name} is out of step"),
                 },
                 [text.clone()],
-                "/system/status",
+                if *about == Matter::Library {
+                    "/system/library#daily"
+                } else {
+                    "/system/status"
+                },
             ),
         }
     }

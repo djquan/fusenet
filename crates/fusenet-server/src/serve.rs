@@ -375,6 +375,7 @@ pub async fn run(options: ServeOptions) -> Result<Stopped, ServeError> {
     Notify::new(app.clone()).spawn();
     let rss = tokio::spawn(crate::rss::run(app.clone()));
     let automation = tokio::spawn(crate::automation::run(app.clone()));
+    let maintenance = tokio::spawn(crate::collect::maintenance::run(app.clone()));
     tracing::info!(%listen, "listening");
 
     let stopped = loop {
@@ -391,6 +392,7 @@ pub async fn run(options: ServeOptions) -> Result<Stopped, ServeError> {
     tracing::info!(?stopped, "stopping");
     rss.abort();
     automation.abort();
+    maintenance.abort();
     app.hub().close();
     let _ = stop.send(());
     let restoring = matches!(stopped, Stopped::Restore(_));

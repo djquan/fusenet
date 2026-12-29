@@ -23,6 +23,22 @@ When two categories share a root, each check skips the other catalogue’s title
 A multi-episode file counts once. The check uses existing episode assignments before it considers the filename.
 It does not decode video, compare file contents or assume that two editions can replace one another.
 
+## Schedule a daily check
+
+In **System → Library health**, expand **Daily check**. Choose a time in UTC and save.
+The check is off until you choose a time. If today's time has passed, Fusenet runs the check
+when you save or when the server next starts that day. A restart keeps a completed check.
+
+The daily check reads all configured roots in turn with the same limits as **Check files**.
+**Last check** shows the time and counts for each folder. **Needs attention** links here if
+the check found an issue, an incomplete scan or an unavailable root. Destinations subscribed
+to **Needs attention** can also receive this summary. It includes no filenames.
+
+Choose **Review files** to read the current findings for a folder. After a repair, use
+**Check all again** to refresh the summary. A manual folder view leaves the last daily report
+alone. **Turn off** cancels future checks and removes the summary. An inspection already
+reading a folder may finish, but its result cannot turn checks back on.
+
 ## Review a repair
 
 1. Choose **Preview folder** beside the finding. Only that folder opens. Check the title and the paths in the fresh [Import preview](library-and-automation.md#bring-in-existing-files).

@@ -328,7 +328,7 @@ async fn post(mut ctx: Ctx, entry: Entry) -> Response<Body> {
         }
         Button::System(action) => {
             let chrome = frame(&ctx, &entry, Some(Nav::System)).await;
-            system::run(&visit, &chrome, action).await
+            system::run(&visit, &chrome, action, &fields).await
         }
     }
 }

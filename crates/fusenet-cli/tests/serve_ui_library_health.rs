@@ -476,3 +476,47 @@ async fn a_daily_check_reports_missing_duplicate_and_unfiled_videos_without_writ
     );
     assert!(!w.get("/system/library").await.text().contains("Last check"));
 }
+
+#[tokio::test]
+async fn a_phone_can_schedule_review_and_stop_a_library_check() {
+    let Some(browser) = Browser::start(344, 780, "dark").await else {
+        return;
+    };
+    let w = World::start("library-daily-browser").await;
+    fs::create_dir_all(w.library()).unwrap();
+    fs::write(w.library().join("loose.mp4"), b"unmatched").unwrap();
+    let url = format!("http://{}", w.stack.serve.addr);
+    browser.sign_in(&url, &w.visit.session).await;
+    browser.goto(&format!("{url}/system/library")).await;
+    browser.click("#daily summary").await;
+    browser
+        .eval("document.querySelector('#daily input[type=time]').value='00:00'")
+        .await;
+    browser.click("#daily button.btn--primary").await;
+    browser
+        .wait_for(
+            "document.querySelector('#last-check')?.innerText.includes('Issues · 1')",
+            30,
+        )
+        .await;
+    for face in FACES {
+        browser.face(face).await;
+        browser.assert_on_screen(face).await;
+    }
+    browser.click("#last-check a[href$='#check']").await;
+    browser
+        .wait_for(
+            "document.querySelector('#check')?.innerText.includes('loose.mp4')",
+            10,
+        )
+        .await;
+    browser.click("#daily summary").await;
+    browser.click("#daily button[name=disable]").await;
+    browser
+        .wait_for(
+            "document.querySelector('#daily summary')?.innerText.includes('Off')",
+            10,
+        )
+        .await;
+    browser.assert_clean("daily checks").await;
+}

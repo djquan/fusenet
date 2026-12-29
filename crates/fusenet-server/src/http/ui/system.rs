@@ -37,6 +37,8 @@ const WARNINGS: u32 = 100;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     ClearWarnings,
+    ScheduleCheck,
+    Recheck,
     Reload,
     Orphans(orphans::Action),
     Restart,
@@ -46,6 +48,8 @@ pub enum Action {
 pub fn parse(path: &str) -> Option<Action> {
     match path.strip_prefix("/system/")? {
         "warnings/clear" => Some(Action::ClearWarnings),
+        "library/schedule" => Some(Action::ScheduleCheck),
+        "library/recheck" => Some(Action::Recheck),
         "reload" => Some(Action::Reload),
         "restart" => Some(Action::Restart),
         other => orphans::parse(other.strip_prefix("orphans/")?).map(Action::Orphans),
@@ -250,9 +254,16 @@ pub async fn page(visit: &Visit, chrome: &Chrome, notices: Notices) -> Response<
     )
 }
 
-pub async fn run(visit: &Visit, chrome: &Chrome, action: Action) -> Response<Body> {
+pub async fn run(
+    visit: &Visit,
+    chrome: &Chrome,
+    action: Action,
+    fields: &[(String, String)],
+) -> Response<Body> {
     match action {
         Action::Orphans(action) => orphans::run(visit, chrome, action).await,
+        Action::ScheduleCheck => library::schedule(visit, Some(fields)).await,
+        Action::Recheck => library::schedule(visit, None).await,
         Action::Restart => {
             tracing::info!("a restart was asked for from the System page");
             visit.app.startup().stop.ask(Stopped::Restart);

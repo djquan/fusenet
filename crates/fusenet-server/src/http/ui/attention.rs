@@ -225,6 +225,13 @@ pub async fn notices(visit: &Visit, size: usize) -> Notices {
             "Open trusted proxies",
         ));
     }
+    if let Ok(Some(summary)) = crate::collect::maintenance::attention(app.store()).await {
+        notices.push(Notice::at(
+            format!("Library check · {summary}"),
+            visit.at("/system/library#daily"),
+            "Review files",
+        ));
+    }
     if app.writer().changed_on_disk().await {
         notices.push(Notice {
             reload: true,

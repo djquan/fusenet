@@ -42,7 +42,7 @@ pub(crate) struct Plan {
     pub replacements: Option<u8>,
 }
 
-fn minute(text: &str) -> Option<i64> {
+pub(crate) fn minute(text: &str) -> Option<i64> {
     let (h, m) = text.split_once(':')?;
     if h.len() != 2 || m.len() != 2 || !h.bytes().chain(m.bytes()).all(|b| b.is_ascii_digit()) {
         return None;
