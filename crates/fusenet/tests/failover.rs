@@ -468,8 +468,9 @@ async fn a_wrong_article_cut_off_halfway_leaves_an_article_an_earlier_run_wrote_
                 .servers
                 .iter()
                 .map(|row| row.segments_supplied)
-                .sum::<u32>(),
-            2,
+                .sum::<u32>()
+                + report.resumed_segments,
+            farm.every_id().len() as u32,
             "{case}: no provider gets credit again for the restored segment"
         );
         assert_eq!(missing_events(&events), 0, "{case}");
