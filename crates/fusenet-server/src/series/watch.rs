@@ -132,7 +132,8 @@ impl Watch {
     }
 
     /// Settles at each tick, and within [`JOB_POLL`] of a move of the store's count of job
-    /// changes. Reading the count costs nothing, and a settle with no live grab is one read.
+    /// changes. Reading the count costs nothing. A settle checks pending
+    /// manual imports before it reads the live grabs.
     async fn filing(&self) {
         loop {
             let seen = self.app.store().job_changes();

@@ -166,8 +166,8 @@ original library disk. When the destination has changed permanently, choose
 leaves files where they are. If the move already finished, use
 [Settings → Import](#bring-in-existing-files) to match the video in place.
 
-A move between disks requires Linux, space for the video and a destination
-filesystem that can publish an unnamed temporary file. An unsupported copy
+A move between disks requires Linux with `/proc/self/fd`, space for the video
+and a destination filesystem that can publish an unnamed temporary file. An unsupported copy
 leaves the original in place.
 
 ## See what happened to a title
