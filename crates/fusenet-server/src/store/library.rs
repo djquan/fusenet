@@ -14,6 +14,15 @@ use super::series::{self, NewSeriesGrab, SeriesPick};
 use super::{Store, StoreError};
 use crate::domain::NzoId;
 
+/// The first blocked release plus the allowed alternatives. The schedule is a
+/// JSON blob in meta. Read it once per statement, in the same snapshot as the
+/// grabs, including the grab that just finished. Older schedules allowed four.
+pub(super) const HOLD_AFTER_BLOCKS: &str = "COALESCE((SELECT CASE WHEN json_valid(CAST(value AS TEXT)) THEN \
+       1 + min(4, max(0, CAST(json_extract(CAST(value AS TEXT), '$.replacements') AS INTEGER))) \
+       END FROM meta WHERE key = 'automation'), 5)";
+
+pub(super) const HOLD_WITHIN_SECS: i64 = 7 * 86_400;
+
 /// A monitored file below its resolution or score target, even after the window closed.
 pub(crate) struct BelowCutoff {
     pub title: String,

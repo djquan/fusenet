@@ -7,7 +7,8 @@ use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::super::library::{
-    MAX_WINDOW, Placing, SEARCH_AFTER_FILE, below_sql, due_sql, rename_grab, window_sql,
+    HOLD_AFTER_BLOCKS, HOLD_WITHIN_SECS, MAX_WINDOW, Placing, SEARCH_AFTER_FILE, below_sql,
+    due_sql, rename_grab, window_sql,
 };
 use super::super::notices;
 use super::super::replaced::{GaveWay, gave_way};
@@ -127,14 +128,6 @@ const SEARCH_AFTER_AIRING: [i64; 4] = [3_600, 86_400, 7 * 86_400, 30 * 86_400];
 /// [`SEARCH_AFTER_AIRING`] have passed, in seconds: thirty days.
 const SEARCH_EVERY: i64 = 30 * 86_400;
 
-/// An episode with this many grabs blocked within [`HOLD_WITHIN_SECS`] is held: only a search
-/// of the episode by name grabs it, not the feed, the schedule, or a search of its season or
-/// its show.
-const HOLD_AFTER_BLOCKS: u32 = 5;
-
-/// A week, in seconds.
-const HOLD_WITHIN_SECS: i64 = 7 * 86_400;
-
 /// A search that waits to run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SeriesSearch {
@@ -193,7 +186,7 @@ impl Store {
             .await
     }
 
-    /// The episodes of the show that are held at `now`: [`HOLD_AFTER_BLOCKS`] grabs of each
+    /// The episodes of the show that are held at `now`: the configured number of grabs of each
     /// were settled with a block in the week before. The feed, the schedule and a search of a
     /// season or a show leave them out; a search of the episode itself does not.
     pub async fn held_series_episodes(

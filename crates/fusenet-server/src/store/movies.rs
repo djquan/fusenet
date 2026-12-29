@@ -17,7 +17,8 @@ use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::library::{
-    MAX_WINDOW, Placing, SEARCH_AFTER_FILE, below_sql, due_sql, rename_grab, window_sql,
+    HOLD_AFTER_BLOCKS, HOLD_WITHIN_SECS, MAX_WINDOW, Placing, SEARCH_AFTER_FILE, below_sql,
+    due_sql, rename_grab, window_sql,
 };
 use super::replaced::{GaveWay, gave_way};
 use super::{FileAge, LastSearch, SearchResult, SettledGrab, Store, StoreError, notices};
@@ -246,13 +247,6 @@ const SEARCH_AFTER_OUT: [i64; 4] = [3_600, 86_400, 7 * 86_400, 30 * 86_400];
 /// How long after its last search a movie is searched for again once the times of
 /// [`SEARCH_AFTER_OUT`] have passed, in seconds: thirty days.
 const SEARCH_EVERY: i64 = 30 * 86_400;
-
-/// A movie with this many grabs blocked within [`HOLD_WITHIN_SECS`] is held: only a person's
-/// search grabs it, not the feed or the schedule.
-const HOLD_AFTER_BLOCKS: u32 = 5;
-
-/// A week, in seconds.
-const HOLD_WITHIN_SECS: i64 = 7 * 86_400;
 
 /// What `movie_search.note` holds while a search that a person asked for waits, as
 /// `series_search.note` does.
@@ -594,7 +588,7 @@ impl Store {
         .await
     }
 
-    /// The movies that are held at `now`: [`HOLD_AFTER_BLOCKS`] grabs of each were settled with a
+    /// The movies that are held at `now`: the configured number of grabs of each were settled with a
     /// block in the week before. Only a person's search grabs one.
     pub async fn held_movies(&self, now: Timestamp) -> Result<HashSet<MovieId>, StoreError> {
         self.inner
@@ -1320,7 +1314,7 @@ fn settle(
 }
 
 /// Notes that the watcher gave the movie up, and says whether that is new since it last had a file or a
-/// person asked for it: the five blocks of a hold run out one by one, and each makes another try.
+/// person asked for it: the blocks of a hold run out one by one, and each makes another try.
 fn gives_up(conn: &Connection, movie: MovieId, now: Timestamp) -> Result<bool, StoreError> {
     Ok(conn
         .prepare("UPDATE movie SET gave_up = ?2 WHERE id = ?1 AND gave_up IS NULL")?

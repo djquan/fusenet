@@ -38,6 +38,7 @@
     Copy: 'Copiar', Clear: 'Borrar', Test: 'Probar', Restart: 'Reiniciar', Filters: 'Filtros',
     'Media info': 'Información multimedia', 'Log out': 'Cerrar sesión',
     'Search similar': 'Buscar similares', 'Check availability': 'Comprobar disponibilidad',
+    'Automatic alternatives per movie or episode · 7 days': 'Alternativas automáticas por película o episodio · 7 días',
     'Back up now': 'Crear copia ahora', 'Run script again': 'Repetir script', Dismiss: 'Descartar',
     'Add server': 'Añadir servidor', 'Add indexer': 'Añadir indexador',
     'Add category': 'Añadir categoría', 'Add movie': 'Añadir película', 'Add series': 'Añadir serie',

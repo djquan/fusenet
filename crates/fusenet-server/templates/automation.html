@@ -34,6 +34,10 @@
 <label>{{ name }}<input type="text" name="provider{{ loop.index0 }}" value="{{ quota }}" placeholder="500GB"></label>
 {% endfor %}
 </div></fieldset>
+<fieldset class="group"><legend>Failed downloads</legend>
+<div class="fields">
+<label>Automatic alternatives per movie or episode · 7 days<input type="number" id="replacements" name="replacements" min="0" max="4" required value="{{ plan.replacements() }}"></label>
+</div></fieldset>
 <fieldset class="group"><legend>Daily backup</legend>
 <div class="fields">
 <label>Time · UTC<input type="time" name="backup" value="{{ plan.backup }}"></label>

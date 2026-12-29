@@ -77,6 +77,15 @@ in one transaction. If a write fails, the previous settings stay in effect.
 
 ## Recover a failed download
 
+For a watched movie or episode that still needs a file, the watcher blocks a failed
+release across indexers and searches for a different one. Under **Settings → Downloads
+→ Schedules, quotas and backups**, choose **Automatic alternatives** from 0 to 4.
+The default allows four alternatives after the first blocked release in a rolling
+seven days. A zero stops automatic attempts after the first block. A failed pack
+counts once for each affected episode. Removed releases, empty downloads and failed
+upgrades also count. A manual search for the movie or an individual episode can
+still proceed. Standalone downloads stay manual.
+
 Home and Queue show a live count when articles are missing. PAR2 recovery can still
 repair the job. While the download runs, **Queue → More → Search similar** opens
 a separate search and leaves the job running.
