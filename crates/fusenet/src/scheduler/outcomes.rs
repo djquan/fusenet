@@ -123,7 +123,8 @@ impl Scheduler {
         if state.remaining == 0 {
             if state.created {
                 self.finalize_file(file, true)?;
-            } else if let Some(name) = self.job.plan.nzb.files[file.index()].name_guess.clone()
+            } else if self.fast.enabled()
+                && let Some(name) = self.job.plan.nzb.files[file.index()].name_guess.clone()
                 && let Some((needed, available)) = self.fast.lost(hope::Loss::Whole { name })
             {
                 return Err(unrepairable(needed, available));

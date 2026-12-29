@@ -68,7 +68,9 @@ impl Scheduler {
             return Ok(());
         }
         self.index = Index::Read;
-        if let Some((needed, available)) = self.fast.index_read(IndexFacts::of(&set)) {
+        if self.fast.enabled()
+            && let Some((needed, available)) = self.fast.index_read(IndexFacts::of(&set))
+        {
             return Err(unrepairable(needed, available));
         }
         if let Some(layout) = Layout::of(&set) {
