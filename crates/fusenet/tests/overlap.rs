@@ -137,10 +137,15 @@ async fn the_next_job_downloads_while_the_last_post_processes_and_yields_to_its_
         let now = progress.borrow();
         (now.state, now.connections_active, now.bytes_per_sec)
     };
-    assert!(
-        !n_progress.borrow().first_pass,
-        "N fetches recovery volumes"
-    );
+    // This reader has not polled since the first download. It may never
+    // have seen the brief Verifying state before the held recovery fetch.
+    {
+        let latest = n_progress.borrow();
+        assert_eq!(latest.state, JobState::Downloading);
+        assert!(!latest.first_pass);
+        assert!(latest.fetching_recovery, "{latest:?}");
+    }
+    assert!(!n1_progress.borrow().fetching_recovery);
     assert_eq!(
         yielded(&n1_progress),
         (JobState::Queued, 0, 0),

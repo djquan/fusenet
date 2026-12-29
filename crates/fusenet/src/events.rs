@@ -459,5 +459,6 @@ mod tests {
         assert_eq!(*progress.server_articles, [ServerArticles::default(); 3]);
         assert!(progress.first_pass);
         assert!(!progress.waiting_to_post);
+        assert!(!progress.fetching_recovery);
     }
 }

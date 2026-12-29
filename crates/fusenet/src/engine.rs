@@ -1153,6 +1153,7 @@ mod tests {
         for seen in [&waiting, &still] {
             assert_eq!(seen.state, JobState::Downloading);
             assert!(seen.waiting_to_post, "{seen:?}");
+            assert!(!seen.fetching_recovery, "{seen:?}");
             assert_eq!(seen.bytes_done, seen.bytes_total, "{seen:?}");
             assert_eq!(seen.connections_active, 0, "{seen:?}");
             assert_eq!(seen.bytes_per_sec, 0, "{seen:?}");
