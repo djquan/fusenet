@@ -90,6 +90,35 @@ python3 -I bench/run.py diff OLD.json NEW.json           # medians, ranges, and 
 - A run found wrong after the fact (the clocks dropped, the machine was busy) can be given an `invalid` field saying why; `report` and `diff` leave it out and `report` says how many it left out.
 - `diff` says "ranges apart" only when every run of one side is outside every run of the other, and "too few runs to tell" when a side has fewer than 3. For criterion rows the range is the 95% confidence interval.
 
+## Changing the priority of 500 paused jobs (2026-12-28)
+
+Measured on Linux, Ryzen AI 9 HX 370, 24 logical CPUs, Rust 1.100.1 release
+builds, amd-pstate-epp with the powersave governor. CPU 0 reported 3.04 GHz
+before the run and 3.06 GHz after it. The one-minute load during the timed
+edits was 16.79–16.94.
+
+Both servers started with copies of the same store and a paused queue.
+After one warm-up, the client alternated builds for nine pairs of requests,
+switching all 500 jobs between Normal and High. The time covers the HTTP
+request through the response. Outside the timer the client checked the notice
+count and read back every job's ID, order and priority after every change.
+
+| Median (range), ms | c070c4df | 4c5493fa |
+| --- | ---: | ---: |
+| HTTP request | 529.1 (491.0–574.0) | 134.3 (116.5–147.7) |
+| Server CPU | 333.9 (299.8–364.9) | 138.9 (120.5–152.2) |
+
+Both ranges are apart. The batch reads the position bounds once and writes
+the changes in one transaction. It skips a queue rank lookup per job that
+the caller used to discard. These changes explain the likely savings in
+database work. The measurement does not separate their contributions or
+cover a queue with active downloads.
+
+```sh
+python3 -I bench/pages.py priority --base /path/to/old/fusenet --new /path/to/new/fusenet \
+  --examples target/release/examples --scratch ~/fusenet-bench/priority --rounds 9 --settle 150
+```
+
 ## Peak memory of offline backup verification (2026-12-28)
 
 Measured on Linux, Ryzen AI 9 HX 370, 24 logical CPUs, Rust 1.100.1 release
