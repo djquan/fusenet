@@ -11,8 +11,7 @@ The result names a directory under `backups/` in the data folder. The button cop
 saved settings. It leaves unsaved edits on screen and the daily schedule unchanged.
 Manual backups stay outside daily rotation. Both `config.toml` and `secrets.toml`
 must fit within 16 MiB each, the same limit used when loading them.
-Copy the whole directory to another disk
-and protect it like the live credentials.
+Copy the whole directory to another disk and protect it like the live credentials.
 
 To check the copy, use a completed directory with no process writing to it.
 
@@ -50,9 +49,11 @@ Fusenet needs the configured settings file to make a backup. If `secrets.toml` i
 | Backup | How to recognize a complete set in `backups/` |
 | --- | --- |
 | Before a database upgrade | Files with the same prefix, such as `fusenet-v32-1798175419.config.toml`, optional `.secrets.toml` and `.db`. The number after `v` is the old schema version. Fusenet writes the database last. |
-| Scheduled or requested through the API | A directory named for the Fusenet version and UTC time. It contains `fusenet.db`, `nzb/` when queued jobs have NZBs, optional `secrets.toml` and `config.toml`. Fusenet writes the configuration last. |
+| Scheduled, **Back up now** or API | A directory named for the Fusenet version and UTC time. It contains `fusenet.db`, `nzb/` when queued jobs have NZBs, optional `secrets.toml` and `config.toml`. New backups also contain `SHA256SUMS`. Fusenet publishes `config.toml` last. |
 
-If two backups share a timestamp, a numeric suffix distinguishes them. Keep each set together. Scheduled copies have a hidden `.daily` marker for rotation. To keep one indefinitely, copy the entire directory outside `backups/`. Skip any backup directory that contains `unfinished` or lacks `config.toml`. Check that the settings are complete before restoring, especially for older backups where a crash could leave a partial `config.toml`.
+If two backups share a timestamp, a numeric suffix distinguishes them. Keep each set together. Scheduled copies have a hidden `.daily` marker for rotation. To keep one indefinitely, copy the entire directory outside `backups/`. Skip any backup directory that contains `unfinished` or lacks `config.toml`.
+
+For a directory backup, [check the copy](#make-and-check-a-backup) **before stopping the live service**. Keep the verified copy unchanged while you restore. The separate files made before a database upgrade use a different format and cannot be checked with `backup verify`.
 
 1. Stop the service. Keep the current configuration and the entire data directory together, including `fusenet.db-wal` and `fusenet.db-shm` if present. Leave that copy untouched.
 2. Prepare an empty data directory for the restored server. Copy the snapshot database there as `fusenet.db`. Leave out SQLite side files from other databases.
@@ -65,6 +66,13 @@ If two backups share a timestamp, a numeric suffix distinguishes them. Keep each
 If a job reports **NZB file lost**, check for a missing file or a copy whose contents no longer match its name. Restore the original NZB or upload it again. Renaming a different NZB to match the old filename will not recover the job.
 
 Before publishing each backup, Fusenet parses the saved settings and local secrets, opens the copied database read-only, checks SQLite integrity and foreign keys and verifies every queued NZB against its content ID. The checks run locally without resolving external credentials or contacting providers. Jobs still fetching their NZB have only their database record. Back up unfinished downloads, media, history NZBs and external secrets separately. Keep a copy on a different disk in case this one fails. A rollback loses database changes made after the snapshot and leaves newer media files on disk. Never run the two versions against the same folders at once.
+
+## Edit several queued downloads
+
+Select up to 1,000 jobs in **Queue** and choose an action from the selection bar.
+For a larger queue, work in batches. If you select more than 1,000 jobs, Fusenet
+leaves the entire selection unchanged. Jobs that finish before you apply the
+action are skipped.
 
 ## Recover a failed download
 
