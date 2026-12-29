@@ -583,6 +583,42 @@
     }
   });
 
+  body.addEventListener('click', async (event) => {
+    const button = event.target.closest('button[data-check-availability]');
+    if (!button || button.disabled) return;
+    const row = button.closest('li.entry');
+    const result = row.querySelector('[data-sample]');
+    button.disabled = true;
+    result.textContent = 'Checking sample…';
+    try {
+      const response = await fetch(`${base}/history/${row.id.slice(4)}/availability`, {
+        method: 'POST', cache: 'no-store', mode: 'same-origin', redirect: 'error',
+        headers: { ...JSON.parse(body.getAttribute('hx-headers')), 'HX-Request': 'true' },
+      });
+      if (!response.ok) {
+        if (response.status === 401) location.reload();
+        const reason = {
+          404: 'NZB unavailable',
+          409: 'Check when downloads are idle',
+          422: 'No articles to check',
+          429: 'Another check is running',
+          503: 'No news servers available',
+        };
+        result.textContent = reason[response.status] ?? 'Check unavailable';
+        return;
+      }
+      const { sampled, available, missing, unknown } = await response.json();
+      const parts = [`Sample · ${available} of ${sampled} available`];
+      if (missing) parts.push(`${missing} missing`);
+      if (unknown) parts.push(`${unknown} unknown`);
+      result.textContent = parts.join(' · ');
+    } catch {
+      result.textContent = 'Check unavailable';
+    } finally {
+      button.disabled = false;
+    }
+  });
+
   // The row button of a job whose archive needs a password opens the same dialog.
   body.addEventListener('click', (event) => {
     const button = event.target.closest('button[data-retry-password]');

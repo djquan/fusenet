@@ -92,7 +92,7 @@ struct Inner {
     calendar: Feed,
     feeds: tokio::sync::Mutex<()>,
     /// The places of the tests of a news server that may run at once.
-    server_tests: Semaphore,
+    server_tests: Arc<Semaphore>,
     /// The news server's password the first-run page was sent and has not saved yet: the page
     /// shows the mask, and this is what the mask stands for until Save.
     setup_news_password: Mutex<Option<String>>,
@@ -193,7 +193,7 @@ impl AppState {
                 calendar_failures: Mutex::new(FailureLog::of_calendar()),
                 calendar: Feed::default(),
                 feeds: tokio::sync::Mutex::new(()),
-                server_tests: Semaphore::new(AT_ONCE),
+                server_tests: Arc::new(Semaphore::new(AT_ONCE)),
                 setup_news_password: Mutex::new(None),
                 scan_now: ScanNow::new(),
                 startup,
@@ -270,6 +270,13 @@ impl AppState {
     /// none is told so.
     pub fn server_tests(&self) -> &Semaphore {
         &self.inner.server_tests
+    }
+
+    /// A manual availability check uses the same connection budget as server tests.
+    pub fn try_sample(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
+        Arc::clone(&self.inner.server_tests)
+            .try_acquire_many_owned(u32::try_from(AT_ONCE).ok()?)
+            .ok()
     }
 
     /// Keeps the news server's password of a first-run form that was refused, or forgets it.

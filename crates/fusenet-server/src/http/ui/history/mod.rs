@@ -20,6 +20,7 @@
 //! A job that is still in its server step is on the Queue page, as it is there while the engine
 //! downloads it. It comes here when it ends.
 
+mod availability;
 pub mod model;
 pub mod view;
 
@@ -44,6 +45,7 @@ pub enum Action {
     /// Run the failed job again, as a new job.
     Retry(NzoId),
     Dismiss(NzoId),
+    Availability(NzoId),
     /// Take the job out of the list and keep it in the archive.
     Archive(NzoId),
     /// Bring an archived job back to the list.
@@ -72,6 +74,7 @@ pub fn parse(path: &str) -> Option<Action> {
     let id = NzoId::parse(id)?;
     match rest {
         ["retry"] => Some(Action::Retry(id)),
+        ["availability"] => Some(Action::Availability(id)),
         ["dismiss"] => Some(Action::Dismiss(id)),
         ["archive"] => Some(Action::Archive(id)),
         ["delete"] => Some(Action::Delete(id, Files::Leftovers)),
@@ -234,6 +237,7 @@ pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> 
         _ => "/history",
     };
     let done = match action {
+        Action::Availability(id) => return availability::check(app, &id).await,
         Action::Dismiss(id) => {
             let Ok(finished) = field(fields, "finished").parse::<i64>() else {
                 return reply::text(StatusCode::BAD_REQUEST, "Invalid failure time");

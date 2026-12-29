@@ -2125,8 +2125,17 @@ async fn checking_availability_in_history_is_explicit_and_leaves_the_job_alone()
     let visit = Visit::of(&stack).await;
     let before = stack.news.stats();
     let html = page(&stack, &visit, "").await;
-    assert!(row_of(&html, &broken).contains("data-check-availability"));
-    assert!(!row_of(&html, &done).contains("data-check-availability"));
+    let listed = rows(&html);
+    let offers = |id: &str| {
+        listed
+            .iter()
+            .find(|row| row.id == id)
+            .unwrap()
+            .html
+            .contains("data-check-availability")
+    };
+    assert!(offers(&broken));
+    assert!(!offers(&done));
     let path = format!("/history/{broken}/availability");
     let no_token = Req::post(&path)
         .cookie(&visit.session)
@@ -2151,4 +2160,29 @@ async fn checking_availability_in_history_is_explicit_and_leaves_the_job_alone()
         );
     }
     assert_eq!(ids(&page(&stack, &visit, "").await), ids(&html));
+}
+
+#[tokio::test]
+async fn a_second_availability_check_does_not_open_another_connection() {
+    use fusenet_testserver::Faults;
+    let stack = history_stack("sample-busy").await;
+    let id = failed_in(&stack, "Busy.One", "busy", "tv").await;
+    let visit = Visit::of(&stack).await;
+    let article = "busy.1@x.test";
+    let asks = || stack.news.stats().stats.get(article).copied().unwrap_or(0);
+    let before = asks();
+    stack.news.set_faults(Faults {
+        hold: [article.into()].into(),
+        ..Faults::default()
+    });
+    let request = visit.htmx(&stack, &format!("/history/{id}/availability"));
+    let (first, second) = tokio::join!(stack.serve.send(&request), async {
+        support::eventually("the check reaches the server", || asks() > before).await;
+        let result = stack.serve.send(&request).await;
+        stack.news.set_faults(Faults::default());
+        result
+    });
+    assert_eq!(second.status, 429);
+    assert_eq!(first.status, 200);
+    assert_eq!(asks(), before + 1);
 }

@@ -309,6 +309,7 @@ pub struct Entry {
     pub name: String,
     pub similar: Option<String>,
     pub has_password: bool,
+    pub can_sample: bool,
     pub category: String,
     /// The show or the movie that grabbed the job, which its category links to. [`Entry::of`] knows
     /// none.
@@ -394,6 +395,7 @@ impl Entry {
         Some(Self {
             id: row.nzo_id.clone(),
             has_password: !row.passwords.is_empty(),
+            can_sample: super::availability::content(outcome).is_some(),
             similar: (how == How::Failed).then(|| {
                 let title = row
                     .release

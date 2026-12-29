@@ -3188,6 +3188,10 @@ progress::-moz-progress-bar {
   font-weight: 600;
 }
 
+[data-sample]:empty {
+  display: none;
+}
+
 .entry-detail > .facts {
   margin: 0;
 }
