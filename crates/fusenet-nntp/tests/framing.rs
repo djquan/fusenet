@@ -521,3 +521,59 @@ proptest! {
         });
     }
 }
+
+#[tokio::test]
+async fn a_standalone_body_cannot_take_the_answer_owed_to_the_pipeline() {
+    let (mut link, mut peer) = connect(b"200 ready\r\n", 4096).await;
+    link.send_body(&article_id("first@a")).await.unwrap();
+    assert_eq!(command(&mut peer).await, "BODY <first@a>\r\n");
+    peer.write_all(b"222 0 <first@a>\r\nfirst\r\n.\r\n")
+        .await
+        .unwrap();
+    let mut wrong = Collect::new();
+    assert!(
+        link.body(&article_id("second@a"), None, &mut wrong)
+            .await
+            .is_err()
+    );
+    assert!(wrong.bytes.is_empty());
+    let mut owed = Collect::new();
+    link.read_body(&mut owed).await.unwrap();
+    assert_eq!(owed.bytes, b"first\r\n.\r\n");
+    link.send_body(&article_id("third@a")).await.unwrap();
+    assert_eq!(command(&mut peer).await, "BODY <third@a>\r\n");
+}
+
+#[tokio::test]
+async fn the_wrong_article_never_reaches_a_sink_even_in_a_pipeline() {
+    let (mut link, mut peer) = connect(b"200 ready\r\n", 4096).await;
+    for id in ["first@a", "second@a", "third@a"] {
+        link.send_body(&article_id(id)).await.unwrap();
+        assert_eq!(command(&mut peer).await, format!("BODY <{id}>\r\n"));
+    }
+    peer.write_all(b"222 0 <first@a> body\r\nfirst\r\n.\r\n222 1 <third@a>\r\nwrong\r\n.\r\n")
+        .await
+        .unwrap();
+    let mut sink = Collect::new();
+    link.read_body(&mut sink).await.unwrap();
+    assert_eq!(sink.bytes, b"first\r\n.\r\n");
+    let mut second = Collect::new();
+    let Err(BodyError::Nntp(error)) = link.read_body(&mut second).await else {
+        panic!("the second request accepted the third article");
+    };
+    assert_eq!(error.kind, ErrorKind::Fatal);
+    assert!(!error.to_string().contains("third@a"));
+    assert!(second.bytes.is_empty());
+    assert!(link.read_body(&mut second).await.is_err());
+}
+
+#[tokio::test]
+async fn a_stat_reply_naming_another_article_is_not_evidence_of_availability() {
+    for reply in ["223 0 <other@b>\r\n", "223 <other@b>\r\n"] {
+        let (mut link, mut peer) = connect(b"200 ready\r\n", 4096).await;
+        peer.write_all(reply.as_bytes()).await.unwrap();
+        let result = link.stat(&article_id("asked@a"), None).await;
+        assert_eq!(result.unwrap_err().kind, ErrorKind::Fatal);
+        assert!(link.send_body(&article_id("next@a")).await.is_err());
+    }
+}
