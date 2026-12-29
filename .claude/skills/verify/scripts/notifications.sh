@@ -63,7 +63,7 @@ expect "and one message arrived" test "$(lines_of "$PUSHOVER_MESSAGES")" = 1
 
 # --- two destinations, the second with a key that is wrong
 expect "a destination is added" \
-  test "$(post /settings/notifications/add name=Phone "user_key=$PUSHOVER_USER" "app_token=$PUSHOVER_TOKEN" episode=on failed=on unresolved_only=on)" \
+  test "$(post /settings/notifications/add name=Phone "user_key=$PUSHOVER_USER" "app_token=$PUSHOVER_TOKEN" episode=on failed=on unresolved_only=on attention=on)" \
   = "303 $WEB_URL/settings/notifications?saved=1#destination-0"
 page /settings/notifications > "$d/page-quiet.html"
 expect "only unresolved failures is saved for the phone" grep -q 'name="unresolved_only" value="on" checked' "$d/page-quiet.html"
@@ -116,6 +116,45 @@ expect "the destination that wants other downloads is told of it, and the other 
   jq -e -s 'length == 1 and .[0].message == "Holiday" and .[0].device == "phone"' "$d/finished.json"
 expect "the episode was still told of once" test "$(messages 'select(.title == "Show")' | wc -l)" = 1
 cp "$PUSHOVER_MESSAGES" "$d/messages.json"
+
+# --- a link opens the exact job after sign-in, with no credentials in the URL
+job=$(jq -r '.nzo_ids[0]' "$d/addfile.json")
+path="/history?job=$job#job-$job"
+expect "the notification offers the job, with no key or token" \
+  jq -e --arg url "$site$path" '.url == $url and .url_title == "Review download"' "$d/finished.json"
+expect "the review link still requires a session" \
+  test "$(curl -s -m 30 -o /dev/null -w '%{http_code}' "$WEB_URL$path")" = 303
+page "$path" > "$d/page-history.html"
+expect "the job details are open" grep -q 'class="entry-panel" open' "$d/page-history.html"
+
+# --- quiet hours, a daily digest and a temporary snooze on one destination
+saved="303 $WEB_URL/settings/notifications?saved=1#destination-1"
+expect "the tablet can wait until morning for one digest" \
+  test "$(post /settings/notifications/1/save was=Tablet name=Tablet 'user_key=**********' 'app_token=**********' device=phone finished=on quiet_start=22:30 quiet_end=06:00 digest_at=08:00)" = "$saved"
+expect "an eight-hour snooze is saved" test "$(post /settings/notifications/1/snooze was=Tablet hours=8)" = "$saved"
+page /settings/notifications > "$d/page-snoozed.html"
+expect "the snooze is visible" grep -q 'Snoozed until' "$d/page-snoozed.html"
+expect "the digest time survives the snooze" grep -q 'digest_at" value="08:00"' "$d/page-snoozed.html"
+expect "the tablet can resume" test "$(post /settings/notifications/1/snooze was=Tablet hours=0)" = "$saved"
+
+# --- the daily check catches up today and leaves both videos alone
+copy="$(dirname "$episode")/Show.S01E01.2160p.mkv"
+cp "$episode" "$copy"
+sha256sum "$episode" "$copy" > "$d/library.sha256"
+expect "schedule a daily check at midnight UTC" test "$(post /system/library/schedule at=00:00 | cut -d' ' -f1)" = 303
+checked() { page /system/library > "$d/page-library.html" && grep -q 'Possible duplicates · 1' "$d/page-library.html"; }
+expect "the check reports the two copies" wait_until 60 checked
+page /system/status > "$d/page-attention.html"
+expect "Needs attention links to the daily check" grep -q '/system/library#daily' "$d/page-attention.html"
+expect "the check did not change either video" sha256sum --check "$d/library.sha256"
+expect "the subscribed phone hears about the check" wait_until 90 told 'Library check'
+messages 'select(.title == "Library check")' > "$d/library.json"
+expect "the check alert links to the report and includes no file path" \
+  jq -e -s --arg site "$site" 'length == 1 and .[0].url == ($site + "/system/library#daily") and .[0].url_title == "Review files" and (.[0].message | contains("/") | not)' "$d/library.json"
+cp "$PUSHOVER_MESSAGES" "$d/messages.json"
+expect "turn the checks off" test "$(post /system/library/schedule at=00:00 disable=yes | cut -d' ' -f1)" = 303
+page /system/status > "$d/page-check-off.html"
+expect "the daily alert disappears" sh -c "! grep -q '/system/library#daily' '$d/page-check-off.html'"
 
 # --- turned off, deleted, and no key anywhere
 expect "a destination is turned off" test "$(post /settings/notifications/0/off was=Phone)" = "303 $WEB_URL/settings/notifications?done=off&name=Phone#destination-0"
