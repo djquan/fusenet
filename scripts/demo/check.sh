@@ -70,10 +70,10 @@ check "Home offers recovery for the failed copy of The Long Field" \
   part_has attention 'The[. ]Long[. ]Field.*Retry.*Search similar.*Dismiss'
 similar_films() {
   local link results
-  link=$(part attention | grep -o 'href="/search?[^"]*">Search similar' | head -1 \
-    | cut -d '"' -f2 | sed 's/&amp;/\&/g') || return 1
-  [[ $link == /search\?*2021* ]] || return 1
-  results=$(page "$link") || return 1
+  link=$(part attention | grep -o 'href="/search?[^"]*The+Long+Field+2021[^"]*">Search similar' \
+    | cut -d '"' -f2 | sed -e 's/&#38;/\&/g' -e 's/&amp;/\&/g') || return 1
+  [[ $link == /search\?*'&cat=2000' ]] || return 1
+  results=$(curl -fsS -m 30 -b "$jar" -H 'HX-Request: true' "$url$link") || return 1
   [[ $results == *The.Long.Field.2021.1080p* && $results == *The.Long.Field.2021.2160p* ]]
 }
 check "Search similar lists both replacements for The Long Field" similar_films

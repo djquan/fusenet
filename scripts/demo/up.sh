@@ -277,6 +277,7 @@ if [ "$keep" = 0 ]; then
       "$local_url/api?mode=addfile&cat=$2${3:+&priority=$3}&output=json" | grep -q '"status":true' ||
       { echo "adding $1 to the queue failed" >&2; exit 1; }
   }
+  add The.Long.Field.2021.720p.WEB-DL-LOST movies
   add Paper.Lanterns.2019.1080p.BluRay.x264-FUSE movies
   add Marrow.Bay-Low.Tide-2022-FLAC-FUSE music -2
   add The.Winter.Archive.2022.2160p.UHD.BluRay.REMUX.HEVC-FUSE movies -1

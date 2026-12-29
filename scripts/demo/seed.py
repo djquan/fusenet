@@ -285,6 +285,19 @@ def catalogs(now, post, out):
         grabs = zlib.crc32(release["title"].encode()) % 4000 + 25
         entry.update(guid=release["title"], size=int(release["size"]), nzb=nzb, grabs=grabs)
         indexers[release.get("late", False)].append(entry)
+    # An old upload that the news server no longer carries. Keep it off the
+    # indexers so Search similar finds only the two working replacements.
+    lost = "The.Long.Field.2021.720p.WEB-DL-LOST"
+    with open(os.path.join(out, "nzb", f"{lost}.nzb"), "w", encoding="utf-8") as file:
+        file.write(head + f""" <file poster="poster@news.verify" date="{now - 120 * DAY}" subject="&quot;{lost}.mkv&quot; yEnc (1/2)">
+  <groups><group>alt.binaries.fusenet.test</group></groups>
+  <segments>
+   <segment bytes="100000" number="1">expired.1@fusenet.test</segment>
+   <segment bytes="100000" number="2">expired.2@fusenet.test</segment>
+  </segments>
+ </file>
+</nzb>
+""")
     write_json(os.path.join(out, "indexer.json"), indexers[False])
     write_json(os.path.join(out, "indexer2.json"), indexers[True])
     write_json(os.path.join(out, "tvmaze.json"), c.shows)
