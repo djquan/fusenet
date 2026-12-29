@@ -17,8 +17,8 @@
 //! Everything here is pure: the hub reads the world and calls [`build`], and the tests write any
 //! world they like.
 
+use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 use crate::domain::dispatch::pause_over;
@@ -860,81 +860,102 @@ fn longest_increasing(values: &[usize]) -> Vec<usize> {
 /// order, then the rows `new` adds, in the new order) into `new`'s order. The rows of a longest
 /// run that is in the same order in both stay; each other row is placed after the row before it
 /// in `new`, which is where it must be, once the rows before it are.
-fn placements(old: &QueueState, new: &QueueState) -> Vec<Placement> {
-    let in_new: HashSet<&NzoId> = new.rows.iter().map(|row| &row.id).collect();
-    let mut list: Vec<&NzoId> = old
-        .rows
-        .iter()
-        .map(|row| &row.id)
-        .filter(|id| in_new.contains(id))
-        .collect();
-    let before: HashMap<&NzoId, usize> =
-        list.iter().enumerate().map(|(at, id)| (*id, at)).collect();
-    list.extend(
-        new.rows
-            .iter()
-            .map(|row| &row.id)
-            .filter(|id| !before.contains_key(id)),
-    );
-    let kept: Vec<(usize, usize)> = new
-        .rows
-        .iter()
-        .enumerate()
-        .filter_map(|(at, row)| before.get(&row.id).map(|was| (at, *was)))
-        .collect();
-    let was: Vec<usize> = kept.iter().map(|(_, was)| *was).collect();
-    let stay: HashSet<usize> = longest_increasing(&was)
-        .into_iter()
-        .map(|at| kept[at].0)
-        .collect();
+fn placements(new: &QueueState, order: &[usize], kept: &[(usize, usize)]) -> Vec<Placement> {
+    if order.iter().copied().eq(0..order.len()) {
+        return Vec::new();
+    }
+    let was: Vec<usize> = kept.iter().map(|&(_, was)| was).collect();
+    let mut stay = vec![false; order.len()];
+    for at in longest_increasing(&was) {
+        stay[kept[at].0] = true;
+    }
+
+    // Link the browser's rows by their destination index. Moving a row then costs
+    // four neighbour updates, even when an entire queue reverses. The extra slot
+    // is the boundary before the first row and after the last.
+    let boundary = order.len();
+    let mut prev = vec![boundary; boundary + 1];
+    let mut next = vec![boundary; boundary + 1];
+    let mut tail = boundary;
+    for &at in order {
+        next[tail] = at;
+        prev[at] = tail;
+        tail = at;
+    }
+    prev[boundary] = tail;
     let mut placed = Vec::new();
     for (at, row) in new.rows.iter().enumerate() {
-        if stay.contains(&at) {
+        let after = at.checked_sub(1).unwrap_or(boundary);
+        if stay[at] || prev[at] == after {
             continue;
         }
-        let after = at.checked_sub(1).map(|prev| &new.rows[prev].id);
-        let Some(now) = list.iter().position(|id| **id == row.id) else {
-            continue;
-        };
-        let follows = now.checked_sub(1).map(|prev| list[prev]);
-        if follows == after {
-            continue;
-        }
-        let moved = list.remove(now);
-        let to = after.map_or(0, |after| {
-            list.iter().position(|id| *id == after).map_or(0, |p| p + 1)
-        });
-        list.insert(to, moved);
+        next[prev[at]] = next[at];
+        prev[next[at]] = prev[at];
+        let following = next[after];
+        next[after] = at;
+        prev[at] = after;
+        next[at] = following;
+        prev[following] = at;
         placed.push(Placement {
             id: row.id.clone(),
-            after: after.cloned(),
+            after: new.rows.get(after).map(|row| row.id.clone()),
         });
     }
     placed
 }
 
-/// What turns `old` into `new` with the least markup: a row that changed is sent again, a job
-/// that joined is appended, a job that left is deleted, and a job that changed place is placed
-/// after the row before it. Nothing but the rows that changed is sent, however long the queue.
+/// Compare rows in place on a normal tick. Only a change of membership or order
+/// needs an index and a plan for moving rows in the browser.
 pub fn diff(old: &QueueState, new: &QueueState) -> Delta {
-    let by_id: HashMap<&NzoId, &Row> = old.rows.iter().map(|row| (&row.id, row)).collect();
-    let in_new: HashSet<&NzoId> = new.rows.iter().map(|row| &row.id).collect();
-    let delete: Vec<NzoId> = old
-        .rows
-        .iter()
-        .filter(|row| !in_new.contains(&row.id))
-        .map(|row| row.id.clone())
-        .collect();
+    let mut moved = Vec::new();
     let mut replace = Vec::new();
     let mut append = Vec::new();
-    for (at, row) in new.rows.iter().enumerate() {
-        match by_id.get(&row.id) {
-            Some(was) if was.fixed != row.fixed => replace.push(at),
-            Some(_) => {}
-            None => append.push(at),
+    let mut delete = Vec::new();
+    let mut place = Vec::new();
+    let mut compare = |at, was: &Row, row: &Row| {
+        if was.fixed != row.fixed {
+            replace.push(at);
+        } else if was.live != row.live {
+            moved.push(at);
         }
+    };
+    if old
+        .rows
+        .iter()
+        .map(|r| &r.id)
+        .eq(new.rows.iter().map(|r| &r.id))
+    {
+        for (at, (was, row)) in old.rows.iter().zip(&new.rows).enumerate() {
+            compare(at, was, row);
+        }
+    } else {
+        let by_id: HashMap<&NzoId, usize> = old
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(at, row)| (&row.id, at))
+            .collect();
+        let mut destinations = vec![None; old.rows.len()];
+        let mut kept = Vec::new();
+        for (at, row) in new.rows.iter().enumerate() {
+            if let Some(&was) = by_id.get(&row.id) {
+                compare(at, &old.rows[was], row);
+                destinations[was] = Some(at);
+                kept.push((at, was));
+            } else {
+                append.push(at);
+            }
+        }
+        let mut order = Vec::with_capacity(new.rows.len());
+        for (row, destination) in old.rows.iter().zip(destinations) {
+            match destination {
+                Some(at) => order.push(at),
+                None => delete.push(row.id.clone()),
+            }
+        }
+        order.extend_from_slice(&append);
+        place = placements(new, &order, &kept);
     }
-    let place = placements(old, new);
     let structure =
         if delete.is_empty() && replace.is_empty() && append.is_empty() && place.is_empty() {
             Structure::Same
@@ -946,20 +967,6 @@ pub fn diff(old: &QueueState, new: &QueueState) -> Delta {
                 place,
             }
         };
-    let sent: HashSet<usize> = match &structure {
-        Structure::Same => HashSet::new(),
-        Structure::Edit {
-            replace, append, ..
-        } => replace.iter().chain(append).copied().collect(),
-    };
-    let moved = new
-        .rows
-        .iter()
-        .enumerate()
-        .filter(|(at, _)| !sent.contains(at))
-        .filter(|(_, row)| by_id.get(&row.id).is_some_and(|was| was.live != row.live))
-        .map(|(at, _)| at)
-        .collect();
     Delta {
         structure,
         controls: old.controls != new.controls,
@@ -1834,6 +1841,31 @@ mod tests {
             assert!(
                 steps <= kept.saturating_sub(1) + new.len() - kept,
                 "{old:?} {new:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn reversing_a_large_queue_needs_one_move_per_row_but_one() {
+        let old = rows_of(&(1..=10_000).collect::<Vec<_>>());
+        let mut new = old.clone();
+        new.rows.reverse();
+        let Structure::Edit {
+            place,
+            replace,
+            append,
+            delete,
+        } = diff(&old, &new).structure
+        else {
+            panic!("the order changed");
+        };
+        assert!(replace.is_empty() && append.is_empty() && delete.is_empty());
+        assert_eq!(place.len(), old.rows.len() - 1);
+        for (at, step) in place.iter().enumerate() {
+            assert_eq!(step.id, new.rows[at].id);
+            assert_eq!(
+                step.after.as_ref(),
+                at.checked_sub(1).map(|i| &new.rows[i].id)
             );
         }
     }

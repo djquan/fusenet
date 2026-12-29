@@ -100,8 +100,8 @@ fn event(name: &str, data: &str) -> Bytes {
     Bytes::from(text)
 }
 
-fn numbers_event(data: &Bytes) -> Bytes {
-    event("numbers", &String::from_utf8_lossy(data))
+pub(super) fn numbers_event(data: &str) -> Bytes {
+    event("numbers", data)
 }
 
 /// The ids of the jobs that left the list, as the data of an event. The script removes their rows
@@ -152,16 +152,14 @@ fn messages(frame: &Frame, last: u64, base: &str) -> VecDeque<Bytes> {
                 &view::controls(base, &frame.state.controls, true),
             ));
         }
-        if let Some(numbers) = &frame.numbers {
-            out.push_back(numbers_event(numbers));
-        }
+        out.extend(frame.numbers_event.clone());
     } else {
         out.push_back(event("queue", &view::list(base, &frame.state)));
         out.push_back(event(
             "controls",
             &view::controls(base, &frame.state.controls, true),
         ));
-        out.push_back(numbers_event(&frame.all_numbers()));
+        out.push_back(frame.all_numbers_event());
     }
     for text in &frame.failed_links {
         let notice = serde_json::json!({"kind": "error", "text": text});
@@ -229,7 +227,7 @@ fn home_messages(frame: &Frame, last: u64, history: u64) -> VecDeque<Bytes> {
         || frame.delta.structure != Structure::Same
         || frame.delta.controls
         || frame.state.history != history;
-    let numbers = frame.numbers.as_ref().map(numbers_event);
+    let numbers = frame.numbers_event.clone();
     changed
         .then(|| home_event(frame))
         .into_iter()
@@ -383,7 +381,7 @@ pub async fn stream(app: AppState, base: String, gate: Gate, feed: Feed) -> Resp
     let reader = match feed {
         Feed::Queue { rev } => {
             if rev == Some(first.state.digest()) {
-                pending.extend(numbered(&first, [numbers_event(&first.all_numbers())]));
+                pending.extend(numbered(&first, [first.all_numbers_event()]));
             } else {
                 pending.extend(messages(&first, u64::MAX, &base));
             }

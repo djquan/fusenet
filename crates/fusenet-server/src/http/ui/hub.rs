@@ -30,12 +30,12 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
 use axum::body::Bytes;
 use fusenet_config::Settings;
-use serde_json::json;
+use serde::Serialize;
 use tokio::sync::{Mutex, watch};
 
 use super::fmt;
@@ -72,7 +72,9 @@ pub struct Frame {
     pub delta: Delta,
     /// The message of the numbers that changed, encoded once for every stream. `None` when none
     /// did.
-    pub numbers: Option<Bytes>,
+    pub numbers_event: Option<Bytes>,
+    /// Only streams that join or fall behind need the whole list.
+    all_numbers_event: OnceLock<Bytes>,
     /// The links that failed since the frame before, each as the sentence of an error notice.
     pub failed_links: Vec<String>,
 }
@@ -109,16 +111,25 @@ pub struct Hub {
     shared: Arc<Shared>,
 }
 
-/// The message of numbers: the header's, and for each row in `rows` its id, tenths of a percent,
-/// percent, bytes done, speed and time left, all as the page shows them. The page's script writes
-/// each as text.
-fn numbers(state: &QueueState, rows: &[usize]) -> Bytes {
+/// The array order is shared with `apply` in app.js. Serialize each borrowed row
+/// straight into the wire message, without a second tree of JSON values.
+#[derive(Serialize)]
+struct Numbers<'a, Rows> {
+    speed: String,
+    left: String,
+    size_left: String,
+    free: &'a str,
+    limit: String,
+    rows: Rows,
+}
+
+fn numbers(state: &QueueState, rows: impl IntoIterator<Item = usize>) -> String {
     let header = &state.header;
-    let rows: Vec<serde_json::Value> = rows
-        .iter()
-        .filter_map(|at| state.rows.get(*at))
+    let rows: Vec<_> = rows
+        .into_iter()
+        .filter_map(|at| state.rows.get(at))
         .map(|row| {
-            json!([
+            (
                 row.id.as_str(),
                 row.bar(),
                 row.percent(),
@@ -126,26 +137,30 @@ fn numbers(state: &QueueState, rows: &[usize]) -> Bytes {
                 row.speed_text(),
                 row.eta_text(),
                 row.missing_text(),
-            ])
+            )
         })
         .collect();
-    let message = json!({
-        "speed": header.speed_text(),
-        "left": header.left_text(),
-        "size_left": header.size_left_text(),
-        "free": header.free,
-        "limit": header.limit_note(),
-        "rows": rows,
-    });
-    Bytes::from(message.to_string())
+    let message = Numbers {
+        speed: header.speed_text(),
+        left: header.left_text(),
+        size_left: header.size_left_text(),
+        free: &header.free,
+        limit: header.limit_note(),
+        rows,
+    };
+    // Only strings, integers and nulls are serialized.
+    serde_json::to_string(&message).unwrap_or_default()
 }
 
 impl Frame {
-    /// The header's numbers and every row's, for a page that is sent the whole state: the numbers
-    /// of a row it keeps may be old.
-    pub fn all_numbers(&self) -> Bytes {
-        let rows: Vec<usize> = (0..self.state.rows.len()).collect();
-        numbers(&self.state, &rows)
+    /// The first frame can reuse rows that are already on the page. Refresh their
+    /// numbers too, sharing the event across browsers on this same frame.
+    pub fn all_numbers_event(&self) -> Bytes {
+        self.all_numbers_event
+            .get_or_init(|| {
+                super::events::numbers_event(&numbers(&self.state, 0..self.state.rows.len()))
+            })
+            .clone()
     }
 }
 
@@ -261,7 +276,8 @@ impl Hub {
             prev: 0,
             state: Arc::new(QueueState::empty()),
             delta: model::diff(&QueueState::empty(), &QueueState::empty()),
-            numbers: None,
+            numbers_event: None,
+            all_numbers_event: OnceLock::new(),
             failed_links: Vec::new(),
         };
         let (frames, _) = watch::channel(Arc::new(first));
@@ -409,14 +425,15 @@ impl Hub {
             return latest;
         }
         let delta = model::diff(&latest.state, &state);
-        let numbers =
-            (delta.header || !delta.moved.is_empty()).then(|| numbers(&state, &delta.moved));
+        let numbers_event = (delta.header || !delta.moved.is_empty())
+            .then(|| super::events::numbers_event(&numbers(&state, delta.moved.iter().copied())));
         let frame = Arc::new(Frame {
             seq: latest.seq + 1,
             prev: latest.seq,
             state: Arc::new(state),
             delta,
-            numbers,
+            numbers_event,
+            all_numbers_event: OnceLock::new(),
             failed_links: failed,
         });
         shared.frames.send_replace(Arc::clone(&frame));
@@ -478,10 +495,10 @@ mod tests {
         });
         state.rows[0].fixed.status = Status::Verifying;
         state.rows[0].live.stage = None;
-        let message: serde_json::Value = serde_json::from_slice(&numbers(&state, &[0])).unwrap();
+        let message: serde_json::Value = serde_json::from_str(&numbers(&state, [0])).unwrap();
         assert_eq!(message["rows"][0][1], serde_json::Value::Null, "{message}");
         state.rows[0].live.stage = Some(300);
-        let message: serde_json::Value = serde_json::from_slice(&numbers(&state, &[0])).unwrap();
+        let message: serde_json::Value = serde_json::from_str(&numbers(&state, [0])).unwrap();
         assert_eq!(message["rows"][0][1], 300);
         assert_eq!(message["rows"][0][2], "30.0%");
     }
