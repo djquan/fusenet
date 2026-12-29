@@ -40,6 +40,7 @@ class PageComparison(unittest.TestCase):
                 port.close()
             with contextlib.redirect_stdout(io.StringIO()):
                 pages.part_pages(SimpleNamespace(settle=0, rounds=1), apps, results)
+            self.assertIn("/history?search=Harbor", results["pages"])
             calendars = results["pages"]["/calendar.ics"]
             for app in apps:
                 self.assertEqual(calendars[app.label]["status"], 200, app.label)
