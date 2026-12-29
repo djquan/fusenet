@@ -4839,6 +4839,8 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
 .seasons {
   --act: 5rem;
   display: grid;
+  /* Offscreen episodes can still report the width from before a fold. */
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-5);
 }
 

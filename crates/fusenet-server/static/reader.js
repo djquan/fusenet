@@ -22,6 +22,8 @@
     const find = selector => row.querySelector(selector);
     const text = selector => find(selector)?.textContent.trim() || '';
     const field = key => text('[data-f="' + key + '"]');
+    const state = () => [...row.querySelectorAll('.state, .state-quality, .state-next, .state-note')]
+      .map(node => node.textContent.trim()).filter(Boolean).join(' · ');
     const facts = [];
     const actions = [];
     const fact = (key, value) => { if (value) facts.push([key, value]); };
@@ -72,7 +74,7 @@
         fact('Series', row.closest('.season').querySelector('h2').textContent);
         fact('Episode', text('.col-number'));
         fact('Air date', text('.col-aired'));
-        fact('State', text('.col-state'));
+        fact('State', state());
         link('.col-number a', 'Open episode');
         link('.col-act > a', 'Search');
         action('search', '.col-act > button');
@@ -81,7 +83,7 @@
         title = text('.col-title a');
         fact('Cinemas', text('.col-cinemas'));
         fact('Home', text('.col-home'));
-        fact('State', text('.col-state'));
+        fact('State', state());
         link('.col-title a', 'Open movie');
         action('search', '.col-act button');
         break;

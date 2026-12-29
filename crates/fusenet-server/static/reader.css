@@ -167,6 +167,7 @@
   }
   & .job .job-id { display: block; }
   & .job .row-facts { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  & .job .row-facts > * + * { margin-inline-start: var(--space-3); }
   & .job .job-num { display: none; }
   & .job :is(.job-meters, .job-live) { display: contents; }
   & .job .job-wire { display: grid; grid-template-columns: minmax(0, 1fr); }
