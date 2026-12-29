@@ -132,6 +132,36 @@ selected job stays beside the list. Folding back puts its details under the
 same job. **Newer** and **Older** move within the current page. **Close**
 returns focus to the job. Several entries opened on a desktop stay inline.
 
+## File a completed download by hand
+
+If a watched download finishes but Fusenet cannot file it, open
+**System → Needs attention → Import manually**. With several downloads, open
+**Review imports** and choose one. An alert needs both a missing file in the
+original title and at least one video recorded when the import failed. A
+download with no usable video still needs a different release.
+
+1. Choose the video by its name and size. For a pack, file one video at a time.
+2. Choose a movie or numbered episode. Use **Find another title** to search
+   your library by name or episode number, such as `S02E04`. A title that
+   already has a file or another active download is unavailable.
+3. Choose **Preview import**. Check the video, library and proposed name
+   before you choose **Move into library**. The file takes the quality of the
+   downloaded release. Fusenet rejects a changed video or library and never
+   overwrites a destination.
+
+Other videos stay in the download folder and still use disk space. Assigning
+a file to a different title leaves the original episode or movie missing.
+The alert goes away once the original title has all its files or you have
+used all the recorded videos. **Dismiss alert** hides the offer permanently
+and leaves the files in place. Automatic import retries can still run.
+
+A restart resumes a confirmed move. **Import pending** can mean the destination
+library is offline. Reconnect it before restoring a backup. A move between
+disks requires Linux, space for the video and a destination filesystem that
+can publish an unnamed temporary file. An unsupported copy leaves the
+original in place. For an existing video outside the recorded download, use
+[Settings → Import](#bring-in-existing-files).
+
 ## See what happened to a title
 
 Open a movie or series and choose **Activity**. A watched download also links

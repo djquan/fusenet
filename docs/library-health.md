@@ -17,7 +17,7 @@ Select an issue type to filter the results. Each page shows up to 50 findings.
 | Possible duplicate | Two videos in a series folder match the same episode, or a movie folder has multiple videos. Compare both paths. Extras and alternate cuts can be intentional. |
 | Unrecognized | No movie or episode owns the video. A file directly under a root needs a title folder before you can import it. |
 | Quality mismatch | The filename and record disagree on a known resolution or source, or the known resolution falls below the target. Check the media details on the title page. |
-| Broken import | An import has failed and awaits another attempt, or a download contained no matching video and the title still lacks a file. Open the title to review its downloads and search options. |
+| Broken import | An import has failed and awaits another attempt, or a download contained no matching video and the title still lacks a file. For a completed download with unfiled videos, [import a video by hand](library-and-automation.md#file-a-completed-download-by-hand) from **Needs attention**. Open the title to review its downloads and search options. |
 
 When two categories share a root, each check skips the other catalogue’s title folders. A nested library has its own check.
 A multi-episode file counts once. The check uses existing episode assignments before it considers the filename.
