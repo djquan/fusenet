@@ -796,6 +796,11 @@ fn wanted(html: &str) -> Vec<Wants> {
                     .map(|row| {
                         let code = between(row, "class=\"col-number\"", "</a>").unwrap();
                         let title = between(row, "<td class=\"col-title\">", "</td>").unwrap();
+                        let title = between(title, "<button ", "</button>")
+                            .unwrap()
+                            .split_once('>')
+                            .unwrap()
+                            .1;
                         format!("{} {title}", code.rsplit_once('>').unwrap().1)
                     })
                     .collect(),

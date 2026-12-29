@@ -544,12 +544,12 @@ textarea:focus-visible {
 }
 
 /* A table has the rule under its own header row, which the Series tables have on a wide page only. */
-.list-head:has(+ .releases, + .result-note) {
+.list-head:has(+ .browse-list > .releases, + .result-note) {
   border-bottom: 0;
 }
 
 @media (min-width: 47.51rem) {
-  .list-head:has(+ .series-table:not(.episodes)) {
+  .list-head:has(+ .series-table:not(.episodes), + .browse-list > .movies) {
     border-bottom: 0;
   }
 }

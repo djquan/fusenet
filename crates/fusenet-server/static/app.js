@@ -1537,7 +1537,7 @@
     window.addEventListener('resize', () => {
       if (width === innerWidth) return;
       width = innerWidth;
-      if (!reading?.row.isConnected) return;
+      if (document.getElementById('reader') || !reading?.row.isConnected) return;
       const box = reading.row.getBoundingClientRect();
       scrollBy({ top: box.top - reading.fraction * box.height, behavior: 'instant' });
     });

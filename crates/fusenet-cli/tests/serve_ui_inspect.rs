@@ -46,7 +46,11 @@ async fn inspect(browser: &Browser, selector: &str) {
                     10,
                 )
                 .await;
-            let layout = browser.eval(r#"(() => {
+            // Device emulation returns before the resize event and layout
+            // of rows with content-visibility: auto have settled.
+            let layout = browser.eval(r#"(async () => {
+                await new Promise(requestAnimationFrame);
+                await new Promise(requestAnimationFrame);
                 const panel = document.querySelector('#reader');
                 const selected = document.querySelector('[data-reading] [data-peek]');
                 if (!selected || !panel) return 'missing selection';

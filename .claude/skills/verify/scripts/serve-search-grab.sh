@@ -179,8 +179,17 @@ expect "each row has a Grab and a menu that grabs into another category" \
 
 # --- one click: Queued while the queue is paused, Downloading, Completed
 sab 'mode=pause' > /dev/null
-b_eval "$(row_of 'Show.S01E02').querySelector('button[data-grab]').click(); true" > /dev/null
+b_eval "$(row_of 'Show.S01E02').querySelector('[data-peek]').click(); true" > /dev/null
+expect "both indexers appear beside the selected release" \
+  b_wait "document.querySelector('#reader[data-side] dl')?.textContent.includes('Dup · Fake')" 20
+b_viewport 344 770 true > /dev/null
+expect "folding keeps the same release on the cover" \
+  b_wait "document.querySelector('#reader:not([data-side]) h2')?.textContent === $(row_of 'Show.S01E02').querySelector('[data-f=title]').textContent" 20
+b_click '#reader [data-act=grab]' > /dev/null
 expect "the row says Queued after one click (the queue is paused)" b_wait "$(row_of 'Show.S01E02')?.querySelector('[data-f=mark]')?.textContent === 'Queued'" 20
+expect "the tray follows the job the row queued" b_wait "document.querySelector('#reader a[href*=\"/queue#job-\"]') !== null" 20
+b_click '#reader [data-step=close]' > /dev/null
+b_viewport 1280 800 > /dev/null
 expect "and the Grab button is gone from it" test "$(b_eval "$(row_of 'Show.S01E02').querySelector('button[data-grab]') === null")" = true
 title=$(b_eval "$(row_of 'Show.S01E02').querySelector('[data-f=title]').textContent")
 id=$(sab 'mode=queue' | jq -r --arg title "$title" '.queue.slots[] | select(.filename == $title) | .nzo_id')
