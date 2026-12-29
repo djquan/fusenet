@@ -1,7 +1,7 @@
 //! The `job` table: the one place that moves a [`JobRow`] to and from its columns, the writes that
 //! start a job's life, and the reads of the queue.
 //!
-//! Every later change to a row goes through [`apply`]: read the row, run one of the moves of
+//! Every later change to a row goes through [`Changes::apply`]: read the row, run one of the moves of
 //! `domain::lifecycle` on it, write it back. The writer thread runs a command inside one
 //! transaction, so the row cannot change between the read and the write.
 
@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use rusqlite::types::{ToSql, Value};
-use rusqlite::{Connection, OptionalExtension, Row, params_from_iter};
+use rusqlite::{Connection, OptionalExtension, Row, Statement, params_from_iter};
 
 use fusenet_config::NoDupes;
 
@@ -460,16 +460,6 @@ pub(super) fn add_grab(conn: &Connection, grab: &NewGrab) -> Result<(), StoreErr
     Ok(())
 }
 
-fn update(conn: &Connection, row: &JobRow) -> Result<(), StoreError> {
-    let columns = row.columns()?;
-    let changed = conn.prepare(&UPDATE)?.execute(bound(&columns).as_slice())?;
-    if changed == 1 {
-        Ok(())
-    } else {
-        Err(StoreError::NoSuchJob(row.nzo_id.clone()))
-    }
-}
-
 /// Reads the job, runs `change` on it, and writes it back. A job that is not there is
 /// [`StoreError::NoSuchJob`], and one that `change` refuses is [`StoreError::JobMoved`], with
 /// nothing written either way. A change that touches what history shows counts as a change of
@@ -479,17 +469,47 @@ pub(super) fn apply<T>(
     id: &NzoId,
     change: impl FnOnce(&mut JobRow) -> Result<T, WrongStage>,
 ) -> Result<T, StoreError> {
-    let mut row = by_nzo_id(conn, id)?.ok_or_else(|| StoreError::NoSuchJob(id.clone()))?;
-    let was_in_history = row.in_history();
-    let before = row.phase.clone();
-    let value = change(&mut row).map_err(|wrong| moved(id, wrong))?;
-    update(conn, &row)?;
-    narrate::changed(&before, &row);
-    notices::job_ended(conn, &before, &row)?;
-    if was_in_history || row.in_history() {
-        history::touch(conn)?;
+    Changes::new(conn)?.apply(id, change)
+}
+
+/// Keep both statements for the duration of one writer command. Each
+/// move still reads the result of any earlier move in the transaction.
+pub(super) struct Changes<'a> {
+    conn: &'a Connection,
+    read: Statement<'a>,
+    write: Statement<'a>,
+}
+
+impl<'a> Changes<'a> {
+    pub(super) fn new(conn: &'a Connection) -> Result<Self, StoreError> {
+        Ok(Self {
+            conn,
+            read: select_one(conn)?,
+            write: conn.prepare(&UPDATE)?,
+        })
     }
-    Ok(value)
+
+    pub(super) fn apply<T>(
+        &mut self,
+        id: &NzoId,
+        change: impl FnOnce(&mut JobRow) -> Result<T, WrongStage>,
+    ) -> Result<T, StoreError> {
+        let mut row =
+            read_one(&mut self.read, id)?.ok_or_else(|| StoreError::NoSuchJob(id.clone()))?;
+        let was_in_history = row.in_history();
+        let before = row.phase.clone();
+        let value = change(&mut row).map_err(|wrong| moved(id, wrong))?;
+        let columns = row.columns()?;
+        if self.write.execute(bound(&columns).as_slice())? != 1 {
+            return Err(StoreError::NoSuchJob(id.clone()));
+        }
+        narrate::changed(&before, &row);
+        notices::job_ended(self.conn, &before, &row)?;
+        if was_in_history || row.in_history() {
+            history::touch(self.conn)?;
+        }
+        Ok(value)
+    }
 }
 
 pub(super) fn moved(id: &NzoId, wrong: WrongStage) -> StoreError {
@@ -508,9 +528,16 @@ pub(super) fn delete(conn: &Connection, id: &NzoId) -> Result<bool, StoreError> 
     Ok(removed == 1)
 }
 
+fn select_one(conn: &Connection) -> rusqlite::Result<Statement<'_>> {
+    conn.prepare(&format!("{} WHERE nzo_id = ?1", *SELECT))
+}
+
 pub(super) fn by_nzo_id(conn: &Connection, id: &NzoId) -> Result<Option<JobRow>, StoreError> {
-    conn.prepare(&format!("{} WHERE nzo_id = ?1", *SELECT))?
-        .query_row([id.as_str()], read_columns)
+    read_one(&mut select_one(conn)?, id)
+}
+
+fn read_one(read: &mut Statement<'_>, id: &NzoId) -> Result<Option<JobRow>, StoreError> {
+    read.query_row([id.as_str()], read_columns)
         .optional()?
         .map(parse)
         .transpose()

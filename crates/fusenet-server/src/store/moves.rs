@@ -159,9 +159,10 @@ pub(super) fn set_priorities(
     priority: Priority,
 ) -> Result<usize, StoreError> {
     let mut range = job::position_range(conn)?;
+    let mut changes = job::Changes::new(conn)?;
     let mut done = 0;
     for id in ids {
-        let changed = job::apply(conn, id, |row| {
+        let changed = changes.apply(id, |row| {
             let position = place_for(range, row, priority);
             row.set_priority(priority, position)?;
             Ok(position)
