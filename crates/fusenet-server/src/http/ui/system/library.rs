@@ -10,6 +10,7 @@ use axum::{
 use tokio::sync::Semaphore;
 
 use super::{Chrome, SYSTEM, Tab, Visit, fmt, render, reply, tabs};
+use crate::add::name::display_release;
 use crate::collect::{
     Library,
     health::{self, Problem, Report},
@@ -92,6 +93,11 @@ fn category(problem: &Problem) -> (&'static str, &'static str) {
 
 fn row(issue: health::Finding) -> Row {
     let (_, label) = category(&issue.problem);
+    let path = if matches!(issue.problem, Problem::Import { .. }) {
+        display_release(&issue.path)
+    } else {
+        issue.path
+    };
     let detail = match issue.problem {
         Problem::Missing | Problem::Link | Problem::Empty | Problem::Unrecognized => String::new(),
         Problem::Changed { was, now } => {
@@ -121,7 +127,7 @@ fn row(issue: health::Finding) -> Row {
     };
     Row {
         label,
-        path: issue.path,
+        path,
         detail,
         title: issue.title,
         preview: issue.preview,

@@ -6,7 +6,7 @@ use axum::http::{Response, StatusCode};
 
 use super::series::model::When;
 use super::{Chrome, Visit};
-use crate::add::name::{blank_url_keys, without_password};
+use crate::add::name::display_release;
 use crate::domain::{BlockReason, GrabOutcome};
 use crate::http::{pages::render, reply};
 use crate::store::{
@@ -56,7 +56,7 @@ impl From<Event> for Line {
         match event.action {
             Action::Restored(title) => {
                 line.label = "Upgrade undone";
-                line.release = blank_url_keys(&without_password(&title));
+                line.release = display_release(&title);
             }
             Action::Search {
                 grabbed,
@@ -82,7 +82,7 @@ impl From<Event> for Line {
                 outcome,
                 filing,
             } => {
-                line.release = blank_url_keys(&without_password(&title));
+                line.release = display_release(&title);
                 line.job = job.map(|(id, finished)| {
                     if finished {
                         format!("/history?job={id}#job-{id}")

@@ -20,6 +20,7 @@ use fusenet_tv::tvmaze::ShowHit;
 use fusenet_tv::upgrade::Wish;
 use fusenet_tv::{AirDate, Resolution, Scheme};
 
+use crate::add::name::display_release;
 use crate::domain::{
     BlockReason, EpisodeId, EpisodeState, GrabOutcome, Monitor, NzoId, Priority, SearchId,
     SearchNote, SeriesId, SeriesTarget, Timestamp, TitleId, TitleSource, counts_as_aired,
@@ -63,6 +64,9 @@ impl Undo {
             path: format!("{item}/undo/{}", pair.id),
             label: pair
                 .release
+                .as_deref()
+                .map(display_release)
+                // A path separator is a password delimiter only in release names.
                 .unwrap_or_else(|| pair.old.path.display().to_string()),
             until: When::of(Timestamp::from_secs(until)),
         }
@@ -1318,6 +1322,7 @@ mod tests {
     use fusenet_tv::{Quality, Resolution, Source};
 
     use super::*;
+    use crate::add::name::display_release;
     use crate::domain::{FailKind, SearchNote};
 
     const NOW: Timestamp = Timestamp::from_secs(1_000_000);

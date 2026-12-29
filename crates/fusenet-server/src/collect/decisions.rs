@@ -6,7 +6,7 @@ use fusenet_tv::formats::Refusal;
 use fusenet_tv::movie::Flaw;
 use fusenet_tv::upgrade::Wish;
 
-use crate::add::name::{blank_url_keys, without_password};
+use crate::add::name::display_release;
 
 #[derive(Default, Debug)]
 pub(crate) struct Sample {
@@ -37,7 +37,7 @@ impl Sample {
             ) {
                 continue;
             }
-            let mut title = blank_url_keys(&without_password(&offer.title));
+            let mut title = display_release(&offer.title);
             title.truncate(title.floor_char_boundary(384));
             if !title.is_empty() && !self.examples.iter().any(|(name, _)| *name == title) {
                 self.examples.push((title, explain(wish, offer, reason)));
