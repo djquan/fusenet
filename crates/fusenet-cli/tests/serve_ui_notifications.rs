@@ -584,8 +584,14 @@ async fn timing_is_optional_and_snooze_changes_only_the_selected_destination() {
     assert_eq!(world.config(), saved);
     assert_eq!(world.post("1/snooze", &snooze).await.status, 303);
     let snoozed = world.config();
-    assert!(snoozed.starts_with(&before));
-    assert!(snoozed.contains("snooze_until = "));
+    let unchanged: Vec<_> = snoozed
+        .lines()
+        .filter(|line| !line.starts_with("snooze_until = "))
+        .collect();
+    assert_eq!(unchanged, saved.lines().collect::<Vec<_>>());
+    let settings = world.settings();
+    assert!(settings.notify[0].snooze_until.is_none());
+    assert!(settings.notify[1].snooze_until.is_some());
     let page = world.page().await;
     assert!(page.contains("Snoozed until"));
     assert!(!page.contains(USER) && !page.contains(TOKEN));
