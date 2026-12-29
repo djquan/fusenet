@@ -203,6 +203,15 @@ impl Wish {
             ResolutionFilter::Profile(profile) => profile.format(offer),
             _ => (false, 0),
         };
+        let size = if self.resolution.rules().preferences().smaller {
+            if offer.size == 0 {
+                u64::MAX
+            } else {
+                offer.size
+            }
+        } else {
+            size
+        };
         Ok((Reverse(score), fallback, size))
     }
 

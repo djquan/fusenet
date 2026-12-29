@@ -116,6 +116,24 @@ pub fn parse_as(title: &str, scheme: Scheme) -> Option<Release> {
     })
 }
 
+/// Tags after the numbering, without the release group.
+pub(crate) fn labels(name: &str) -> Option<&str> {
+    if name.len() > MAX_TITLE_BYTES {
+        return None;
+    }
+    let lower = name.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let end = find_numbering(bytes)
+        .map(|found| found.end)
+        .or_else(|| daily::find(bytes).map(|(found, _)| found.end))
+        .or_else(|| absolute::find(bytes).map(|found| found.end))?;
+    let rest = name.get(end..)?;
+    Some(match rest.rsplit_once('-') {
+        Some((before, group)) if group.chars().all(char::is_alphanumeric) => before,
+        _ => rest,
+    })
+}
+
 fn words_of(lower: &str) -> Vec<&str> {
     lower
         .split(|c: char| !c.is_ascii_alphanumeric())
