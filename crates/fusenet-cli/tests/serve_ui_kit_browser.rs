@@ -171,7 +171,10 @@ async fn header(browser: &Browser, first_row: &str) -> Value {
              const row = document.querySelector({first_row:?}).getBoundingClientRect(); \
              const text = ink.filter(([top]) => top >= row.top).reduce((min, [top]) => Math.min(min, top), Infinity); \
              const from = head.getBoundingClientRect(); \
-             const starts = head.querySelector('.count').getBoundingClientRect().left - from.left; \
+             const pick = head.querySelector(':scope > label.job-pick:first-child')?.getBoundingClientRect(); \
+             const start = pick ? pick.right + parseFloat(getComputedStyle(head).columnGap) : from.left; \
+             const count = head.querySelector('.count').getBoundingClientRect(); \
+             const starts = Math.max(Math.abs(count.left - start), pick ? Math.abs(pick.left - from.left) : 0); \
              return {{ under: rules.filter((y) => y > from.bottom - 3 && y < text).length, within: rules.filter((y) => y >= from.top && y < from.bottom - 3).length, starts }}; }})()"
         ))
         .await
@@ -205,10 +208,9 @@ async fn a_list_has_one_header_that_starts_with_its_count_and_one_rule_under_it(
             let seen = header(&browser, row).await;
             assert_eq!(seen["under"], 1, "{name} {path}: {seen}");
             assert_eq!(seen["within"], 0, "{name} {path}: {seen}");
-            // The Queue's count follows the box that picks every job.
-            let starts = if path == "/queue" { 40.0 } else { 1.0 };
+            // The Queue's count follows the actual touch target by one column gap.
             assert!(
-                seen["starts"].as_f64().unwrap() <= starts,
+                seen["starts"].as_f64().unwrap() <= 1.0,
                 "{name} {path}: the count is first: {seen}"
             );
         }
