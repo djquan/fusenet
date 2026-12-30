@@ -12,9 +12,9 @@ use std::collections::BTreeSet;
 
 use support::arr::{Arr, Client};
 use support::config_edit::{
-    HEADER, added_with, answer, call, call_with, category, cats, changed, file, is, start,
+    HEADER, added_with, answer, call, call_with, category, cats, changed, concurrent_edit, file,
+    is, start,
 };
-use support::serve::{Req, send};
 
 mod categories {
     use super::*;
@@ -423,9 +423,7 @@ mod categories {
                 "/api?mode=set_config&section=categories&name=cat{n:02}&dir=d{n:02}&pp={}&apikey={key}&output=json",
                 n % 4
             );
-            tasks.push(tokio::spawn(async move {
-                send(addr, None, &Req::get(&path)).await
-            }));
+            tasks.push(tokio::spawn(concurrent_edit(addr, path)));
         }
         for task in tasks {
             let response = task.await.unwrap();

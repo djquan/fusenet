@@ -10,10 +10,11 @@ use crate::support;
 
 use support::arr::{Arr, Client};
 use support::config_edit::{
-    DOWNLOADS_CONFIG, HEADER, added_with, answer, changed, file, is, start, start_with,
+    DOWNLOADS_CONFIG, HEADER, added_with, answer, changed, concurrent_edit, file, is, start,
+    start_with,
 };
 use support::sab::{added, api, nzb, slot, upload};
-use support::serve::{Req, Serve, send};
+use support::serve::Serve;
 
 mod misc {
     use super::*;
@@ -437,9 +438,7 @@ mod misc {
                 ),
             };
             let path = format!("/api?{query}&apikey={key}&output=json");
-            tasks.push(tokio::spawn(async move {
-                send(addr, None, &Req::get(&path)).await
-            }));
+            tasks.push(tokio::spawn(concurrent_edit(addr, path)));
         }
         for task in tasks {
             let response = task.await.unwrap();
