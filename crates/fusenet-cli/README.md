@@ -194,6 +194,10 @@ The tests in `tests/` run the real `fusenet` binary as a child process against `
 
 The `crash-points` feature builds the binary with the crash points of the engine and the server (`FUSENET_CRASH_AT=<point>`), a fake boot id (`FUSENET_BOOT_ID`) and the dispatcher's quick clocks (`FUSENET_TEST_TUNING=quick`), so that a test can stop `fusenet serve` and start it again as after a reboot. Run it with `cargo test -p fusenet-cli --features crash-points --test cli -- serve_holds:: serve_suspend:: serve_servers:: dod:: serve_ui_restore::a_crash_during_a_restore`.
 - `soak.rs` runs ugly NZBs with seeded faults and checks that no run panics and every failure ends well. A subset runs by default. The full soak is `#[ignore]`d: `cargo test -p fusenet-cli --test cli -- --ignored --nocapture soak::soak_full`.
+  To resume an interrupted soak, use the same revision, `FUSENET_SOAK_SEED` and
+  `FUSENET_SOAK_ROUNDS` (default 3). Set `FUSENET_SOAK_CASES` to a case number
+  from the log or an inclusive range such as `52-65`. Numbering starts at 1 and
+  continues across rounds. Each case runs with both JSON and text output.
 - `memory.rs` downloads gigabytes and is `#[ignore]`d.
 - `src/messages.rs` renders every failure message and compares it with `tests/messages.txt`. Set `FUSENET_BLESS=1` to rewrite the file after a deliberate change.
 - `serve_ui_prose.rs` reads every sentence the UI shows a reader (each hint, note, empty state, paragraph, placeholder and tooltip, on every page with nothing set up and with a server, an indexer, a category and jobs) and compares the list with `tests/ui_prose.txt`. Set `FUSENET_BLESS=1` to rewrite the file after a deliberate change, and review its diff: the UI has no usage text where the page already makes things obvious.
