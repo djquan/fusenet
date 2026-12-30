@@ -4153,6 +4153,15 @@ async fn cleanup_rules_saved_on_downloads_are_visible_to_apps() {
 #[tokio::test]
 async fn schedules_validate_before_saving_and_back_up_only_once_a_day() {
     let (stack, visit) = signed_in("schedule", false, "").await;
+    // The server started with its clock several years ahead, took a backup
+    // and restarted with the right time. Today's copy must still be made.
+    rusqlite::Connection::open(stack.serve.data_dir().join("fusenet.db"))
+        .unwrap()
+        .execute(
+            "INSERT OR REPLACE INTO meta(key,value) VALUES ('last_backup', ?1)",
+            [b"2099-12-31".as_slice()],
+        )
+        .unwrap();
     let original = config(&stack);
     let edit = "/settings/downloads/automation";
     let save = "/settings/downloads/schedule";

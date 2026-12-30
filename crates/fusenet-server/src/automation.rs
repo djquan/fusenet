@@ -492,6 +492,10 @@ mod tests {
         };
         assert!(!done.ready(at(86399), 0));
         assert!(done.ready(at(86400), 1));
+        assert!(
+            done.ready(at(-1), -1),
+            "a future backup must not suppress today"
+        );
     }
 
     #[test]
