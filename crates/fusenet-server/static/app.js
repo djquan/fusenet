@@ -16,6 +16,32 @@
   const body = document.body;
   const base = body.dataset.base || '';
 
+  // An episode can belong to only one file. Keep the assignments visible
+  // for correction instead of sending a duplicate to a conflict page.
+  const pack = document.getElementById('season-pack');
+  if (pack) {
+    const choices = [...pack.querySelectorAll('select')];
+    const update = () => {
+      const counts = new Map();
+      for (const { value } of choices) {
+        if (value) counts.set(value, (counts.get(value) || 0) + 1);
+      }
+      let matched = 0;
+      for (const choice of choices) {
+        const count = counts.get(choice.value) || 0;
+        if (count === 1) matched++;
+        if (count > 1) choice.setAttribute('aria-invalid', 'true');
+        else choice.removeAttribute('aria-invalid');
+        choice.closest('label').querySelector('small').hidden = count <= 1;
+      }
+      pack.querySelector('.count').textContent = `${matched} of ${choices.length} matched`;
+      pack.querySelector('button').disabled = !matched || matched !== counts.size;
+    };
+    pack.addEventListener('change', update);
+    window.addEventListener('pageshow', update);
+    update();
+  }
+
   // Only translate the navigation and the direct text of known controls. Names in
   // menu choices, content, form values and details for screen readers stay intact.
   const preference = `fusenet.language:${base}`;

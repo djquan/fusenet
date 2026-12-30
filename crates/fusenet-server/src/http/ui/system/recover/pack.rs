@@ -12,12 +12,13 @@ use fusenet_tv::release::{Numbering, parse};
 
 pub(super) struct Matches {
     pub rows: Vec<(usize, String)>,
+    pub episodes: Vec<(String, String)>,
     pub matched: usize,
     pub next: Option<usize>,
     pub previous: Option<usize>,
 }
 
-fn numbered(stem: &str, season: u16, show: &str) -> Option<u16> {
+fn numbered(stem: &str, season: u16, show: &str, targets: &[Target]) -> Option<u16> {
     if let Some(release) = parse(stem) {
         let Numbering::Episodes {
             season: found,
@@ -34,7 +35,13 @@ fn numbered(stem: &str, season: u16, show: &str) -> Option<u16> {
                 || fusenet_tv::title::key(&release.show) == fusenet_tv::title::key(show)))
         .then_some(*number);
     }
-    let lower = stem.to_ascii_lowercase();
+    // When the short name includes an episode title, require agreement
+    // between the number and the catalogue title. "02 - Outtakes" is not
+    // enough to offer episode 2.
+    let (short, title) = stem
+        .split_once(" - ")
+        .map_or((stem, None), |(n, t)| (n, Some(t)));
+    let lower = short.to_ascii_lowercase();
     let digits = lower
         .strip_prefix("episode")
         .or_else(|| lower.strip_prefix('e'))
@@ -44,7 +51,19 @@ fn numbered(stem: &str, season: u16, show: &str) -> Option<u16> {
     if !(1..=3).contains(&digits.len()) || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    digits.parse().ok()
+    let number = digits.parse().ok()?;
+    if let Some(title) = title {
+        let key = fusenet_tv::title::key(title);
+        if key.is_empty()
+            || !targets
+                .iter()
+                .filter_map(|t| t.episode.as_ref())
+                .any(|e| e.number == number && fusenet_tv::title::key(&e.title) == key)
+        {
+            return None;
+        }
+    }
+    Some(number)
 }
 
 pub(super) fn matches(from: &Source, targets: &[Target], start: usize) -> Option<Matches> {
@@ -69,12 +88,24 @@ pub(super) fn matches(from: &Source, targets: &[Target], start: usize) -> Option
                 let name = part.as_os_str().to_string_lossy().to_ascii_lowercase();
                 matches!(
                     name.as_str(),
-                    "extras" | "sample" | "samples" | "bonus" | "specials"
-                )
+                    "extras"
+                        | "sample"
+                        | "samples"
+                        | "bonus"
+                        | "specials"
+                        | "trailers"
+                        | "featurettes"
+                ) || matches!(parse(&name).map(|r| r.numbering),
+                    Some(Numbering::Season { season: other }) if other != season)
             }) {
                 return None;
             }
-            numbered(file.path.file_stem()?.to_str()?, season, &first.title)
+            numbered(
+                file.path.file_stem()?.to_str()?,
+                season,
+                &first.title,
+                targets,
+            )
         })
         .collect();
     let start = if start < numbers.len() {
@@ -98,7 +129,20 @@ pub(super) fn matches(from: &Source, targets: &[Target], start: usize) -> Option
         }
         rows.push((index, key));
     }
+    // The release heading already names the show. Keep the episode
+    // number and title visible on a cover screen.
+    let episodes = targets
+        .iter()
+        .filter_map(|target| {
+            let ep = target.episode.as_ref()?;
+            Some((
+                target.key(),
+                format!("S{:02}E{:02} · {}", ep.season, ep.number, ep.title),
+            ))
+        })
+        .collect();
     Some(Matches {
+        episodes,
         rows,
         matched,
         previous: start.checked_sub(PAGE),

@@ -183,7 +183,9 @@ download with no usable video still needs a different release.
 
 For a season pack with several missing episodes, open **Review season pack**.
 Unique numbers such as `01.mkv`, `E02.mkv` and `Episode 03.mp4` suggest episodes
-from that season. Check each suggestion. Choose an episode for an ambiguous
+from that season. A name such as `02 - Diversity Day.mkv` must also match
+the episode title. If two videos have the same assignment, change one before
+you preview the pack. Check each suggestion. Choose an episode for an ambiguous
 file or leave it on **Skip**. Each page offers up to 50 videos and the first
 50 available episodes. **Preview selected** shows the library and each
 destination. Uncheck any you want to leave behind, then choose **Import selected**.

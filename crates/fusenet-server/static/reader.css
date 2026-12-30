@@ -133,7 +133,10 @@
 
 .reader-actions {
   border-top: 1px solid var(--rule);
-  max-height: 16dvh;
+  /* On a short cover screen, reserve a full row for the actions.
+     Let long descriptions scroll independently above them. */
+  flex-shrink: 0;
+  max-height: max(16dvh, calc(max(44px, 2.75rem) + 2 * var(--space-2) + 1px));
   padding-block: var(--space-2);
 }
 .reader-actions:empty { display: none; }

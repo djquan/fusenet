@@ -24,12 +24,12 @@
 {% if let Some(pack) = pick.pack %}
 <form method="post" action="{{ chrome.base }}/system/recover/preview-pack" id="season-pack">
 <input type="hidden" name="csrf" value="{{ chrome.csrf }}"><input type="hidden" name="job" value="{{ pick.job }}">
-<header class="panel-head"><h3>Review season pack</h3><span class="count">{{ pack.matched }} of {{ pack.rows.len() }} matched</span></header>
+<header class="panel-head"><h3>Review season pack</h3><span class="count" role="status">{{ pack.matched }} of {{ pack.rows.len() }} matched</span></header>
 {% for (index, suggested) in pack.rows %}
-<label class="pack-match"><span translate="no">{{ pick.videos[*index] }}</span>
+<label class="pack-match"><span translate="no">{{ pick.videos[*index] }}<small class="field-error" hidden> · Duplicate episode</small></span>
 <select name="assign-{{ index }}" autocomplete="off">
 <option value="">Skip</option>
-{% for (value, name) in pick.targets %}<option value="{{ value }}"{% if value == suggested %} selected{% endif %} translate="no">{{ name }}</option>{% endfor %}
+{% for (value, name) in pack.episodes %}<option value="{{ value }}"{% if value == suggested %} selected{% endif %} translate="no">{{ name }}</option>{% endfor %}
 </select></label>
 {% endfor %}
 <div class="actions"><button class="btn btn--primary" type="submit">Preview selected</button>
