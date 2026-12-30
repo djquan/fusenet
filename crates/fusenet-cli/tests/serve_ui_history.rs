@@ -2220,3 +2220,100 @@ async fn a_download_interrupts_a_pending_sample_and_blocks_a_new_one() {
     assert_eq!(blocked.status, 409);
     assert_eq!(asks(), initial + 1);
 }
+
+#[tokio::test]
+async fn attention_retries_only_the_reviewed_unresolved_failures_of_one_kind() {
+    let stack = history_stack("attention-retry").await;
+    let visit = Visit::of(&stack).await;
+    let mut ids = Vec::new();
+    for n in 1..=6 {
+        ids.push(
+            failed_in(
+                &stack,
+                &format!("Network.{n}"),
+                &format!("network{n}"),
+                "tv",
+            )
+            .await,
+        );
+    }
+    stack.call("mode=pause").await;
+    let db = rusqlite::Connection::open(stack.serve.data_dir().join("fusenet.db")).unwrap();
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    db.execute("UPDATE job SET fail_kind='server_failure',finished=100", [])
+        .unwrap();
+    db.execute(
+        "UPDATE job SET fail_kind='wrong_password' WHERE nzo_id=?1",
+        [&ids[5]],
+    )
+    .unwrap();
+    let html = stack.serve.send(&visit.get("/system/status")).await.text();
+    let path = "/history/bulk/retry-shown";
+    let form = html
+        .split_once(&format!("action=\"{path}\""))
+        .expect("retry this group")
+        .1
+        .split_once("</form>")
+        .unwrap()
+        .0;
+    assert!(form.contains("Retry 5"), "{form}");
+    let shown: Vec<_> = form
+        .split("name=\"occurrence\" value=\"")
+        .skip(1)
+        .map(|s| s.split('"').next().unwrap())
+        .collect();
+    assert_eq!(shown.len(), 5);
+    let send = |rows: &[&str]| {
+        let mut fields = vec![
+            ("csrf", visit.token.as_str()),
+            ("from", "system"),
+            ("cause", "server_failure"),
+        ];
+        fields.extend(rows.iter().map(|row| ("occurrence", *row)));
+        Req::post(path)
+            .cookie(&visit.session)
+            .header("Origin", &format!("http://{}", stack.serve.addr))
+            .form(&fields)
+    };
+    assert_eq!(
+        stack.serve.send(&send(&[shown[0], shown[0]])).await.status,
+        400
+    );
+    assert_eq!(stack.serve.send(&send(&[])).await.status, 400);
+    db.execute(
+        "UPDATE job SET dismissed_failure=finished WHERE nzo_id=?1",
+        [&ids[0]],
+    )
+    .unwrap();
+    db.execute("UPDATE job SET finished=101 WHERE nzo_id=?1", [&ids[1]])
+        .unwrap();
+    db.execute(
+        "UPDATE job SET fail_kind='disk_full' WHERE nzo_id=?1",
+        [&ids[2]],
+    )
+    .unwrap();
+    db.execute("UPDATE job SET archived=1 WHERE nzo_id=?1", [&ids[3]])
+        .unwrap();
+    let mut changed = shown.clone();
+    let password = format!("{}:100", ids[5]);
+    changed.push(&password);
+    let response = stack.serve.send(&send(&changed)).await;
+    assert_eq!(response.status, 303, "{}", response.text());
+    assert_eq!(response.header("location"), Some("/system/status#health"));
+    assert_eq!(stack.serve.send(&send(&changed)).await.status, 303);
+    let queue = stack.call("mode=queue").await;
+    let names: Vec<_> = queue
+        .get("queue")
+        .get("slots")
+        .arr()
+        .iter()
+        .map(|slot| slot.get("filename").str())
+        .collect();
+    assert_eq!(names, ["Network.5"]);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM job WHERE outcome='failed'", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        5
+    );
+}
