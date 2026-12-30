@@ -335,7 +335,7 @@ impl World {
             .unwrap();
     }
 
-    fn count(&self, table: &str) -> i64 {
+    pub(crate) fn count(&self, table: &str) -> i64 {
         self.db()
             .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
                 row.get(0)
