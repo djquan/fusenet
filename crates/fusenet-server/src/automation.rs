@@ -106,7 +106,12 @@ impl Policy {
     pub fn summary(&self) -> String {
         let mut parts = Vec::new();
         if self.paused {
-            parts.push("Scheduled pause".into());
+            let reason = if self.zone.available() {
+                "Scheduled pause"
+            } else {
+                "Paused · Time zone unavailable"
+            };
+            parts.push(reason.into());
         }
         if self.quota {
             parts.push("Download quota reached".into());

@@ -248,10 +248,10 @@ impl Schedule {
         };
         let cutoff = today.at(minute);
         now >= cutoff
-            && self
-                .last
-                .as_ref()
-                .is_none_or(|last| last.started < cutoff.secs())
+            && self.last.as_ref().is_none_or(|last| {
+                // A report dated tomorrow after a clock correction cannot cover today.
+                last.started < cutoff.secs() || last.started >= today.at(24 * 60).secs()
+            })
     }
 }
 
