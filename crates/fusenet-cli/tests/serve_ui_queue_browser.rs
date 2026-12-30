@@ -1861,6 +1861,28 @@ async fn queue_status_follows_live_changes_and_filters_picks_on_the_cover_screen
             .await,
         "2 of 3 jobs"
     );
+    open_queue(&browser, &stack, "?category=*&search=quay&status=paused").await;
+    browser.click("#pick-all").await;
+    browser.click("#queue-status > summary").await;
+    assert_eq!(
+        browser
+            .eval("!!document.querySelector('#queue-status [data-clear-filters]:not([hidden])')")
+            .await,
+        true
+    );
+    browser.click("#queue-status [data-clear-filters]").await;
+    assert_eq!(
+        browser.eval(r"(() => {
+            const menu = document.querySelector('#queue-status');
+            return [location.search, document.querySelector('#queue-search').value,
+                    document.querySelector('#queue-cat').value, document.querySelector('#queue-count').textContent,
+                    menu.open, document.activeElement === menu.querySelector('summary'),
+                    menu.querySelector('[data-clear-filters]').hidden,
+                    document.querySelectorAll('#queue > li:not([hidden])').length,
+                    [...document.querySelectorAll('#queue .pick:checked')].map(box => box.closest('li').id)];
+        })()").await,
+        json!(["", "", "", "3 jobs", false, true, true, 3, [format!("job-{first}")]])
+    );
     browser.assert_clean("queue state").await;
 }
 
