@@ -701,7 +701,7 @@ async fn an_older_backup_still_blocks_unfinished_moves_and_changes_after_preview
 }
 
 #[tokio::test]
-async fn restore_refuses_a_queue_or_pause_that_the_server_cannot_load() {
+async fn restore_refuses_a_queue_pause_or_schedule_that_the_server_cannot_load() {
     let stack = stack("restore-queue-check", true, "").await;
     let user = Visit::of(&stack).await;
     let job = stack.add("Queued").await;
@@ -718,6 +718,9 @@ async fn restore_refuses_a_queue_or_pause_that_the_server_cannot_load() {
         for edit in [
             "UPDATE job SET source_name=NULL WHERE source='upload'",
             "INSERT OR REPLACE INTO meta(key, value) VALUES ('pause_reasons', x'ff')",
+            "INSERT OR REPLACE INTO meta(key, value) VALUES ('automation', x'ff')",
+            r#"INSERT OR REPLACE INTO meta(key, value) VALUES ('automation',
+                CAST('{"windows":[],"period":"month","quota":"","providers":{},"backup":"02:30","keep":366}' AS BLOB))"#,
         ] {
             let db = rusqlite::Connection::open(&path).unwrap();
             assert_eq!(db.execute(edit, []).unwrap(), 1);
