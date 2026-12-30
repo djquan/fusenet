@@ -53,7 +53,11 @@ const QUEUE_DOM: &str = "JSON.stringify({
   svgs: document.querySelectorAll('svg:not(#nav > a > svg.nav-icon)').length,
   scripts: Array.from(document.scripts).filter((s) => !s.src).length,
   handlers: Array.from(document.querySelectorAll('*')).filter((e) => e.hasAttribute('onerror') || e.hasAttribute('onload')).length,
-  foreign: Array.from(document.querySelectorAll('#queue *')).map((e) => e.tagName).filter((t) => !['LI', 'DIV', 'SPAN', 'PROGRESS', 'B', 'DETAILS', 'SUMMARY', 'BUTTON', 'P', 'INPUT', 'WBR'].includes(t)),
+  picks: Array.from(document.querySelectorAll('#queue > li > label.job-pick > input.pick[data-pick]'), e => e.getAttribute('aria-label')),
+  foreign: Array.from(document.querySelectorAll('#queue *'))
+    .filter(e => !(e.matches('#queue > li > label.job-pick') && e.childNodes.length === 1 &&
+      e.firstChild.matches?.('input.pick[type=checkbox][data-pick]')))
+    .map((e) => e.tagName).filter((t) => !['LI', 'DIV', 'SPAN', 'PROGRESS', 'B', 'DETAILS', 'SUMMARY', 'BUTTON', 'P', 'INPUT', 'WBR'].includes(t)),
   xss: window.__xss ?? null,
 })";
 
@@ -80,6 +84,13 @@ fn assert_text_only(dom: &Value, what: &str) {
     assert_eq!(dom["svgs"], 0, "{what}: {dom}");
     assert_eq!(dom["scripts"], 0, "{what}: an inline script: {dom}");
     assert_eq!(dom["handlers"], 0, "{what}: {dom}");
+    if let Some(picks) = dom.get("picks") {
+        let labels: Vec<_> = names(dom)
+            .iter()
+            .map(|name| format!("Select {name}"))
+            .collect();
+        assert_eq!(*picks, json!(labels), "{what}: checkbox names");
+    }
     assert_eq!(dom["foreign"], json!([]), "{what}: {dom}");
     assert_eq!(dom["xss"], Value::Null, "{what}: a name ran as code: {dom}");
 }
