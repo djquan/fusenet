@@ -4,8 +4,16 @@
 
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::net::SocketAddr;
+
 use super::sab::{added, api, nzb, slot, upload};
-use super::serve::{Opts, Resp, Serve};
+use super::serve::{Opts, Req, Resp, Serve, send};
+
+/// The 32 edits need every slot for an address. The startup ping from
+/// 127.0.0.1 may still hold its slot after the client has seen EOF.
+pub async fn concurrent_edit(addr: SocketAddr, path: String) -> Resp {
+    send(addr, Some([127, 0, 0, 2].into()), &Req::get(&path)).await
+}
 
 pub const HEADER: &str = "# my notes, kept\n";
 

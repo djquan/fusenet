@@ -263,6 +263,7 @@ pub struct Snapshot {
     /// The secrets of each `[[notify]]` by its name and their keys (`user_key`), wherever their
     /// sources put them. One whose source gives nothing has none.
     pub notify_secrets: BTreeMap<(String, &'static str), Secret>,
+    pub(crate) subscriptions: BTreeMap<String, crate::store::NoticeSubscription>,
     /// Each `[[server]]`'s password by its position in the file, wherever its source puts it. A
     /// server with no password, or one whose source gives nothing, has none. A test of a server
     /// with a masked password reads it through [`Snapshot::kept`].
@@ -341,6 +342,21 @@ impl Snapshot {
                 Some(((to.name.clone(), key), secret))
             })
             .collect();
+        let subscriptions = settings
+            .notify
+            .iter()
+            .filter(|to| to.enabled)
+            .map(|to| {
+                let recipient = crate::notify::transport::recipient(&settings, &notify_secrets, to);
+                (
+                    to.name.clone(),
+                    crate::store::NoticeSubscription {
+                        kinds: to.events.clone(),
+                        recipient,
+                    },
+                )
+            })
+            .collect();
         let server_passwords = settings
             .servers
             .iter()
@@ -365,6 +381,7 @@ impl Snapshot {
             app_inputs,
             movies_key,
             notify_secrets,
+            subscriptions,
             server_passwords,
             credentials: digest.finalize().into(),
             generation: 0,
@@ -664,7 +681,10 @@ impl Live {
 
     /// Takes `file` as the settings. On an error the old settings stay.
     pub fn apply(&self, file: &ConfigFile) -> Result<Applied, ConfigError> {
-        let mut next = Snapshot::read(file)?;
+        Ok(self.install(file, Snapshot::read(file)?))
+    }
+
+    pub(crate) fn install(&self, file: &ConfigFile, mut next: Snapshot) -> Applied {
         next.generation = self.applies.fetch_add(1, Ordering::AcqRel) + 1;
         let generation = next.generation;
         let next = Arc::new(next);
@@ -687,12 +707,12 @@ impl Live {
         if !engine_started && let Some(engine) = self.engine.get() {
             self.follow(file, &engine, generation);
         }
-        Ok(Applied {
+        Applied {
             credentials_changed: previous.credentials != next.credentials,
             engine_started,
             keys: KeysChanged::between(&previous.keys, &next.keys),
             apps: previous.app_inputs != next.app_inputs,
-        })
+        }
     }
 
     /// Builds the engine into the slot when it is empty and the file has an enabled server.

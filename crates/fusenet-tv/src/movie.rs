@@ -156,6 +156,18 @@ pub fn choose_listed(
     is_out: impl Fn(usize) -> bool,
     now: i64,
 ) -> Option<Pick> {
+    choose_listed_with_history(movie, held, listed, is_out, now, |_| 0)
+}
+
+/// Like [`choose_listed`], with a local track record to break ties before posting date.
+pub fn choose_listed_with_history(
+    movie: &Wanted,
+    held: Option<&Held>,
+    listed: &[Listed<'_>],
+    is_out: impl Fn(usize) -> bool,
+    now: i64,
+    history: impl Fn(&Offer) -> i8,
+) -> Option<Pick> {
     let keys = movie.keys();
     listed
         .iter()
@@ -168,7 +180,8 @@ pub fn choose_listed(
                 movie
                     .wish
                     .offer_rank(*picture, *format)
-                    .for_offer(listed.offer, 1),
+                    .for_offer(listed.offer, 1)
+                    .with_history(history(listed.offer)),
                 listed.index,
             )
         })
@@ -602,10 +615,7 @@ pub(crate) fn edition_labels(name: &str) -> Option<&str> {
     let rest = without_group(name);
     let (prefix, _) = rest.split_once(&release.title)?;
     let labels = rest.get(prefix.len() + start..)?;
-    Some(match labels.rsplit_once('-') {
-        Some((before, group)) if group.chars().all(char::is_alphanumeric) => before,
-        _ => labels,
-    })
+    Some(crate::release::without_group_tag(labels))
 }
 
 /// `name` without the `[Group]` or the address of a site that begins it.

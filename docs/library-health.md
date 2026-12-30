@@ -17,11 +17,29 @@ Select an issue type to filter the results. Each page shows up to 50 findings.
 | Possible duplicate | Two videos in a series folder match the same episode, or a movie folder has multiple videos. Compare both paths. Extras and alternate cuts can be intentional. |
 | Unrecognized | No movie or episode owns the video. A file directly under a root needs a title folder before you can import it. |
 | Quality mismatch | The filename and record disagree on a known resolution or source, or the known resolution falls below the target. Check the media details on the title page. |
-| Broken import | An import has failed and awaits another attempt, or a download contained no matching video and the title still lacks a file. Open the title to review its downloads and search options. |
+| Broken import | An import has failed and awaits another attempt, or a download contained no matching video and the title still lacks a file. For a completed download with unfiled videos, [import a video by hand](library-and-automation.md#file-a-completed-download-by-hand) from **Needs attention**. Open the title to review its downloads and search options. |
 
 When two categories share a root, each check skips the other catalogue’s title folders. A nested library has its own check.
 A multi-episode file counts once. The check uses existing episode assignments before it considers the filename.
 It does not decode video, compare file contents or assume that two editions can replace one another.
+
+## Schedule a daily check
+
+In **System → Library health**, expand **Daily check**. Choose a time in UTC and save.
+The check is off until you choose a time. If today's time has passed, Fusenet runs the check
+when you save or when the server next starts that day. A restart keeps a completed check.
+
+The daily check reads all configured roots in turn with the same limits as **Check files**.
+**Last check** shows the time and counts for each folder. **Needs attention** links here if
+the check found an issue, an incomplete scan or an unavailable root. Destinations subscribed
+to **Needs attention** get an alert when the summary changes. Repeated checks with
+the same counts stay quiet. A delayed alert includes only the latest unresolved summary,
+without filenames.
+
+Choose **Review files** to read the current findings for a folder. After a repair, use
+**Check all again** to refresh the summary. A manual folder view leaves the last daily report
+alone. **Turn off** cancels future checks and removes the summary. An inspection already
+reading a folder may finish, but its result cannot turn checks back on.
 
 ## Review a repair
 

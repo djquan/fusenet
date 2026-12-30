@@ -217,7 +217,22 @@ The Release rules panel on a show or movie sets an upgrade window of 1 to 90 day
 
 ### Saved profiles
 
-After saving a show's or movie's release rules, open **Saved profiles** and enter a name. **Save current profile** copies its resolution, upgrade setting, window, delay, size limits and custom formats. Use **Apply profile** on another title to copy the saved settings. Later edits to either title and deletion of the saved profile leave other copies unchanged. Names must be unique and at most 64 characters. You can save up to 128 profiles.
+After saving a show's or movie's release rules, open **Saved profiles** and enter a name. **Save current profile** copies its resolution, upgrade setting, window, delay, size limits, quality preferences and custom formats. Use **Apply profile** on another title to copy the saved settings. Later edits to either title and deletion of the saved profile leave other copies unchanged. Names must be unique and at most 64 characters. You can save up to 128 profiles.
+
+### Quality preferences and history
+
+The profile can prefer a codec, dynamic range, audio format and language.
+Each matching field adds five points once. The name parser keeps compound
+audio tags such as `E-AC-3`. A trailing `-FRENCH` could be a release group,
+so the parser needs a separate language tag to award language points.
+**Prefer smaller releases** breaks format ties with known sizes first.
+The [profile preview](../../docs/library-and-automation.md#preview-quality-preferences)
+uses the same scoring rules as automatic searches.
+
+The server can supply a [download history](../../docs/provider-insights.md#break-release-ties-with-download-history)
+score when ranking otherwise equal offers. `release::group` excludes
+ambiguous suffixes such as language and format tags from group statistics.
+Explicit `group:` rules still match the requested suffix directly.
 
 ### Custom formats
 

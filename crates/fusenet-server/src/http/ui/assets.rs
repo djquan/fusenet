@@ -49,7 +49,12 @@ const SOURCES: [Source; 5] = [
         stem: "app",
         extension: "css",
         kind: "text/css; charset=utf-8",
-        bytes: include_bytes!("../../../static/app.css"),
+        bytes: concat!(
+            include_str!("../../../static/app.css"),
+            "\n",
+            include_str!("../../../static/reader.css")
+        )
+        .as_bytes(),
     },
     Source {
         file: File::Htmx,
@@ -70,7 +75,12 @@ const SOURCES: [Source; 5] = [
         stem: "app",
         extension: "js",
         kind: "text/javascript; charset=utf-8",
-        bytes: include_bytes!("../../../static/app.js"),
+        bytes: concat!(
+            include_str!("../../../static/app.js"),
+            "\n",
+            include_str!("../../../static/reader.js")
+        )
+        .as_bytes(),
     },
     Source {
         file: File::Icon,

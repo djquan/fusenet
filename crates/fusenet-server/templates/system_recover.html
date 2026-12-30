@@ -1,0 +1,93 @@
+{% extends "app.html" %}
+{% block title %}Manual import - System - fusenet{% endblock %}
+{% block content %}
+<header class="panel-head"><h1>Manual import</h1>
+<a href="{{ chrome.base }}/system/status#health">Needs attention</a></header>
+{% match view %}
+{% when View::Jobs with (jobs) %}
+<section class="panel">
+<header class="panel-head"><h2>Unfiled downloads</h2><span class="count">{{ jobs.rows.len() }}</span></header>
+<ul class="notices">
+{% for (job, name) in jobs.rows %}
+<li class="alert"><span translate="no" class="root-path">{{ name }}</span>
+<a class="btn" href="{{ chrome.base }}/system/recover?job={{ job }}">Import manually<span class="sr-only"> {{ name }}</span></a></li>
+{% endfor %}
+</ul>
+{% if jobs.page > 1 || jobs.more %}<nav class="pager" aria-label="Unfiled downloads">
+{% if jobs.page > 1 %}<a href="?page={{ jobs.page - 1 }}">Newer</a>{% endif %}
+<span>Page {{ jobs.page }}</span>
+{% if jobs.more %}<a href="?page={{ jobs.page + 1 }}">Older</a>{% endif %}</nav>{% endif %}
+</section>
+{% when View::Pick with (pick) %}
+<section class="panel">
+<header class="panel-head"><h2 class="root-path" translate="no">{{ pick.release }}</h2></header>
+<form method="get" action="{{ chrome.base }}/system/recover">
+<input type="hidden" name="job" value="{{ pick.job }}">
+<div class="fields window">
+<label>Video<select id="recover-video" name="video" translate="no">
+{% for video in pick.videos %}<option value="{{ loop.index0 }}"{% if loop.index0 == pick.selected %} selected{% endif %}>{{ video }}</option>{% endfor %}
+</select></label>
+{% if !pick.targets.is_empty() %}
+<label>Movie or episode<select id="recover-target" name="target" translate="no" required>
+{% if pick.targets.len() > 1 %}<option value="">Choose a title</option>{% endif %}
+{% for (value, name) in pick.targets %}<option value="{{ value }}">{{ name }}</option>{% endfor %}
+</select></label>
+{% else %}<span class="hint">Matches · 0</span>{% endif %}
+</div>
+<details class="schedule-more"{% if pick.search.is_some() || pick.targets.is_empty() %} open{% endif %}>
+<summary>Find another title</summary>
+<div class="actions">
+<div class="field"><label for="recover-query">Title or episode number</label>
+<input type="search" id="recover-query" name="q" maxlength="150" placeholder="S01E02"{% if let Some(q) = pick.search %} value="{{ q }}"{% endif %}></div>
+<button class="btn" type="submit" name="find" value="1" formnovalidate>Find</button>
+{% if pick.search.is_some() %}<input type="hidden" name="search" value="1"><a class="btn btn--quiet" href="?job={{ pick.job }}">Reset</a>{% endif %}
+</div>
+</details>
+{% if pick.page > 1 || pick.more %}<nav class="pager" aria-label="Matches">
+{% if pick.page > 1 %}<button type="submit" name="page" value="{{ pick.page - 1 }}" class="btn" formnovalidate>Previous</button>{% endif %}
+<span>Page {{ pick.page }}</span>
+{% if pick.more %}<button type="submit" name="page" value="{{ pick.page + 1 }}" class="btn" formnovalidate>Next</button>{% endif %}</nav>{% endif %}
+{% if !pick.targets.is_empty() %}<div class="actions"><button class="btn btn--primary" type="submit" id="preview-import">Preview import</button></div>{% endif %}
+</form>
+</section>
+<form class="actions" method="post" action="{{ chrome.base }}/system/recover/dismiss">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}"><input type="hidden" name="job" value="{{ pick.job }}">
+<button class="btn btn--quiet" type="submit">Dismiss alert</button><span class="hint">Files stay in place</span>
+</form>
+{% when View::Preview with (preview) %}
+<section class="panel">
+<header class="panel-head"><h2 class="root-path" translate="no">{{ preview.destination }}</h2></header>
+<dl class="facts">
+<div><dt>Video</dt><dd class="root-path" translate="no">{{ preview.video }}</dd></div>
+<div><dt>Library</dt><dd class="root-path" translate="no">{{ preview.root }}</dd></div>
+<div><dt>Move to</dt><dd class="root-path" translate="no" id="recover-path">{{ preview.path }}</dd></div>
+</dl>
+<form class="actions" method="post" action="{{ chrome.base }}/system/recover">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}"><input type="hidden" name="job" value="{{ preview.job }}">
+<input type="hidden" name="video" value="{{ preview.request.video }}"><input type="hidden" name="target" value="{{ preview.request.target }}">
+<input type="hidden" name="check" value="{{ preview.request.check }}">
+<button class="btn btn--primary" type="submit" id="confirm-import">Move into library</button>
+<a class="btn" href="?job={{ preview.job }}&amp;video={{ preview.request.video }}">Change selection</a>
+</form>
+</section>
+{% when View::Pending with (pending) %}
+<section class="panel">
+<h2 role="status">Import pending</h2>
+<dl class="facts">
+<div><dt>Library</dt><dd class="root-path" translate="no">{{ pending.root }}</dd></div>
+<div><dt>Confirmed path</dt><dd class="root-path" translate="no">{{ pending.path }}</dd></div>
+</dl>
+<a class="btn" href="{{ chrome.base }}/history?job={{ pending.job }}#job-{{ pending.job }}">Job details</a>
+</section>
+<form class="actions" method="post" action="{{ chrome.base }}/system/recover/dismiss">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}"><input type="hidden" name="job" value="{{ pending.job }}">
+<input type="hidden" name="check" value="{{ pending.check }}">
+<button class="btn btn--quiet" type="submit">Stop recovery</button><span class="hint">Files stay in place</span>
+</form>
+{% when View::Changed with (id) %}
+<section class="panel">
+<h2 role="alert">Video or destination unavailable</h2>
+{% if let Some(job) = id %}<a class="btn" href="?job={{ job }}">Review download</a>{% endif %}
+</section>
+{% endmatch %}
+{% endblock %}

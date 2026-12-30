@@ -14,6 +14,14 @@
 <div class="fields">{% for f in card.fields %}{% call m::field(f) %}{% endcall %}{% endfor %}
 <fieldset class="field notify-kinds"><legend>Send</legend>{% for f in card.kinds %}<label for="{{ f.id }}"><input id="{{ f.id }}" type="checkbox" name="{{ f.name }}" value="on"{% if f.checked %} checked{% endif %}> {{ f.label }}</label>{% endfor %}</fieldset>
 </div>
+<details class="delivery schedule-more"{% if !card.errors.is_empty() || !card.quiet_start.is_empty() || !card.digest_at.is_empty() %} open{% endif %}>
+<summary>Delivery times · UTC</summary>
+<div class="fields window">
+<label>Quiet from<input type="time" name="quiet_start" id="{{ card.prefix }}-quiet_start" value="{{ card.quiet_start }}"></label>
+<label>Quiet until<input type="time" name="quiet_end" id="{{ card.prefix }}-quiet_end" value="{{ card.quiet_end }}"></label>
+<label>{{ card.daily }}<input type="time" name="digest_at" id="{{ card.prefix }}-digest_at" value="{{ card.digest_at }}"></label>
+</div>
+</details>
 <p class="actions">{% if card.changed %}<button class="btn btn--primary" type="submit" name="reload_first" value="1">Reload the file and save my change</button> {% endif %}<button class="btn btn--primary" type="submit"{% if card.is_new() %} data-busy="Adding…">Add{% else %} data-busy="Saving…">Save{% endif %}</button>
 <button class="btn" type="submit" formaction="{{ card.action("test") }}" hx-post="{{ card.action("test") }}" hx-target="#test-{{ card.anchor }}" hx-swap="innerHTML" data-busy="Sending…">Send a test</button>
 {%- if !card.is_new() %}
@@ -39,6 +47,18 @@
 </details>
 {% let toggle = card.toggle() %}<form class="inline" method="post" action="{{ toggle }}" hx-post="{{ toggle }}" hx-target="#{{ card.anchor }}" hx-swap="outerHTML"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="was" value="{{ card.was }}"><button class="btn btn--quiet" type="submit" data-act="toggle">{% if card.enabled %}Turn off{% else %}Turn on{% endif %}<span class="sr-only"> {{ card.was }}</span></button></form>
 </div>
+{% if card.enabled %}
+<form class="steps actions" method="post" action="{{ card.action("snooze") }}" hx-post="{{ card.action("snooze") }}" hx-target="#{{ card.anchor }}" hx-swap="outerHTML">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="was" value="{{ card.was }}">
+{% if let Some(until) = card.snoozed %}
+<span>Snoozed until <time datetime="{{ until.iso }}" data-ts="{{ until.secs }}">{{ until.iso }}</time></span>
+<button class="btn" type="submit" data-act="resume" name="hours" value="0">Resume<span class="sr-only"> {{ card.was }}</span></button>
+{% else %}
+<select name="hours" aria-label="Snooze duration for {{ card.was }}"><option value="1">1 hour</option><option value="8">8 hours</option><option value="24">24 hours</option></select>
+<button class="btn btn--quiet" type="submit" data-act="snooze">Snooze<span class="sr-only"> {{ card.was }}</span></button>
+{% endif %}
+</form>
+{% endif %}
 {%- if !card.open %}{% if let Some(tested) = card.tested %}
 <div class="item-result test-result" role="status">{% include "settings_notifications_test.html" %}</div>
 {%- endif %}{% endif %}

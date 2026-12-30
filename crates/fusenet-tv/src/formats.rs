@@ -1,6 +1,7 @@
 //! Per-title custom formats. Each line requires, rejects or scores one of several phrases.
 
 use crate::choose::{Offer, ResolutionFilter};
+use crate::preferences::Preferences;
 use std::fmt;
 use std::sync::Arc;
 
@@ -23,6 +24,7 @@ pub struct Rules {
     largest: u32,
     minimum: i32,
     cutoff: Option<i32>,
+    preferences: Preferences,
     text: String,
     lines: Vec<Line>,
 }
@@ -70,6 +72,7 @@ pub static DEFAULT: Rules = Rules {
     largest: 0,
     minimum: 0,
     cutoff: None,
+    preferences: Preferences::EMPTY,
     text: String::new(),
     lines: Vec::new(),
 };
@@ -130,6 +133,7 @@ impl Rules {
             largest,
             minimum,
             cutoff: None,
+            preferences: Preferences::default(),
             text,
             lines,
         })
@@ -149,6 +153,12 @@ impl Rules {
             }
             None => (None, score),
         };
+        // Keep the window and optional |@ cutoff prefixes readable by the
+        // scheduler. The last field is still the untouched custom rule text.
+        let (minimum, preferences) = match minimum.split_once('~') {
+            Some((value, prefs)) => (value, Preferences::parse(prefs)?),
+            None => (minimum, Preferences::default()),
+        };
         Some(
             Self::read(
                 days,
@@ -158,7 +168,8 @@ impl Rules {
                 minimum.parse().ok()?,
                 values.next()?,
             )?
-            .with_score_cutoff(cutoff),
+            .with_score_cutoff(cutoff)
+            .with_preferences(preferences),
         )
     }
 
@@ -191,6 +202,17 @@ impl Rules {
     pub fn with_score_cutoff(mut self, cutoff: Option<i32>) -> Self {
         self.cutoff = cutoff;
         self
+    }
+
+    /// Set the release-name preferences without rewriting custom rules.
+    pub fn with_preferences(mut self, preferences: Preferences) -> Self {
+        self.preferences = preferences;
+        self
+    }
+
+    /// The release-name and storage preferences.
+    pub fn preferences(&self) -> Preferences {
+        self.preferences
     }
 
     /// The stored release is scored under today's weights. It may predate today's
@@ -234,7 +256,13 @@ impl Rules {
         {
             return Err(Refusal::Size);
         }
-        let (score, refusal) = self.evaluate(&offer.title);
+        self.score_name(&offer.title)
+    }
+
+    /// Apply only rules that can be checked from a release name, without
+    /// assuming a post time or equating archive size with video file size.
+    pub fn score_name(&self, title: &str) -> Result<i32, Refusal> {
+        let (score, refusal) = self.evaluate(title);
         refusal.map_or(Ok(score), Err)
     }
 
@@ -245,7 +273,7 @@ impl Rules {
     /// Weighted rules that contributed to this title's score, in their original order.
     pub fn contributions(&self, title: &str) -> Vec<&str> {
         let lines: Vec<_> = self.text.lines().collect();
-        let mut matched = Vec::new();
+        let mut matched: Vec<_> = self.preferences.matches(title).collect();
         self.evaluate_with(title, |index| {
             if let Some(&line) = lines.get(index) {
                 matched.push(line);
@@ -262,7 +290,7 @@ impl Rules {
         };
         let mut refusal = None;
         let editions = std::cell::OnceCell::new();
-        let mut score = 0;
+        let mut score = self.preferences.matches(title).map(|_| 5).sum::<i32>();
         for (index, line) in self.lines.iter().enumerate() {
             let matches = line
                 .terms
@@ -289,16 +317,17 @@ impl Rules {
     }
 
     pub(crate) fn permits_dub(&self, title: &str) -> bool {
-        self.lines.iter().any(|line| {
-            matches!(line.action, Action::Require | Action::Score(1..))
-                && line.terms.iter().any(|term| match term {
-                    Term::Phrase(word) => {
-                        crate::movie::LANGUAGES.contains(&word.trim())
-                            && phrase(title).contains(word)
-                    }
-                    Term::Group(_) | Term::Edition(_) => false,
-                })
-        })
+        self.preferences.permits_dub(title)
+            || self.lines.iter().any(|line| {
+                matches!(line.action, Action::Require | Action::Score(1..))
+                    && line.terms.iter().any(|term| match term {
+                        Term::Phrase(word) => {
+                            crate::movie::LANGUAGES.contains(&word.trim())
+                                && phrase(title).contains(word)
+                        }
+                        Term::Group(_) | Term::Edition(_) => false,
+                    })
+            })
     }
 }
 
@@ -312,7 +341,11 @@ impl fmt::Display for Rules {
         if let Some(cutoff) = self.cutoff {
             write!(f, "@{cutoff}:")?;
         }
-        write!(f, "{}|{}", self.minimum, self.text)
+        write!(f, "{}", self.minimum)?;
+        if self.preferences != Preferences::default() {
+            write!(f, "~{}", self.preferences)?;
+        }
+        write!(f, "|{}", self.text)
     }
 }
 

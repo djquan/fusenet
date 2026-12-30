@@ -356,6 +356,7 @@ pub struct FormView {
 #[derive(Template)]
 #[template(path = "search.html")]
 pub struct Page<'a> {
+    pub titles: Option<&'a super::titles::Titles>,
     pub compare: Option<Whose>,
     pub chrome: &'a Chrome,
     pub form: &'a FormView,
@@ -499,6 +500,7 @@ mod tests {
         crate::http::pages::render(&Page {
             chrome: &chrome(),
             compare: None,
+            titles: None,
             form: &form,
             into: &[],
             outcome: &outcome,

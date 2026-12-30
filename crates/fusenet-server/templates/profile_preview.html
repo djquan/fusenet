@@ -1,0 +1,13 @@
+<div class="profile-impact">
+<h3>{{ current }} → {{ proposed }}</h3>
+{% if !preferences.is_empty() %}<div class="impact-tags">{% for label in preferences %}<span class="chip">{{ label }}</span>{% endfor %}</div>{% endif %}
+<div class="impact-count"><span>{{ files }} {% if files == 1 %}file{% else %}files{% endif %}</span><span>Upgrade searches <b>{{ sought }} → {{ would_seek }}</b></span></div>
+{% if !rows.is_empty() %}
+<ul>
+{% for file in rows %}<li><span>{{ file.label }}</span><span>{{ file.from }}{% if file.from != file.to %} → <b>{{ file.to }}</b>{% endif %}</span>{% if let Some(scores) = file.scores %}<span>Score {{ scores }}</span>{% endif %}</li>
+{% endfor %}</ul>
+{% if rows.len() < files %}<span class="count">{{ rows.len() }} of {{ files }}</span>{% endif %}
+{% endif %}
+{% if !names.is_empty() %}<h4>Release name scores</h4>
+<ul>{% for name in names %}<li><span translate="no">{{ name.title }}</span><b>{{ name.scores }}</b></li>{% endfor %}</ul>
+{% endif %}</div>

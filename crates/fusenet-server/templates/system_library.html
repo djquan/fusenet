@@ -15,6 +15,45 @@
 </div>
 {% endfor %}</details>
 </section>
+<section class="panel" id="daily">
+<details class="schedule-more"{% if !schedule.at.is_empty() && selected.is_none() %} open{% endif %}>
+<summary>Daily check · {% if schedule.at.is_empty() %}Off{% else %}{{ schedule.at }} UTC{% endif %}</summary>
+<form class="actions" method="post" action="{{ chrome.base }}/system/library/schedule">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+<label class="field">Time · UTC<input type="time" name="at" value="{{ schedule.at }}"></label>
+<button class="btn btn--primary" type="submit">Save</button>
+{% if !schedule.at.is_empty() %}<button class="btn" type="submit" name="disable" value="yes" formnovalidate>Turn off</button>{% endif %}
+</form>
+</details>
+<div id="last-check"{% if pending %} hx-get="{{ chrome.base }}/system/library" hx-trigger="load delay:3s" hx-select="#last-check" hx-swap="outerHTML"{% endif %}>
+{% if pending %}<div role="status">Checking…</div>{% endif %}
+{% if let Some(stamp) = last %}
+<header class="panel-head"><h3>Last check</h3>
+<time datetime="{{ stamp.iso }}" data-ts="{{ stamp.secs }}">{{ stamp.iso }}</time>
+{% if !pending %}<form method="post" action="{{ chrome.base }}/system/library/recheck">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+<button class="btn" type="submit">Check all again</button>
+</form>{% endif %}</header>
+{% for location in locations %}
+{% if let Some(result) = self.result(location) %}
+<div class="actions library-root">
+<div class="root-path">
+<strong>{{ location.label() }}</strong> · {{ location.library.root().display() }}
+{% if result.unavailable %}<div>Library unavailable</div>{% else %}
+<div>Videos checked · {{ result.checked }} · Issues · {{ result.issues }}</div>
+{% if result.partial %}<div>Incomplete scan</div>{% endif %}
+{% if result.missing > 0 %}<div>Missing · {{ result.missing }}</div>{% endif %}
+{% if result.duplicates > 0 %}<div>Possible duplicates · {{ result.duplicates }}</div>{% endif %}
+{% if result.imports > 0 %}<div>Broken imports · {{ result.imports }}</div>{% endif %}
+{% endif %}
+</div>
+<a class="btn" href="{{ chrome.base }}/system/library{{ location.query() }}#check">Review files<span class="sr-only"> in {{ location.library.root().display() }}</span></a>
+</div>
+{% endif %}
+{% endfor %}
+{% endif %}
+</div>
+</section>
 {% if let Some(root) = selected %}
 <section class="panel" id="check">
 <header class="panel-head"><h2>{{ root.label() }}</h2>

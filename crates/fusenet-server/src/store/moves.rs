@@ -77,6 +77,9 @@ pub(super) fn retry_each(
     let mut made = Vec::with_capacity(jobs.len());
     let mut due = now.secs();
     for (old, new) in jobs {
+        if super::manual::reserved(conn, old)? {
+            continue;
+        }
         let (row, mut fresh) = match retried(conn, old, new.clone(), now) {
             Ok(rows) => rows,
             Err(StoreError::NoSuchJob(_) | StoreError::JobMoved { .. }) => continue,
@@ -362,11 +365,18 @@ pub(super) fn delete_history(
     how: Removal,
 ) -> Result<Vec<Removed>, StoreError> {
     let mut gone = Vec::new();
+    // History owns the confirmation. A cascade between publication and
+    // the catalogue commit would lose the only record of the move.
+    let mut held =
+        conn.prepare("SELECT 1 FROM manual_import WHERE nzo_id=?1 AND pending IS NOT NULL")?;
     for id in ids {
         let Some(row) = job::by_nzo_id(conn, id)? else {
             continue;
         };
-        if !row.is_finished() || (how == Removal::Archive && row.archived) {
+        if !row.is_finished()
+            || (how == Removal::Archive && row.archived)
+            || held.exists([id.as_str()])?
+        {
             continue;
         }
         match how {
@@ -385,6 +395,37 @@ pub(super) fn delete_history(
 mod tests {
     use super::*;
     use crate::store::testing::{job_scans, with_history};
+
+    #[test]
+    fn history_delete_and_retention_keep_only_pending_manual_imports() {
+        let (conn, _dir) = with_history(5);
+        let job = |n| NzoId::parse(&format!("SABnzbd_nzo_{n:08}")).unwrap();
+        conn.execute_batch("INSERT INTO manual_import(nzo_id,videos,pending)
+            SELECT nzo_id,'[]',CASE WHEN id=1 THEN json_object('request',json_object('target','movie-1')) END
+            FROM job WHERE id<=3").unwrap();
+        let removed = delete_history(&conn, &[job(1), job(2)], Removal::Delete).unwrap();
+        assert_eq!(removed.len(), 1);
+        assert_eq!(removed[0].row.nzo_id, job(2));
+        let retired = retain(
+            &conn,
+            HistoryRetention::Number(1),
+            Timestamp::from_secs(2_000_000_000),
+        )
+        .unwrap();
+        assert_eq!(
+            retired.iter().map(|r| &r.row.nzo_id).collect::<Vec<_>>(),
+            [&job(3), &job(4)]
+        );
+        assert!(job::by_nzo_id(&conn, &job(1)).unwrap().is_some());
+        conn.execute("UPDATE manual_import SET pending=NULL", [])
+            .unwrap();
+        assert_eq!(
+            delete_history(&conn, &[job(1)], Removal::Delete)
+                .unwrap()
+                .len(),
+            1
+        );
+    }
 
     #[test]
     fn a_look_for_old_partial_files_reads_the_jobs_of_each_directory_and_not_history() {

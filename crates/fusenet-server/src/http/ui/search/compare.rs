@@ -23,6 +23,7 @@ pub(super) async fn annotate(
 ) -> Option<String> {
     let store = visit.app.store();
     let since = taken_since(Timestamp::from_secs(now));
+    let history = store.release_history(Timestamp::from_secs(now)).await;
     match target {
         Whose::Show(id) => {
             let hunt = visit.app.series().hunt(id).await.ok()?;
@@ -31,7 +32,10 @@ pub(super) async fn annotate(
                 hunt.blocked.contains(title) || taken.contains(title)
             });
             let mut chosen = HashMap::new();
-            for (order, pick) in choose::choose(&hunt.show, &hunt.wants, &offers, now)
+            for (order, pick) in
+                choose::choose_with_history(&hunt.show, &hunt.wants, &offers, now, |offer| {
+                    history.score(offer)
+                })
                 .into_iter()
                 .enumerate()
             {
@@ -65,7 +69,8 @@ pub(super) async fn annotate(
                             row.reasons
                                 .push(format!("Upgrades · {upgrades} of {count}"));
                         }
-                        groups.record(best, index, candidate.rank);
+                        let signal = history.explain(offer, &mut row.reasons);
+                        groups.record(best, index, candidate.rank.with_history(signal));
                         scores(row, wish, offer);
                         let noun = if count == 1 { "episode" } else { "episodes" };
                         format!(
@@ -90,7 +95,15 @@ pub(super) async fn annotate(
             let offers = offers(posts.iter().copied(), |title| blocked.contains(title));
             let wanted = view.wanted();
             let held = view.held.as_ref();
-            let best = movie::choose(&wanted, held, &offers, now).map(|pick| pick.offer);
+            let best = movie::choose_listed_with_history(
+                &wanted,
+                held,
+                &movie::read(&offers),
+                |index| offers[index].blocked,
+                now,
+                |offer| history.score(offer),
+            )
+            .map(|pick| pick.offer);
             let mut groups = Contenders::default();
             for (index, (row, offer)) in rows.iter_mut().zip(&offers).enumerate() {
                 row.comparison = match movie::evaluate(&wanted, held, offer, now) {
@@ -118,7 +131,8 @@ pub(super) async fn annotate(
                             row.reasons.push(change(file, picture, rank));
                         }
                         scores(row, &wanted.wish, offer);
-                        groups.record(best, index, rank);
+                        let signal = history.explain(offer, &mut row.reasons);
+                        groups.record(best, index, rank.with_history(signal));
                         ranked(picture, rank.score(), best == Some(index))
                     }
                 };
@@ -197,6 +211,7 @@ impl Contenders {
                     Preference::Revision => "Newer revision",
                     Preference::Coverage => "More wanted episodes",
                     Preference::Indexer => "Indexer priority",
+                    Preference::History => "Download history",
                     Preference::Posted => "Earlier posting date",
                     Preference::Order => "First in result order",
                 };

@@ -54,8 +54,6 @@ pub struct Watch {
     /// The warnings already written, so that one that meets the same trouble again does not write
     /// it again.
     said: Mutex<Said>,
-    /// Held while jobs are settled, which both loops of [`run`](Self::run) do.
-    settling: tokio::sync::Mutex<()>,
 }
 
 /// What the steps keep from one to the next.
@@ -89,7 +87,6 @@ impl Watch {
             app,
             tick: TICK,
             said: Mutex::default(),
-            settling: tokio::sync::Mutex::default(),
         }
     }
 
@@ -135,7 +132,8 @@ impl Watch {
     }
 
     /// Settles at each tick, and within [`JOB_POLL`] of a move of the store's count of job
-    /// changes. Reading the count costs nothing, and a settle with no live grab is one read.
+    /// changes. Reading the count costs nothing. A settle checks pending
+    /// manual imports before it reads the live grabs.
     async fn filing(&self) {
         loop {
             let seen = self.app.store().job_changes();
@@ -196,8 +194,15 @@ impl Watch {
     /// import of it failed and its wait is not over, and blocks the release of one that failed or
     /// that the user took away. Then the files that gave way to those of an import leave the library.
     async fn settle(&self) -> Result<(), Stopped> {
-        let _alone = self.settling.lock().await;
         let store = self.app.store();
+        let kind = crate::store::LibraryKind::Series;
+        let _alone = store.filing(kind).await;
+        let Some(waiting) = crate::collect::manual::resume(&self.app, kind)
+            .await
+            .reached("finish an interrupted manual import")?
+        else {
+            return Ok(());
+        };
         let Some(grabs) = store
             .live_series_grabs()
             .await
@@ -207,6 +212,9 @@ impl Watch {
         };
         let now = self.app.series().clock().now();
         for grab in grabs {
+            if waiting.contains(&grab.nzo_id) {
+                continue;
+            }
             let Some(row) = store.job(&grab.nzo_id).await.reached("read a job")? else {
                 continue;
             };
@@ -320,7 +328,7 @@ impl Watch {
         };
         if !there {
             let away = import::ImportError::Library(root);
-            return self.failed_import(grab, &away).await;
+            return self.failed_import(grab, storage, &away).await;
         }
         let Some(leaving) = leaving(self.app.store(), &root).await? else {
             return Ok(());
@@ -355,8 +363,8 @@ impl Watch {
         let importing = tokio::task::spawn_blocking(move || import::import(&plan, note));
         let imported = match importing.await {
             Ok(Ok(imported)) => imported,
-            Ok(Err(error)) => return self.failed_import(grab, &error).await,
-            Err(error) => return self.failed_import(grab, &error).await,
+            Ok(Err(error)) => return self.failed_import(grab, storage, &error).await,
+            Err(error) => return self.failed_import(grab, storage, &error).await,
         };
         if !imported.files.is_empty() {
             let noted = library.note(self.app.store()).await;
@@ -370,6 +378,9 @@ impl Watch {
                 .collect();
             BlockReason::NoVideo(codes.join(", "))
         });
+        if block.is_some() && imported.leftover {
+            crate::collect::manual::offer(self.app.store(), &grab.nzo_id, storage).await?;
+        }
         let folder_goes = imported.folder_goes();
         crash_point!("after_library_place");
         let now = series.clock().now();
@@ -415,8 +426,10 @@ impl Watch {
     async fn failed_import(
         &self,
         grab: &SeriesGrab,
+        storage: &Path,
         error: &(dyn std::fmt::Display + Sync),
     ) -> Result<(), Stopped> {
+        crate::collect::manual::offer(self.app.store(), &grab.nzo_id, storage).await?;
         let wait = import_wait(grab.tries);
         let next_try = Timestamp::from_secs(self.app.series().clock().now().secs() + wait);
         self.app

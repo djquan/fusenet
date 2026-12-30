@@ -635,3 +635,21 @@ fn a_scored_movie_reports_the_same_format_points_it_uses_to_choose() {
     assert_eq!(best(&movie, &[wrong]), None);
     assert_eq!(best(&movie, &[other, wrong, preferred]), Some(preferred));
 }
+
+#[test]
+fn quality_preferences_leave_dubbed_films_out_unless_the_chosen_language_matches() {
+    let mut movie = wanted("French Connection", 2019);
+    let plain = "French.Connection.2019.1080p.WEB-DL.H264-ENG";
+    let german = "French.Connection.2019.GERMAN.1080p.WEB-DL.H264-FRENCH";
+    let french = "French.Connection.2019.FRENCH.1080p.WEB-DL.H264-B";
+    movie.wish.resolution = "balanced|14|0|0|0|0~,,,fr,|".parse().unwrap();
+    let rules = movie.wish.resolution.rules();
+    assert_eq!(rules.score(&offer(plain), 0), Ok(0));
+    assert_eq!(rules.score(&offer(german), 0), Ok(0));
+    assert_eq!(rules.score(&offer(french), 0), Ok(5));
+    assert_eq!(best(&movie, &[plain, german, french]), Some(french));
+    assert_eq!(best(&movie, &[german]), None);
+    movie.wish.resolution = "balanced|14|0|0|0|0~avc,,,en,|".parse().unwrap();
+    assert_eq!(movie.wish.resolution.rules().score(&offer(plain), 0), Ok(5));
+    assert_eq!(best(&movie, &[german, french]), None);
+}

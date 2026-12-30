@@ -47,8 +47,12 @@ pub enum MetaKey {
     LibraryStrays,
     /// The recurring windows, wire quotas and daily backup time as JSON.
     Automation,
+    /// The daily library check time and the counts from the last check.
+    LibraryCheck,
     /// Search subscriptions with their recent release fingerprints.
     Subscriptions,
+    /// Whether local download outcomes may break ties between watched releases.
+    ReleaseHistory,
     /// The last successful automatic backup, as a UTC date.
     LastBackup,
     /// Which backup was restored and which holds the previous state.
@@ -73,7 +77,9 @@ impl MetaKey {
             Self::Libraries => "libraries",
             Self::LibraryStrays => "library_strays",
             Self::Automation => "automation",
+            Self::LibraryCheck => "library_check",
             Self::Subscriptions => "subscriptions",
+            Self::ReleaseHistory => "release_history",
             Self::LastBackup => "last_backup",
             Self::LastRestore => "last_restore",
         }
@@ -103,6 +109,23 @@ pub(super) fn delete(conn: &Connection, key: MetaKey) -> Result<(), StoreError> 
 }
 
 impl Store {
+    /// A check that finishes after the operator changes or disables the
+    /// schedule must never publish the old schedule again.
+    pub(crate) async fn update_library_check(
+        &self,
+        previous: Option<Vec<u8>>,
+        value: Vec<u8>,
+    ) -> Result<bool, StoreError> {
+        self.sql(move |conn| {
+            if get(conn, MetaKey::LibraryCheck)? != previous {
+                return Ok(false);
+            }
+            set(conn, MetaKey::LibraryCheck, &value)?;
+            Ok(true)
+        })
+        .await
+    }
+
     /// Add one root or stray folder to the set in the writer's transaction. Two imports may
     /// finish together and both paths must survive for the next check of the mount point.
     pub(crate) async fn remember_library_path(

@@ -25,7 +25,7 @@ impl Scheduler {
             return self.stop(Stop::Cancelled).await;
         }
         let processed = done.report.verify + done.report.repair + done.report.extract;
-        let missing = self.missing_segments();
+        let (missing, servers) = self.final_segments();
         let unlisted = self
             .job
             .plan
@@ -74,7 +74,7 @@ impl Scheduler {
             extracted_files: report.extracted_files,
             extracted_bytes: report.extracted_bytes,
             removed: done.removed.iter().map(|(_, name)| name.clone()).collect(),
-            servers: self.servers.iter().map(ServerState::report).collect(),
+            servers,
             timings: StageTimings {
                 download: downloaded.saturating_sub(processed),
                 verify: report.verify,
@@ -152,11 +152,28 @@ impl Scheduler {
         }
     }
 
-    pub(super) fn missing_segments(&self) -> Vec<MissingSegment> {
+    /// Count a segment once, against its last supplier. A decoded article
+    /// alone is insufficient: a later vote can send it back to the queue.
+    fn final_segments(&self) -> (Vec<MissingSegment>, Vec<crate::report::ServerReport>) {
+        let primary = self.servers.iter().map(|s| s.runtime.priority).min();
+        let mut reports: Vec<_> = self
+            .servers
+            .iter()
+            .map(|server| {
+                let mut report = server.report();
+                report.is_backup = Some(server.runtime.priority) != primary;
+                report
+            })
+            .collect();
         let mut missing = Vec::new();
         for &file in &self.job.plan.order {
             for (position, state) in self.table.file(file).iter().enumerate() {
-                if let SegmentState::Missing { reason, .. } = state {
+                if let SegmentState::Done { by, tried, .. } = state
+                    && let Some(report) = by.supplier().and_then(|index| reports.get_mut(index))
+                {
+                    report.segments_supplied += 1;
+                    report.segments_rescued += u32::from(!tried.is_empty());
+                } else if let SegmentState::Missing { reason, .. } = state {
                     missing.push(MissingSegment {
                         file,
                         segment: SegmentIndex::new(position as u32),
@@ -165,7 +182,7 @@ impl Scheduler {
                 }
             }
         }
-        missing
+        (missing, reports)
     }
 
     pub(super) async fn stop(mut self, stop: Stop) -> Result<JobReport, JobError> {

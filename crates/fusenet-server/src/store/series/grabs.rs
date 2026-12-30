@@ -594,8 +594,9 @@ fn free_sql(now: &str) -> String {
 /// Whether a live grab holds the episode whose id is the SQL `episode`, in SQL.
 pub(in crate::store) fn fetched_sql(episode: &str) -> String {
     format!(
-        "EXISTS (SELECT 1 FROM series_grab_episode ge JOIN series_grab g ON g.nzo_id = ge.nzo_id \
-         WHERE ge.episode = {episode} AND g.settled IS NULL)"
+        "(EXISTS (SELECT 1 FROM series_grab_episode ge JOIN series_grab g ON g.nzo_id = ge.nzo_id \
+         WHERE ge.episode = {episode} AND g.settled IS NULL) \
+         OR EXISTS (SELECT 1 FROM manual_import WHERE target='episode-'||{episode}))"
     )
 }
 
@@ -637,6 +638,11 @@ pub(in crate::store) fn record(
     grab: &NewSeriesGrab,
 ) -> Result<(), StoreError> {
     let pick = &grab.pick;
+    crate::store::manual::admit(
+        conn,
+        crate::store::LibraryKind::Series,
+        pick.episodes.iter().map(|id| id.get()),
+    )?;
     conn.prepare(
         "INSERT INTO series_grab (nzo_id, series, indexer, guid, title, quality, revision, grabbed, scene) \
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",

@@ -156,6 +156,24 @@ expect "and it asked the indexer for nothing and fetched no NZB: the episode has
 expect "no other job was ever made, and the queue holds none" \
   test "$(db 'SELECT COUNT(*) FROM job') $(sab mode=queue | jq '.queue.slots | length')" = '1 0'
 
+# --- Home finds the watched title. A profile preview reads its existing file.
+page '/search?q=Show&scope=all' > "$d/home-results.html"
+expect "Home links to the watched show" grep -q 'class="title-match" href="/series/1"' "$d/home-results.html"
+expect "the same search offers the TV catalog and the releases independently" \
+  sh -c "grep -q 'id=\"title-series\" hx-get=\"/series/add?' '$d/home-results.html' && grep -q 'id=\"search-results\" hx-get=\"/search?' '$d/home-results.html'"
+before=$(db 'SELECT resolution, upgrade FROM series WHERE id=1')
+watcher_requests "$d/before-preview.txt"
+curl -fsS -m 30 -b "fusenet_session=$session" -H "Origin: $WEB_URL" -H 'HX-Request: true' \
+  --data-urlencode "csrf=$(token)" -d 'profile_action=preview&resolution=1080p&upgrade=1&score_cutoff=5&codec=hevc&audio=atmos&range=dv&language=en' \
+  --data-urlencode 'sample=Show.S01E01.1080p.ENG.DoVi.Atmos.HEVC-FUSE{{private-sample}}' \
+  "$WEB_URL/series/1/resolution" > "$d/profile-preview.html"
+expect "the preview compares the episode already filed and scores the test release" \
+  sh -c "grep -q 'S01E01' '$d/profile-preview.html' && grep -q '0 → 20' '$d/profile-preview.html'"
+expect "the sample password is absent" test "$(grep -cF private-sample "$d/profile-preview.html")" = 0
+expect "preview left the settings alone" test "$(db 'SELECT resolution, upgrade FROM series WHERE id=1')" = "$before"
+watcher_requests "$d/after-preview.txt"
+expect "preview sent no indexer request" cmp -s "$d/before-preview.txt" "$d/after-preview.txt"
+
 # --- removing the show keeps its files
 expect "Remove stops watching the show and goes to /series" test "$(post /series/1/remove)" = "303 $WEB_URL/series"
 expect "no show, episode or grab row is left" \

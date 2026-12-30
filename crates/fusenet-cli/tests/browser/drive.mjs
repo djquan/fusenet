@@ -6,7 +6,7 @@
 // {"ok": true, "value": ...} or {"ok": false, "error": "..."}. When stdin closes, it quits.
 // A command is {"cmd": name, ...}:
 //
-//   goto url                      navigates and waits for the page's load event
+//   goto url [timeoutMs]          navigates and waits for the page's load event (30 s by default)
 //   eval expr                     the value of a JavaScript expression (promises awaited)
 //   waitFor expr [timeoutMs]      polls the expression until it is truthy, and answers its value
 //   click selector                clicks the first element that matches, once it is there (3 s at most)
@@ -127,13 +127,22 @@ const holdThese = () => send('Fetch.enable', {
 let trace = null;
 
 const commands = {
-  async goto({ url }) {
+  async goto({ url, timeoutMs = 30000 }) {
     await harvest();
     const loaded = new Promise((resolve) => chrome.on('Page.loadEventFired', resolve));
-    const nav = await send('Page.navigate', { url });
-    if (nav.errorText) throw new Error(`${url}: ${nav.errorText}`);
-    await Promise.race([loaded, sleep(30000).then(() => { throw new Error(`${url}: no load event`); })]);
-    return evaluate('location.href');
+    // Chrome can wait for response headers before it answers Page.navigate.
+    const navigate = async () => {
+      const nav = await send('Page.navigate', { url });
+      if (nav.errorText) throw new Error(`${url}: ${nav.errorText}`);
+      await loaded;
+      return evaluate('location.href');
+    };
+    let timer;
+    const deadline = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${url}: navigation timed out after ${timeoutMs} ms`)), timeoutMs);
+    });
+    try { return await Promise.race([navigate(), deadline]); }
+    finally { clearTimeout(timer); }
   },
   eval: ({ expr }) => evaluate(expr),
   waitFor: ({ expr, timeoutMs }) => waitFor(expr, timeoutMs),

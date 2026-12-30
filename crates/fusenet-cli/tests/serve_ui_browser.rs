@@ -322,6 +322,35 @@ async fn testing_the_news_server_on_the_first_run_page_keeps_everything_that_was
 }
 
 #[tokio::test]
+async fn the_navigation_deadline_includes_waiting_for_response_headers() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let origin = Origin::start().await;
+    let page = Page::ok(b"Ready".to_vec());
+    origin.set("/held", page.clone().held());
+    let navigation = browser.try_call(json!({
+        "cmd": "goto", "url": origin.url("/held"), "timeoutMs": 250
+    }));
+    tokio::pin!(navigation);
+    let reply = tokio::time::timeout(support::PATIENCE, &mut navigation).await;
+    // Let the driver finish even if it failed to start its own timer.
+    origin.set("/held", page);
+    let Ok(reply) = reply else {
+        let _ = navigation.await;
+        panic!("the driver never reported a navigation timeout");
+    };
+    assert!(reply.unwrap_err().contains("navigation timed out"));
+    support::eventually("Chrome asks for the held page", || {
+        origin
+            .requests()
+            .iter()
+            .any(|r| r.starts_with("GET /held "))
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_test_that_fails_on_the_first_run_page_says_why_and_keeps_everything_typed_too() {
     let Some(browser) = Browser::start(1280, 800, "light").await else {
         return;
@@ -784,7 +813,16 @@ async fn the_history_page_is_text_only_changes_in_place_and_shows_a_finished_job
         .wait_for(&format!("{} === null", row_of(&live)), 15)
         .await;
     assert!(stack.find(&live).await.is_none());
-    assert!(!folder.exists(), "the files went with the row");
+    // The stream can report the committed deletion while the dispatch
+    // task is still removing the directory.
+    let started = std::time::Instant::now();
+    while folder.try_exists().unwrap() {
+        assert!(
+            started.elapsed() < support::PATIENCE,
+            "the files did not go with the row"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     assert_text_only(
         &history_dom(&browser).await,
         "after the buttons replaced rows",

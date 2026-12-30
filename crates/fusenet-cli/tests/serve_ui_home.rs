@@ -369,3 +369,90 @@ async fn more_lists_the_places_a_phone_has_no_room_for_with_the_count() {
         "{more}"
     );
 }
+
+#[tokio::test]
+async fn title_search_finds_aliases_without_an_indexer_and_release_links_stay_private() {
+    let world = World::start("titles-offline").await;
+    let office = world.add(526, "any", "none").await;
+    let db = world.db();
+    db.execute("INSERT INTO series_title (series, key, title, source) VALUES (?1, 'buro', 'Büro', 'person')", [office]).unwrap();
+    db.execute("INSERT INTO movie (tmdb, title, original, year, status, folder, resolution, monitored, added)
+        VALUES (3, 'The Desk', 'Büro', 2001, 'Released', 'The Desk', 'any', 0, 1)", []).unwrap();
+    let html = get(&world.stack, &world.visit, "/search?q=Buro&scope=all").await;
+    assert!(html.contains("id=\"title-library\""));
+    assert!(html.contains(&format!("href=\"/series/{office}\"")));
+    assert!(html.contains("The Desk"));
+    assert!(html.contains("id=\"title-series\""));
+    assert!(!html.contains("id=\"title-movies\""));
+    assert!(html.contains("data-f=\"closed\""));
+    assert!(!html.contains("<fieldset class=\"search-set\" disabled"));
+    for query in [
+        "q=Buro",
+        "q=Buro&scope=all&compare=series:1",
+        "q=Buro&scope=all&cat=3000",
+        "q=Buro&scope=all&indexer=1",
+        "q=https%3A%2F%2Fhost%2Fsecret&scope=all",
+        "q=Title%7B%7Bpassword%7D%7D&scope=all",
+        "q=%20%20&scope=all",
+    ] {
+        let html = get(&world.stack, &world.visit, &format!("/search?{query}")).await;
+        assert!(!html.contains("id=\"title-series\""), "{query}");
+    }
+}
+
+#[tokio::test]
+async fn a_number_can_be_part_of_a_title_or_the_year_of_a_remake() {
+    let world = World::start("titles-with-years").await;
+    let db = world.db();
+    for (id, title, year) in [
+        (1, "Harbor 1999", 2017),
+        (2, "Harbor", 1994),
+        (3, "Harbor", 2001),
+    ] {
+        db.execute(
+            "INSERT INTO movie (tmdb, title, year, status, folder, resolution, monitored, added)
+             VALUES (?1, ?2, ?3, 'Released', ?2 || ?3, 'any', 0, 1)",
+            (id, title, year),
+        )
+        .unwrap();
+    }
+    for (query, id) in [
+        ("Harbor+1999", 1),
+        ("1999", 1),
+        ("Harbor+1999+%282017%29", 1),
+        ("Harbor+%281994%29", 2),
+        ("Harbor+2001", 3),
+    ] {
+        let html = get(
+            &world.stack,
+            &world.visit,
+            &format!("/search?q={query}&scope=all"),
+        )
+        .await;
+        assert_eq!(html.matches("class=\"title-match\"").count(), 1, "{query}");
+        assert!(html.contains(&format!("href=\"/movies/{id}\"")), "{query}");
+    }
+}
+
+#[tokio::test]
+async fn an_episode_number_limits_local_matches_to_series_too() {
+    let world = World::start("titles-tv").await;
+    let office = world.add(526, "any", "none").await;
+    world
+        .db()
+        .execute(
+            "INSERT INTO movie (tmdb, title, year, status, folder, resolution, monitored, added)
+         VALUES (3, 'The Office', 2023, 'Released', 'The Office', 'any', 0, 1)",
+            [],
+        )
+        .unwrap();
+    let html = get(
+        &world.stack,
+        &world.visit,
+        "/search?q=Office+S01E02&scope=all",
+    )
+    .await;
+    assert!(html.contains(&format!("href=\"/series/{office}\"")));
+    assert!(!html.contains("href=\"/movies/1\""));
+    assert!(!html.contains("id=\"title-movies\""));
+}

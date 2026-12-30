@@ -52,6 +52,18 @@ fn roots(conn: &rusqlite::Connection) -> Result<Vec<Root>, StoreError> {
 }
 
 impl Store {
+    /// The badge needs only identities. Paths may be thousands of bytes each.
+    pub(crate) async fn library_root_ids(&self) -> Result<Vec<i64>, StoreError> {
+        self.inner
+            .readers
+            .read(|conn| {
+                let mut query = conn.prepare("SELECT id FROM library_root")?;
+                let rows = query.query_map([], |row| row.get(0))?;
+                Ok(rows.collect::<Result<_, _>>()?)
+            })
+            .await
+    }
+
     pub(crate) async fn library_roots(&self) -> Result<Vec<Root>, StoreError> {
         self.inner.readers.read(roots).await
     }

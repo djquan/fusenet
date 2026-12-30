@@ -22,6 +22,7 @@ fn count(server: &str, day: &str, bytes: u64, tried: u64, ok: u64) -> DayCount {
         bytes,
         tried,
         ok,
+        contribution: Default::default(),
     }
 }
 

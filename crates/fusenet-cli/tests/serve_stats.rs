@@ -19,7 +19,7 @@ use fusenet_server::http::sab::format::units;
 use fusenet_testserver::{Faults, ServerConfig, TestServer};
 use support::json::Json;
 use support::sab::{added, api, upload, urlencode};
-use support::serve::{Opts, Serve};
+use support::serve::{Opts, Req, Serve};
 use support::stack::{Make, Stack};
 use support::{PASSWORD, PATIENCE, USER, files_source};
 
@@ -163,6 +163,71 @@ async fn a_job_paused_midway_and_resumed_counts_both_runs_and_a_restart_keeps_th
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_failed_job_distinguishes_an_article_miss_from_a_refused_backup_login() {
+    let post = files_source(&[("a.bin", 10_000)], 50_000);
+    let backup = TestServer::start(ServerConfig {
+        credentials: Some((USER.into(), PASSWORD.into())),
+        faults: Faults {
+            auth_fail: true,
+            ..Faults::default()
+        },
+        ..ServerConfig::new(post)
+    })
+    .await
+    .unwrap();
+    let backup_config = support::stack::server_table(backup.addr().port())
+        .replace("name = \"news\"", "name = \"backup\"");
+    let stack = Stack::start(
+        "stats-no-copy",
+        Make {
+            files: vec![("a.bin", 10_000)],
+            part_size: 50_000,
+            downloads: format!("\n{backup_config}priority = 1\n"),
+            ..Make::default()
+        },
+    )
+    .await;
+    support::ui::set_password(&stack);
+    let visit = support::ui::Visit::of(&stack).await;
+    stack.news.set_faults(Faults {
+        missing: HashSet::from([stack.source.message_id(0, 1)]),
+        ..Faults::default()
+    });
+    let id = stack.add("No.Copy").await;
+    stack.failed(&id).await;
+    assert_eq!(stack.news.stats().total_bodies(), 1);
+    assert!(backup.stats().auth_attempts > 0);
+    assert_eq!(backup.stats().total_bodies(), 0);
+
+    let page = stack.serve.send(&visit.get("/system/status")).await.text();
+    let delivery = page.split_once("id=\"delivery\"").unwrap().1;
+    for (name, completion, missing) in [("news", "0 of 1 asked (0%)", 1), ("backup", "—", 0)] {
+        let row = delivery
+            .split_once(&format!("scope=\"row\">{name}</th>"))
+            .unwrap_or_else(|| panic!("missing {name} in delivery"))
+            .1
+            .split("</tr>")
+            .next()
+            .unwrap();
+        assert!(
+            row.contains(&format!("data-label=\"Completion\">{completion}<")),
+            "{row}"
+        );
+        assert!(
+            row.contains(&format!("data-label=\"Missing or damaged\">{missing}<")),
+            "{row}"
+        );
+        for label in [
+            "Segments supplied",
+            "After another server failed",
+            "Jobs as backup",
+        ] {
+            assert!(row.contains(&format!("data-label=\"{label}\">0<")), "{row}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn each_of_two_servers_is_counted_under_its_own_name_and_the_article_counts_split_between_them()
  {
     let post = files_source(&[("a.bin", 300_000)], 50_000);
@@ -199,9 +264,10 @@ async fn each_of_two_servers_is_counted_under_its_own_name_and_the_article_count
         primary.addr().port(),
         backup.addr().port()
     );
-    let serve = Serve::start(
+    let mut serve = Serve::start(
         "stats-two",
         Opts {
+            password: Some(support::ui::PASSWORD),
             config: Some(config),
             ..Opts::default()
         },
@@ -256,4 +322,56 @@ async fn each_of_two_servers_is_counted_under_its_own_name_and_the_article_count
         6,
         "six articles, each from one server"
     );
+
+    serve.stop().await;
+    serve.restart().await;
+    let login = Req::post("/login")
+        .header("Origin", &format!("http://{}", serve.addr))
+        .form(&[("password", support::ui::PASSWORD)]);
+    let session = serve.send(&login).await.session_cookie().unwrap();
+    let html = serve
+        .send(&Req::get("/system/status").cookie(&session))
+        .await
+        .text();
+    let delivery = html
+        .split_once("id=\"delivery\"")
+        .expect("article delivery")
+        .1;
+    let row = |server: &str| {
+        delivery
+            .split_once(&format!("scope=\"row\">{server}</th>"))
+            .unwrap()
+            .1
+            .split("</tr>")
+            .next()
+            .unwrap()
+    };
+    let primary = row("primary");
+    let backup = row("backup");
+    assert!(primary.contains("3 of 6 asked (50%)"), "{primary}");
+    assert!(
+        primary.contains("data-label=\"Missing or damaged\">3<"),
+        "{primary}"
+    );
+    assert!(backup.contains("3 of 3 asked (100%)"), "{backup}");
+    for (label, value) in [
+        ("Segments supplied", 3),
+        ("After another server failed", 3),
+        ("Jobs as backup", 1),
+    ] {
+        assert!(
+            backup.contains(&format!("data-label=\"{label}\">{value}<")),
+            "{backup}"
+        );
+    }
+    assert!(
+        primary.contains("data-label=\"After another server failed\">0<"),
+        "{primary}"
+    );
+    assert!(
+        primary.contains("data-label=\"Jobs as backup\">0<"),
+        "{primary}"
+    );
+    let history = api(&serve, "mode=history&limit=0", &key).await;
+    assert!(format!("{history:?}").contains("3 rescued"), "{history:?}");
 }

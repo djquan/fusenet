@@ -23,7 +23,7 @@
 </div></div>
 </header>
 <a class="compare-link" href="{{ chrome.base }}/search?{{ movie.compare() }}">Compare releases</a>
-{% call rules::edit(movie.resolution.rules(), true) %}{% endcall %}
+{% call rules::edit(movie.resolution.rules(), true, chrome.base, movie.id) %}{% endcall %}
 {% call rules::saved(profiles, chrome.base, chrome.csrf, "movies", movie.id, "wish") %}{% endcall %}
 {% call v::poll(chrome.base, poller) %}{% endcall %}
 <dl class="facts-line movie-facts" id="movie-facts">

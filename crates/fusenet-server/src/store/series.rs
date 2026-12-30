@@ -518,6 +518,7 @@ impl Store {
     /// stay where they are. `false` when no such show is stored.
     pub async fn remove_series(&self, id: SeriesId) -> Result<bool, StoreError> {
         self.sql(move |conn| {
+            super::manual::before_removing(conn, super::LibraryKind::Series, id.get())?;
             Ok(conn
                 .prepare("DELETE FROM series WHERE id = ?1")?
                 .execute([id.get()])?
@@ -1194,7 +1195,7 @@ fn nzo_id(row: &Row<'_>, index: usize) -> rusqlite::Result<NzoId> {
 }
 
 /// The column `index`, text a type reads.
-fn parsed<T: FromStr>(row: &Row<'_>, index: usize) -> rusqlite::Result<T>
+pub(super) fn parsed<T: FromStr>(row: &Row<'_>, index: usize) -> rusqlite::Result<T>
 where
     T::Err: std::error::Error + Send + Sync + 'static,
 {

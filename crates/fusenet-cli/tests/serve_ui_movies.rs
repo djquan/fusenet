@@ -1328,6 +1328,121 @@ async fn a_movies_rules_round_trip_and_choose_the_preferred_release() {
     );
 }
 
+/// Distinct NZBs from the two groups. The news server has all of STEADY's
+/// articles, while one article of each FAULTY post has never been published.
+async fn download_examples(world: &World) {
+    let source = &world.stack.source;
+    let article = source.message_id(0, 1);
+    let mut examples = Vec::new();
+    for group in ["STEADY", "FAULTY"] {
+        for n in 1..=5 {
+            let title = format!("Archive.{n}.2024.1080p.WEB-DL.x264-{group}");
+            let mut nzb = String::from_utf8(world.stack.nzb_of(0)).unwrap();
+            nzb = nzb.replace("</nzb>", &format!("<!-- {title} --></nzb>"));
+            if group == "FAULTY" {
+                nzb = nzb.replace(&article, &format!("gone{n}@fusenet.test"));
+            }
+            let mut release =
+                Release::new(&title, &title, 1_700_000_000, 300_000, nzb.into_bytes());
+            release.item.categories = vec![2000];
+            examples.push(release);
+        }
+    }
+    world.indexer.set_releases(examples);
+    let request = world.visit.htmx_get("/search?q=Archive");
+    let results = support::markup::results(&world.stack.serve.send(&request).await.text());
+    assert_eq!(results.len(), 10);
+    for row in results {
+        let response = world.htmx(&format!("/search/grab/{}", row.id), &[]).await;
+        assert_eq!(response.status, 200, "{}", response.text());
+        let job: String = world
+            .db()
+            .query_row(
+                "SELECT nzo_id FROM job WHERE release_id = ?1",
+                [row.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        if row.title.ends_with("-FAULTY") {
+            world.stack.failed(&job).await;
+        } else {
+            world.stack.completed(&job).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn local_download_history_only_breaks_ties_when_enabled_and_explains_the_choice() {
+    let mut world = World::start("movie-reliability", Some(TMDB_KEY)).await;
+    download_examples(&world).await;
+    let path = world.add(603).await;
+    world.until(&path, |page| page.contains("Not found")).await;
+    world.list(&[
+        ("1080p.WEB-DL.x264-FAULTY", 0),
+        ("1080p.WEB-DL.x264-STEADY", 1),
+    ]);
+    let compare = async || {
+        let req = world.visit.htmx_get("/search?q=quiet&compare=movie-1");
+        support::markup::unescape(&world.stack.serve.send(&req).await.text())
+    };
+    let preferred = |page: &str, group: &str| {
+        let row = page
+            .split("<tr ")
+            .find(|row| row.contains("Best on page"))
+            .expect("a winner");
+        assert!(row.contains(group), "{row}");
+    };
+    let before = compare().await;
+    assert!(!before.contains("Download history"), "{before}");
+    preferred(&before, "FAULTY");
+
+    let endpoint = "/system/release-history";
+    let status = world.page("/system/status").await;
+    assert!(status.contains(endpoint), "missing preference in System");
+    let no_token = Req::post(endpoint)
+        .cookie(&world.visit.session)
+        .header("Origin", &format!("http://{}", world.stack.serve.addr))
+        .form(&[("enabled", "1")]);
+    assert_eq!(world.stack.serve.send(&no_token).await.status, 403);
+    let foreign = Req::post(endpoint)
+        .cookie(&world.visit.session)
+        .header("Origin", "http://elsewhere.example")
+        .form(&[("enabled", "1"), ("csrf", &world.visit.token)]);
+    assert_eq!(world.stack.serve.send(&foreign).await.status, 403);
+    let duplicate = world
+        .form(endpoint, &[("enabled", "0"), ("enabled", "1")])
+        .await;
+    assert_eq!(duplicate.status, 400);
+    let wrong = world.form(endpoint, &[("enabled", "sometimes")]).await;
+    assert_eq!(wrong.status, 400);
+    preferred(&compare().await, "FAULTY");
+    let response = world.form(endpoint, &[("enabled", "1")]).await;
+    assert_eq!(response.status, 303, "{}", response.text());
+    let after = compare().await;
+    preferred(&after, "STEADY");
+    for reason in [
+        "Download history",
+        "STEADY · 5 of 5 completed",
+        "FAULTY · 0 of 5 completed",
+    ] {
+        assert!(after.contains(reason), "{reason} absent: {after}");
+    }
+    assert_eq!(world.stored("(SELECT COUNT(*) FROM movie_grab)"), "0");
+
+    assert_eq!(world.form(endpoint, &[("enabled", "0")]).await.status, 303);
+    preferred(&compare().await, "FAULTY");
+    assert_eq!(world.form(endpoint, &[("enabled", "1")]).await.status, 303);
+    assert!(world.stack.serve.stop().await.success());
+    world.stack.serve.restart().await;
+    world
+        .until(&path, |page| {
+            page.contains("<span class=\"state-quality\">1080p<")
+        })
+        .await;
+    let winner = world.stored("(SELECT title FROM movie_grab LIMIT 1)");
+    assert!(winner.ends_with("-STEADY"), "{winner}");
+}
+
 #[tokio::test]
 async fn the_day_to_start_looking_changes_wanted_and_the_watchers_own_searches() {
     let world = World::start("movie-availability", Some(TMDB_KEY)).await;
@@ -2347,5 +2462,195 @@ async fn movie_activity_names_a_bounded_sample_of_rejections_without_release_pas
                 .get::<_, i64>(0))
             .unwrap(),
         0
+    );
+}
+
+#[tokio::test]
+async fn movie_profile_preview_is_a_draft_until_save_even_when_resolution_changes() {
+    let Some(browser) = Browser::start(344, 740, "dark").await else {
+        return;
+    };
+    let world = World::start("movie-profile-preview", Some(TMDB_KEY)).await;
+    let film = world.add(605).await;
+    let before = world.stored("resolution");
+    let url = format!("http://{}", world.stack.serve.addr);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser.goto(&format!("{url}{film}")).await;
+    browser.click(".release-rules summary").await;
+    assert_eq!(
+        browser
+            .eval("!!document.querySelector('#profile-editor [name=codec]')")
+            .await,
+        true
+    );
+    browser.eval(r#"(() => {
+        for (const [key,value] of Object.entries({codec:'hevc', language:'fr', audio:'ddp', range:'dv',
+          sample:'Night.Train.2028.FRENCH.1080p.WEB-DL.x265.DDP5.1.DoVi-B', resolution:'balanced'})) {
+            const field = document.querySelector('[name='+key+']');
+            field.value = value;
+            field.dispatchEvent(new Event('input', {bubbles:true}));
+            field.dispatchEvent(new Event('change', {bubbles:true}));
+        }
+        return true;
+    })()"#).await;
+    browser.click("#profile-editor [data-preview]").await;
+    browser
+        .wait_for(
+            "document.querySelector('#profile-preview').innerText.includes('0 → 20')",
+            30,
+        )
+        .await;
+    assert_eq!(world.stored("resolution"), before);
+    for face in support::browser::FACES {
+        browser.face(face).await;
+        for width in [320, 854, 392] {
+            browser
+                .call(json!({"cmd":"viewport","width":width,"height":740,"mobile":true}))
+                .await;
+            assert_eq!(browser.eval("document.querySelector('#profile-editor').scrollWidth <= document.querySelector('#profile-editor').clientWidth + 1").await,true, "{face} at {width}");
+        }
+    }
+    browser
+        .eval("document.querySelector('#profile-editor [name=smaller]').click()")
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#profile-preview').innerText.trim()")
+            .await,
+        ""
+    );
+    browser.click("#profile-editor button[type=submit]").await;
+    world
+        .until(&film, |page| page.contains("value=\"hevc\" selected"))
+        .await;
+    assert!(
+        world
+            .stored("resolution")
+            .contains("~hevc,dv,ddp,fr,small|")
+    );
+    browser.assert_clean("preview movie profile").await;
+}
+
+#[tokio::test]
+async fn a_saved_profile_can_be_previewed_and_changed_on_the_cover_before_applying() {
+    let Some(browser) = Browser::start(320, 720, "light").await else {
+        return;
+    };
+    let world = World::start("saved-preview", Some(TMDB_KEY)).await;
+    let film = world.add(605).await;
+    let path = format!("{film}/wish");
+    for (name, choice) in [("Quiet", "hevc"), ("Light", "")] {
+        assert_eq!(
+            world
+                .form(&path, &[("resolution", "balanced"), ("codec", choice)])
+                .await
+                .status,
+            303
+        );
+        assert_eq!(
+            world
+                .form(&path, &[("profile_action", "save"), ("profile_name", name)])
+                .await
+                .status,
+            303
+        );
+    }
+    let before = world.stored("resolution");
+    let url = format!("http://{}", world.stack.serve.addr);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser.goto(&format!("{url}{film}")).await;
+    browser
+        .click(".release-rules:has(#saved-preview) > summary")
+        .await;
+    for (id, expected) in [(1, true), (2, false)] {
+        assert_eq!(browser.eval(&format!("(() => {{ const select=document.querySelector('select[name=profile_id]'); select.value='{id}'; select.dispatchEvent(new Event('input', {{ bubbles:true }})); return document.querySelector('#saved-preview').innerText.trim(); }})()")).await,"");
+        browser
+            .click(".release-rules:has(#saved-preview) [data-preview]")
+            .await;
+        browser
+            .wait_for(
+                "!!document.querySelector('#saved-preview .profile-impact')",
+                10,
+            )
+            .await;
+        assert_eq!(
+            browser
+                .eval("document.querySelector('#saved-preview').innerText.includes('HEVC')")
+                .await,
+            expected
+        );
+        assert_eq!(world.stored("resolution"), before);
+        for face in support::browser::FACES {
+            browser.face(face).await;
+            browser.assert_on_screen(face).await;
+        }
+    }
+    browser.assert_clean("saved profile preview").await;
+}
+
+#[tokio::test]
+async fn manual_import_files_a_deferred_movie_once_without_reading_a_user_path() {
+    use std::fs;
+    let w = World::start("recover-movie", Some(TMDB_KEY)).await;
+    let path = w
+        .library
+        .root
+        .join(format!("Quiet Harbor ({})", &day(-200)[..4]));
+    fs::write(&path, b"a file in the way").unwrap();
+    assert_eq!(w.add(603).await, "/movies/1");
+    let (job, folder): (String, String) = tokio::time::timeout(PATIENCE, async {
+        let mut poll = tokio::time::interval(Duration::from_millis(25));
+        loop {
+            poll.tick().await;
+            let found = w.db().query_row(
+                "SELECT j.nzo_id,j.storage FROM job j JOIN movie_grab g USING(nzo_id)
+                 WHERE j.outcome='completed' AND g.tries>0 AND g.settled IS NULL",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            );
+            if let Ok(found) = found {
+                break found;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let open = format!("/system/recover?job={job}");
+    assert!(w.page("/system/status").await.contains(&open));
+    assert_eq!(fs::read(&path).unwrap(), b"a file in the way");
+    fs::remove_file(&path).unwrap();
+    let source = PathBuf::from(folder).join("film.mkv");
+    let original = fs::read(&source).unwrap();
+    let preview = w.page(&format!("{open}&video=0&target=movie-1")).await;
+    let check = preview
+        .split_once("name=\"check\" value=\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    let fields = [
+        ("job", job.as_str()),
+        ("video", "0"),
+        ("target", "movie-1"),
+        ("check", check),
+    ];
+    let saved = w.form("/system/recover", &fields).await;
+    assert_eq!(
+        (saved.status, saved.header("location")),
+        (303, Some("/movies/1"))
+    );
+    let file = w.stored("file");
+    assert!(file.ends_with("[1080p WEB-DL].mkv"), "{file}");
+    assert_eq!(fs::read(w.library.root.join(file)).unwrap(), original);
+    assert!(!source.exists());
+    assert_eq!(w.form("/system/recover", &fields).await.status, 409);
+    assert!(!w.page("/system/status").await.contains(&open));
+    assert_eq!(
+        w.db()
+            .query_row("SELECT outcome FROM movie_grab", [], |r| r
+                .get::<_, String>(0))
+            .unwrap(),
+        "imported"
     );
 }

@@ -235,7 +235,7 @@
 {% call poller(base, show.poller(), false) %}{% endcall %}
 {% call seasons(base, show) %}{% endcall %}
 <section id="show-rules" aria-label="Show options">
-{% call rules::edit(show.resolution.rules(), false) %}{% endcall %}
+{% call rules::edit(show.resolution.rules(), false, base, show.id) %}{% endcall %}
 {% call rules::saved(profiles, base, csrf, "series", show.id, "resolution") %}{% endcall %}
 <details class="release-rules">
 <summary>Scene numbering</summary>
@@ -261,7 +261,7 @@
 {%- macro wanted_row(base, e, oob) -%}
 <tr class="episode" id="episode-{{ e.id }}"{% if oob %} hx-swap-oob="true"{% endif %}>
 <td class="col-number"><a href="{{ base }}/series/{{ e.show }}#episode-{{ e.id }}">{{ e.code }}</a></td>
-<td class="col-title">{{ e.title }}</td>
+<td class="col-title"><button class="row-name" type="button" data-peek aria-expanded="false">{% if e.title.is_empty() %}Details{% else %}{{ e.title }}{% endif %}</button></td>
 <td class="col-aired">{% call day(e.aired) %}{% endcall %}</td>
 <td class="col-state">{% call state(base, e.state) %}{% endcall %}</td>
 <td class="col-act">{% call episode_act(base, e) %}{% endcall %}</td>

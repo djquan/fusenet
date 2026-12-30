@@ -190,6 +190,14 @@ pub struct ServerReport {
     pub articles_fetched: u32,
     /// Articles that were missing or damaged.
     pub articles_missing: u32,
+    /// Distinct segments left in the download by this server during this run.
+    /// Resumed segments and articles discarded as outliers are not counted.
+    pub segments_supplied: u32,
+    /// Of those segments, how many another server tried and failed to supply.
+    /// A server unavailable before it was asked is not a miss.
+    pub segments_rescued: u32,
+    /// Another server was configured for this job with a better priority.
+    pub is_backup: bool,
     /// Bytes read from the socket for article bodies, before decoding.
     pub bytes_fetched: u64,
     /// Times an article was asked for again after a failure that may pass.

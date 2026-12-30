@@ -35,7 +35,7 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper::{Request, Response};
 use hyper_util::rt::TokioIo;
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
 use tokio::time::Instant;
@@ -46,6 +46,10 @@ const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 
 /// The least hyper accepts for `max_buf_size`.
 const MIN_HEAD: usize = 8192;
+
+/// Limit read-ahead while the service checks the request body. Hyper's
+/// header limit does not bound the spare capacity of its receive buffer.
+const READ_CHUNK: u64 = 16 * 1024;
 
 /// The numbers of HP8, and the most a request head may hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -353,7 +357,8 @@ impl<I: AsyncRead + Unpin> AsyncRead for Watched<I> {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let before = buf.filled().len();
-        let poll = Pin::new(&mut self.inner).poll_read(cx, buf);
+        let mut chunk = (&mut self.inner).take(READ_CHUNK);
+        let poll = Pin::new(&mut chunk).poll_read(cx, buf);
         if matches!(poll, Poll::Ready(Ok(()))) && buf.filled().len() > before {
             self.conn.bytes_arrived();
         }
@@ -499,4 +504,26 @@ fn pick_victim(conns: &HashMap<u64, Arc<Conn>>) -> Option<u64> {
             (held, Reverse(idle_since), Reverse(id))
         })
         .map(|(id, ..)| id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_large_receive_buffer_cannot_pull_a_whole_upload_ahead_of_the_body_reader() {
+        let bytes: Vec<_> = (0..=255u8).cycle().take(256 * 1024).collect();
+        let mut io = Watched {
+            inner: bytes.as_slice(),
+            conn: Conn::new(std::net::Ipv4Addr::LOCALHOST.into()),
+        };
+        let mut out = vec![0; bytes.len()];
+        let mut copied = 0;
+        while copied < out.len() {
+            let n = io.read(&mut out[copied..]).await.unwrap();
+            assert!((1..=16 * 1024).contains(&n), "{n} bytes in one read");
+            copied += n;
+        }
+        assert_eq!(out, bytes);
+    }
 }

@@ -18,9 +18,9 @@
 
 {#- A row of the list and of Wanted. The answer of the page's poller sends it out of band once it
     changed. -#}
-{%- macro row(base, movie, oob) -%}
+{%- macro row(base, movie, oob, on_wanted) -%}
 <tr class="movie" id="movie-{{ movie.id }}"{% if oob %} hx-swap-oob="true"{% endif %}>
-<td class="col-title"><a href="{{ base }}/movies/{{ movie.id }}">{{ movie.heading }}</a></td>
+<td class="col-title"><a href="{{ base }}/movies/{{ movie.id }}">{{ movie.heading }}</a>{% if on_wanted %}<button class="open-info" type="button" data-peek aria-expanded="false">Details</button>{% endif %}</td>
 <td class="col-aired col-cinemas" data-label="Cinemas">{% call day(movie.cinemas) %}{% endcall %}</td>
 <td class="col-aired col-home" data-label="Home">{% call day(movie.home) %}{% endcall %}</td>
 <td class="col-state">{% call s::state(base, movie.state) %}{% endcall %}</td>

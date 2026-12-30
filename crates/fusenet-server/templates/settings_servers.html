@@ -7,10 +7,13 @@
 {% call m::notices(frame.notices, frame.reload, chrome.csrf) %}{% endcall %}
 <h2 class="sr-only">Servers</h2>
 {% if !engine %}<p class="alert alert--info">No news server is in use.</p>
-{% endif %}<details class="add-box" id="{{ new.anchor }}"{% if new.open %} open{% endif %}>
+{% endif %}<div class="servers-bar">
+<details class="add-box" id="{{ new.anchor }}"{% if new.open %} open{% endif %}>
 <summary class="btn btn--primary">Add server</summary>
 {% call m::server_form(new, chrome.csrf, frame.reload) %}{% endcall %}
 </details>
+{% if !cards.is_empty() %}<a class="btn btn--quiet" href="{{ chrome.base }}/system/status#servers">Performance</a>{% endif %}
+</div>
 {% if !cards.is_empty() %}<ul class="items" id="servers">
 {% for card in cards %}{% call m::server_item(card, chrome.csrf, frame.reload) %}{% endcall %}
 {% endfor %}</ul>

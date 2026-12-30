@@ -2,7 +2,12 @@
 
 ## Upgrade an existing server
 
-This version uses database schema 38. After the upgrade, older unarchived failures can appear in **Needs attention** even if you already viewed History. On the first start with an older, populated database, the server saves a copy of the database and its settings under `backups/` in the data directory before it migrates. The startup log gives the backup path. Protect these copies because they can contain credentials. Use a real directory for `backups/`. If that path is a symlink, backups and upgrades stop before writing through it.
+This version uses database schema 41. After the upgrade, older unarchived failures can appear in **Needs attention** even if you already viewed History. On the first start with an older, populated database, the server saves a copy of the database and its settings under `backups/` in the data directory before it migrates. The startup log gives the backup path. Protect these copies because they can contain credentials. Use a real directory for `backups/`. If that path is a symlink, backups and upgrades stop before writing through it.
+
+**Upgrades from a schema before 41 skip pending notifications.** This includes
+events still waiting to be grouped. Earlier versions did not record who was
+subscribed when those events happened. Delivery history stays available. See [Delivery times](#delivery-times)
+for how later changes affect queued messages.
 
 ## Make and check a backup
 
@@ -82,6 +87,19 @@ leaves the entire selection unchanged. Jobs that finish before you apply the
 action are skipped. Pause, resume and priority changes each save the selection
 in one transaction. If a write fails, the previous settings stay in effect.
 
+## Search from Home
+
+Enter a title on **Home** and press **Search**. Fusenet checks your library, including
+alternate series titles and original movie names, and asks your enabled indexers
+for releases. It also sends the title to TVmaze and, if a movie key is configured,
+TMDB. Each service answers independently. A season or episode number such as
+`S01E03` narrows the lookup to TV. The library still works without indexers.
+
+Select a library match to open it. Expand a new title to choose a resolution,
+monitoring options and the library root before adding it. To search only indexers,
+open **Search** from the navigation. **Compare releases** and **Search similar**
+also keep queries out of the title catalogs.
+
 ## Recover a failed download
 
 For a watched movie or episode that still needs a file, the watcher blocks a failed
@@ -127,10 +145,55 @@ Reading History leaves alerts in place. A retry, archiving or deleting the job, 
 
 ### Review jobs on a folding phone
 
+Select a release name in **Search**, a job name in **Queue**, an episode
+title in **Wanted**, or **Details** on a movie or cutoff file. You can also
+open a failure from **Needs attention** on Home or in System. The details
+appear alongside the list on the inner screen and in a tray on the cover.
+**Previous** and **Next** move through the visible entries. Folding keeps the same selection. If a download leaves
+the queue, its details close.
+
 Open **History → Details**. On an inner screen with room for both panes, the
 selected job stays beside the list. Folding back puts its details under the
 same job. **Newer** and **Older** move within the current page. **Close**
 returns focus to the job. Several entries opened on a desktop stay inline.
+
+## File a completed download by hand
+
+If a watched download finishes but Fusenet cannot file it, open
+**System → Needs attention → Import manually**. With several downloads, open
+**Review imports** and choose one. An alert needs both a missing file in the
+original title and at least one video recorded when the import failed. A
+download with no usable video still needs a different release.
+
+1. Choose the video by its name and size. For a pack, file one video at a time.
+2. Choose a movie or numbered episode. Use **Find another title** to search
+   your library by name or episode number, such as `S02E04`. A title that
+   already has a file or another active download is unavailable.
+3. Choose **Preview import**. Check the video, library and proposed name
+   before you choose **Move into library**. The file takes the quality of the
+   downloaded release. Fusenet rejects a changed video or library and never
+   overwrites a destination.
+
+Other videos stay in the download folder and still use disk space. Assigning
+a file to a different title leaves the original episode or movie missing.
+The alert goes away once the original title has all its files or you have
+used all the recorded videos. **Dismiss alert** hides the offer permanently
+and leaves the files in place. Automatic import retries can still run.
+
+A restart resumes a confirmed move under the original filename, even after
+a title refresh. While the import is pending, Fusenet reserves the movie or
+episode, keeps the job in History and protects both watched titles from
+removal. Restoring a backup also waits.
+
+If **Import pending** persists, check the confirmed path and reconnect the
+original library disk. When the destination has changed permanently, choose
+**Stop recovery** to release the reservation and dismiss the alert. This
+leaves files where they are. If the move already finished, use
+[Settings → Import](#bring-in-existing-files) to match the video in place.
+
+A move between disks requires Linux with `/proc/self/fd`, space for the video
+and a destination filesystem that can publish an unnamed temporary file. An unsupported copy
+leaves the original in place.
 
 ## See what happened to a title
 
@@ -182,7 +245,32 @@ For an existing Sonarr or Radarr installation, configure its URL and API key in 
 
 On a series page, **Options** jumps to the release settings. Open **Release rules** for size, score, age and upgrade limits. A minimum age schedules another search when an eligible release reaches that age. The last search shows **Waiting for minimum age** if it scheduled a retry and grabbed nothing. Size limits apply to the entire release, including season packs. **Cutoff unmet** shows files below the requested quality.
 
+### Preview quality preferences
+
+Open **Release rules** on a movie or series. Pick a video codec, dynamic range,
+audio format or language. Each matching field adds five points once, even if the
+release lists both `x265` and `HEVC`. **Any** leaves that field unscored. These
+preferences use release-name tags. They cannot verify the tracks in the download.
+An explicit language preference can admit a movie marked as dubbed in that language.
+Use **Prefer smaller releases on a tie** to favor a known, smaller download at the
+same resolution and format rank. A smaller size alone never replaces a file.
+
+Keep the editor open to include a change of resolution or upgrades in the draft.
+Select **Preview changes** to see how many monitored files would be searched for
+again under the proposed rules. Up to 12 examples appear, with changes first.
+These are eligible files, not a count of requests or guaranteed replacements.
+Paste a **Test release name** to compare its score. The preview also uses recent
+rejected names when available. Name scores exclude posting age and archive size.
+The preview uses local data and leaves the settings, queue and files unchanged.
+
+Choose **Save rules** to use the changes. You can also preview a saved profile
+on another title before applying it.
+
+### Compare releases and control upgrades
+
 Use **Compare releases** on a movie or season to check the results on that page without starting a download. Expand a comparison to see matching score rules, the rule that rejected a release or the preference that decided between eligible copies. **Winning release** takes you to the chosen row. For example, a format score can outweigh the preferred source at the same resolution. If the quality stays the same, an upgrade can still improve the score or replace a file with a corrected revision.
+
+If several releases fit equally well, [local download history](provider-insights.md#break-release-ties-with-download-history) can help choose between them. This preference is off by default.
 
 Two episodes can have different winners. A season pack competes with the first chosen release that covers one of its episodes. The comparison uses current settings and the releases on the page, so an earlier automatic search can have a different outcome.
 
@@ -210,6 +298,43 @@ On Linux, [extended unpacking](../crates/fusenet-cli/README.md#extended-unpackin
 
 In **Settings → Notifications**, choose events for each Pushover, Discord, Telegram or webhook destination. For Plex, add one destination per library section and select the corresponding media type. A test reads the section. Filing a matching movie or episode requests a refresh.
 
+### Delivery times
+
+Open **Edit → Delivery times** on a destination. Leave the times blank for normal delivery.
+Times use UTC. **Send a test** always sends immediately.
+
+- **Quiet from** and **Quiet until** hold deliveries overnight or during a meeting.
+  For example, `22:30` to `06:00` allows delivery again at 06:00.
+- **Daily digest** groups updates ready by that time. If you choose `05:00` with
+  the quiet hours above, the digest goes out at 06:00. Updates ready after 05:00
+  go into the next digest. A single update keeps its usual title and link.
+  Larger digests show up to five entries, with problems first, and count the rest.
+  Each delivery covers at most 100 updates. Plex uses **Daily refresh** instead.
+- **Snooze** a destination for 1, 8 or 24 hours. **Resume** lifts the snooze early
+  and keeps any daily schedule. A restart preserves the snooze and pending messages.
+  Turning the destination off cancels pending deliveries. Unticking an event cancels
+  its queued messages.
+
+Quiet hours and snoozes hold retries too. Fusenet discards undelivered updates after
+one day, or up to three days when a schedule or snooze can delay them.
+
+Changing a webhook URL, token, chat, device, server or library section cancels
+messages waiting for that recipient, even if the name stays the same. This
+includes changes to a secret file while Fusenet is stopped. New and re-enabled
+destinations receive only events that happen after they subscribe. This also
+applies when you add an event to an existing destination. Changing just the
+delivery times or sound keeps queued messages and retry deadlines.
+
+Fusenet checks held disk, engine, app and library alerts again before sending.
+Resolved alerts drop out. Service outages and recoveries keep their own records.
+
+Set `[web] public_url` to the address you use to open Fusenet to include links.
+A single download opens its History details, even if you need to sign in first.
+From there you can review the error and choose an action. A [daily library check](library-health.md#schedule-a-daily-check)
+opens the latest report. A digest links to the first problem it shows, or to Home.
+Webhook deliveries include the link label in `action` and use `kind = "digest"`
+for grouped updates.
+
 ### Quiet failure notifications
 
 For any destination that receives **Failed downloads**, turn on **Only failures
@@ -218,8 +343,9 @@ table). Fusenet first groups nearby failures, then waits five more minutes
 for that destination. It checks again before every delivery attempt, even after
 a restart. Dismissed, archived, removed and recovered jobs drop out. When
 nothing remains, no message goes out. Otherwise the alert groups names by
-cause and links to **Needs attention** when a public URL is configured.
-A movie with no usable video links to **Wanted** if it still needs a file.
+cause. With a public URL, one failed download links to its details and several
+link to **Needs attention**. A movie with no usable video links to **Wanted** if
+it still needs a file.
 
 Leave this off on a logging destination to retain the usual delivery timing.
 The setting does not delay successful imports, service alerts or Plex refreshes.

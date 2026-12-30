@@ -18,7 +18,7 @@ use askama::Template;
 use axum::body::Body;
 use axum::http::{Response, StatusCode};
 use fusenet_config::{
-    Destination, MASK, NoticeKind, SecretSource, Transport, TransportKind, WriteError,
+    Delivery, Destination, MASK, NoticeKind, SecretSource, Transport, TransportKind, WriteError,
 };
 
 use super::form::{Errors, Fact, Field, NO_ERRORS, Rejected, Saved, secret_note, settle};
@@ -66,6 +66,8 @@ pub enum Action {
     Test(Option<usize>),
     /// Turn it on, or off.
     Enable(usize, bool),
+    /// Snooze automatic delivery or lift a snooze.
+    Snooze(usize),
     /// Take it out of the file.
     Delete(usize),
 }
@@ -79,6 +81,7 @@ pub fn parse(rest: &[&str]) -> Option<Action> {
         [place, "test"] => at(place).map(|place| Action::Test(Some(place))),
         [place, "on"] => at(place).map(|place| Action::Enable(place, true)),
         [place, "off"] => at(place).map(|place| Action::Enable(place, false)),
+        [place, "snooze"] => at(place).map(Action::Snooze),
         [place, "delete"] => at(place).map(Action::Delete),
         _ => None,
     }
@@ -116,6 +119,9 @@ struct Values {
     sound: String,
     events: Vec<NoticeKind>,
     unresolved_only: bool,
+    quiet_start: String,
+    quiet_end: String,
+    digest_at: String,
 }
 
 impl Values {
@@ -136,6 +142,9 @@ impl Values {
             device: String::new(),
             sound: String::new(),
             unresolved_only: false,
+            quiet_start: String::new(),
+            quiet_end: String::new(),
+            digest_at: String::new(),
             events: if kind == TransportKind::Plex {
                 vec![NoticeKind::Episode, NoticeKind::Movie]
             } else {
@@ -152,6 +161,13 @@ impl Values {
         values.name = destination.name.clone();
         values.events = destination.events.clone();
         values.unresolved_only = destination.unresolved_only;
+        if let Some((start, end)) = destination.delivery.quiet {
+            values.quiet_start = start.to_string();
+            values.quiet_end = end.to_string();
+        }
+        if let Some(time) = destination.delivery.digest_at {
+            values.digest_at = time.to_string();
+        }
         match &destination.transport {
             Transport::Pushover(to) => {
                 values.user_key = shown(&to.user_key);
@@ -212,6 +228,9 @@ impl Values {
             section: typed("section"),
             allow_private: has("allow_private"),
             unresolved_only: has("unresolved_only") && has("failed"),
+            quiet_start: typed("quiet_start"),
+            quiet_end: typed("quiet_end"),
+            digest_at: typed("digest_at"),
             user_key: has("user_key").then(|| typed("user_key")),
             app_token: has("app_token").then(|| typed("app_token")),
             device: typed("device").replace(' ', ""),
@@ -301,10 +320,18 @@ impl Values {
         if !service.keeps_token_scope(saved) {
             errors.field("plex_token", "A new server needs its own token");
         }
+        let delivery = match Delivery::parse(&self.quiet_start, &self.quiet_end, &self.digest_at) {
+            Ok(delivery) => delivery,
+            Err(why) => {
+                errors.general(why);
+                return Err(errors);
+            }
+        };
         if !errors.is_empty() {
             return Err(errors);
         }
         Ok(Fields {
+            delivery,
             name: self.name.clone(),
             events: self.events.clone(),
             unresolved_only: self.unresolved_only,
@@ -374,10 +401,16 @@ struct Card {
     /// The name it has in the file.
     was: String,
     service: &'static str,
+    daily: &'static str,
     kind: &'static str,
     enabled: bool,
     fields: Vec<Field>,
     kinds: Vec<Field>,
+    prefix: String,
+    quiet_start: String,
+    quiet_end: String,
+    digest_at: String,
+    snoozed: Option<super::Stamp>,
     errors: Vec<String>,
     changed: bool,
     open: bool,
@@ -528,10 +561,23 @@ fn card(
         anchor: format!("destination-{number}"),
         was: saved.map_or_else(String::new, |(_, to)| to.name.clone()),
         service,
+        daily: if values.kind == TransportKind::Plex {
+            "Daily refresh"
+        } else {
+            "Daily digest"
+        },
         kind: values.kind.name(),
         enabled: saved.is_none_or(|(_, to)| to.enabled),
         fields: fields.into_iter().map(|f| f.with_error(errors)).collect(),
         kinds: ticks,
+        prefix,
+        quiet_start: values.quiet_start.clone(),
+        quiet_end: values.quiet_end.clone(),
+        digest_at: values.digest_at.clone(),
+        snoozed: saved
+            .and_then(|(_, to)| to.snooze_until)
+            .filter(|until| *until > visit.app.indexers().clock().now().secs())
+            .map(|until| super::Stamp::of(crate::domain::Timestamp::from_secs(until))),
         errors: errors.general.clone(),
         changed: errors.changed,
         open: false,
@@ -561,6 +607,12 @@ fn facts(destination: &Destination) -> Vec<Fact> {
         kinds.join(", ")
     };
     let mut facts = vec![Fact::text("Sends", sent)];
+    if let Some((start, end)) = destination.delivery.quiet {
+        facts.push(Fact::text("Quiet", format!("{start}–{end} UTC")));
+    }
+    if let Some(digest) = destination.delivery.digest_at {
+        facts.push(Fact::text("Daily", format!("{digest} UTC")));
+    }
     match &destination.transport {
         Transport::Pushover(to) => facts.extend(
             to.device
@@ -667,6 +719,7 @@ pub async fn run(
         Action::Save(place) => save(visit, chrome, Some(place), fields).await,
         Action::Test(place) => test(visit, chrome, place, fields).await,
         Action::Enable(place, on) => enable(visit, chrome, place, on, fields).await,
+        Action::Snooze(place) => snooze(visit, chrome, place, fields).await,
         Action::Delete(place) => delete(visit, chrome, place, fields).await,
     }
 }
@@ -825,6 +878,36 @@ async fn delete(
             forget_trouble(visit, &was).await;
             done_at(visit, PAGE, None, &Done::Deleted(was))
         }
+        Saved::Stale => stale(visit, chrome).await,
+        Saved::Failed(errors) => button_failed(visit, chrome, place, errors).await,
+    }
+}
+
+async fn snooze(
+    visit: &Visit,
+    chrome: &Chrome,
+    place: usize,
+    fields: &[(String, String)],
+) -> Response<Body> {
+    let was = field(fields, "was").to_owned();
+    let until = match field(fields, "hours").parse::<i64>() {
+        Ok(0) => None,
+        Ok(hours @ (1 | 8 | 24)) => Some(
+            visit
+                .app
+                .indexers()
+                .clock()
+                .now()
+                .secs()
+                .saturating_add(hours * 3600),
+        ),
+        _ => return reply::text(StatusCode::BAD_REQUEST, "Invalid snooze duration"),
+    };
+    let change = Change::Snooze(was.clone(), until);
+    let answer = write(visit, Some(place), was, change).await;
+    match settle(answer, "", &KEYS) {
+        Saved::Done if visit.htmx => row(visit, chrome, place, None).await,
+        Saved::Done => saved_at(visit, PAGE, &format!("destination-{place}")),
         Saved::Stale => stale(visit, chrome).await,
         Saved::Failed(errors) => button_failed(visit, chrome, place, errors).await,
     }

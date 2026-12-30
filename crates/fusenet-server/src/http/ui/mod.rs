@@ -42,6 +42,7 @@ use axum::body::Body;
 use axum::http::{HeaderValue, Response, StatusCode};
 
 pub use chrome::{Chrome, Nav};
+pub(crate) use history::job_link;
 pub use hub::Hub;
 
 use std::sync::Arc;
@@ -143,13 +144,18 @@ fn with_query(ctx: &Ctx, path: &str) -> String {
 /// The page to take a visitor back to after the login, from `wanted`, an address as the client
 /// wrote it: it must be a page of this site under the base the client used, and nothing else
 /// (not another site, not a command, not an address that is nothing), so that a login can never
-/// be turned into a redirect to somewhere else. Only a path: a query can carry a key, and the
-/// address of a login page is logged and cached.
+/// be turned into a redirect to somewhere else. Login URLs may be logged or cached.
+/// Allow only paths and canonical History targets rebuilt from a validated job ID.
 pub fn landing(prefix: &str, wanted: &str) -> Option<String> {
     if wanted.chars().any(char::is_control) || wanted.contains('\\') {
         return None;
     }
     let inside = wanted.strip_prefix(prefix)?;
+    if let Some(value) = inside.strip_prefix("/history?job=") {
+        let (job, _) = value.split_once('#')?;
+        let target = job_link(&NzoId::parse(job)?);
+        return (inside == target).then(|| format!("{prefix}{target}"));
+    }
     if !inside.starts_with('/') || inside.starts_with("//") || inside.contains(['?', '#']) {
         return None;
     }
@@ -170,14 +176,24 @@ fn on_this_site(ctx: &Ctx, url: &str) -> Option<String> {
 }
 
 /// The page the visitor was after, when it is worth coming back to: not the first page, which the
-/// login goes to anyway. Its path only, with no query.
+/// login goes to anyway. Preserve the job on a notification link without copying
+/// untrusted query text into the login URL.
 fn asked_for(ctx: &Ctx) -> Option<String> {
     let wanted = if ctx.header("hx-request") == Some("true") {
         on_this_site(ctx, ctx.header("hx-current-url")?)?
     } else if ctx.is_post() {
         on_this_site(ctx, ctx.header("referer")?)?
     } else {
-        ctx.request.head.uri.path().to_owned()
+        let uri = &ctx.request.head.uri;
+        if uri.path() == ctx.at("/history")
+            && let Some(id) = uri
+                .query()
+                .and_then(|q| q.strip_prefix("job="))
+                .and_then(NzoId::parse)
+        {
+            return Some(ctx.at(&job_link(&id)));
+        }
+        uri.path().to_owned()
     };
     let next = landing(ctx.prefix(), &wanted)?;
     (next != ctx.at("/")).then_some(next)
@@ -218,6 +234,7 @@ enum Button {
     Settings(settings::Action),
     Import(settings::import::Action),
     System(system::Action),
+    Recover(system::recover::Action),
 }
 
 enum PasswordDialog {
@@ -282,6 +299,7 @@ fn button(path: &str) -> Option<Button> {
         .or_else(|| indexers::parse(path).map(Button::Indexers))
         .or_else(|| settings::import::parse(path).map(Button::Import))
         .or_else(|| settings::parse(path).map(Button::Settings))
+        .or_else(|| system::recover::parse(path).map(Button::Recover))
         .or_else(|| system::parse(path).map(Button::System))
 }
 
@@ -326,9 +344,13 @@ async fn post(mut ctx: Ctx, entry: Entry) -> Response<Body> {
             };
             settings::import::run(&visit, &chrome, &who, action, &fields, incoming).await
         }
+        Button::Recover(action) => {
+            let chrome = frame(&ctx, &entry, Some(Nav::System)).await;
+            system::recover::run(&visit, &chrome, action, &fields).await
+        }
         Button::System(action) => {
             let chrome = frame(&ctx, &entry, Some(Nav::System)).await;
-            system::run(&visit, &chrome, action).await
+            system::run(&visit, &chrome, action, &fields).await
         }
     }
 }
@@ -423,6 +445,10 @@ async fn page(ctx: Ctx, entry: Entry) -> Response<Body> {
             let chrome = frame(&ctx, &entry, Some(Nav::System)).await;
             system::storage::page(&Visit::of(&ctx), &chrome).await
         }
+        Page::SystemRecover => {
+            let chrome = frame(&ctx, &entry, Some(Nav::System)).await;
+            system::recover::page(&Visit::of(&ctx), &chrome).await
+        }
         Page::SystemLibrary => {
             let chrome = frame(&ctx, &entry, Some(Nav::System)).await;
             system::library::page(&Visit::of(&ctx), &chrome).await
@@ -487,6 +513,11 @@ mod tests {
             "/settings/nope",
             "/search/state/3",
             "/history?failed=1",
+            "/history?job=SABnzbd_nzo_a0000001#job-SABnzbd_nzo_b0000002",
+            "/history?job=SABnzbd_nzo_a0000001&token=secret#job-SABnzbd_nzo_a0000001",
+            "/history?job=SABnzbd_nzo_a0000001#job-SABnzbd_nzo_a0000001?token=secret",
+            "/history?job=invalid#job-invalid",
+            "//history?job=SABnzbd_nzo_a0000001#job-SABnzbd_nzo_a0000001",
             "/history#top",
             "/history?apikey=a1b2c3d4e5f60718293a4b5c6d7e8f90",
         ] {

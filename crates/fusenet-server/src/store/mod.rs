@@ -25,10 +25,13 @@ mod events;
 pub(crate) mod files;
 mod follows;
 mod history;
+pub(crate) mod impact;
 mod indexers;
+pub(crate) mod insights;
 mod job;
 mod library;
 mod lock;
+pub(crate) mod manual;
 mod marks;
 mod media;
 mod meta;
@@ -52,6 +55,7 @@ mod stats;
 mod target;
 #[cfg(test)]
 pub(crate) mod testing;
+pub(crate) mod title_search;
 mod watchlist;
 mod writer;
 
@@ -97,6 +101,7 @@ pub use movies::{
     MovieStanding, NewMovie, NewMovieGrab,
 };
 pub use notices::{ClaimedMessage, NoticeTopic, WaitingEvent};
+pub(crate) use notices::{NoticeSubscription, NoticeTarget};
 pub use nzb::StagedNzb;
 pub(crate) use nzb::{inspect_queue, read_nzb, stream_nzb};
 pub(crate) const SCHEMA_VERSION: usize = migrate::MIGRATIONS.len();
@@ -156,6 +161,8 @@ struct Inner {
     readers: Readers,
     counters: Arc<Counters>,
     retiring: Mutex<Said>,
+    filing_series: Mutex<()>,
+    filing_movies: Mutex<()>,
     /// The counts of every event, which the reads of them keep up to date.
     counted: Arc<std::sync::Mutex<events::Counted>>,
     /// The counts of history since it last changed.
@@ -198,6 +205,8 @@ impl Store {
                 readers,
                 counters,
                 retiring: Mutex::default(),
+                filing_series: Mutex::default(),
+                filing_movies: Mutex::default(),
                 counted: Arc::default(),
                 kept: Arc::default(),
             }),

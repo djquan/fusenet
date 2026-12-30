@@ -225,6 +225,13 @@ pub async fn notices(visit: &Visit, size: usize) -> Notices {
             "Open trusted proxies",
         ));
     }
+    if let Ok(Some(summary)) = crate::collect::maintenance::attention(app, snap).await {
+        notices.push(Notice::at(
+            format!("Library check · {summary}"),
+            visit.at("/system/library#daily"),
+            "Review files",
+        ));
+    }
     if app.writer().changed_on_disk().await {
         notices.push(Notice {
             reload: true,
@@ -232,6 +239,25 @@ pub async fn notices(visit: &Visit, size: usize) -> Notices {
                 "config.toml was changed outside fusenet, so changes made here are refused until it is read again.",
             )
         });
+    }
+    match app.store().unfiled(0, 2).await {
+        Ok(rows) => match rows.as_slice() {
+            [] => {}
+            [(job, title)] => {
+                let release = crate::add::name::display_release(title);
+                notices.push(Notice::at(
+                    format!("Unfiled · {release}"),
+                    visit.at(&format!("/system/recover?job={job}")),
+                    "Import manually",
+                ));
+            }
+            _ => notices.push(Notice::at(
+                "Unfiled downloads",
+                visit.at("/system/recover"),
+                "Review imports",
+            )),
+        },
+        Err(error) => tracing::warn!(%error, "could not read unfiled downloads"),
     }
     let page = visit
         .params

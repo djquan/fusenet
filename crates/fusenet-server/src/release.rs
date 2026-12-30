@@ -223,6 +223,9 @@ pub async fn grab_first(
             error @ (AddError::Invalid(_) | AddError::Duplicate) => {
                 GrabError::Failed(Refused::NotAdded(error.to_string()))
             }
+            AddError::Store(error @ crate::store::StoreError::ImportPending) => {
+                GrabError::Failed(Refused::NotAdded(error.to_string()))
+            }
             AddError::Store(error) => GrabError::Store(error.to_string()),
         })?;
     Ok(Grabbed {

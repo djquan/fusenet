@@ -179,8 +179,28 @@ expect "each row has a Grab and a menu that grabs into another category" \
 
 # --- one click: Queued while the queue is paused, Downloading, Completed
 sab 'mode=pause' > /dev/null
-b_eval "$(row_of 'Show.S01E02').querySelector('button[data-grab]').click(); true" > /dev/null
+b_eval "$(row_of 'Show.S01E02').querySelector('[data-peek]').click(); true" > /dev/null
+expect "both indexers appear beside the selected release" \
+  b_wait "(() => {
+    const detail = document.querySelector('#reader');
+    const row = $(row_of 'Show.S01E02');
+    return detail?.querySelector('dl').innerText.includes('Dup · Fake') &&
+      row.getBoundingClientRect().right <= detail.getBoundingClientRect().left + 1;
+  })()" 20
+b_viewport 344 770 true > /dev/null
+expect "folding keeps the same release on the cover" \
+  b_wait "(() => {
+    const detail = document.querySelector('#reader');
+    const title = $(row_of 'Show.S01E02').querySelector('[data-f=title]');
+    return detail?.querySelector('h2').textContent === title.textContent &&
+      getComputedStyle(detail).position === 'fixed' &&
+      title.getBoundingClientRect().bottom <= detail.getBoundingClientRect().top + 1;
+  })()" 20
+b_click '#reader [data-act=grab]' > /dev/null
 expect "the row says Queued after one click (the queue is paused)" b_wait "$(row_of 'Show.S01E02')?.querySelector('[data-f=mark]')?.textContent === 'Queued'" 20
+expect "the tray follows the job the row queued" b_wait "document.querySelector('#reader a[href*=\"/queue#job-\"]') !== null" 20
+b_click '#reader [data-step=close]' > /dev/null
+b_viewport 1280 800 > /dev/null
 expect "and the Grab button is gone from it" test "$(b_eval "$(row_of 'Show.S01E02').querySelector('button[data-grab]') === null")" = true
 title=$(b_eval "$(row_of 'Show.S01E02').querySelector('[data-f=title]').textContent")
 id=$(sab 'mode=queue' | jq -r --arg title "$title" '.queue.slots[] | select(.filename == $title) | .nzo_id')
@@ -306,6 +326,29 @@ expect "no page shows the HTTP library's text or an OS error" \
   test "$(b_eval "/error sending request|os error|tcp connect/.test(document.body.textContent)")" = false
 : > "$RUN/indexer-4.faults"
 all_synced
+
+# --- the system reports use local observations of the search and download
+b_click ".indexers-bar a[href$='#indexer-performance']" > /dev/null
+expect "Performance on Indexers opens the reports on System" \
+  b_wait "document.querySelector('#indexer-performance:target')" 15
+b_click "#delivery summary" > /dev/null
+b_click "#indexer-performance summary" > /dev/null
+expect "the news server supplied all 20 segments with no misses or rescues" \
+  test "$(b_eval "Array.from(document.querySelectorAll('#delivery td'), cell => cell.textContent).join('|')")" = '20 of 20 asked (100%)|0|20|0|0'
+expect "five titles appear only on Fake, six only on Other and none only on Dup" \
+  test "$(b_eval "Array.from(document.querySelectorAll('#indexer-performance [data-label=\"Titles here only\"]'), cell => cell.textContent).join('|')")" = '5 of 8|6 of 6|0 of 3'
+expect "Dup supplied the completed download, with a recorded fetch time" \
+  test "$(b_eval "(() => { const row = document.querySelector('#indexer-performance tbody tr:last-child'); return /[0-9]+ ms/.test(row.querySelector('[data-label=\"Mean fetch\"]').textContent) && row.querySelector('[data-label=\"Downloads completed\"]').textContent === '1 of 1 (100%)'; })()")" = true
+for width in 344 854 1280; do
+  b_viewport "$width" 900 true > /dev/null
+  b_eval "document.querySelector('#indexer-performance').scrollIntoView({behavior: 'instant'}); true" > /dev/null
+  b_shot "$d/performance-$width.png" > /dev/null
+done
+expect "local download history starts disabled" test "$(b_eval "document.querySelector('#use-history').value")" = 0
+b_eval "document.querySelector('#use-history').value = '1'; true" > /dev/null
+b_click '#indexer-performance button' > /dev/null
+expect "the saved preference survives the redirect to System" \
+  b_wait "location.hash === '#indexer-performance' && document.querySelector('#use-history')?.value === '1'" 15
 
 # --- nothing went wrong in the page
 b_problems > "$d/problems.json"

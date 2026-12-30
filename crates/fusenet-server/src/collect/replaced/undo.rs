@@ -2,38 +2,21 @@
 //! names it. A crash can leave both videos in the library. The watcher
 //! resumes only a recorded request and checks both files again.
 
-use std::ffi::OsStr;
-use std::fs::{self, File, Metadata};
+use std::fs;
 use std::io;
 use std::os::unix::fs::MetadataExt;
-use std::path::{Component, Path};
+use std::path::Path;
 
-use rustix::fs::{
-    AtFlags, Mode, RenameFlags, linkat, mkdirat, open, openat, renameat_with, unlinkat,
-};
+use rustix::fs::{AtFlags, Mode, mkdirat, unlinkat};
 use rustix::io::Errno;
 
 use super::{KEPT_SECS, kept, off_thread};
 use crate::collect::Library;
+pub(super) use crate::collect::files::entry::same_after_move;
+use crate::collect::files::entry::{Entry, identity};
 use crate::domain::Timestamp;
 use crate::indexers::Clock;
 use crate::store::{GaveWay, Owner, Store, StoreError, Upgrade};
-use crate::unfollowed::{FOLDER, READ, regular};
-
-/// A rename changes ctime. Check it too except when identifying the same
-/// file immediately after a move or resuming an interrupted move.
-fn identity(info: &Metadata) -> String {
-    format!(
-        "{}:{}:{}:{}:{}/{}:{}",
-        info.dev(),
-        info.ino(),
-        info.len(),
-        info.mtime(),
-        info.mtime_nsec(),
-        info.ctime(),
-        info.ctime_nsec(),
-    )
-}
 
 pub(super) fn stamp(path: &Path, size: u64) -> io::Result<String> {
     let info = fs::symlink_metadata(path)?;
@@ -41,13 +24,6 @@ pub(super) fn stamp(path: &Path, size: u64) -> io::Result<String> {
         return Err(io::ErrorKind::InvalidData.into());
     }
     Ok(identity(&info))
-}
-
-pub(super) fn same_after_move(before: &str, after: &str) -> bool {
-    before
-        .split_once('/')
-        .zip(after.split_once('/'))
-        .is_some_and(|(a, b)| a.0 == b.0)
 }
 
 pub(super) fn conflict(error: &io::Error) -> bool {
@@ -59,70 +35,6 @@ pub(super) fn conflict(error: &io::Error) -> bool {
             | io::ErrorKind::CrossesDevices
             | io::ErrorKind::Unsupported
     ) || error.raw_os_error() == Some(Errno::LOOP.raw_os_error())
-}
-
-/// Hold the parent descriptor through the move. A swapped season folder
-/// or retention folder cannot redirect either end through a symlink.
-struct Entry<'a> {
-    folder: File,
-    name: &'a OsStr,
-}
-
-impl<'a> Entry<'a> {
-    fn below(root: &Path, path: &'a Path) -> io::Result<Self> {
-        let invalid = io::ErrorKind::InvalidInput;
-        let mut folder = open(root, FOLDER, Mode::empty())?;
-        for part in path.parent().ok_or(invalid)?.components() {
-            let Component::Normal(name) = part else {
-                return Err(invalid.into());
-            };
-            folder = openat(&folder, name, FOLDER, Mode::empty())?;
-        }
-        Ok(Self {
-            folder: File::from(folder),
-            name: path.file_name().ok_or(invalid)?,
-        })
-    }
-
-    fn info(&self) -> io::Result<Metadata> {
-        regular(openat(&self.folder, self.name, READ, Mode::empty())?)?.metadata()
-    }
-
-    fn moved_here(&self, before: &str) -> bool {
-        self.info()
-            .is_ok_and(|info| same_after_move(before, &identity(&info)))
-    }
-
-    fn sync_folder(&self) -> io::Result<()> {
-        match self.folder.sync_all() {
-            Err(error) if crate::collect::files::has_no(&error) => Ok(()),
-            other => other,
-        }
-    }
-
-    fn publish(&self, to: &Entry<'_>) -> io::Result<()> {
-        match renameat_with(
-            &self.folder,
-            self.name,
-            &to.folder,
-            to.name,
-            RenameFlags::NOREPLACE,
-        ) {
-            Ok(()) => {}
-            Err(Errno::INVAL | Errno::NOSYS | Errno::NOTSUP) => {
-                linkat(
-                    &self.folder,
-                    self.name,
-                    &to.folder,
-                    to.name,
-                    AtFlags::empty(),
-                )?;
-                unlinkat(&self.folder, self.name, AtFlags::empty())?;
-            }
-            Err(error) => return Err(error.into()),
-        }
-        Ok(())
-    }
 }
 
 /// This is a fresh move, never the completion of a copy. A preexisting

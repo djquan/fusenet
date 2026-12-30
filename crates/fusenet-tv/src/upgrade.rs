@@ -19,6 +19,7 @@ pub enum Preference {
     Revision,
     Coverage,
     Indexer,
+    History,
     Posted,
     Order,
 }
@@ -36,6 +37,7 @@ pub struct Rank {
     revision: Reverse<u8>,
     coverage: Reverse<usize>,
     priority: u8,
+    history: Reverse<i8>,
     posted: i64,
 }
 
@@ -63,11 +65,20 @@ impl Rank {
             Preference::Coverage
         } else if self.priority != other.priority {
             Preference::Indexer
+        } else if self.history != other.history {
+            Preference::History
         } else if self.posted != other.posted {
             Preference::Posted
         } else {
             Preference::Order
         }
+    }
+
+    /// Prefer the better local track record only after every picture,
+    /// coverage and explicit indexer preference. Zero is neutral.
+    pub fn with_history(mut self, score: i8) -> Self {
+        self.history = Reverse(score);
+        self
     }
 
     pub(crate) fn for_offer(mut self, offer: &Offer, coverage: usize) -> Self {
@@ -203,6 +214,15 @@ impl Wish {
             ResolutionFilter::Profile(profile) => profile.format(offer),
             _ => (false, 0),
         };
+        let size = if self.resolution.rules().preferences().smaller {
+            if offer.size == 0 {
+                u64::MAX
+            } else {
+                offer.size
+            }
+        } else {
+            size
+        };
         Ok((Reverse(score), fallback, size))
     }
 
@@ -227,6 +247,7 @@ impl Wish {
             revision: Reverse(revision),
             coverage: Reverse(0),
             priority: 0,
+            history: Reverse(0),
             posted: 0,
         }
     }

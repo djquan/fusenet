@@ -8,8 +8,8 @@
 <div class="list-head" data-list>{% call s::wanted_total(count, false) %}{% endcall %}<a class="btn btn--quiet" href="{{ chrome.base }}/series/wanted?cutoff=1">Cutoff unmet</a>
 {% if !groups.is_empty() %}{% call s::edit_library(chrome, "series", "missing") %}{% endcall %}{% endif %}</div>
 {% call s::poller(chrome.base, poller, false) %}{% endcall %}
-{% if !groups.is_empty() %}<div id="wanted" class="seasons" hx-include="#series-asked">
+{% if !groups.is_empty() %}<div class="browse-list" data-view="series"><div id="wanted" class="seasons" hx-include="#series-asked">
 {% for group in groups %}{% call s::wanted_group(chrome.base, group) %}{% endcall %}
-{% endfor %}</div>
+{% endfor %}</div></div>
 {% if pages > 1 %}<nav class="pager" aria-label="Pages">{% if page > 1 %}<a href="{{ self.page_href(page - 1) }}" rel="prev">Newer</a>{% endif %}<span data-f="page">Page {{ page }} of {{ pages }}</span>{% if page < pages %}<a href="{{ self.page_href(page + 1) }}" rel="next">Older</a>{% endif %}</nav>
 {% endif %}{% endif %}{% endblock %}

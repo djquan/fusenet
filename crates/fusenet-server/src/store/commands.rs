@@ -301,7 +301,8 @@ impl Store {
     }
 
     /// Deletes or archives finished jobs, and gives back what it removed from the list. An id
-    /// with no finished job, or one already archived by `Removal::Archive`, is skipped.
+    /// with no finished job, one with a pending manual import, or one
+    /// already archived by `Removal::Archive` is skipped.
     pub async fn delete_history(
         &self,
         ids: &[NzoId],

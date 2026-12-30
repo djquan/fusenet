@@ -544,12 +544,12 @@ textarea:focus-visible {
 }
 
 /* A table has the rule under its own header row, which the Series tables have on a wide page only. */
-.list-head:has(+ .releases, + .result-note) {
+.list-head:has(+ .browse-list > .releases, + .result-note) {
   border-bottom: 0;
 }
 
 @media (min-width: 47.51rem) {
-  .list-head:has(+ .series-table:not(.episodes)) {
+  .list-head:has(+ .series-table:not(.episodes), + .browse-list > .movies) {
     border-bottom: 0;
   }
 }
@@ -1349,6 +1349,79 @@ textarea:focus-visible {
   margin: 0 0 var(--space-5);
 }
 
+.title-shelf {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(18rem, 100%), 1fr));
+  align-items: start;
+  gap: var(--space-4) var(--gutter);
+  margin-bottom: var(--space-5);
+}
+.title-shelf h2 {
+  margin: 0;
+}
+.title-heading, .title-match, .title-choice summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-height: 2.75rem;
+  overflow-wrap: anywhere;
+}
+.title-heading > a {
+  display: grid;
+  align-items: center;
+  min-height: 2.75rem;
+  font-size: var(--text-small);
+}
+.other-titles summary {
+  padding-block: var(--space-3);
+  cursor: pointer;
+  color: var(--signal);
+}
+.title-match, .title-choice {
+  border-top: 1px solid var(--rule);
+}
+.title-choice summary {
+  color: var(--signal);
+  cursor: pointer;
+  list-style: none;
+}
+.title-choice summary::-webkit-details-marker {
+  display: none;
+}
+.title-choice summary span:first-child {
+  color: var(--ink);
+}
+.title-match small, .title-choice small {
+  color: var(--ink-soft);
+  font-size: var(--text-small);
+}
+.title-match small, .title-choice summary span:last-child {
+  flex: none;
+}
+.title-choice[open] {
+  background: var(--panel);
+  padding-inline: var(--space-2);
+}
+.title-choice form {
+  display: grid;
+  gap: var(--space-2);
+  padding-bottom: var(--space-3);
+}
+.title-choice label, .title-choice select {
+  min-width: 0;
+  width: 100%;
+}
+.title-choice form:has(option[value="any"]:checked) .show-lower {
+  display: none;
+}
+.title-shelf :is(section, form) {
+  min-width: 0;
+}
+.title-choice summary:hover, .title-match:hover {
+  background: var(--hover);
+}
+
 .search-set {
   min-width: 0;
   margin: 0;
@@ -1766,7 +1839,9 @@ a.chip {
   max-width: 44rem;
 }
 
-.indexers-bar {
+.destinations-bar,
+.indexers-bar,
+.servers-bar {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-2) var(--space-4);
@@ -1774,11 +1849,12 @@ a.chip {
   margin: 0 0 var(--space-4);
 }
 
-.indexers-bar > .add-box {
+:is(.destinations-bar, .indexers-bar, .servers-bar) > .add-box {
+  min-width: 0;
   margin: 0;
 }
 
-.indexers-bar > .add-box[open] {
+:is(.destinations-bar, .indexers-bar, .servers-bar) > .add-box[open] {
   flex: 1 1 100%;
 }
 
@@ -4098,6 +4174,40 @@ input:disabled {
   text-align: right;
 }
 
+#indexer-performance .list-head {
+  align-items: center;
+  margin-bottom: var(--space-3);
+}
+
+#indexer-performance label {
+  flex: 1 0 min(100%, 18rem);
+}
+
+#use-history {
+  width: auto;
+}
+
+#indexer-performance caption {
+  caption-side: bottom;
+  text-wrap: balance;
+  text-align: left;
+  padding-top: var(--space-2);
+  color: var(--ink-soft);
+  font-size: var(--text-small);
+}
+
+#delivery .stats th[scope="row"] {
+  min-width: 6rem;
+}
+
+:is(#delivery, #indexer-performance) .stats th[scope="row"] {
+  overflow-wrap: anywhere;
+}
+
+:is(#delivery, #indexer-performance) .stats td {
+  white-space: normal;
+}
+
 .notices,
 .warnings {
   margin: 0;
@@ -4295,6 +4405,15 @@ input:disabled {
 
 /* Notifications: what a destination is sent, a box to tick for each. */
 
+#destinations .steps {
+  align-items: center;
+  justify-content: flex-end;
+}
+
+#destinations .steps select {
+  width: auto;
+}
+
 .notify-kinds {
   grid-column: 1 / -1;
   flex-flow: row wrap;
@@ -4451,6 +4570,20 @@ main:has(.form-changed) .alert--changed {
     flex: none;
     content: attr(data-label);
     color: var(--ink-soft);
+  }
+
+  /* A table-caption under a block table gets an anonymous, min-content table. */
+  #indexer-performance caption {
+    display: block;
+  }
+
+  :is(#delivery, #indexer-performance) .stats tr + tr th {
+    border-top: 0;
+  }
+
+  :is(#delivery, #indexer-performance) .stats td::before {
+    text-align: left;
+    flex: 1 1 auto;
   }
 
   .stats .col-extra {
@@ -4706,6 +4839,8 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
 .seasons {
   --act: 5rem;
   display: grid;
+  /* Offscreen episodes can still report the width from before a fold. */
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-5);
 }
 
@@ -5920,7 +6055,67 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   margin-block: var(--space-3);
 }
 
+.profile-preferences {
+  min-width: 0;
+  margin: var(--space-3) 0;
+  padding: var(--space-3);
+  border: 1px solid var(--rule);
+  border-radius: 0.45rem;
+}
+
+.profile-preferences .show-lower, .title-choice .show-lower {
+  white-space: normal;
+  max-width: 100%;
+}
+
+.profile-preferences legend {
+  padding-inline: var(--space-2);
+  font-weight: 600;
+}
+
+.rule-fields label, .rule-fields select {
+  min-width: 0;
+}
+
+.profile-impact {
+  margin-block: var(--space-3);
+  padding: var(--space-3);
+  background: var(--panel);
+  overflow-wrap: anywhere;
+}
+
+.profile-impact :is(h3, h4, ul) {
+  margin: 0;
+  padding: 0;
+}
+
+.profile-impact :is(h4, ul) {
+  margin-top: var(--space-3);
+}
+
+.impact-count, .impact-tags, .profile-impact li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  align-items: center;
+  padding-block: var(--space-2);
+}
+
+.profile-impact li {
+  border-top: 1px solid var(--rule);
+}
+
+.profile-impact li > :first-child {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+
+.profile-impact b {
+  color: var(--signal);
+}
+
 .rule-fields input,
+.rule-fields select,
 .release-rules textarea {
   display: block;
   width: 100%;

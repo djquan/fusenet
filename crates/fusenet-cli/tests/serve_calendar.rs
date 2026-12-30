@@ -145,16 +145,24 @@ async fn a_client_that_polls_is_sent_the_feed_again_only_once_it_changed() {
     let same = poll().await;
     assert_eq!((same.status, same.text().as_str()), (304, ""));
     assert_eq!(same.header("etag"), Some(etag.as_str()));
-    // The show is read from TVmaze again, and nothing in it changed.
+    // A different read timestamp alone does not change the feed. Keep it
+    // inside the refresh window. A future timestamp makes the watcher
+    // fetch the old title again, racing the change below.
     let db = world.db();
-    db.execute("UPDATE series SET refreshed = refreshed + 3600", [])
-        .unwrap();
+    assert_eq!(
+        db.execute("UPDATE series SET refreshed = refreshed - 3600", [])
+            .unwrap(),
+        1
+    );
     assert_eq!(poll().await.status, 304);
-    db.execute(
-        "UPDATE episode SET title = 'Another' WHERE season = 2 AND number = 4",
-        [],
-    )
-    .unwrap();
+    assert_eq!(
+        db.execute(
+            "UPDATE episode SET title = 'Another' WHERE season = 2 AND number = 4",
+            [],
+        )
+        .unwrap(),
+        1
+    );
     let changed = poll().await;
     assert_eq!(changed.status, 200);
     assert_ne!(changed.header("etag"), Some(etag.as_str()));

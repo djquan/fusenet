@@ -14,10 +14,10 @@ use serde::{Deserialize, Deserializer};
 use crate::error::{ConfigError, Invalid, ValueError};
 use crate::secret::{Secret, SecretSource, WebSecret, check_password_hash};
 use crate::settings::{
-    App, AppKind, AuthMode, Category, Destination, DownloadMode, Downloads, HistoryRetention,
-    Indexer, IndexerId, LimitsUnit, MAX_RSS_EVERY, MAX_SCRIPT_TIMEOUT, MIN_RSS_EVERY, Movies,
-    NoDupes, NoticeKind, Pp, Priority, Pushover, PushoverApi, Series, Server, Settings, SyncMode,
-    Transport, TransportKind, Web, WebTls,
+    App, AppKind, AuthMode, Category, Delivery, Destination, DownloadMode, Downloads,
+    HistoryRetention, Indexer, IndexerId, LimitsUnit, MAX_RSS_EVERY, MAX_SCRIPT_TIMEOUT,
+    MIN_RSS_EVERY, Movies, NoDupes, NoticeKind, Pp, Priority, Pushover, PushoverApi, Series,
+    Server, Settings, SyncMode, Transport, TransportKind, Web, WebTls,
 };
 use crate::units::{parse_duration, parse_rate, parse_size};
 use crate::values::{Cidr, FileMode, HostPattern, HttpUrl, UrlBase, parse_listen};
@@ -210,6 +210,10 @@ struct RawDestination {
     enabled: Option<bool>,
     events: Option<Vec<String>>,
     unresolved_only: Option<bool>,
+    quiet_start: Option<String>,
+    quiet_end: Option<String>,
+    digest_at: Option<String>,
+    snooze_until: Option<i64>,
     allow_private: Option<bool>,
     api_url: Option<String>,
     server_url: Option<String>,
@@ -1141,7 +1145,24 @@ fn destinations_of(raw: Vec<RawDestination>) -> Result<Vec<Destination>, ConfigE
                 )?,
             }),
         };
+        let delivery = Delivery::parse(
+            raw.quiet_start.as_deref().unwrap_or_default(),
+            raw.quiet_end.as_deref().unwrap_or_default(),
+            raw.digest_at.as_deref().unwrap_or_default(),
+        )
+        .map_err(|why| ConfigError::invalid(&table, why))?;
+        if raw
+            .snooze_until
+            .is_some_and(|time| !(0..=253_402_300_799).contains(&time))
+        {
+            return refuse(
+                &table,
+                "`snooze_until` must be a Unix timestamp from 1970 through 9999",
+            );
+        }
         destinations.push(Destination {
+            delivery,
+            snooze_until: raw.snooze_until,
             name: raw.name,
             enabled: raw.enabled.unwrap_or(true),
             events,

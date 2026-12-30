@@ -16,7 +16,7 @@
 {%- endmacro -%}
 
 {%- macro notice(notice, base) -%}
-<li class="home-row home-row--notice"><span>{{ notice.text }}</span>{% if notice.link.is_empty() %}<a class="btn btn--quiet" href="{{ base }}/system/status">Open System</a>{% else %}<a class="btn btn--quiet" href="{{ notice.link }}">{{ notice.link_text }}{% if !notice.subject.is_empty() %}<span class="sr-only"> {{ notice.subject }}</span>{% endif %}</a>{% endif %}</li>
+<li class="home-row home-row--notice"><button class="notice-detail" type="button" data-peek aria-expanded="false">{{ notice.text }}</button>{% if notice.link.is_empty() %}<a class="btn btn--quiet" href="{{ base }}/system/status">Open System</a>{% else %}<a class="btn btn--quiet" href="{{ notice.link }}">{{ notice.link_text }}{% if !notice.subject.is_empty() %}<span class="sr-only"> {{ notice.subject }}</span>{% endif %}</a>{% endif %}</li>
 {%- endmacro -%}
 
 {%- macro row(row, base) -%}
@@ -34,8 +34,8 @@
 <h2 class="home-head"><a href="{{ base }}{{ p.path }}">{{ p.heading }} <span class="count">{{ p.count }}</span></a></h2>
 {% match p.body %}
 {% when Listed::Downloads(rows) %}{% if !rows.is_empty() %}<ol class="home-list">{% for row in rows %}{% call download(row, base) %}{% endcall %}{% endfor %}</ol>{% endif %}
-{% when Listed::Notices(rows) %}{% if !rows.is_empty() %}<ul class="home-list">{% for row in rows.rows %}{% call notice(row, base) %}{% endcall %}{% endfor %}
-{% for row in rows.failures %}<li id="failure-{{ row.id }}-{{ row.finished }}" class="home-row home-row--notice failure-notice">{% call f::failure(row, chrome, "home", 1) %}{% endcall %}</li>{% endfor %}</ul>
+{% when Listed::Notices(rows) %}{% if !rows.is_empty() %}<div class="browse-list" data-view="attention"><ul class="home-list">{% for row in rows.rows %}{% call notice(row, base) %}{% endcall %}{% endfor %}
+{% for row in rows.failures %}<li id="failure-{{ row.id }}-{{ row.finished }}" class="home-row home-row--notice failure-notice">{% call f::failure(row, chrome, "home", 1) %}{% endcall %}<button type="button" class="open-info" data-peek aria-expanded="false">Details</button></li>{% endfor %}</ul></div>
 {% if rows.total > rows.failures.len() %}<a class="btn btn--quiet" href="{{ base }}/system/status#health">All {{ rows.total }} failed downloads</a>{% endif %}{% endif %}
 {% when Listed::Rows(rows) %}{% if !rows.is_empty() %}<ol class="home-list">{% for r in rows %}{% call row(r, base) %}{% endcall %}{% endfor %}</ol>{% endif %}
 {% when Listed::Links(links) %}{% if !links.is_empty() %}<ul class="home-links">{% for link in links %}<li><a href="{{ base }}{{ link.path }}">{{ link.text }}</a></li>{% endfor %}</ul>{% endif %}

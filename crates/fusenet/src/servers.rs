@@ -369,6 +369,9 @@ impl ServerState {
             server: self.id(),
             articles_fetched: self.stats.articles_fetched,
             articles_missing: self.stats.articles_missing,
+            segments_supplied: 0,
+            segments_rescued: 0,
+            is_backup: false,
             bytes_fetched: self.stats.bytes_fetched,
             retries: self.stats.retries,
             unavailable: match &self.health {

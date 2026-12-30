@@ -66,6 +66,21 @@ async fn a_primary_that_lacks_articles_is_covered_by_the_backup_and_the_output_i
     assert_eq!(last.event(), "completed");
     assert_eq!(last.get("missing").arr().len(), 0);
     let servers = last.get("servers").arr();
+    assert!(!servers[0].get("is_backup").bool());
+    assert!(servers[1].get("is_backup").bool());
+    assert_eq!(servers[0].get("segments_rescued").uint(), 0);
+    assert_eq!(
+        servers[1].get("segments_rescued").uint(),
+        lacking.len() as u64
+    );
+    assert_eq!(
+        servers[1].get("segments_supplied").uint(),
+        lacking.len() as u64
+    );
+    assert_eq!(
+        servers[0].get("segments_supplied").uint() + servers[1].get("segments_supplied").uint(),
+        every_id(&source).len() as u64
+    );
     assert_eq!(servers.len(), 2);
     assert_eq!(
         servers[0].get("articles_missing").uint(),
@@ -121,6 +136,18 @@ async fn a_primary_that_refuses_the_login_is_given_up_and_the_backup_finishes_th
             .contains("authentication failed")
     );
     assert_eq!(rig.server.stats().total_bodies(), 0);
+    let last = run.last_event();
+    let standby = &last.get("servers").arr()[1];
+    assert!(standby.get("is_backup").bool());
+    assert_eq!(
+        standby.get("segments_supplied").uint(),
+        every_id(&source).len() as u64
+    );
+    assert_eq!(
+        standby.get("segments_rescued").uint(),
+        0,
+        "no article was tried elsewhere"
+    );
     backup.shutdown().await;
 }
 

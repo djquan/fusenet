@@ -163,12 +163,19 @@ See [Library and download automation](docs/library-and-automation.md) for import
 
 | What you want to do | Where to start |
 | --- | --- |
+| [Find a title in your library, add it or grab a release](docs/library-and-automation.md#search-from-home) | Home → Search |
+| [Keep an item selected while folding the screen](docs/library-and-automation.md#review-jobs-on-a-folding-phone) | Select a name or open Details |
+| [Preview a quality profile](docs/library-and-automation.md#preview-quality-preferences) | Movie or series → Release rules |
+| [Use local history to break release ties](docs/provider-insights.md#break-release-ties-with-download-history) | System → Indexer performance |
+| [Check which backup server filled gaps](docs/provider-insights.md#check-a-backup-news-server) | Settings → Servers → Performance |
+| [Assign an unfiled video to a movie or episode](docs/library-and-automation.md#file-a-completed-download-by-hand) | Needs attention → Import manually |
 | [Review a failure or find another release](docs/library-and-automation.md#recover-a-failed-download) | Home → Needs attention |
 | [See why a release was skipped](docs/library-and-automation.md#see-what-happened-to-a-title) | Open the movie or show → Activity |
 | [Restore a previous video](docs/undo-upgrades.md) | Movie or episode details → Undo upgrade |
-| [Find missing or duplicate files](docs/library-health.md) | System → Library health |
+| [Schedule a check for missing or duplicate files](docs/library-health.md#schedule-a-daily-check) | System → Library health |
 | [Check space for the queue](docs/library-health.md#plan-space-for-downloads) | System → Storage |
 | [Check and restore a backup](docs/backup-restore.md) | Settings → Downloads → Backups |
+| [Set quiet hours or collect updates in a digest](docs/library-and-automation.md#delivery-times) | Settings → Notifications → Edit |
 | [Wait for failures to clear before sending alerts](docs/library-and-automation.md#quiet-failure-notifications) | Settings → Notifications |
 
 For [offline recovery](docs/library-and-automation.md#restore-a-backup), run

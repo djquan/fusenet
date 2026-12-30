@@ -1602,3 +1602,37 @@ async fn folding_keeps_the_queue_actions_and_an_open_menu_on_screen() {
     }
     browser.assert_clean("folding Queue").await;
 }
+
+#[tokio::test]
+async fn the_first_server_and_phone_forms_fit_before_anything_is_configured() {
+    let Some(browser) = Browser::start(320, 740, "dark").await else {
+        return;
+    };
+    let (_fleet, visit, url) = fleet("empty-services").await;
+    browser.sign_in(&url, &visit.session).await;
+    for path in ["/settings/servers", "/settings/notifications"] {
+        for face in support::browser::FACES {
+            for width in [320, 390, 720, 854] {
+                browser
+                    .call(json!({"cmd":"viewport","width":width,"height":740,"mobile":true}))
+                    .await;
+                browser.goto(&format!("{url}{path}")).await;
+                browser.face(face).await;
+                assert_eq!(
+                    browser
+                        .eval("!!document.querySelector('.add-box[open] > form')")
+                        .await,
+                    true,
+                    "{path}"
+                );
+                browser.assert_on_screen(path).await;
+                assert_eq!(
+                    browser.eval("document.documentElement.scrollWidth").await,
+                    json!(width),
+                    "{path}, {face}, {width}px"
+                );
+            }
+        }
+    }
+    browser.assert_clean("first server and phone").await;
+}

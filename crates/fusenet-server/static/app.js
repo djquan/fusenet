@@ -1267,6 +1267,26 @@
     }
   });
 
+  // The quick resolution picker normally saves on change. While editing
+  // rules it belongs to the draft, including when the disclosure is closed.
+  body.addEventListener('change', (event) => {
+    const editor = document.getElementById('profile-editor');
+    if (!editor || !event.target.closest('#resolution-form')) return;
+    if (editor.open || [...editor.querySelectorAll('[form="resolution-form"]')].some(altered)) {
+      event.stopPropagation();
+      editor.open = true;
+    }
+  }, true);
+  body.addEventListener('input', ({ target }) => {
+    const editor = target.closest('.release-rules') ||
+      (target.closest('#resolution-form') && document.getElementById('profile-editor'));
+    if (!editor) return;
+    const preview = editor.querySelector('[data-preview]');
+    if (!preview) return;
+    htmx.trigger(preview, 'htmx:abort');
+    editor.querySelector('[role="status"]').replaceChildren();
+  });
+
   // The filters of History put only what is set in the address.
   body.addEventListener('htmx:configRequest', (event) => {
     if (event.detail.elt?.id !== 'history-filter') return;
@@ -1517,7 +1537,7 @@
     window.addEventListener('resize', () => {
       if (width === innerWidth) return;
       width = innerWidth;
-      if (!reading?.row.isConnected) return;
+      if (document.getElementById('reader') || !reading?.row.isConnected) return;
       const box = reading.row.getBoundingClientRect();
       scrollBy({ top: box.top - reading.fraction * box.height, behavior: 'instant' });
     });

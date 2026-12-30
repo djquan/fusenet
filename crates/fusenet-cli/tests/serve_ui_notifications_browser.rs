@@ -88,6 +88,15 @@ async fn a_destination_is_added_tested_edited_turned_off_and_deleted() {
         assert_eq!(world.pushover.messages().len(), 2);
         shot(&browser, &format!("row-{size}")).await;
         fits(&browser, "the row").await;
+        if size == "desktop" {
+            assert_eq!(
+                browser
+                    .eval("new Set([...document.querySelectorAll('.add-box > summary')].map(s => s.offsetTop)).size")
+                    .await,
+                1,
+                "the service choices fit on one line"
+            );
+        }
         browser.click("#edit-destination-0 > summary").await;
         browser
             .wait_for(
@@ -159,4 +168,64 @@ async fn a_link_to_a_destination_in_trouble_opens_its_form() {
     shot(&browser, "trouble-phone").await;
     fits(&browser, "two destinations").await;
     browser.assert_clean("trouble").await;
+}
+
+#[tokio::test]
+async fn a_phone_can_schedule_snooze_and_resume_one_destination() {
+    let Some(browser) = Browser::start(344, 780, "dark").await else {
+        return;
+    };
+    let world = World::start("notify-night-browser", &destination("Night phone", "")).await;
+    let url = format!("http://{}/settings/notifications", world.stack.serve.addr);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser.goto(&url).await;
+    browser.click("#edit-destination-0 > summary").await;
+    browser
+        .click("#form-destination-0 .delivery > summary")
+        .await;
+    for face in support::browser::FACES {
+        browser.face(face).await;
+        browser.assert_on_screen(face).await;
+    }
+    fill(&browser, "n0-quiet_start", "22:00").await;
+    fill(&browser, "n0-quiet_end", "07:00").await;
+    fill(&browser, "n0-digest_at", "08:00").await;
+    browser
+        .click("#form-destination-0 button.btn--primary")
+        .await;
+    browser
+        .wait_for(
+            "document.querySelector('#destination-0 .item-facts')?.innerText.includes('08:00')",
+            10,
+        )
+        .await;
+    for face in support::browser::FACES {
+        browser.face(face).await;
+        assert_eq!(
+            browser
+                .eval("document.querySelector('#destination-0 [name=hours]').getBoundingClientRect().bottom > document.querySelector('#destination-0 [data-act=snooze]').getBoundingClientRect().top")
+                .await,
+            true,
+            "{face}: the duration stays beside Snooze"
+        );
+    }
+    browser.click("#destination-0 [data-act=snooze]").await;
+    browser
+        .wait_for(
+            "document.querySelector('#destination-0')?.innerText.includes('Snoozed until')",
+            10,
+        )
+        .await;
+    for face in support::browser::FACES {
+        browser.face(face).await;
+        browser.assert_on_screen(face).await;
+    }
+    browser.click("#destination-0 [data-act=resume]").await;
+    browser
+        .wait_for(
+            "document.querySelector('#destination-0 [data-act=snooze]')",
+            10,
+        )
+        .await;
+    browser.assert_clean("notification timing").await;
 }

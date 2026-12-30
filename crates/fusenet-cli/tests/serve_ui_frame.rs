@@ -744,3 +744,34 @@ async fn no_page_waits_for_a_commit() {
     assert!(refused.is_empty(), "{refused:?}");
     db.execute_batch("ROLLBACK").unwrap();
 }
+
+#[tokio::test]
+async fn a_job_is_the_only_query_that_round_trips_through_login_under_a_base() {
+    let serve = Serve::start("frame-next-job", with_password("url_base = \"/fusenet\"\n")).await;
+    let id = "SABnzbd_nzo_a0000001";
+    let target = format!("/fusenet/history?job={id}");
+    let next = format!("{target}#job-{id}");
+    let response = serve.send(&page(&target)).await;
+    assert!(goes_to(
+        &response,
+        303,
+        &format!("/fusenet{}", login_url(&next))
+    ));
+    let login = Req::post("/fusenet/login")
+        .header("Origin", &origin(&serve))
+        .form(&[("password", PASSWORD), ("next", &next)]);
+    assert!(goes_to(&serve.send(&login).await, 303, &next));
+    for extra in [
+        "&apikey=secret",
+        "&job=SABnzbd_nzo_b0000001",
+        "%23fragment",
+        "/retry",
+    ] {
+        let rejected = serve.send(&page(&format!("{target}{extra}"))).await;
+        assert!(goes_to(
+            &rejected,
+            303,
+            &format!("/fusenet{}", login_url("/fusenet/history"))
+        ));
+    }
+}

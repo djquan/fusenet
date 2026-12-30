@@ -1,0 +1,218 @@
+/* The same selected row feeds the cover tray and the open phone's second pane. */
+.browse-list, .browse-list > :first-child {
+  min-width: 0;
+}
+
+[data-peek] {
+  cursor: pointer;
+  font: inherit;
+  background: transparent;
+  border: 0;
+  text-align: start;
+  padding: 0;
+  max-width: 100%;
+  color: var(--signal);
+}
+
+[data-peek].row-name {
+  color: var(--signal);
+  min-height: var(--row-control, 2.75rem);
+  font-weight: 600;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+@media (width <= 76rem) {
+  .release-title [data-peek] {
+    margin-top: calc(-1 * var(--space-2));
+    min-height: 0;
+    padding-top: var(--space-2);
+  }
+}
+
+.job [data-peek] {
+  min-height: 2rem;
+  background: var(--hover);
+  border-radius: .35rem;
+  padding-inline: var(--space-2);
+}
+
+@media (max-width: 47.5rem), (pointer: coarse) {
+  .job [data-peek] { min-height: max(44px, 2.75rem); }
+}
+
+@media (max-width: 47.5rem) {
+  .job [data-peek] { padding-inline: 0; }
+}
+
+[data-peek]:hover, [data-peek]:focus-visible {
+  text-decoration: underline;
+  text-underline-offset: .18em;
+}
+
+.notice-detail {
+  color: var(--ink);
+  min-width: 0;
+  min-height: var(--row-control);
+  overflow-wrap: anywhere;
+}
+
+.open-info {
+  min-height: 2.75rem;
+  padding-inline: var(--space-2);
+  font-size: var(--text-small);
+}
+
+[data-reading] {
+  background: var(--selected);
+  box-shadow: -3px 0 var(--signal);
+}
+
+#reader {
+  --available: calc(100dvh - var(--tab-bar, 0px) - 1.5rem);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  position: sticky;
+  top: var(--space-2);
+  align-self: start;
+  border: 1px solid var(--rule);
+  border-top: 2px solid var(--signal);
+  background: var(--panel);
+  max-height: var(--available);
+  border-radius: 0.65rem;
+}
+
+.browse-list[data-reader="side"] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 46%);
+  gap: var(--space-4);
+  align-items: start;
+  min-height: calc(100dvh - var(--tab-bar, 0px) - 1.5rem);
+}
+
+.browse-list[data-reader="tray"] > #reader {
+  position: fixed;
+  z-index: 7;
+  inset: auto var(--space-2) calc(var(--tab-bar, 0px) + var(--space-2));
+  max-height: min(48dvh, var(--available));
+  box-shadow: 0 -.2rem 1.25rem rgb(0 0 0 / 15%);
+}
+
+.browse-list[data-reader="tray"] {
+  padding-bottom: 50dvh;
+}
+
+.reader-bar, .reader-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+}
+
+.reader-bar { border-bottom: 1px solid var(--rule); }
+.reader-bar .btn {
+  font-size: 1.6rem;
+  line-height: 1;
+  padding: 0;
+}
+.reader-bar [data-step="close"] { margin-inline-start: auto; }
+
+#reader .btn {
+  min-height: max(44px, 2.75rem);
+  min-width: max(44px, 2.75rem);
+}
+
+.reader-content, .reader-actions {
+  padding: var(--space-3);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+}
+
+.reader-actions {
+  border-top: 1px solid var(--rule);
+  max-height: 16dvh;
+  padding-block: var(--space-2);
+}
+.reader-actions:empty { display: none; }
+.reader-actions .btn {
+  max-width: 100%;
+  padding-inline: var(--space-2);
+  white-space: normal;
+}
+
+#reader h2 { margin: 0; font-size: var(--text-head); }
+.reader-content dl {
+  margin: var(--space-3) 0 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr);
+  gap: var(--space-2);
+  font-size: var(--text-small);
+}
+
+.reader-content dt { color: var(--ink-soft); }
+.reader-content dd { margin: 0; }
+.reader-content dt:empty { display: none; }
+.reader-content dt:empty + dd { grid-column: 1 / -1; }
+
+.browse-list[data-reader="side"] {
+  & #queue .job {
+    grid-template-areas: "pick id id" ". wire actions";
+    grid-template-columns: 1.5rem minmax(0, 1fr) auto;
+    gap: var(--space-1);
+    align-items: center;
+    padding-inline: var(--space-2);
+  }
+  & .job .job-id { display: block; }
+  & .job .row-facts { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  & .job .row-facts > * + * { margin-inline-start: var(--space-3); }
+  & .job .job-num { display: none; }
+  & .job :is(.job-meters, .job-live) { display: contents; }
+  & .job .job-wire { display: grid; grid-template-columns: minmax(0, 1fr); }
+  & .job-wire progress { position: static; width: 100%; }
+  & .job .job-wire b { grid-area: auto; margin: 0; }
+  & .job > .row-actions { margin: 0; }
+  & .job .row-actions button { padding-inline: var(--space-2); }
+  & .job > .pick { margin-inline-end: var(--space-1); }
+  & :is(.series-table, .cutoff-table, .releases),
+  & :is(.series-table, .cutoff-table, .releases) > tbody {
+    display: block;
+    width: 100%;
+    min-width: 0;
+  }
+  & :is(.series-table, .cutoff-table, .releases) > thead { display: none; }
+  & :is(.series-table, .cutoff-table, .releases) > tbody > tr {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-1) var(--space-2);
+    align-items: center;
+    padding: var(--space-2);
+    border-bottom: 1px solid var(--rule);
+    overflow-wrap: anywhere;
+  }
+  & :is(.series-table, .cutoff-table, .releases) > tbody > tr > td {
+    display: block;
+    min-width: 0;
+    width: auto;
+    max-width: 100%;
+    padding: 0;
+    border: 0;
+  }
+  & :is(.series-table, .releases) > tbody > tr > td.col-title {
+    flex: 1 1 100%;
+    white-space: normal;
+    overflow: visible;
+  }
+  & :is(.series-table, .releases) > tbody > tr > :is(.col-aired, .col-category, .col-grabs, .col-indexer, .col-size, .col-age, .col-lands),
+  & .release .release-lands, & .release .result-info,
+  & .release .result-sources, & .release .release-comparison,
+  & .cutoff-table > tbody > tr > td[data-label] { display: none; }
+  & .release .release-facts { display: flex; flex-wrap: wrap; white-space: normal; }
+  & .release .result-state { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+  & .releases > tbody > tr > .col-state::before { content: none; }
+  & :is(.movies, .episodes) > tbody > tr > .col-act { margin-inline-start: auto; }
+  & .season-head { flex-wrap: wrap; }
+  & .failure-notice p { min-width: 0; }
+}
