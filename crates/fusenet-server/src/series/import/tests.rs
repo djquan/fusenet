@@ -1005,3 +1005,99 @@ fn custom_episode_names_cannot_follow_a_link_in_the_show_or_season_directory() {
         assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
     }
 }
+
+#[test]
+fn subtitles_follow_their_own_episode_and_their_tags_survive_a_rename() {
+    let tmp = TempDir::new("episode-subtitles");
+    let mut plan = plan(&tmp, parts()[..2].to_vec());
+    plan.storage = plan.library.join(".fusenet/pack");
+    let files = [
+        ("Show.S01E01.mkv", "one"),
+        ("Show.S01E01.srt", "dialogue"),
+        ("Show.S01E01.en.forced.SRT", "signs"),
+        ("disc/Show.S01E02.mp4", "two"),
+        ("disc/Show.S01E02.pt-BR.sdh.ass", "captions"),
+        ("disc/Show.S01E02.fr.vtt", "français"),
+        ("Show.S01E01.trailer.srt", "trailer"),
+        ("Show.S01E02.srt", "other folder"),
+        ("Show.S01E01.nfo", "notes"),
+        ("Show.S01E01.ita.ass", "hard linked"),
+    ];
+    for (name, text) in files {
+        write(&plan.storage.join(name), text.as_bytes());
+    }
+    fs::hard_link(
+        plan.storage.join("Show.S01E01.ita.ass"),
+        tmp.path().join("link"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(
+        tmp.path().join("link"),
+        plan.storage.join("Show.S01E01.es.srt"),
+    )
+    .unwrap();
+    let one = plan.library.join(episode_path(1, "Title 1"));
+    let two = plan.library.join(episode_path(2, "Title 2"));
+    write(&two.with_extension("fr.vtt"), b"mine");
+    let result = import(&plan).unwrap();
+    assert_eq!(result.files.len(), 2);
+    for (to, index) in [
+        (one.with_extension("srt"), 1),
+        (one.with_extension("en.forced.SRT"), 2),
+        (two.with_extension("pt-BR.sdh.ass"), 4),
+    ] {
+        assert_eq!(fs::read_to_string(&to).unwrap(), files[index].1);
+        assert!(!plan.storage.join(files[index].0).exists());
+    }
+    assert!(!one.with_extension("es.srt").exists());
+    assert!(!one.with_extension("ita.ass").exists());
+    assert_eq!(fs::read(two.with_extension("fr.vtt")).unwrap(), b"mine");
+    crate::collect::files::remove_finished(&plan.storage).unwrap();
+    for (name, text) in &files[5..] {
+        assert_eq!(fs::read_to_string(plan.storage.join(name)).unwrap(), *text);
+    }
+    assert!(plan.storage.join("Show.S01E01.es.srt").is_symlink());
+}
+
+#[test]
+fn subtitles_with_two_possible_owners_stay_in_the_finished_folder() {
+    let tmp = TempDir::new("ambiguous-subtitles");
+    let mut plan = plan(&tmp, parts()[..1].to_vec());
+    plan.storage = plan.library.join(".fusenet/pack");
+    write(&plan.storage.join("Show.S01E01.mkv"), b"video one");
+    write(&plan.storage.join("Show.S01E01.mp4"), b"two");
+    write(&plan.storage.join("Show.S01E01.en.srt"), b"ambiguous");
+    let result = import(&plan).unwrap();
+    let owned = &result.files[0].1.path;
+    assert!(!plan.library.join(owned).with_extension("en.srt").exists());
+    assert_eq!(
+        fs::read(plan.storage.join("Show.S01E01.en.srt")).unwrap(),
+        b"ambiguous"
+    );
+}
+
+#[test]
+fn subtitles_resume_the_claimed_video_even_if_a_subtitle_changed_after_the_claim() {
+    let tmp = TempDir::new("subtitles-resume");
+    let mut plan = plan(&tmp, parts()[..1].to_vec());
+    let from = plan.storage.join("Show.S01E01.mkv");
+    write(&from, b"video");
+    write(&from.with_extension("en.srt"), b"captions");
+    write(&from.with_extension("el.srt"), b"first");
+    let mut claims = Vec::new();
+    let stopped = super::import(&plan, |rows| {
+        claims = rows.to_owned();
+        Err(ImportError::Settled)
+    });
+    assert!(matches!(stopped, Err(ImportError::Settled)));
+    let to = plan.library.join(&claims[0].path);
+    fs::create_dir_all(to.parent().unwrap()).unwrap();
+    fs::rename(&from, &to).unwrap();
+    fs::write(from.with_extension("el.srt"), b"later").unwrap();
+    plan.placing = claims;
+    let result = import(&plan).unwrap();
+    assert_eq!(result.files.len(), 1);
+    assert_eq!(fs::read(to.with_extension("en.srt")).unwrap(), b"captions");
+    assert!(!to.with_extension("el.srt").exists());
+    assert_eq!(fs::read(from.with_extension("el.srt")).unwrap(), b"later");
+}

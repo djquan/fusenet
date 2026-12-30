@@ -228,3 +228,35 @@ fn custom_movie_names_cannot_follow_a_link_in_the_movie_directory() {
     assert!(import(&plan).is_err());
     assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
 }
+
+#[test]
+fn subtitles_take_the_movies_custom_name_and_leave_a_collision_untouched() {
+    let dir = TempDir::new("movie-subtitles");
+    let mut plan = plan(&dir, "Film (2019)");
+    plan.stem = Some("Film.2019.Custom".into());
+    for (name, size) in [
+        ("disc.mkv", 100),
+        ("disc.en.forced.srt", 16),
+        ("disc.fra.SSA", 10),
+    ] {
+        write(&plan.storage.join(name), size);
+    }
+    let target = plan.library.join("Film (2019)/Film.2019.Custom.mkv");
+    write(&target.with_extension("fra.SSA"), 21);
+    let file = brought(&import(&plan).unwrap());
+    assert_eq!(plan.library.join(file.path), target);
+    assert_eq!(
+        fs::read(target.with_extension("en.forced.srt")).unwrap(),
+        vec![7; 16]
+    );
+    assert!(!plan.storage.join("disc.en.forced.srt").exists());
+    assert_eq!(
+        fs::read(target.with_extension("fra.SSA")).unwrap(),
+        vec![7; 21]
+    );
+    crate::collect::files::remove_finished(&plan.storage).unwrap();
+    assert_eq!(
+        fs::read(plan.storage.join("disc.fra.SSA")).unwrap(),
+        vec![7; 10]
+    );
+}

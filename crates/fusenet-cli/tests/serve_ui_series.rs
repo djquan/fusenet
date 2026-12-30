@@ -4750,6 +4750,7 @@ async fn unmatched_release(name: &str, pack: bool) -> (World, String, PathBuf, i
         Some(indexer),
         vec![
             ("Disc.A.S01E07.mkv", 300_000),
+            ("Disc.A.S01E07.en.forced.srt", 2000),
             ("Disc.B.S01E08.mp4", 250_000),
             ("sample.mkv", 2_000),
         ],
@@ -5075,6 +5076,8 @@ async fn a_crash_during_manual_import_resumes_only_the_confirmed_video() {
             .map_or_else(|| world.library(), |root| root.root.clone());
         let first = folder.join("Disc.A.S01E07.mkv");
         let original = fs::read(&first).unwrap();
+        let subtitle = first.with_extension("en.forced.srt");
+        let captions = fs::read(&subtitle).unwrap();
         let second = folder.join("Disc.B.S01E08.mp4");
         let other = fs::read(&second).unwrap();
         crash_import(&mut world, &job, episode, point).await;
@@ -5183,7 +5186,12 @@ async fn a_crash_during_manual_import_resumes_only_the_confirmed_video() {
             );
             assert!(!file.contains("Revised title"));
         }
-        assert_eq!(fs::read(library.join(file)).unwrap(), original);
+        assert_eq!(fs::read(library.join(&file)).unwrap(), original);
+        assert_eq!(
+            fs::read(library.join(file).with_extension("en.forced.srt")).unwrap(),
+            captions
+        );
+        assert!(!subtitle.exists());
         assert_eq!(fs::read(second).unwrap(), other);
         if published {
             assert_eq!(fs::read(first).unwrap(), b"another download");
@@ -5321,6 +5329,8 @@ async fn manual_import_hands_the_chosen_video_to_a_title_on_another_disk() {
     };
     let source = folder.join("Disc.A.S01E07.mkv");
     let original = std::fs::read(&source).unwrap();
+    let subtitle = source.with_extension("en.forced.srt");
+    let captions = std::fs::read(&subtitle).unwrap();
     let target = format!("episode-{episode}");
     let html = w
         .get(&format!(
@@ -5349,6 +5359,11 @@ async fn manual_import_hands_the_chosen_video_to_a_title_on_another_disk() {
         })
         .unwrap();
     assert_eq!(std::fs::read(extra.root.join(&path)).unwrap(), original);
+    assert_eq!(
+        std::fs::read(extra.root.join(&path).with_extension("en.forced.srt")).unwrap(),
+        captions
+    );
+    assert!(!subtitle.exists());
     assert!(!w.library().join(path).exists());
 }
 
