@@ -477,7 +477,11 @@ fn subtitles_stay_behind_if_another_video_appears_under_the_new_stem() {
     let target = Path::new("Season 01/To.mkv");
     write(&library.join(target.with_extension("MP4")), b"mine");
     place(&video, &library.join(target), 5).unwrap();
-    assert!(incoming.transfer(&storage, &library, target, None).is_none());
+    assert!(
+        incoming
+            .transfer(&storage, &library, target, None)
+            .is_none()
+    );
     assert!(!library.join(target.with_extension("srt")).exists());
     assert_eq!(fs::read(subtitle).unwrap(), b"caption");
 }
@@ -492,4 +496,32 @@ fn claims_before_subtitles_round_trip_without_changing_a_preview_checksum() {
     let before: crate::store::Placing = serde_json::from_str(saved).unwrap();
     assert!(before.subtitles.is_none());
     assert_eq!(serde_json::to_string(&before).unwrap(), saved);
+}
+
+#[test]
+fn subtitles_leave_a_vobsub_pair_together_when_either_name_is_taken() {
+    for existing in ["en.idx", "en.sub"] {
+        let tmp = TempDir::new("vobsub");
+        let storage = tmp.path().join("job");
+        let library = tmp.path().join("library");
+        let from = storage.join("from.mkv");
+        let target = Path::new("Season 01/To.mkv");
+        let to = library.join(target);
+        write(&from, b"video");
+        for ext in ["en.idx", "en.sub", "fr.srt"] {
+            write(&from.with_extension(ext), ext.as_bytes());
+        }
+        let listing = list_videos(&storage).unwrap();
+        let incoming = listing.videos[0].subtitles.as_ref().unwrap();
+        write(&to.with_extension(existing), b"mine");
+        place(&from, &to, 5).unwrap();
+        let filed = incoming.transfer(&storage, &library, target, None).unwrap();
+        assert_eq!(filed.count(), 1);
+        assert_eq!(fs::read(to.with_extension("fr.srt")).unwrap(), b"fr.srt");
+        for ext in ["en.idx", "en.sub"] {
+            assert_eq!(fs::read(from.with_extension(ext)).unwrap(), ext.as_bytes());
+            assert_eq!(to.with_extension(ext).exists(), ext == existing);
+        }
+        assert_eq!(fs::read(to.with_extension(existing)).unwrap(), b"mine");
+    }
 }
