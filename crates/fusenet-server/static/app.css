@@ -6540,3 +6540,12 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
 #season-pack {
   margin-bottom: var(--space-4);
 }
+
+.notices .failure-group {
+  padding-block: var(--space-3);
+  border-top: 1px solid var(--rule);
+}
+
+.failure-group > div {
+  flex: 1 1 12rem;
+}

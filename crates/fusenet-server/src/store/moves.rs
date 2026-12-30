@@ -73,10 +73,16 @@ pub(super) fn retry_each(
     conn: &Connection,
     jobs: &[(NzoId, NzoId)],
     now: Timestamp,
+    reviewed: Option<&history::ReviewedFailures>,
 ) -> Result<Vec<NzoId>, StoreError> {
     let mut made = Vec::with_capacity(jobs.len());
     let mut due = now.secs();
     for (old, new) in jobs {
+        if let Some(review) = reviewed
+            && !review.allows(conn, old)?
+        {
+            continue;
+        }
         if super::manual::reserved(conn, old)? {
             continue;
         }

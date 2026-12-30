@@ -138,6 +138,16 @@ A sample can miss gaps. A server may still fail to deliver an article it lists.
 For failures recorded after this update, History also keeps the bytes received and
 time spent downloading and processing. Older entries retain their original values.
 
+On System, repeat failures on the same page share a **Retry** button and a
+link to the relevant settings. File errors and full disks group by destination
+folder. Fetch failures group by indexer or host. News delivery failures share
+one group because a download can use several providers. Check the service
+or storage first, then confirm the group retry. The button only retries
+those failures still unresolved with the same cause and finish time.
+An active download for the same NZB, movie or episode takes precedence.
+Jobs that need a password, script rerun or cleanup after power loss keep
+their individual controls.
+
 On System, **Dismiss … download alerts** asks for confirmation and clears only the
 failed downloads shown on that page. New failures and other pages stay visible.
 

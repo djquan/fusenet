@@ -45,8 +45,8 @@ mod nzb;
 mod pause;
 mod profiles;
 mod readers;
-mod replaced;
 pub(crate) mod recorded;
+mod replaced;
 pub(crate) mod rescan;
 pub(crate) mod restore;
 mod roots;
@@ -79,6 +79,7 @@ pub use events::{
     EventCounts, EventPage, EventPageQuery, EventRow, EventScope, FailureSpan, KindTotals, Tally,
 };
 pub(crate) use follows::Follow;
+pub(crate) use history::ReviewedFailures;
 pub use history::{Counted, HISTORY_LIMIT, HistoryPage, HistoryQuery, PendingFailures, Taking};
 pub use indexers::{
     EVENT_KEEP_SECS, EventKind, GrabLink, GrabRecord, NZB_KEEP_SECS, NewEvent, NewRelease, Pruned,

@@ -396,6 +396,38 @@ pub struct PendingFailures {
 pub(super) const PENDING: &str = "phase = 'finished' AND outcome = 'failed' AND archived = 0 \
                        AND dismissed_failure IS NOT finished";
 
+/// A snapshot of exactly the occurrences selected on System. These checks
+/// run on the writer, after NZB validation and before each replacement.
+pub(crate) struct ReviewedFailures {
+    pub kind: FailKind,
+    pub shown: Vec<(NzoId, i64)>,
+}
+
+impl ReviewedFailures {
+    pub(super) fn allows(&self, db: &Connection, old: &NzoId) -> Result<bool, StoreError> {
+        let Some((_, at)) = self.shown.iter().find(|(id, _)| id == old) else {
+            return Ok(false);
+        };
+        // A replacement download may already cover a movie or one episode
+        // of a season pack. Do not start a competing download.
+        let sql = format!("SELECT 1 FROM job j WHERE {PENDING}
+            AND j.nzo_id=?1 AND j.finished=?2 AND j.fail_kind=?3
+            AND NOT EXISTS (SELECT 1 FROM job q WHERE q.content=j.content AND q.phase<>'finished')
+            AND NOT EXISTS (SELECT 1 FROM movie_grab old JOIN movie_grab other ON other.movie=old.movie
+                WHERE old.nzo_id=?1 AND other.nzo_id<>?1 AND other.settled IS NULL)
+            AND NOT EXISTS (SELECT 1 FROM series_grab_episode old
+                JOIN series_grab_episode other ON other.episode=old.episode
+                JOIN series_grab g ON g.nzo_id=other.nzo_id
+                WHERE old.nzo_id=?1 AND other.nzo_id<>?1 AND g.settled IS NULL)");
+        Ok(self.kind.shared_problem()
+            && db.prepare(&sql)?.exists(rusqlite::params![
+                old.as_str(),
+                at,
+                self.kind.as_str()
+            ])?)
+    }
+}
+
 pub(super) fn pending(
     conn: &Connection,
     page: usize,

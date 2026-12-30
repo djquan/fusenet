@@ -46,6 +46,7 @@ pub enum Action {
     Retry(NzoId),
     Dismiss(NzoId),
     DismissShown,
+    RetryShown,
     Availability(NzoId),
     /// Take the job out of the list and keep it in the archive.
     Archive(NzoId),
@@ -64,6 +65,7 @@ pub fn parse(path: &str) -> Option<Action> {
     let rest = path.strip_prefix("/history/")?;
     let parts: Vec<&str> = rest.split('/').collect();
     match parts.as_slice() {
+        ["bulk", "retry-shown"] => return Some(Action::RetryShown),
         ["bulk", "dismiss"] => return Some(Action::DismissShown),
         ["bulk", "retry"] => return Some(Action::Bulk(Taking::Retryable)),
         ["bulk", "failed"] => return Some(Action::Bulk(Taking::Failed)),
@@ -290,6 +292,21 @@ pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> 
     };
     let done = match action {
         Action::Availability(id) => return availability::check(app, &id).await,
+        Action::RetryShown => {
+            let Some(shown) = occurrences(fields) else {
+                return reply::text(StatusCode::BAD_REQUEST, "Invalid failure list");
+            };
+            let Some(kind) = crate::domain::FailKind::parse(field(fields, "cause"))
+                .filter(|k| k.shared_problem())
+            else {
+                return reply::text(StatusCode::BAD_REQUEST, "Invalid retry group");
+            };
+            let reviewed = crate::store::ReviewedFailures { kind, shown };
+            return match retrier(visit).retry_shown(reviewed).await {
+                Ok(_) => reply::redirect(&visit.at(back)),
+                Err(error) => failed(&error),
+            };
+        }
         Action::DismissShown => {
             let Some(shown) = occurrences(fields) else {
                 return reply::text(StatusCode::BAD_REQUEST, "Invalid failure list");

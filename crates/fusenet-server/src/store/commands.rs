@@ -240,7 +240,16 @@ impl Store {
         jobs: Vec<(NzoId, NzoId)>,
         now: Timestamp,
     ) -> Result<Vec<NzoId>, StoreError> {
-        self.sql(move |conn| moves::retry_each(conn, &jobs, now))
+        self.retry_batch(jobs, now, None).await
+    }
+
+    pub(crate) async fn retry_batch(
+        &self,
+        jobs: Vec<(NzoId, NzoId)>,
+        now: Timestamp,
+        reviewed: Option<history::ReviewedFailures>,
+    ) -> Result<Vec<NzoId>, StoreError> {
+        self.sql(move |conn| moves::retry_each(conn, &jobs, now, reviewed.as_ref()))
             .await
     }
 

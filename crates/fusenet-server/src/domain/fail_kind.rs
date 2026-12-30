@@ -139,6 +139,15 @@ impl FailKind {
         }
     }
 
+    /// Failures where correcting a shared service or storage problem can
+    /// make the same NZBs work. Secrets, scripts and bad posts need review.
+    pub(crate) const fn shared_problem(self) -> bool {
+        matches!(
+            self,
+            Self::ServerFailure | Self::DiskFull | Self::Io | Self::FetchFailed
+        )
+    }
+
     /// The kind the column text names.
     pub fn parse(text: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|kind| kind.as_str() == text)

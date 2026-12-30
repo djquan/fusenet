@@ -12,7 +12,7 @@
 
 use super::Visit;
 use super::history::model::{Redo, failure_text};
-use crate::domain::{NzoId, Outcome, PauseReason, Phase};
+use crate::domain::{FailKind, JobRow, NzoId, Outcome, PauseReason, Phase, Source};
 use crate::indexers::classify;
 use crate::indexers::health::Hold;
 
@@ -48,6 +48,78 @@ pub struct Failure {
     pub history: String,
     pub activity: Option<String>,
     pub redo: Redo,
+    group: Option<Cause>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Cause {
+    kind: FailKind,
+    scope: String,
+}
+
+impl Cause {
+    fn of(job: &JobRow, kind: FailKind) -> Option<Self> {
+        let scope = match kind {
+            FailKind::ServerFailure => String::new(),
+            FailKind::DiskFull | FailKind::Io => job.nzb()?.target.output_dir.display().to_string(),
+            FailKind::FetchFailed => match &job.release {
+                Some(link) => link.indexer.clone(),
+                None => {
+                    let Source::Url { url } = &job.source else {
+                        return None;
+                    };
+                    reqwest::Url::parse(url).ok()?.host_str()?.to_owned()
+                }
+            },
+            _ => return None,
+        };
+        Some(Self { kind, scope })
+    }
+}
+
+pub struct Group<'a> {
+    pub rows: Vec<&'a Failure>,
+    pub cause: &'static str,
+    pub label: &'static str,
+    pub context: &'a str,
+    pub link: &'static str,
+    pub action: &'static str,
+}
+
+impl Notices {
+    /// Group just the occurrences visible on this page. The first member
+    /// determines the group's position. Keep Home's short list chronological.
+    pub fn groups(&self) -> Vec<Group<'_>> {
+        let mut groups: Vec<Group<'_>> = Vec::new();
+        for row in &self.failures {
+            if row.group.is_some()
+                && let Some(group) = groups.iter_mut().find(|g| g.rows[0].group == row.group)
+            {
+                group.rows.push(row);
+                continue;
+            }
+            let (cause, context, link, action) = match &row.group {
+                Some(c) => {
+                    let (path, label) = match c.kind {
+                        FailKind::ServerFailure => ("/settings/servers", "News servers"),
+                        FailKind::FetchFailed => ("/settings/indexers", "Indexers"),
+                        _ => ("/system/storage", "Storage"),
+                    };
+                    (c.kind.as_str(), c.scope.as_str(), path, label)
+                }
+                None => ("", "", "", ""),
+            };
+            groups.push(Group {
+                rows: vec![row],
+                cause,
+                label: row.reason,
+                context,
+                link,
+                action,
+            });
+        }
+        groups
+    }
 }
 
 /// One thing that needs attention, and where to deal with it.
@@ -285,7 +357,19 @@ pub async fn notices(visit: &Visit, size: usize) -> Notices {
             Some(path) => tokio::fs::try_exists(path).await.unwrap_or(false),
             None => false,
         };
+        let group = if matches!(
+            job.phase,
+            Phase::Finished(Outcome::Failed {
+                journal_untrusted: false,
+                ..
+            })
+        ) {
+            Cause::of(&job, *kind)
+        } else {
+            None
+        };
         failures.push(Failure {
+            group,
             reason: kind.headline(),
             history: super::history::job_link(&job.nzo_id),
             activity: watched
