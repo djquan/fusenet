@@ -1833,6 +1833,25 @@ async fn pause_until_previews_the_device_day_and_sets_the_matching_deadline() {
             .await,
         true
     );
+    browser
+        .eval(
+            "window.originalTime = document.getElementById('pause-at'); originalTime.focus(); true",
+        )
+        .await;
+    assert!(stack.call("mode=pause").await.get("status").bool());
+    browser.wait_for("!originalTime.isConnected", 15).await;
+    assert_eq!(
+        browser
+            .eval(
+                r"(() => {
+        const box = document.getElementById('pause-at');
+        return [box.closest('details').open, box === document.activeElement,
+                box.value === originalTime.value, Number(box.form.elements.until.value)];
+    })()"
+            )
+            .await,
+        json!([true, true, true, expected])
+    );
     for face in FACES {
         browser.face(face).await;
         for w in [320, 344, 768, 854] {

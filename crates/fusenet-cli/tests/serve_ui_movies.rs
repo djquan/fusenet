@@ -768,7 +768,9 @@ async fn a_failed_movie_links_to_alternatives_compared_with_its_profile() {
     });
     world.add(603).await;
     world
-        .until("/history", |page| page.contains("Missing articles"))
+        .until("/history", |page| {
+            page.contains("data-f=\"headline\">Missing articles<")
+        })
         .await;
     for path in ["/", "/system/status", "/history"] {
         let html = world.page(path).await;

@@ -2403,7 +2403,7 @@ async fn a_failure_cause_limits_the_page_archive_links_and_every_bulk_action() {
         "search=Bay&category=tv&failed=1&cause=disk_full",
     )
     .await;
-    assert_eq!(ids(&narrowed), [disk.clone()]);
+    assert_eq!(ids(&narrowed), std::slice::from_ref(&disk));
     assert!(support::markup::unescape(&narrowed).contains("cause=disk_full&archived=1"));
     assert!(narrowed.contains("value=\"disk_full\" selected"));
     assert_eq!(acts(&narrowed).len(), 2);
@@ -2452,7 +2452,7 @@ async fn only_the_dismissed_occurrence_can_return_to_attention_from_history() {
     assert_eq!(dismiss.status, 303);
     assert_eq!(badge(&stack, &visit, "/").await, 0);
     let hidden = page(&stack, &visit, "failed=1&cause=dismissed").await;
-    assert_eq!(ids(&hidden), [id.clone()]);
+    assert_eq!(ids(&hidden), std::slice::from_ref(&id));
     assert!(hidden.contains(&path));
     assert!(page(&stack, &visit, "").await.contains(&path));
     let bad = stack
