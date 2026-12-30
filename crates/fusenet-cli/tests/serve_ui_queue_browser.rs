@@ -1687,3 +1687,120 @@ async fn a_filtered_queue_rechecks_only_the_job_that_changed_and_forgets_hidden_
     );
     browser.assert_clean("filtered queue changes").await;
 }
+
+#[tokio::test]
+async fn queue_status_follows_live_changes_and_filters_picks_on_the_cover_screen() {
+    let Some(browser) = Browser::start(344, 740, "dark").await else {
+        return;
+    };
+    let stack = stack("queue-state", true, "").await;
+    let first = stack.add_nzb("Quay.01", &nzb("state1", None), "").await;
+    let second = stack
+        .add_nzb("Quay.02", &nzb("state2", None), "&priority=-2")
+        .await;
+    stack
+        .add_nzb("Other", &nzb("state3", None), "&priority=-2")
+        .await;
+    open_queue(&browser, &stack, "?search=quay&status=paused").await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#queue-count').textContent")
+            .await,
+        "1 paused"
+    );
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#queue > :not([hidden])').id")
+            .await,
+        format!("job-{second}")
+    );
+    browser.click("#pick-all").await;
+    stack
+        .call(&format!("mode=queue&name=resume&value={second}"))
+        .await;
+    browser.wait_for("document.querySelector('#queue-count').textContent==='0 paused' && document.getElementById('bulk').hidden",20).await;
+    stack
+        .call(&format!("mode=queue&name=pause&value={first}"))
+        .await;
+    browser
+        .wait_for(
+            &format!("!document.getElementById('job-{first}').hidden"),
+            20,
+        )
+        .await;
+    for face in FACES {
+        browser.face(face).await;
+        for (w, h) in [(320, 540), (344, 780), (768, 720), (855, 710)] {
+            browser
+                .call(json!({"cmd":"viewport","width":w,"height":h,"mobile":true}))
+                .await;
+            browser.click("#queue-status > summary").await;
+            assert_eq!(browser.eval(r"(() => {
+                const box = document.querySelector('#queue-status .menu-items').getBoundingClientRect();
+                const foot = document.querySelector('.places')?.getBoundingClientRect();
+                return box.x >= 0 && box.right <= innerWidth && box.top >= 0 && box.bottom <= innerHeight &&
+                    (!foot?.width || foot.height > innerHeight / 2 || box.bottom <= foot.top);
+            })()").await,true,"{w} {face}");
+            browser.click("#queue-status [data-state=paused]").await;
+        }
+    }
+    browser.click("#queue-status > summary").await;
+    browser.click("#queue-status [data-state='']").await;
+    assert_eq!(browser.eval("location.search").await, "?search=quay");
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#queue-count').textContent")
+            .await,
+        "2 of 3 jobs"
+    );
+    browser.assert_clean("queue state").await;
+}
+
+#[tokio::test]
+async fn a_queue_link_opens_the_right_details_and_keeps_the_current_job_in_the_address() {
+    let Some(browser) = Browser::start(344, 740, "dark").await else {
+        return;
+    };
+    let stack = stack("queue-fragment", true, "").await;
+    let first = stack.add_nzb("Quay.01", &nzb("fragment1", None), "").await;
+    let second = stack.add_nzb("Quay.02", &nzb("fragment2", None), "").await;
+    open_queue(&browser, &stack, &format!("?search=quay#job-{second}")).await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#reader-title')?.textContent ?? ''")
+            .await,
+        "Quay.02"
+    );
+    browser.click("#reader [data-step=previous]").await;
+    assert_eq!(browser.eval("location.hash").await, format!("#job-{first}"));
+    browser
+        .call(json!({"cmd":"viewport","width":854,"height":760,"mobile":true}))
+        .await;
+    browser
+        .wait_for(
+            "document.querySelector('[data-reader=side] #reader-title')?.textContent==='Quay.01'",
+            10,
+        )
+        .await;
+    browser.click("#reader [data-step=close]").await;
+    assert_eq!(
+        browser.eval("[location.search,location.hash]").await,
+        json!(["?search=quay", ""])
+    );
+    browser
+        .eval(&format!("location.hash='job-{second}'; true"))
+        .await;
+    browser
+        .wait_for(
+            "document.querySelector('#reader-title')?.textContent==='Quay.02'",
+            10,
+        )
+        .await;
+    stack
+        .call(&format!("mode=queue&name=delete&value={second}"))
+        .await;
+    browser
+        .wait_for("!document.getElementById('reader') && !location.hash", 20)
+        .await;
+    browser.assert_clean("queue fragment").await;
+}
