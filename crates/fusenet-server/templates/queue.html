@@ -39,7 +39,17 @@
 </dl>
 <div id="queue-bar" class="list-head">
 <label class="job-pick"><input id="pick-all" class="pick" type="checkbox" aria-label="Select all the jobs shown" data-pick-all></label>
-<span id="queue-count" class="count" aria-live="polite">{{ state.rows.len() }} job{% if state.rows.len() != 1 %}s{% endif %}</span>
+<details id="queue-status" class="menu count">
+<summary><span class="sr-only">Filter by status </span><span id="queue-count" aria-live="polite">{{ state.rows.len() }} job{% if state.rows.len() != 1 %}s{% endif %}</span></summary>
+<div class="menu-items">
+<button type="button" class="btn btn--quiet" data-state="">All jobs</button>
+<button type="button" class="btn btn--quiet" data-state="active" data-look="run">Active</button>
+<button type="button" class="btn btn--quiet" data-state="waiting" data-look="wait">Waiting</button>
+<button type="button" class="btn btn--quiet" data-state="paused" data-look="paused">Paused</button>
+<button type="button" class="btn btn--quiet" data-state="held" data-look="hold">Held</button>
+<button type="button" class="btn btn--quiet" data-state="post" data-look="post">Post-processing</button>
+</div>
+</details>
 {% call q::controls(state.controls, chrome.base, false) %}{% endcall %}
 <div class="list-tools">
 <div class="field field--find"><label for="queue-search">Find</label><input id="queue-search" type="search" autocomplete="off"></div>

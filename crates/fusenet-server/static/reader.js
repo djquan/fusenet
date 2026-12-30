@@ -108,6 +108,11 @@
   }
 
   let current;
+  const markJob = id => {
+    const url = new URL(location.href);
+    url.hash = id;
+    if (url.href !== location.href) history.replaceState(history.state, '', url);
+  };
   function open(trigger, focus = true) {
     const layout = trigger.closest('.browse-list');
     if (!layout) return;
@@ -181,6 +186,7 @@
       observer.disconnect();
       window.removeEventListener('resize', fit);
       reset();
+      if (list.id === 'queue' && location.hash === '#' + row.id) markJob('');
       pane.remove();
       delete layout.dataset.reader;
       current = null;
@@ -231,6 +237,7 @@
       reset();
       active = candidate;
       row = active.closest('li, tr');
+      if (list.id === 'queue') markJob(row.id);
       row.setAttribute('data-reading', '');
       active.setAttribute('aria-expanded', 'true');
       active.setAttribute('aria-controls', 'reader');
@@ -303,6 +310,18 @@
       attributes: true, attributeFilter: ['hidden', 'open', 'disabled', 'aria-disabled'] });
     window.addEventListener('resize', fit);
     current = { layout, close, select };
+  }
+  const queue = document.getElementById('queue');
+  if (queue) {
+    const follow = () => {
+      const row = location.hash && document.getElementById(location.hash.slice(1));
+      const trigger = row?.parentNode === queue && !row.hidden && row.querySelector('[data-peek]');
+      if (!trigger) return current?.close(false);
+      if (current) current.select(trigger, false);
+      else open(trigger, false);
+    };
+    window.addEventListener('hashchange', follow);
+    follow();
   }
   body.addEventListener('click', event => {
     const trigger = event.target.closest('[data-peek]');

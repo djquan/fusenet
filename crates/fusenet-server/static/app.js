@@ -1098,11 +1098,14 @@
     const all = document.getElementById('pick-all');
     const idOf = (row) => row.id.slice(4);
     const asked = new URLSearchParams(location.search);
+    const status = document.getElementById('queue-status');
+    const choices = [...status.querySelectorAll('[data-state]')];
+    let choice = choices.find(button => button.dataset.state === asked.get('status')) ?? choices[0];
     search.value = asked.get('search') ?? '';
     if ([...filter.options].some((option) => option.value === asked.get('category'))) filter.value = asked.get('category');
     const remember = () => {
       const address = new URL(location.href);
-      for (const [key, value] of [['search', search.value.trim()], ['category', filter.value]]) {
+      for (const [key, value] of [['search', search.value.trim()], ['category', filter.value], ['status', choice.dataset.state]]) {
         if (value) address.searchParams.set(key, value);
         else address.searchParams.delete(key);
       }
@@ -1110,7 +1113,8 @@
     };
     const report = (shown) => {
       const total = queueList.childElementCount;
-      const text = shown === total
+      const label = choice.dataset.state === 'post' ? 'in post' : choice.dataset.state;
+      const text = label ? `${shown} ${label}` : shown === total
         ? `${total} ${total === 1 ? 'job' : 'jobs'}`
         : `${shown} of ${total} jobs`;
       if (count.textContent !== text) count.textContent = text;
@@ -1121,7 +1125,8 @@
     const reconcile = row => {
       const id = idOf(row);
       const name = words.length ? row.querySelector('[data-f="name"]')?.textContent.toLowerCase() ?? '' : '';
-      const show = (!filter.value || row.dataset.cat === filter.value) && words.every(word => name.includes(word));
+      const show = (!choice.dataset.look || row.classList.contains('job--' + choice.dataset.look)) &&
+        (!filter.value || row.dataset.cat === filter.value) && words.every(word => name.includes(word));
       row.toggleAttribute('hidden', !show);
       if (show) hidden.delete(id);
       else {
@@ -1147,6 +1152,7 @@
     const refresh = () => {
       const query = search.value.trim().toLowerCase();
       words = query ? query.split(/\s+/) : [];
+      for (const button of choices) button.setAttribute('aria-pressed', button === choice);
       hidden.clear();
       for (const row of queueList.children) reconcile(row);
       summary();
@@ -1162,7 +1168,7 @@
     // A move has the same node on both sides. A streamed replacement has
     // a new node but the same id, so transfer the selection before recounting.
     new MutationObserver(changes => {
-      if (!picked.size && !words.length && !filter.value) return report(queueList.childElementCount);
+      if (!picked.size && !words.length && !filter.value && !choice.dataset.state) return report(queueList.childElementCount);
       const removed = new Set();
       const added = new Set();
       for (const change of changes) {
@@ -1180,6 +1186,15 @@
       }
       summary();
     }).observe(queueList, { childList: true });
+    status.addEventListener('click', event => {
+      const button = event.target.closest('[data-state]');
+      if (!button) return;
+      choice = button;
+      status.open = false;
+      remember();
+      refresh();
+      status.querySelector('summary').focus();
+    });
     search.addEventListener('input', () => { remember(); refresh(); });
     filter.addEventListener('change', () => { remember(); refresh(); });
     queueList.addEventListener('change', event => {

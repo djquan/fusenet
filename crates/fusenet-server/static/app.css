@@ -2245,6 +2245,31 @@ a.chip {
   margin-right: 0;
 }
 
+#queue-status summary {
+  display: flex;
+  gap: 0.3rem;
+  align-items: center;
+  min-height: var(--control);
+  cursor: pointer;
+  list-style: none;
+}
+
+#queue-status summary::after {
+  content: "";
+  flex: none;
+  width: 0.35rem;
+  height: 0.35rem;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg) translateY(-0.1rem);
+}
+
+#queue-status [aria-pressed="true"]::after {
+  content: "✓";
+  margin-left: auto;
+  color: var(--signal);
+}
+
 .controls {
   display: contents;
 }
@@ -2827,7 +2852,8 @@ progress::-moz-progress-bar {
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.18);
 }
 
-.controls .menu-items {
+.controls .menu-items,
+#queue-status .menu-items {
   right: auto;
   left: 0;
   min-width: 9rem;
@@ -3187,6 +3213,7 @@ progress::-moz-progress-bar {
    trigger, the open menu scrolls in the space above the bottom navigation. */
 @media (height <= 43rem) {
   .controls .menu-items,
+  #queue-status .menu-items,
   .add-link .menu-items {
     position: fixed;
     inset: auto var(--gutter) calc(var(--tab-bar, 0px) + var(--space-2)) auto;
@@ -3197,13 +3224,15 @@ progress::-moz-progress-bar {
     z-index: 7;
   }
 
-  .controls .menu-items {
+  .controls .menu-items,
+  #queue-status .menu-items {
     right: auto;
     left: calc(var(--rail) + var(--gutter));
   }
 
   @media (width <= 47.5rem) {
-    .controls .menu-items {
+    .controls .menu-items,
+    #queue-status .menu-items {
       left: var(--gutter);
     }
 
