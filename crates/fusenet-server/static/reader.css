@@ -42,7 +42,14 @@
 }
 
 @media (max-width: 47.5rem) {
-  .job [data-peek] { padding-inline: 0; }
+  /* The complete name is also the heading in the job details. */
+  .job [data-peek] {
+    padding-inline: 0;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+  }
 }
 
 [data-peek]:hover, [data-peek]:focus-visible {
