@@ -2373,12 +2373,29 @@ a.chip {
   margin-left: auto;
 }
 
-.speed-custom {
+.speed-custom,
+.pause-custom {
   display: grid;
   gap: var(--space-1);
   margin-top: var(--space-1);
   padding: var(--space-2) var(--space-1) 0;
   border-top: 1px solid var(--rule);
+}
+
+.pause-custom {
+  grid-template-columns: minmax(0, 1fr);
+  width: 11.5rem;
+}
+
+.pause-custom output {
+  font-size: var(--text-small);
+  color: var(--ink-soft);
+  overflow-wrap: anywhere;
+}
+
+.pause-custom input {
+  width: 100%;
+  min-width: 0;
 }
 
 .speed-custom input {
@@ -2422,7 +2439,7 @@ a.chip {
   margin-top: var(--space-3);
 }
 
-:is(.add-form, .edit-form, .speed-custom) label {
+:is(.add-form, .edit-form, .speed-custom, .pause-custom) label {
   font-size: var(--text-small);
   font-weight: 600;
 }
@@ -3022,6 +3039,10 @@ progress::-moz-progress-bar {
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+
+  /* Align the wider clock menu with the whole split button. */
+  .pause { position: relative; }
+  .pause > .menu { position: static; }
 
   .speed-menu > .menu-items {
     right: 0;

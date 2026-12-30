@@ -51,6 +51,8 @@ pub enum Action {
     ResumeAll,
     /// Pause for this many minutes.
     PauseFor(u64),
+    /// An absolute deadline in seconds, chosen on the visitor's clock.
+    PauseUntil,
     /// Hold the speed to the limit the form names, or lift it.
     Speed,
     /// Do this to each job of the form's `ids`.
@@ -113,6 +115,7 @@ pub fn parse(path: &str) -> Option<Action> {
     let parts: Vec<&str> = rest.split('/').collect();
     match parts.as_slice() {
         ["pause"] => Some(Action::PauseAll),
+        ["pause-until"] => Some(Action::PauseUntil),
         ["resume"] => Some(Action::ResumeAll),
         ["speed"] => Some(Action::Speed),
         ["bulk", what] => Some(Action::Bulk(match *what {
@@ -301,13 +304,27 @@ pub async fn run(
 ) -> Response<Body> {
     let dispatcher = visit.app.dispatcher();
     match action {
-        Action::PauseAll | Action::ResumeAll | Action::PauseFor(_) => {
+        Action::PauseAll | Action::ResumeAll | Action::PauseFor(_) | Action::PauseUntil => {
             let done = match action {
                 Action::PauseAll => dispatcher.pause_all(None).await,
                 Action::PauseFor(minutes) => {
                     let until = Timestamp::now()
                         .secs()
                         .saturating_add(i64::try_from(minutes).unwrap_or(0).saturating_mul(60));
+                    dispatcher
+                        .pause_all(Some(Timestamp::from_secs(until)))
+                        .await
+                }
+                Action::PauseUntil => {
+                    let now = Timestamp::now().secs();
+                    let Some(until) = number(field(fields, "until"))
+                        .filter(|&at| at > now && at.abs_diff(now) <= LONGEST_PAUSE * 60)
+                    else {
+                        return reply::text(
+                            StatusCode::BAD_REQUEST,
+                            "Choose a future time within one week.",
+                        );
+                    };
                     dispatcher
                         .pause_all(Some(Timestamp::from_secs(until)))
                         .await

@@ -249,6 +249,7 @@
   const keep = (root) => {
     if (!(root instanceof Element)) return;
     const open = [...root.querySelectorAll('details[open]')].map(keyOf);
+    const deadline = root.querySelector('#pause-at')?.form.elements.until.value;
     const typed = [...root.querySelectorAll('input, textarea, select')]
       .filter(altered)
       .map((field) => [keyOf(field), field.value, field.checked]);
@@ -266,6 +267,7 @@
         const field = findKey(key);
         if (!field) continue;
         field.value = value;
+        if (field.id === 'pause-at') previewPause(field, deadline);
         if (checked !== undefined) field.checked = checked;
       }
       const again = findKey(focused);
@@ -1086,9 +1088,40 @@
     update();
   }
 
+  // Pin the instant the user previewed. If it has passed by the time
+  // the form is submitted, the server rejects it instead of adding a day.
+  function previewPause(input, deadline) {
+    const form = input.form;
+    const until = form.elements.until;
+    const preview = form.querySelector('output');
+    input.setCustomValidity('');
+    until.value = '';
+    preview.textContent = '';
+    if (!input.value) return;
+    const [hour, minute] = input.value.split(':').map(Number);
+    const now = new Date();
+    const at = deadline ? new Date(Number(deadline) * 1000) : new Date(now);
+    if (!deadline) {
+      if (hour * 60 + minute <= now.getHours() * 60 + now.getMinutes()) at.setDate(at.getDate() + 1);
+      at.setHours(hour, minute, 0, 0);
+    }
+    if (at.getHours() !== hour || at.getMinutes() !== minute || at <= now) {
+      input.setCustomValidity('Choose a valid future time.');
+      preview.textContent = input.validationMessage;
+      return;
+    }
+    until.value = String(at.getTime() / 1000);
+    preview.textContent = at.toLocaleString(undefined, {
+      weekday: 'short', hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
+    });
+  }
+  body.addEventListener('input', event => {
+    if (event.target.id === 'pause-at') previewPause(event.target);
+  });
+
   // The Queue's toolbar and selection. The count, the search box and the category filter work on
   // the rows the page has, and the rows that arrive by the stream are filtered the same way. The
-  // filters live in the address, with History's names (search=, category=). The selection is a
+  // filters live in the address, with History's names (search=, category=, status=). The selection is a
   // set of job ids, not the boxes: a row that is swapped for a new one is ticked again, and the
   // bar over the list acts on the set. It is what is shown: a row the filters hide leaves it.
   const queueList = document.getElementById('queue');

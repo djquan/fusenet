@@ -62,6 +62,14 @@
 <button class="btn btn--quiet" type="button" hx-post="{{ base }}/queue/pause/15" hx-target="#queue-controls" hx-swap="outerHTML">15 minutes</button>
 <button class="btn btn--quiet" type="button" hx-post="{{ base }}/queue/pause/30" hx-target="#queue-controls" hx-swap="outerHTML">30 minutes</button>
 <button class="btn btn--quiet" type="button" hx-post="{{ base }}/queue/pause/60" hx-target="#queue-controls" hx-swap="outerHTML">1 hour</button>
+<button class="btn btn--quiet" type="button" hx-post="{{ base }}/queue/pause/240" hx-target="#queue-controls" hx-swap="outerHTML">4 hours</button>
+<form class="pause-custom" hx-post="{{ base }}/queue/pause-until" hx-target="#queue-controls" hx-swap="outerHTML">
+<label for="pause-at">Until · device time</label>
+<input id="pause-at" type="time" aria-describedby="pause-when" required>
+<input type="hidden" name="until">
+<output id="pause-when" for="pause-at"></output>
+<button class="btn btn--primary" type="submit">Pause</button>
+</form>
 </div>
 </details>
 </div>
