@@ -1115,24 +1115,25 @@
         : `${shown} of ${total} jobs`;
       if (count.textContent !== text) count.textContent = text;
     };
+    const hidden = new Set();
     let mixed = false;
-    const refresh = () => {
-      const query = search.value.trim().toLowerCase();
-      const words = query ? query.split(/\s+/) : [];
-      const category = filter.value;
-      const rows = queueList.children;
-      let shown = 0;
-      for (const row of rows) {
-        const name = query ? row.querySelector('[data-f="name"]')?.textContent.toLowerCase() ?? '' : '';
-        const show = (!category || row.dataset.cat === category) && words.every((word) => name.includes(word));
-        row.toggleAttribute('hidden', !show);
-        if (show) shown += 1;
-        else picked.delete(idOf(row));
-        const box = row.querySelector('.pick');
-        const checked = picked.has(idOf(row));
-        if (box && box.checked !== checked) box.checked = checked;
+    let words = [];
+    const reconcile = row => {
+      const id = idOf(row);
+      const name = words.length ? row.querySelector('[data-f="name"]')?.textContent.toLowerCase() ?? '' : '';
+      const show = (!filter.value || row.dataset.cat === filter.value) && words.every(word => name.includes(word));
+      row.toggleAttribute('hidden', !show);
+      if (show) hidden.delete(id);
+      else {
+        hidden.add(id);
+        picked.delete(id);
       }
-      for (const id of [...picked]) if (!document.getElementById(`job-${id}`)) picked.delete(id);
+      const box = row.querySelector('.pick');
+      const checked = picked.has(id);
+      if (box && box.checked !== checked) box.checked = checked;
+    };
+    const summary = () => {
+      const shown = queueList.childElementCount - hidden.size;
       report(shown);
       bar.toggleAttribute('hidden', picked.size === 0);
       body.classList.toggle('is-picking', picked.size > 0);
@@ -1143,48 +1144,60 @@
       mixed = picked.size > 0 && picked.size < shown;
       all.indeterminate = mixed;
     };
-    let scheduled = false;
-    const later = () => {
-      if (scheduled) return;
-      scheduled = true;
-      queueMicrotask(() => { scheduled = false; refresh(); });
+    const refresh = () => {
+      const query = search.value.trim().toLowerCase();
+      words = query ? query.split(/\s+/) : [];
+      hidden.clear();
+      for (const row of queueList.children) reconcile(row);
+      summary();
     };
     const clear = () => {
+      for (const id of picked) {
+        const box = document.getElementById(`job-${id}`)?.querySelector('.pick');
+        if (box) box.checked = false;
+      }
       picked.clear();
-      later();
+      summary();
     };
-    // With no selection or filter, server rows already have the right state. A move
-    // or replacement then costs one count check regardless of the length of the queue.
+    // A move has the same node on both sides. A streamed replacement has
+    // a new node but the same id, so transfer the selection before recounting.
     new MutationObserver(changes => {
-      if (scheduled) return;
-      if (!picked.size && !search.value.trim() && !filter.value) return report(queueList.childElementCount);
-      // Moving an existing row preserves its filter and checkbox. A replacement
-      // has different node identity, even if the same job id comes back.
+      if (!picked.size && !words.length && !filter.value) return report(queueList.childElementCount);
+      const removed = new Set();
+      const added = new Set();
       for (const change of changes) {
-        for (const row of change.removedNodes) if (row.parentNode !== queueList) return later();
+        for (const row of change.removedNodes) if (row.nodeType === 1) removed.add(row);
+        for (const row of change.addedNodes) if (row.nodeType === 1 && !removed.has(row)) added.add(row);
       }
-      const removed = new Set(changes.flatMap(change => [...change.removedNodes]));
-      for (const change of changes) {
-        for (const row of change.addedNodes) if (!removed.has(row)) return later();
+      for (const row of removed) {
+        if (row.parentNode === queueList) continue;
+        const id = idOf(row);
+        hidden.delete(id);
+        if (!document.getElementById(row.id)) picked.delete(id);
       }
+      for (const row of added) {
+        if (row.parentNode === queueList) reconcile(row);
+      }
+      summary();
     }).observe(queueList, { childList: true });
-    search.addEventListener('input', () => { remember(); later(); });
-    filter.addEventListener('change', () => { remember(); later(); });
-    queueList.addEventListener('change', (event) => {
+    search.addEventListener('input', () => { remember(); refresh(); });
+    filter.addEventListener('change', () => { remember(); refresh(); });
+    queueList.addEventListener('change', event => {
       if (!event.target.matches('.pick')) return;
       const id = idOf(event.target.closest('li'));
       if (event.target.checked) picked.add(id);
       else picked.delete(id);
-      later();
+      summary();
     });
     // Select all picks what is shown; with some picked, a click clears them.
     all.addEventListener('change', () => {
-      if (mixed || !all.checked) {
-        clear();
-        return;
+      if (mixed || !all.checked) return clear();
+      for (const row of queueList.children) {
+        if (row.hidden) continue;
+        picked.add(idOf(row));
+        row.querySelector('.pick').checked = true;
       }
-      for (const row of queueList.children) if (!row.hidden) picked.add(idOf(row));
-      later();
+      summary();
     });
     document.addEventListener('keydown', (event) => {
       if (event.key !== 'Escape' || picked.size === 0) return;
