@@ -87,6 +87,8 @@ Before publishing each backup, Fusenet parses the saved settings and local secre
 
 Select the job count in **Queue** to show only active, waiting, paused, held
 or post-processing jobs. **Find** and **Category** narrow that list further.
+In the count menu, **All statuses** keeps your search and category. If either
+is set, **Clear filters** shows the full queue and keeps your selection.
 **Select all** checks only visible jobs. A job that stops matching leaves
 the selection, even if a live update brings it back later.
 

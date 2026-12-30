@@ -66,7 +66,8 @@
     'Use device time zone': 'Usar zona horaria del dispositivo',
     'Media info': 'Información multimedia', 'Log out': 'Cerrar sesión',
     'Same cause': 'Misma causa', 'Show in Needs attention': 'Mostrar en avisos',
-    'All jobs': 'Todos', Active: 'Activos', Waiting: 'En espera', Paused: 'En pausa',
+    'All statuses': 'Todos los estados', 'Clear filters': 'Quitar filtros',
+    Active: 'Activos', Waiting: 'En espera', Paused: 'En pausa',
     Held: 'Retenidos', 'Post-processing': 'Posprocesado',
     'Search similar': 'Buscar similares', 'Check availability': 'Comprobar disponibilidad',
     Activity: 'Actividad', 'Undo upgrade': 'Deshacer mejora', Restore: 'Restaurar',
@@ -1143,6 +1144,7 @@
     const asked = new URLSearchParams(location.search);
     const status = document.getElementById('queue-status');
     const choices = [...status.querySelectorAll('[data-state]')];
+    const resetFilters = status.querySelector('[data-clear-filters]');
     let choice = choices.find(button => button.dataset.state === asked.get('status')) ?? choices[0];
     search.value = asked.get('search') ?? '';
     if ([...filter.options].some((option) => option.value === asked.get('category'))) filter.value = asked.get('category');
@@ -1194,6 +1196,7 @@
     const refresh = () => {
       const query = search.value.trim().toLowerCase();
       words = query ? query.split(/\s+/) : [];
+      resetFilters.hidden = !query && !filter.value;
       for (const button of choices) button.setAttribute('aria-pressed', button === choice);
       hiddenJobs.clear();
       for (const row of queueList.children) reconcile(row);
@@ -1235,9 +1238,13 @@
       if (changes.length) updateRows(changes);
     };
     status.addEventListener('click', event => {
-      const button = event.target.closest('[data-state]');
+      const button = event.target.closest('[data-state], [data-clear-filters]');
       if (!button) return;
-      choice = button;
+      if (button === resetFilters) {
+        search.value = '';
+        filter.value = '';
+        choice = choices[0];
+      } else choice = button;
       status.open = false;
       remember();
       refresh();

@@ -42,12 +42,13 @@
 <details id="queue-status" class="menu count">
 <summary><span class="sr-only">Filter by status </span><span id="queue-count" aria-live="polite">{{ state.rows.len() }} job{% if state.rows.len() != 1 %}s{% endif %}</span></summary>
 <div class="menu-items">
-<button type="button" class="btn btn--quiet" data-state="">All jobs</button>
+<button type="button" class="btn btn--quiet" data-state="">All statuses</button>
 <button type="button" class="btn btn--quiet" data-state="active" data-look="run">Active</button>
 <button type="button" class="btn btn--quiet" data-state="waiting" data-look="wait">Waiting</button>
 <button type="button" class="btn btn--quiet" data-state="paused" data-look="paused">Paused</button>
 <button type="button" class="btn btn--quiet" data-state="held" data-look="hold">Held</button>
 <button type="button" class="btn btn--quiet" data-state="post" data-look="post">Post-processing</button>
+<button type="button" class="btn btn--quiet" data-clear-filters hidden>Clear filters</button>
 </div>
 </details>
 {% call q::controls(state.controls, chrome.base, false) %}{% endcall %}

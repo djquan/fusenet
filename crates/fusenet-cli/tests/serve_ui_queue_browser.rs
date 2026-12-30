@@ -1801,7 +1801,12 @@ async fn queue_status_follows_live_changes_and_filters_picks_on_the_cover_screen
     let Some(browser) = Browser::start(344, 740, "dark").await else {
         return;
     };
-    let stack = stack("queue-state", true, "").await;
+    let stack = stack(
+        "queue-state",
+        true,
+        "[[category]]\nname = \"tv\"\ndir = \"tv\"\n",
+    )
+    .await;
     let first = stack.add_nzb("Quay.01", &nzb("state1", None), "").await;
     let second = stack
         .add_nzb("Quay.02", &nzb("state2", None), "&priority=-2")
@@ -1861,7 +1866,8 @@ async fn queue_status_follows_live_changes_and_filters_picks_on_the_cover_screen
             .await,
         "2 of 3 jobs"
     );
-    open_queue(&browser, &stack, "?category=*&search=quay&status=paused").await;
+    open_queue(&browser, &stack, "?category=tv&search=quay&status=paused").await;
+    assert_eq!(browser.eval("[document.querySelector('#queue-cat').value, document.querySelector('#queue-count').textContent]").await, json!(["tv", "1 paused"]));
     browser.click("#pick-all").await;
     browser.click("#queue-status > summary").await;
     assert_eq!(

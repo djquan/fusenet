@@ -121,7 +121,7 @@ expect "Active shows just the downloading job and keeps the filter in the addres
   b_wait "location.search === '?status=active' && document.querySelectorAll('#queue > li:not([hidden])').length === 1 && !$(row "$a").hidden" 15
 b_click '#queue-status summary' > /dev/null
 b_click '#queue-status [data-state=""]' > /dev/null
-expect "All jobs brings the four rows back" \
+expect "All statuses brings the four rows back" \
   b_wait "location.search === '' && document.querySelectorAll('#queue > li:not([hidden])').length === 4" 15
 
 # --- a hostile name is text
