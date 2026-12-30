@@ -1101,3 +1101,66 @@ fn subtitles_resume_the_claimed_video_even_if_a_subtitle_changed_after_the_claim
     assert!(!to.with_extension("el.srt").exists());
     assert_eq!(fs::read(from.with_extension("el.srt")).unwrap(), b"later");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn subtitles_of_an_automatic_import_can_follow_a_video_across_disks() {
+    use std::os::unix::fs::MetadataExt;
+
+    let tmp = TempDir::new("subtitles-across-disks");
+    let mut plan = plan(&tmp, parts()[..1].to_vec());
+    let shm = Path::new("/dev/shm");
+    if !shm.is_dir() || fs::metadata(shm).unwrap().dev() == fs::metadata(tmp.path()).unwrap().dev()
+    {
+        eprintln!("SKIP: no second filesystem for subtitles");
+        return;
+    }
+    let source = shm.join(format!("fusenet-subtitles-{}", std::process::id()));
+    fs::create_dir(&source).unwrap();
+    plan.storage = source.clone();
+    write(&source.join("Show.S01E01.mkv"), b"video");
+    write(&source.join("Show.S01E01.en.srt"), b"captions");
+    let imported = import(&plan).unwrap();
+    let subtitle = plan
+        .library
+        .join(&imported.files[0].1.path)
+        .with_extension("en.srt");
+    let text = fs::read(&subtitle);
+    let left = fs::read_dir(&source).unwrap().count();
+    fs::remove_dir_all(&source).unwrap();
+    assert_eq!(text.unwrap(), b"captions");
+    assert_eq!(left, 0);
+}
+
+#[test]
+fn subtitles_do_not_mix_two_versions_under_one_stem() {
+    let tmp = TempDir::new("subtitles-two-versions");
+    let mut plan = plan(&tmp, parts()[..1].to_vec());
+    let old = episode_path(1, "Title 1");
+    write(&plan.library.join(&old), b"old video");
+    write(
+        &plan.library.join(old.with_extension("en.srt")),
+        b"old captions",
+    );
+    plan.parts[0].has = Some(Has {
+        path: old.clone(),
+        size: 9,
+        beaten: true,
+        replace: false,
+        placed: true,
+    });
+    plan.taken.insert(old.clone());
+    write(&plan.storage.join("Show.S01E01.mp4"), b"new video");
+    write(&plan.storage.join("Show.S01E01.en.srt"), b"new captions");
+    let imported = import(&plan).unwrap();
+    let new = &imported.files[0].1.path;
+    assert_ne!(old.file_stem(), new.file_stem());
+    assert_eq!(
+        fs::read(plan.library.join(old.with_extension("en.srt"))).unwrap(),
+        b"old captions"
+    );
+    assert_eq!(
+        fs::read(plan.library.join(new.with_extension("en.srt"))).unwrap(),
+        b"new captions"
+    );
+}
