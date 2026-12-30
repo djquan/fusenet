@@ -1689,6 +1689,99 @@ async fn a_filtered_queue_rechecks_only_the_job_that_changed_and_forgets_hidden_
 }
 
 #[tokio::test]
+async fn a_live_edit_holds_the_visible_job_when_a_row_above_stops_matching() {
+    let Some(browser) = Browser::start(768, 776, "dark").await else {
+        return;
+    };
+    let stack = stack("queue-filter-anchor", true, "").await;
+    let mut ids = Vec::new();
+    for n in 0..48 {
+        ids.push(
+            stack
+                .add_nzb(
+                    &format!("Winter.{n:02}"),
+                    &nzb(&format!("winter{n}"), None),
+                    "",
+                )
+                .await,
+        );
+    }
+    open_queue(&browser, &stack, "?search=winter").await;
+    // Exercise the page's own anchor even in a browser with automatic anchoring.
+    browser
+        .eval(
+            r"(() => {
+        document.documentElement.style.overflowAnchor = 'none';
+        window.middle = document.querySelector('#queue').children[24];
+        window.topOfJob = () => Math.round(middle.getBoundingClientRect().top);
+        window.scrolled = false;
+        addEventListener('scroll', () => { window.scrolled = true; }, {once:true});
+        middle.scrollIntoView({ block:'center', behavior:'instant' });
+        return true;
+    })()",
+        )
+        .await;
+    browser
+        .wait_for("scrolled && topOfJob() > 0 && topOfJob() < innerHeight", 10)
+        .await;
+    let before = browser.eval("topOfJob()").await;
+    let id = &ids[18];
+    stack
+        .call(&format!("mode=queue&name=rename&value={id}&value2=Summer"))
+        .await;
+    browser
+        .wait_for(&format!("document.getElementById('job-{id}').hidden"), 15)
+        .await;
+    assert_eq!(
+        browser.eval("topOfJob()").await,
+        before,
+        "filtered out above"
+    );
+    stack
+        .call(&format!("mode=queue&name=rename&value={id}&value2=Winter"))
+        .await;
+    browser
+        .wait_for(&format!("!document.getElementById('job-{id}').hidden"), 15)
+        .await;
+    assert_eq!(browser.eval("topOfJob()").await, before, "visible again");
+
+    browser
+        .eval(
+            r"(() => {
+        const box = document.querySelector('#queue-search');
+        box.value = '';
+        box.dispatchEvent(new Event('input', {bubbles:true}));
+        window.checkedRows = new Set();
+        const hidden = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'hidden');
+        for (const row of document.querySelector('#queue').children) {
+            Object.defineProperty(row, 'hidden', {
+                get() { checkedRows.add(this.id); return hidden.get.call(this); },
+                set(value) { hidden.set.call(this, value); },
+            });
+        }
+        return true;
+    })()",
+        )
+        .await;
+    stack
+        .call(&format!("mode=queue&name=rename&value={id}&value2=Again"))
+        .await;
+    browser
+        .wait_for(
+            &format!("document.querySelector('#job-{id} [data-f=name]').textContent === 'Again'"),
+            15,
+        )
+        .await;
+    assert_eq!(browser.eval("topOfJob()").await, before);
+    assert_eq!(
+        browser.eval("checkedRows.size < 24").await,
+        true,
+        "anchoring read the whole unfiltered list"
+    );
+    browser.assert_clean("queue filter anchor").await;
+}
+
+#[tokio::test]
 async fn queue_status_follows_live_changes_and_filters_picks_on_the_cover_screen() {
     let Some(browser) = Browser::start(344, 740, "dark").await else {
         return;
