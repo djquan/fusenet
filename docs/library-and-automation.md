@@ -85,11 +85,22 @@ Before publishing each backup, Fusenet parses the saved settings and local secre
 
 ## Edit several queued downloads
 
+Select the job count in **Queue** to show only active, waiting, paused, held
+or post-processing jobs. **Find** and **Category** narrow that list further.
+**Select all** checks only visible jobs. A job that stops matching leaves
+the selection, even if a live update brings it back later.
+
 Select up to 1,000 jobs in **Queue** and choose an action from the selection bar.
 For a larger queue, work in batches. If you select more than 1,000 jobs, Fusenet
 leaves the entire selection unchanged. Jobs that finish before you apply the
 action are skipped. Pause, resume and priority changes each save the selection
 in one transaction. If a write fails, the previous settings stay in effect.
+
+To resume at a particular time, open the arrow beside **Pause** and enter
+a time under **Until**. Check the displayed day and time zone before pressing
+**Pause**. A time earlier than the device clock means tomorrow. Once saved,
+the deadline stays fixed if you travel or close the browser. **Resume** ends
+a manual pause early. A disk hold or a recurring limit can still block the queue.
 
 ## Search from Home
 
@@ -103,6 +114,14 @@ Select a library match to open it. Expand a new title to choose a resolution,
 monitoring options and the library root before adding it. To search only indexers,
 open **Search** from the navigation. **Compare releases** and **Search similar**
 also keep queries out of the title catalogs.
+
+## See the coming week
+
+Open **Coming** on Home for the full seven-day list of monitored episodes
+and movie releases. Timed episodes appear on the day they air in your device's
+time zone. Releases with only a date keep that date everywhere. A film can
+have separate cinema and home release entries. Select a title to open it,
+or use **Series** and **Movies** for their individual calendars.
 
 ## Recover a failed download
 
@@ -124,6 +143,15 @@ Home shows the five most recent unresolved failures. Open **System → Needs att
 - **Retry** tries the same download again. Fusenet checks a saved NZB against the original content ID before replacing the failed job or discarding work. If the file is missing or damaged, restore it or use **Search similar**. For an encrypted archive, enter the password. If only a script failed and the downloaded files are still available, choose **Run script again**.
 - **Search similar** opens Search so you can choose another release. Fusenet keeps the episode or movie year when it recognizes one. For a watched movie or series, the results compare releases with its profile. A link with no usable title opens an empty search. You can also open this search from **History → Details**.
 - **Dismiss** clears just that alert. The job and its files stay in History.
+
+Select the reason on an alert or **Same cause** in History to see failures
+of that kind. In **History**, check **Failed** to filter by cause, **Needs
+attention** or **Dismissed**. Search and category still apply. Bulk actions
+include matching entries on every page, so check the count before confirming.
+
+To undo a dismissal, open **History → Failed → Dismissed**, expand the job's
+**Details** and choose **Show in Needs attention**. This brings back the alert
+without downloading anything. Archived entries must be unarchived first.
 
 For missing or damaged articles, a failed repair with too little recovery data, or
 a provider failure, open **History → Details → Check availability** while downloads
@@ -168,6 +196,10 @@ appear alongside the list on the inner screen and in a tray on the cover.
 **Previous** and **Next** move through the visible entries. Folding keeps
 the same selection. A live rename keeps your place in the details. If a
 download leaves the queue, its details close.
+
+Opening a job from Home takes you straight to its Queue details. Copy the
+address to reopen that job with the same filters. **Previous** and **Next**
+update the address. A link to a job that has left the queue opens the list.
 
 Open **History → Details**. On an inner screen with room for both panes, the
 selected job stays beside the list. Folding back puts its details under the
