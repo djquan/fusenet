@@ -301,9 +301,21 @@ pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> 
             else {
                 return reply::text(StatusCode::BAD_REQUEST, "Invalid retry group");
             };
+            let asked = shown.len();
             let reviewed = crate::store::ReviewedFailures { kind, shown };
             return match retrier(visit).retry_shown(reviewed).await {
-                Ok(_) => reply::redirect(&visit.at(back)),
+                Ok(runs) => {
+                    let retried = runs.len();
+                    let skipped = asked.saturating_sub(retried);
+                    let mut path = format!("/system/status?retried={retried}&skipped={skipped}");
+                    if let Ok(n) = field(fields, "failures").parse::<usize>()
+                        && n > 1
+                    {
+                        path.push_str(&format!("&failures={n}"));
+                    }
+                    path.push_str("#health");
+                    reply::redirect(&visit.at(&path))
+                }
                 Err(error) => failed(&error),
             };
         }

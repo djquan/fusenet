@@ -413,6 +413,9 @@ impl ReviewedFailures {
         let sql = format!("SELECT 1 FROM job j WHERE {PENDING}
             AND j.nzo_id=?1 AND j.finished=?2 AND j.fail_kind=?3
             AND NOT EXISTS (SELECT 1 FROM job q WHERE q.content=j.content AND q.phase<>'finished')
+            AND (j.fetch_url IS NULL OR NOT EXISTS (SELECT 1 FROM job q
+                WHERE q.phase='grabbing' AND q.fetch_url=j.fetch_url
+                AND q.fetch_credential IS j.fetch_credential))
             AND NOT EXISTS (SELECT 1 FROM movie_grab old JOIN movie_grab other ON other.movie=old.movie
                 WHERE old.nzo_id=?1 AND other.nzo_id<>?1 AND other.settled IS NULL)
             AND NOT EXISTS (SELECT 1 FROM series_grab_episode old

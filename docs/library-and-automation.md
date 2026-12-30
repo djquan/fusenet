@@ -148,7 +148,9 @@ folder. Fetch failures group by indexer or host. News delivery failures share
 one group because a download can use several providers. Check the service
 or storage first, then confirm the group retry. The button only retries
 those failures still unresolved with the same cause and finish time.
-An active download for the same NZB, movie or episode takes precedence.
+An active fetch of the same link or a download for the same NZB, movie
+or episode takes precedence. **Retrying** and **Skipped** show how many
+jobs started again and how many were left alone.
 Jobs that need a password, script rerun or cleanup after power loss keep
 their individual controls.
 
@@ -163,8 +165,9 @@ Select a release name in **Search**, a job name in **Queue**, an episode
 title in **Wanted**, or **Details** on a movie or cutoff file. You can also
 open a failure from **Needs attention** on Home or in System. The details
 appear alongside the list on the inner screen and in a tray on the cover.
-**Previous** and **Next** move through the visible entries. Folding keeps the same selection. If a download leaves
-the queue, its details close.
+**Previous** and **Next** move through the visible entries. Folding keeps
+the same selection. A live rename keeps your place in the details. If a
+download leaves the queue, its details close.
 
 Open **History → Details**. On an inner screen with room for both panes, the
 selected job stays beside the list. Folding back puts its details under the

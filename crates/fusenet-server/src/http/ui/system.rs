@@ -165,12 +165,21 @@ pub struct WarningRow {
     pub text: String,
 }
 
+fn retry_counts(visit: &Visit) -> Option<(usize, usize)> {
+    let retried = visit.params.get("retried")?.parse::<usize>().ok()?;
+    let skipped = visit.params.get("skipped")?.parse::<usize>().ok()?;
+    (1..=super::attention::FAILURE_PAGE)
+        .contains(&retried.checked_add(skipped)?)
+        .then_some((retried, skipped))
+}
+
 #[derive(Template)]
 #[template(path = "system.html")]
 struct Page<'a> {
     chrome: &'a Chrome,
     tabs: Vec<Tab>,
     saved: bool,
+    retry: Option<(usize, usize)>,
     version: &'static str,
     uptime: String,
     started: i64,
@@ -288,6 +297,7 @@ pub async fn page(visit: &Visit, chrome: &Chrome, notices: Notices) -> Response<
             chrome,
             tabs: tabs(&visit.base, "system", &SYSTEM, "status"),
             saved: visit.params.has("saved"),
+            retry: retry_counts(visit),
             version: env!("CARGO_PKG_VERSION"),
             uptime: fmt::duration(status.uptime.as_secs()),
             started: app.startup().started_at.secs(),

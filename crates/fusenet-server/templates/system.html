@@ -8,6 +8,11 @@
 <div id="notices">{% if saved %}<p class="alert alert--ok" role="status">Done.</p>{% endif %}</div>
 <section class="panel" id="health">
 <header class="panel-head"><h2>Needs attention</h2><span class="count">{{ notices.len() }}</span></header>
+{% if let Some((retried, skipped)) = retry %}
+<div class="actions" role="status"><strong>Retrying · {{ retried }}</strong>
+{% if *skipped > 0 %}<span>Skipped · {{ skipped }}</span>{% endif %}
+{% if *retried > 0 %}<a class="btn btn--quiet" href="{{ chrome.base }}/queue">Queue</a>{% endif %}</div>
+{% endif %}
 {% if !notices.is_empty() %}<div class="browse-list" data-view="attention"><ul class="notices">{% for notice in notices.rows %}<li class="alert"><p>{{ notice.text }}</p>{% if !notice.link.is_empty() %}<a class="btn" href="{{ notice.link }}">{{ notice.link_text }}{% if !notice.subject.is_empty() %}<span class="sr-only"> {{ notice.subject }}</span>{% endif %}</a>{% endif %}{% if notice.reload %}{% call m::reload(reload, chrome.csrf) %}{% endcall %}{% endif %}{% if notice.restart %}{% call m::restart_button(restart, chrome.csrf) %}{% endcall %}{% endif %}<button class="open-info" type="button" data-peek aria-expanded="false">Details</button></li>
 {% endfor %}
 {% for group in notices.groups() %}
