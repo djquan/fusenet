@@ -287,7 +287,7 @@ impl DailyBackup {
     fn ready(&self, now: Timestamp, today: i64) -> bool {
         match self {
             Self::Waiting => true,
-            Self::Saved { day, .. } => today > *day,
+            Self::Saved { day, .. } => today != *day,
             Self::Failed(at) => !(0..900).contains(&now.secs().saturating_sub(at.secs())),
         }
     }
@@ -357,7 +357,7 @@ impl DailyBackup {
             .meta(MetaKey::LastBackup)
             .await?
             .as_deref()
-            .is_some_and(|d| d >= day.as_bytes())
+            .is_some_and(|d| d == day.as_bytes())
         {
             return Ok(None);
         }
