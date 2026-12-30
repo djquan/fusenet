@@ -99,6 +99,8 @@ pub struct ClaimedMessage {
     pub at: Timestamp,
     /// How many times it was tried, this time included.
     pub tries: u32,
+    /// Original deadline, in case review holds the batch before any request.
+    due: i64,
 }
 
 /// Writes down that `event` happened, in the commit of whatever made it happen.
@@ -254,6 +256,17 @@ impl Store {
         cutoff: Option<Timestamp>,
     ) -> Result<Vec<ClaimedMessage>, StoreError> {
         self.sql(move |conn| claim(conn, &[destination], now, most, wait, cutoff))
+            .await
+    }
+
+    /// Only for requests that never reached the transport.
+    pub(crate) async fn defer_delivery(
+        &self,
+        messages: Vec<ClaimedMessage>,
+        at: Timestamp,
+        wait: fn(u32) -> i64,
+    ) -> Result<(), StoreError> {
+        self.sql(move |conn| release_unattempted(conn, &messages, at, wait))
             .await
     }
 
@@ -614,7 +627,7 @@ fn claim(
     // Bound a digest so one busy service cannot monopolize the writer.
     let limit = if cutoff.is_some() { 100 } else { 1 };
     let mut select = conn.prepare(
-        "SELECT id, destination, data, at, tries, recipient FROM notice_message \
+        "SELECT id, destination, data, at, tries, recipient, due FROM notice_message \
          WHERE ended IS NULL AND (due <= ?1 OR due > ?3) \
            AND (tries > 0 OR due <= ?4 OR due > ?3) \
            AND destination IN (SELECT value FROM json_each(?2)) \
@@ -639,6 +652,7 @@ fn claim(
                 at: Timestamp::from_secs(row.get(3)?),
                 tries: row.get::<_, u32>(4)? + 1,
                 recipient: row.get(5)?,
+                due: row.get(6)?,
             });
         } else {
             invalid.push(id);
@@ -657,6 +671,27 @@ fn claim(
         ])?;
     }
     Ok(messages)
+}
+
+fn release_unattempted(
+    conn: &Connection,
+    messages: &[ClaimedMessage],
+    at: Timestamp,
+    wait: fn(u32) -> i64,
+) -> Result<(), StoreError> {
+    let mut release = conn.prepare(
+        "UPDATE notice_message SET tries=tries-1, due=?2
+         WHERE id=?1 AND ended IS NULL AND tries=?3 AND due=?4",
+    )?;
+    for message in messages {
+        release.execute(params![
+            message.id,
+            message.due,
+            message.tries,
+            at.secs().saturating_add(wait(message.tries))
+        ])?;
+    }
+    Ok(())
 }
 
 fn names(destinations: &[String]) -> String {

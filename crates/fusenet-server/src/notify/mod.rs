@@ -255,12 +255,11 @@ impl Notify {
             if !Arc::ptr_eq(snap, &self.app.snapshot()) {
                 return Ok(());
             }
-            let Some(Timing { cutoff }) = delivery(to, now, &self.app.live().engine().zone())
-            else {
+            let Some(timing) = delivery(to, now, &self.app.live().engine().zone()) else {
                 continue;
             };
             let claimed = store
-                .claim_delivery(to.name.clone(), now, MOST_TRIES, retry_after, cutoff)
+                .claim_delivery(to.name.clone(), now, MOST_TRIES, retry_after, timing.cutoff)
                 .await?;
             if claimed.is_empty() {
                 continue;
@@ -278,8 +277,16 @@ impl Notify {
                 }
                 continue;
             };
-            if !Arc::ptr_eq(snap, &self.app.snapshot()) {
-                return Ok(());
+            // Reviewing a digest can cross the start of quiet hours. The
+            // scheduler can also change zones without swapping the settings.
+            let current = self.app.indexers().clock().now();
+            let changed = !Arc::ptr_eq(snap, &self.app.snapshot());
+            if changed || !timing.still_allowed(to, current, &self.app.live().engine().zone()) {
+                store.defer_delivery(messages, now, retry_after).await?;
+                if changed {
+                    return Ok(());
+                }
+                continue;
             }
             let sent = match Transport::of(clients, snap, to) {
                 Ok(transport) => {
@@ -332,6 +339,12 @@ fn oldest(to: &Destination, now: Timestamp) -> Timestamp {
 
 struct Timing {
     cutoff: Option<Timestamp>,
+}
+
+impl Timing {
+    fn still_allowed(&self, to: &Destination, now: Timestamp, zone: &Zone) -> bool {
+        delivery(to, now, zone).is_some_and(|current| current.cutoff >= self.cutoff)
+    }
 }
 
 /// A missing time zone holds scheduled deliveries without muting immediate ones.
