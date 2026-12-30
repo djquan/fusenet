@@ -639,6 +639,33 @@ mod tests {
     }
 
     #[test]
+    fn reviewing_one_pending_failure_skips_the_rest_of_history() {
+        let (mut conn, _dir) = with_history(10_000);
+        conn.execute(
+            "UPDATE job SET dismissed_failure = finished WHERE outcome = 'failed'
+             AND id <> (SELECT min(id) FROM job WHERE archived = 0 AND outcome = 'failed')",
+            [],
+        )
+        .unwrap();
+        let query = HistoryQuery {
+            failure: Some(FailureFilter::Pending),
+            ..HistoryQuery::default()
+        };
+        let steps = steps_of(&mut conn, |conn| {
+            let kept = Mutex::default();
+            let result = page(conn, &query, &kept).unwrap();
+            assert_eq!((result.total, result.jobs.len()), (1, 1));
+            let selected = count(conn, &query, Taking::Failed, &kept).unwrap();
+            assert_eq!(selected.jobs, 1);
+            let jobs = counted(conn, &query, Taking::Failed, selected)
+                .unwrap()
+                .unwrap();
+            assert_eq!(jobs, std::slice::from_ref(&result.jobs[0].nzo_id));
+        });
+        assert!(steps < 5_000, "{steps} steps to review one pending failure");
+    }
+
+    #[test]
     fn the_bulk_acts_and_pending_failures_are_counted_past_any_page_from_an_index() {
         let (mut conn, _dir) = with_history(10_000);
         let scans = job_scans(&mut conn, |conn| {
