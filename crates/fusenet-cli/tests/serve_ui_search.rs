@@ -751,6 +751,11 @@ async fn a_release_that_cannot_be_had_says_why_adds_no_job_and_keeps_its_button(
 /// with what undoes it.
 const UNDO_AFTER_VERSION_5: &[(&str, &str)] = &[
     (
+        "042_subtitles.sql",
+        "ALTER TABLE replaced_file DROP COLUMN subtitles; ALTER TABLE movie DROP COLUMN subtitles; \
+         ALTER TABLE episode DROP COLUMN subtitles; ALTER TABLE movie_grab DROP COLUMN placing_subtitles;",
+    ),
+    (
         "041_recipient.sql",
         "DROP TABLE notice_subscription; ALTER TABLE notice_message DROP COLUMN recipient;",
     ),
