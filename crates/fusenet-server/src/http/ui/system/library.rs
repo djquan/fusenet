@@ -160,6 +160,7 @@ struct Page<'a> {
     selected: Option<&'a Location>,
     results: Option<Results>,
     schedule: &'a Schedule,
+    time_zone: std::sync::Arc<str>,
     last: Option<super::Stamp>,
     pending: bool,
 }
@@ -216,9 +217,11 @@ pub async fn page(v: &Visit, chrome: &Chrome) -> Response<Body> {
     let Ok((schedule, _)) = Schedule::load(v.app.store()).await else {
         return busy();
     };
+    let zone = v.app.live().engine().zone();
     let mut view = Page {
         schedule: &schedule,
-        pending: schedule.due(v.app.indexers().clock().now()),
+        pending: schedule.due(v.app.indexers().clock().now(), &zone),
+        time_zone: zone.name,
         last: schedule
             .last
             .as_ref()

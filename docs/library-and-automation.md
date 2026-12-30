@@ -282,10 +282,14 @@ The picker uses information in release names. An audio language or edition can o
 
 ## Schedule downloads and backups
 
-Open **Settings → Downloads → Schedules, quotas and backups**. Times and reset dates are UTC.
+Open **Settings → Downloads → Schedules, quotas and backups**. Under **Time zone**, choose a region and city such as `America/Los_Angeles` and save. Fusenet keeps UTC until you change it. The choice applies to every bandwidth window, daily backup, [daily library check](library-health.md#schedule-a-daily-check) and [notification schedule](#delivery-times). Changing the zone keeps the hours you entered. A backup set for `08:00` now runs at 8 a.m. in the new zone.
 
-- Save up to eight bandwidth windows. For example, set weekdays from `17:00` to `22:00` to `5MB/s`, or enter `pause`. A window crossing midnight belongs to the day it starts. Equal times cover 24 hours. The lowest active speed limit wins, including the manual limit.
-- Set one reset period for all quotas. Daily resets happen at midnight, weekly resets on Monday and monthly resets on the first. Blank limits are disabled. For example, `800GB` under **All servers** limits total traffic and `50GB` next to one provider limits that provider. A provider at its limit drops out of rotation. Quotas use periodically recorded wire bytes, so a transfer can exceed its allowance between checks.
+Bandwidth windows and quiet hours follow the local clock, including both occurrences of a repeated hour. A daily backup, library check or digest uses the first occurrence of its time. If the clock skips that time, the first valid minute takes its place. For example, a digest set for `02:30` is due at `03:00` when the clock jumps from 2 to 3.
+
+Fusenet reads the server's time zone files in `/usr/share/zoneinfo`. The container image includes them. Restart Fusenet after updating time zone data. If a saved zone is unavailable after a move, scheduled backups, library checks and timed notifications wait. A configured bandwidth window pauses downloads until the zone is available or you select a valid one. You can always choose UTC.
+
+- Save up to eight bandwidth windows. For example, set weekdays from `17:00` to `22:00` to `5MB/s`, or enter `pause`. A window crossing midnight belongs to the day it starts. Equal times cover a full local day. The lowest active speed limit wins, including the manual limit.
+- Set one reset period for all quotas. Quotas use the same UTC days as provider statistics. Daily resets happen at midnight UTC, weekly resets on Monday and monthly resets on the first. Blank limits are disabled. For example, `800GB` under **All servers** limits total traffic and `50GB` next to one provider limits that provider. A provider at its limit drops out of rotation. Quotas use periodically recorded wire bytes, so a transfer can exceed its allowance between checks.
 - Set a daily backup time. A server started after that time catches up once for the day. Copies under `backups/` in the data directory include the database, queued NZBs, configuration and local secrets file if present. Protect them like the live configuration. Media and external secret files need separate backups. Choose how many daily copies to keep (1–365, default 7). After a new backup passes verification, Fusenet removes older daily copies above that limit. Manual backups, snapshots taken before upgrades and older unmarked copies stay in place. Clear the time to stop automatic backups and rotation.
 - If a scheduled copy fails, **Schedules** shows **Backup failed**. The running server waits 15 minutes before retrying automatically. Once the destination is ready, save the schedule to retry a due backup immediately. **Backup saved · Cleanup failed** means the new copy succeeded and older copies may need attention.
 - Rotation checks the new copy again before removing older ones. It skips directories with changed file names, sizes, modification times or file identities. Copies moved to another filesystem may therefore need manual cleanup. Keep any copy you want to preserve outside the rotation directory.
@@ -301,7 +305,7 @@ In **Settings → Notifications**, choose events for each Pushover, Discord, Tel
 ### Delivery times
 
 Open **Edit → Delivery times** on a destination. Leave the times blank for normal delivery.
-Times use UTC. **Send a test** always sends immediately.
+Times follow the [schedule time zone](#schedule-downloads-and-backups), initially UTC. **Send a test** always sends immediately.
 
 - **Quiet from** and **Quiet until** hold deliveries overnight or during a meeting.
   For example, `22:30` to `06:00` allows delivery again at 06:00.

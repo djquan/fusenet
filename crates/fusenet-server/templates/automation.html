@@ -7,7 +7,13 @@
 {% if !status.is_empty() %}<p class="alert alert--info">{{ status }}</p>{% endif %}
 <form method="post" action="{{ chrome.base }}/settings/downloads/schedule">
 <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
-<fieldset class="group"><legend>Bandwidth · UTC</legend>
+<fieldset class="group"><legend>Time zone</legend>
+<label class="field" for="time_zone">Downloads, backups, library checks and notifications</label>
+<input type="text" id="time_zone" name="time_zone" value="{{ zone.name }}" list="zones" autocomplete="off" spellcheck="false" maxlength="64" required>
+<datalist id="zones">{% for name in zones %}<option value="{{ name }}"></option>{% endfor %}</datalist>
+{% if !zone.available() %}<p class="alert" role="alert">Time zone unavailable · Schedules on hold</p>{% endif %}
+</fieldset>
+<fieldset class="group"><legend>Bandwidth</legend>
 {% for w in plan.windows %}
 {% let extra = !loop.first && w.rate.is_empty() %}
 {% if extra %}<details class="schedule-more"><summary>Add window</summary>{% endif %}
@@ -21,7 +27,7 @@
 {% if extra %}</details>{% endif %}
 {% endfor %}
 </fieldset>
-<fieldset class="group"><legend>Data quotas</legend>
+<fieldset class="group"><legend>Data quotas · UTC</legend>
 <div class="fields">
 <label>Reset<select name="period">
 <option value="day"{% if plan.period=="day" %} selected{% endif %}>Daily</option>
@@ -41,7 +47,7 @@
 <div class="actions"><a class="btn" href="{{ chrome.base }}/system/library#daily">Daily library check</a></div>
 <fieldset class="group"><legend>Daily backup</legend>
 <div class="fields">
-<label>Time · UTC<input type="time" name="backup" value="{{ plan.backup }}"></label>
+<label>Time<input type="time" name="backup" value="{{ plan.backup }}"></label>
 <label>Copies to keep<input type="number" id="keep" name="keep" min="1" max="365" required value="{{ plan.copies() }}"></label>
 </div>
 <div class="actions">
@@ -49,7 +55,7 @@
 <a class="btn" href="{{ chrome.base }}/settings/downloads/backups">Browse backups</a>
 <span id="backup-result" role="status"></span>
 </div>
-{% if let Some(day) = last_backup %}<p class="hint">Last backup · {{ day }} UTC</p>{% endif %}
+{% if let Some(day) = last_backup %}<p class="hint">Last backup · {{ day }}</p>{% endif %}
 </fieldset>
 <p class="actions"><button type="submit" class="btn btn--primary" data-busy="Saving…">Save</button></p>
 </form>

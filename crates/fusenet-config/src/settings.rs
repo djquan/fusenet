@@ -447,11 +447,11 @@ impl Default for Movies {
     }
 }
 
-/// A wall-clock minute in UTC, written HH:MM.
+/// A wall-clock minute written HH:MM, in the server’s schedule time zone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct UtcTime(i64);
+pub struct WallTime(i64);
 
-impl UtcTime {
+impl WallTime {
     /// Reads exactly two decimal digits each for the hour and minute.
     pub fn parse(text: &str) -> Option<Self> {
         let (hour, minute) = text.split_once(':')?;
@@ -475,19 +475,19 @@ impl UtcTime {
     }
 }
 
-impl std::fmt::Display for UtcTime {
+impl std::fmt::Display for WallTime {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{:02}:{:02}", self.0 / 60, self.0 % 60)
     }
 }
 
-/// Recurring delivery preferences of a notification destination, all in UTC.
+/// Recurring delivery preferences of a notification destination, in the server's schedule time zone.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Delivery {
     /// Messages wait from the first minute up to (but excluding) the second.
-    pub quiet: Option<(UtcTime, UtcTime)>,
+    pub quiet: Option<(WallTime, WallTime)>,
     /// Collect eligible messages into one daily delivery at this minute.
-    pub digest_at: Option<UtcTime>,
+    pub digest_at: Option<WallTime>,
 }
 
 impl Delivery {
@@ -496,9 +496,8 @@ impl Delivery {
         let quiet = match (start, end) {
             ("", "") => None,
             _ => {
-                let start =
-                    UtcTime::parse(start).ok_or("Quiet hours start · HH:MM UTC required")?;
-                let end = UtcTime::parse(end).ok_or("Quiet hours end · HH:MM UTC required")?;
+                let start = WallTime::parse(start).ok_or("Quiet hours start · HH:MM required")?;
+                let end = WallTime::parse(end).ok_or("Quiet hours end · HH:MM required")?;
                 if start == end {
                     return Err("Quiet hours need different start and end times");
                 }
@@ -508,7 +507,7 @@ impl Delivery {
         let digest_at = if digest.is_empty() {
             None
         } else {
-            Some(UtcTime::parse(digest).ok_or("Daily digest · HH:MM UTC required")?)
+            Some(WallTime::parse(digest).ok_or("Daily digest · HH:MM required")?)
         };
         Ok(Self { quiet, digest_at })
     }

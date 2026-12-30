@@ -17,10 +17,10 @@
 </section>
 <section class="panel" id="daily">
 <details class="schedule-more"{% if !schedule.at.is_empty() && selected.is_none() %} open{% endif %}>
-<summary>Daily check · {% if schedule.at.is_empty() %}Off{% else %}{{ schedule.at }} UTC{% endif %}</summary>
+<summary>Daily check · {% if schedule.at.is_empty() %}Off{% else %}{{ schedule.at }} {{ time_zone }}{% endif %}</summary>
 <form class="actions" method="post" action="{{ chrome.base }}/system/library/schedule">
 <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
-<label class="field">Time · UTC<input type="time" name="at" value="{{ schedule.at }}"></label>
+<label class="field">Time · {{ time_zone }}<input type="time" name="at" value="{{ schedule.at }}"></label>
 <button class="btn btn--primary" type="submit">Save</button>
 {% if !schedule.at.is_empty() %}<button class="btn" type="submit" name="disable" value="yes" formnovalidate>Turn off</button>{% endif %}
 </form>

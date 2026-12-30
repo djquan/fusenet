@@ -11,7 +11,7 @@ use super::Timestamp;
 const SECONDS_PER_DAY: i64 = 86_400;
 
 /// `YYYY-MM-DD` of a day counted from 1970-01-01.
-fn day_text(days: i64) -> String {
+pub(crate) fn day_text(days: i64) -> String {
     let (year, month, day) = civil_from_days(days);
     format!("{year:04}-{month:02}-{day:02}")
 }

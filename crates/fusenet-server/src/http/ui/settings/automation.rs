@@ -1,5 +1,5 @@
 use crate::{
-    automation::{DAYS, Plan, WINDOWS, Window},
+    automation::{DAYS, Plan, WINDOWS, Window, zone},
     domain::Timestamp,
     http::{
         ctx::field,
@@ -20,6 +20,8 @@ use axum::{
 struct Page<'a> {
     chrome: &'a Chrome,
     plan: Plan,
+    zone: zone::Zone,
+    zones: Vec<String>,
     days: &'static [&'static str],
     providers: Vec<(String, String)>,
     saved: bool,
@@ -37,6 +39,15 @@ fn read(v: &Visit, fields: &[(String, String)]) -> Option<Plan> {
             .map(|(_, n)| n.parse())
             .transpose()
             .ok()?,
+        time_zone: Some(
+            fields
+                .iter()
+                .find(|(key, _)| key == "time_zone")
+                .map_or_else(
+                    || v.app.live().engine().zone().name.to_string(),
+                    |(_, name)| name.trim().to_owned(),
+                ),
+        ),
         period: value("period"),
         quota: value("quota"),
         backup: value("backup"),
@@ -72,7 +83,7 @@ fn read(v: &Visit, fields: &[(String, String)]) -> Option<Plan> {
             plan.providers.insert(s.name.clone(), quota);
         }
     }
-    plan.policy(Timestamp::now(), &[])?;
+    plan.policy(Timestamp::now(), &[], zone::Zone::default())?;
     Some(plan)
 }
 
@@ -128,10 +139,14 @@ pub(super) async fn run(
         match plan.apply(app.store(), app.live(), now, true).await {
             Ok(true) => app.dispatcher().wake(),
             Ok(false) => {}
+            Err(crate::store::StoreError::Unrepresentable("time zone")) => {
+                return reply::text(StatusCode::BAD_REQUEST, "Unknown time zone");
+            }
             Err(_) => return busy(),
         }
         daily.check(&plan, app, now, true).await;
         engine.schedule_changed.notify_one();
+        app.library_check().changed.notify_one();
         plan
     } else {
         let Ok(plan) = Plan::load(app.store()).await else {
@@ -142,6 +157,9 @@ pub(super) async fn run(
     let Ok(last_backup) = app.store().meta(MetaKey::LastBackup).await else {
         return busy();
     };
+    let warning = daily.warning();
+    let zone = engine.zone();
+    drop(daily);
     let providers = v
         .snap
         .settings
@@ -168,7 +186,9 @@ pub(super) async fn run(
             days: &DAYS,
             providers,
             saved: save,
-            warning: daily.warning(),
+            warning,
+            zone,
+            zones: zone::choices().await,
             status: engine.policy().summary(),
             last_backup: last_backup.and_then(|bytes| String::from_utf8(bytes).ok()),
         }),

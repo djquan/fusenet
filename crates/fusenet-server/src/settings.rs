@@ -445,6 +445,14 @@ impl Default for EngineSlot {
 }
 
 impl EngineSlot {
+    pub(crate) fn zone(&self) -> crate::automation::zone::Zone {
+        self.policy
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .zone
+            .clone()
+    }
+
     pub(crate) fn policy(&self) -> crate::automation::Policy {
         self.policy
             .lock()
