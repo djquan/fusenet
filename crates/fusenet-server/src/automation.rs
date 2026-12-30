@@ -146,7 +146,11 @@ impl Plan {
     }
 
     pub async fn load(store: &Store) -> Result<Self, StoreError> {
-        match store.meta(MetaKey::Automation).await? {
+        Self::decode(store.meta(MetaKey::Automation).await?)
+    }
+
+    fn decode(saved: Option<Vec<u8>>) -> Result<Self, StoreError> {
+        match saved {
             None => Ok(Self {
                 period: "month".into(),
                 ..Self::default()
@@ -154,6 +158,16 @@ impl Plan {
             Some(data) => serde_json::from_slice(&data)
                 .map_err(|_| StoreError::Unrepresentable("download schedule")),
         }
+    }
+
+    /// Rehearse startup validation without applying the backup's settings.
+    /// Use a working clock so every window is checked, even if the named
+    /// zone is missing on this host. Usage affects limits, not validity.
+    pub(crate) fn check_saved(saved: Option<Vec<u8>>) -> Result<(), StoreError> {
+        Self::decode(saved)?
+            .policy(Timestamp::from_secs(0), &[], Zone::default())
+            .map(|_| ())
+            .ok_or(StoreError::Unrepresentable("download schedule"))
     }
 
     fn period_start<'a>(&self, calendar: &'a Calendar) -> Option<&'a str> {

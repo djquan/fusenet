@@ -21,6 +21,7 @@ pub(crate) struct Counts {
 impl Counts {
     pub fn saved(db: &Connection) -> Result<Self, StoreError> {
         pause::read_in(db)?;
+        crate::automation::Plan::check_saved(meta::get(db, MetaKey::Automation)?)?;
         job::check_queue(db)?;
         Self::read(db)
     }

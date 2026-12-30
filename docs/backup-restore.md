@@ -22,8 +22,8 @@ backup directory like the live credentials.
 4. Make sure you know the password from the backup and still have any
    external credentials. Verification checks the saved settings, database,
    checksums and queued NZBs. It also checks that the server can load the
-   saved queue and pause settings. It never contacts providers or reads
-   external secrets from the backup's settings.
+   saved queue, pause settings and download schedule. It never contacts
+   providers or reads external secrets from the backup's settings.
 
 **Restore unavailable** gives the reason. The live queue must be empty,
 including paused and held jobs. Let pending imports, media moves, fetches
