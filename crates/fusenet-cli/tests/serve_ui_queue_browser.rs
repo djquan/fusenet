@@ -1493,3 +1493,70 @@ async fn the_queue_names_its_own_pause_and_groups_it_with_the_list_tools() {
         .await;
     browser.assert_clean("queue controls across screens").await;
 }
+
+#[tokio::test]
+async fn fold_queue_targets_and_focused_moves_survive_a_live_reorder() {
+    let Some(browser) = Browser::start(344, 780, "dark").await else {
+        return;
+    };
+    let stack = stack("fold-queue-move", true, "").await;
+    let mut ids = Vec::new();
+    for n in 0..12 {
+        ids.push(
+            stack
+                .add_nzb(
+                    &format!("Job.{n:02}"),
+                    &nzb(&format!("select{n}"), None),
+                    "",
+                )
+                .await,
+        );
+    }
+    let visit = Visit::of(&stack).await;
+    let url = format!("http://{}", stack.serve.addr);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/queue")).await;
+    order_is(&browser, &ids.iter().collect::<Vec<_>>()).await;
+    browser
+        .eval(
+            r"(() => {
+        const row = document.querySelector('#queue > li:nth-child(4)');
+        row.querySelector('[data-pick]').click();
+        const button = row.querySelector('[data-peek]');
+        window.lostFocus = 0;
+        button.focus();
+        button.addEventListener('blur', () => window.lostFocus++);
+        return true;
+    })()",
+        )
+        .await;
+    let moved = stack
+        .serve
+        .send(&visit.htmx(&stack, &format!("/queue/{}/move/last", ids[3])))
+        .await;
+    assert_eq!(moved.status, 200);
+    let id = ids.remove(3);
+    ids.push(id);
+    order_is(&browser, &ids.iter().collect::<Vec<_>>()).await;
+    assert_eq!(browser.eval(r"document.activeElement === document.querySelector('#queue > li:last-child [data-peek]') &&
+        (!Element.prototype.moveBefore || !window.lostFocus)").await, true);
+    for face in FACES {
+        browser.face(face).await;
+        for width in [344, 720, 854, 320] {
+            browser
+                .call(json!({"cmd":"viewport", "width":width, "height":780, "mobile":true}))
+                .await;
+            assert_eq!(browser.eval(r"(() => {
+                const row = document.querySelector('#queue > li:last-child');
+                const box = row.querySelector('[data-pick]');
+                const target = control => (control.closest('label') || control).getBoundingClientRect();
+                const bounds = target(box);
+                const all = target(document.querySelector('#pick-all'));
+                return box.checked && Math.min(bounds.width, bounds.height, all.width, all.height) >= 44 &&
+                    bounds.right <= row.querySelector('[data-peek]').getBoundingClientRect().left &&
+                    document.documentElement.scrollWidth <= innerWidth;
+            })()").await, true, "{face} at {width}");
+        }
+    }
+    browser.assert_clean("folded queue").await;
+}

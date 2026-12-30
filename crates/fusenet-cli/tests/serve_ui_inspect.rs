@@ -181,6 +181,13 @@ async fn queue_selection_tracks_a_live_job_and_closes_when_that_job_leaves() {
         .eval("document.querySelector('#queue [data-reading]').id.slice(4)")
         .await;
     let id = id.as_str().unwrap();
+    browser
+        .call(json!({"cmd":"viewport", "width":344, "height":560, "mobile":true}))
+        .await;
+    browser.face("large").await;
+    let scroll = "document.querySelector('#reader .reader-content').scrollTop";
+    browser.eval(&format!("{scroll} = 80")).await;
+    assert_eq!(browser.eval(&format!("{scroll} > 0")).await, true);
     stack
         .call(&format!("mode=queue&name=rename&value={id}&value2=Renamed"))
         .await;
@@ -188,6 +195,18 @@ async fn queue_selection_tracks_a_live_job_and_closes_when_that_job_leaves() {
         .wait_for(
             "document.querySelector('#reader h2')?.textContent === 'Renamed'",
             30,
+        )
+        .await;
+    assert_eq!(
+        browser.eval(&format!("{scroll} > 0")).await,
+        true,
+        "rename jumped to the start of the same job"
+    );
+    resize(&browser, 854).await;
+    browser
+        .wait_for(
+            "!!document.querySelector('[data-reader=side] #reader h2')",
+            10,
         )
         .await;
     neighbors(&browser).await;
