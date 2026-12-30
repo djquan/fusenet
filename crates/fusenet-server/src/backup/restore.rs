@@ -148,6 +148,13 @@ pub(crate) struct Preview {
     pub approval: Result<Approval, &'static str>,
 }
 
+impl Preview {
+    pub fn upgrade_to(&self) -> Option<usize> {
+        (self.saved.is_some() && (self.checked.schema as usize) < SCHEMA_VERSION)
+            .then_some(SCHEMA_VERSION)
+    }
+}
+
 fn same_access(a: &Web, b: &Web) -> bool {
     a.data_dir == b.data_dir
         && a.listen == b.listen
@@ -186,28 +193,34 @@ pub(crate) fn preview(
                 && stream_nzb(&target, id, io::sink()).is_err();
         }
     })?;
-    let saved = if checked.schema as usize == SCHEMA_VERSION {
-        let db = database(&dir.join("fusenet.db")).map_err(|_| VerifyError::Database)?;
-        Some(Counts::read(&db).map_err(|_| VerifyError::Database)?)
-    } else {
-        None
+    // Schema 34 was the first version that wrote SHA256SUMS.
+    let saved = match &sums {
+        _ if checked.schema as usize == SCHEMA_VERSION => {
+            let db = database(&dir.join("fusenet.db")).map_err(|_| VerifyError::Database)?;
+            Ok(Counts::saved(&db).map_err(|_| VerifyError::Database)?)
+        }
+        None => Err("No checksums"),
+        _ if checked.schema < 34 => Err("Unsupported database version"),
+        _ if !ready => Err("NZB folder unavailable"),
+        Some(sums) => install::preview_upgrade(data, &dir, sums.database)
+            .map_err(|_| "Cannot upgrade or verify a temporary copy"),
     };
     let approval = match (saved, sums) {
-        (None, _) => Err("Different database version"),
+        (Err(reason), _) => Err(reason),
         (_, None) => Err("No checksums"),
         _ if current.queue != 0 => Err("Current queue must be empty"),
         _ if !checked.password_source => Err("No saved password or invalid hash"),
         _ if !ready => Err("NZB folder unavailable"),
         _ if conflict => Err("NZB conflict in the data folder"),
-        (Some(saved), _) if saved.in_progress || current.in_progress => {
+        (Ok(saved), _) if saved.in_progress || current.in_progress => {
             Err("Unfinished import, media move, fetch or recovery")
         }
-        (_, Some(sums)) => approve(data, config, &dir, &sums, current),
+        (_, Some(sums)) => approve(data, config, &dir, &sums.text, current),
     };
     Ok(Preview {
         checked,
         current,
-        saved,
+        saved: saved.ok(),
         approval,
     })
 }
@@ -262,6 +275,7 @@ fn approve(
     );
     let mut digest = Sha256::new();
     digest.update(id);
+    digest.update(SCHEMA_VERSION.to_le_bytes());
     digest.update(
         dir.symlink_metadata()
             .map_err(|_| "Backup unavailable")?

@@ -1,10 +1,13 @@
-//! The counts shown before a restore, and the one transaction on the private
-//! copy before it can become the live database.
+//! The counts shown before a restore and the changes to the private copy
+//! before it can become the live database.
 
 use rusqlite::{Connection, OpenFlags, config::DbConfig};
 use std::path::Path;
 
-use super::{MetaKey, Store, StoreError, meta, pause};
+use super::{
+    MetaKey, SCHEMA_VERSION, Store, StoreError, inspect_queue, job, matches_schema, meta, migrate,
+    pause,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Counts {
@@ -16,6 +19,12 @@ pub(crate) struct Counts {
 }
 
 impl Counts {
+    pub fn saved(db: &Connection) -> Result<Self, StoreError> {
+        pause::read_in(db)?;
+        job::check_queue(db)?;
+        Self::read(db)
+    }
+
     pub fn read(db: &Connection) -> Result<Self, StoreError> {
         Ok(db.query_row(
             "SELECT (SELECT count(*) FROM job WHERE phase <> 'finished'),
@@ -48,16 +57,36 @@ impl Store {
     }
 }
 
-/// Runs only on a checked, disposable copy. A session that was valid when
-/// the backup was made must never sign a former user back in.
-pub(crate) fn prepare(path: &Path, report: &[u8]) -> Result<(), StoreError> {
-    let mut db = Connection::open_with_flags(
+fn open_copy(path: &Path) -> Result<Connection, StoreError> {
+    let db = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
     )?;
     db.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
     db.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
-    db.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL;")?;
+    db.execute_batch(
+        "PRAGMA journal_mode=DELETE;
+         PRAGMA synchronous=FULL;
+         PRAGMA foreign_keys=ON;
+         PRAGMA cell_size_check=ON;",
+    )?;
+    Ok(db)
+}
+
+pub(crate) fn upgrade(path: &Path) -> Result<Counts, StoreError> {
+    let mut db = open_copy(path)?;
+    migrate::upgrade_copy(&mut db)?;
+    if !matches_schema(&db, SCHEMA_VERSION)? {
+        return Err(std::io::Error::from(std::io::ErrorKind::InvalidData).into());
+    }
+    inspect_queue(&db, |_| Ok(()))?;
+    Counts::saved(&db)
+}
+
+/// Runs only on a checked, disposable copy. A session that was valid when
+/// the backup was made must never sign a former user back in.
+pub(crate) fn prepare(path: &Path, report: &[u8]) -> Result<(), StoreError> {
+    let mut db = open_copy(path)?;
     let tx = db.transaction()?;
     tx.execute("DELETE FROM session", [])?;
     // The running server may already have sent them since the backup.

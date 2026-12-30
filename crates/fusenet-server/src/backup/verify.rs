@@ -96,7 +96,7 @@ pub fn verify(dir: &Path) -> Result<Verified, VerifyError> {
 pub(super) fn checked(
     dir: &Path,
     mut visit: impl FnMut(fusenet::JobId),
-) -> Result<(Verified, Option<String>), VerifyError> {
+) -> Result<(Verified, Option<checksums::Manifest>), VerifyError> {
     use VerifyError::{Database, Incomplete, Queue, Settings};
     if !dir.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
         return Err(Incomplete);
@@ -165,10 +165,10 @@ pub(super) fn checked(
         let saved = read_text(&manifest, 256).map_err(|_| VerifyError::Checksum)?;
         let expected =
             checksums::render(&path, &config, secrets.as_deref()).map_err(|_| Database)?;
-        if saved != expected {
+        if saved != expected.text {
             return Err(VerifyError::Checksum);
         }
-        Some(saved)
+        Some(expected)
     } else {
         None
     };

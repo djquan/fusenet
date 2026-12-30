@@ -4,7 +4,7 @@
 <div class="page-head"><h1>Restore preview</h1><a class="btn" href="{{ chrome.base }}/settings/downloads/backups">Backups</a></div>
 <div class="alert alert--ok" role="status">Verified · {{ fmt::name_breaks(name) }}</div>
 <dl class="facts">
-<div><dt>Database</dt><dd>Schema {{ preview.checked.schema }} · Integrity checked</dd></div>
+<div><dt>Database</dt><dd>Schema {{ preview.checked.schema }}{% if let Some(version) = preview.upgrade_to() %} → {{ version }} · Upgrade verified{% else %} · Integrity checked{% endif %}</dd></div>
 <div><dt>Checksums</dt><dd>{% if preview.checked.checksums %}Match{% else %}Unavailable{% endif %}</dd></div>
 <div><dt>Queued NZBs</dt><dd>{{ preview.checked.queued_nzbs }} verified</dd></div>
 <div><dt>Settings</dt><dd>Replace configuration and credentials</dd></div>

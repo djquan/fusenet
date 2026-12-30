@@ -112,7 +112,7 @@ fn snapshot(data: &Path, config: &Path, dir: &Path) -> io::Result<String> {
     )?;
     complete(dir, data, config, None).map_err(io::Error::other)?;
     let (_, sums) = verify::checked(dir, |_| {}).map_err(io::Error::other)?;
-    sums.ok_or_else(invalid)
+    sums.map(|manifest| manifest.text).ok_or_else(invalid)
 }
 
 /// A missing NZB can be added without changing any other file. An existing
@@ -225,6 +225,31 @@ pub(crate) fn recover(lock: &DataDirLock, config: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Startup sweeps nzb/tmp if the server dies before cleanup.
+fn with_stage<T>(data: &Path, work: impl FnOnce(&Path) -> io::Result<T>) -> io::Result<T> {
+    let inputs = data.canonicalize()?.join("nzb");
+    let tmp = inputs.join("tmp");
+    if !inputs.symlink_metadata()?.is_dir() || !tmp.symlink_metadata()?.is_dir() {
+        return Err(invalid());
+    }
+    let stage = temporary(&tmp)?;
+    make_private_directory(&stage)?;
+    let result = work(&stage);
+    let _ = fs::remove_dir_all(&stage);
+    result
+}
+
+pub(super) fn preview_upgrade(data: &Path, from: &Path, expected: [u8; 32]) -> io::Result<Counts> {
+    with_stage(data, |stage| {
+        let db = stage.join("fusenet.db");
+        copy(&from.join("fusenet.db"), create_new_private(&db)?)?;
+        if checksums::digest(&db)? != expected {
+            return Err(invalid());
+        }
+        restore::upgrade(&db).map_err(io::Error::other)
+    })
+}
+
 /// Install a confirmed selection after dropping the serving runtime. Recheck
 /// the exact copy and the live settings before taking a fresh rollback copy.
 pub fn apply(approval: Approval, config: Option<&Path>) -> io::Result<()> {
@@ -247,15 +272,8 @@ pub fn apply(approval: Approval, config: Option<&Path>) -> io::Result<()> {
     }
 
     let from = directory(&data, &selected.name).map_err(io::Error::other)?;
-    let inputs = data.join("nzb");
-    let tmp = inputs.join("tmp");
-    if !inputs.symlink_metadata()?.is_dir() || !tmp.symlink_metadata()?.is_dir() {
-        return Err(invalid());
-    }
-    let stage = temporary(&tmp)?;
-    make_private_directory(&stage)?;
-    let result = (|| {
-        let sums = snapshot(&from, &from.join("config.toml"), &stage)?;
+    let result = with_stage(&data, |stage| {
+        let sums = snapshot(&from, &from.join("config.toml"), stage)?;
         let (rollback, _) = make_directory(&data, Timestamp::now()).map_err(io::Error::other)?;
         snapshot(&data, &config, &rollback)?;
         if approve(
@@ -267,6 +285,12 @@ pub fn apply(approval: Approval, config: Option<&Path>) -> io::Result<()> {
         ) != Ok(approval)
         {
             return Err(invalid());
+        }
+        if checked.upgrade_to().is_some() {
+            let saved = restore::upgrade(&stage.join("fusenet.db")).map_err(io::Error::other)?;
+            if Some(saved) != checked.saved {
+                return Err(invalid());
+            }
         }
         let report = Report {
             restored: selected.name,
@@ -282,11 +306,11 @@ pub fn apply(approval: Approval, config: Option<&Path>) -> io::Result<()> {
             config: config_id(&config)?,
             rollback: report.rollback,
             before: hashes(&rollback)?,
-            after: hashes(&stage)?,
+            after: hashes(stage)?,
         };
-        restore_inputs(&stage, &data)?;
-        undo.record(&data, &stage)?;
-        undo.switch(&data, &config, &stage, false)?;
+        restore_inputs(stage, &data)?;
+        undo.record(&data, stage)?;
+        undo.switch(&data, &config, stage, false)?;
         let file = ConfigFile::open(&config, Env::from_process()).map_err(|_| invalid())?;
         let snapshot = Snapshot::read(&file).map_err(|_| invalid())?;
         if file.data_dir().canonicalize()? != data
@@ -298,8 +322,7 @@ pub fn apply(approval: Approval, config: Option<&Path>) -> io::Result<()> {
         }
         crash_point!("before_restore_commit");
         commit(&data)
-    })();
-    let _ = fs::remove_dir_all(&stage);
+    });
     if result.is_err() {
         recover(&lock, &config)?;
     }
