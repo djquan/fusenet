@@ -1570,3 +1570,120 @@ async fn fold_queue_targets_and_focused_moves_survive_a_live_reorder() {
     }
     browser.assert_clean("folded queue").await;
 }
+
+#[tokio::test]
+async fn a_filtered_queue_rechecks_only_the_job_that_changed_and_forgets_hidden_picks() {
+    let Some(browser) = Browser::start(344, 740, "dark").await else {
+        return;
+    };
+    let stack = stack("queue-filter-changes", true, "").await;
+    let mut ids = Vec::new();
+    for n in 0..60 {
+        ids.push(
+            stack
+                .add_nzb(
+                    &format!("Winter.{n:02}"),
+                    &nzb(&format!("winter{n}"), None),
+                    "",
+                )
+                .await,
+        );
+    }
+    open_queue(&browser, &stack, "?search=winter").await;
+    browser
+        .wait_for(
+            "document.querySelectorAll('#queue > li:not([hidden])').length===60",
+            20,
+        )
+        .await;
+    browser.eval(r#"(() => {
+        window.touched = new Set();
+        const read = Element.prototype.querySelector;
+        Element.prototype.querySelector = function (selector) {
+            if (this.parentNode?.id === 'queue' && (selector === '.pick' || selector === '[data-f="name"]')) {
+                touched.add(this.id);
+            }
+            return read.call(this, selector);
+        };
+        return true;
+    })()"#).await;
+    let id = &ids[6];
+    let pick = format!("#job-{id} .pick");
+    browser.click(&pick).await;
+    browser
+        .wait_for(
+            "document.getElementById('bulk-count').textContent === '1 selected'",
+            10,
+        )
+        .await;
+    assert_eq!(
+        browser.eval("touched.size <= 1").await,
+        true,
+        "selecting a single job scanned its neighbours"
+    );
+    browser.eval("touched.clear(); true").await;
+    for (name, count, checked) in [
+        ("Winter.Revised", "60 jobs", true),
+        ("Summer", "59 of 60 jobs", false),
+        ("Winter.Again", "60 jobs", false),
+    ] {
+        stack
+            .call(&format!("mode=queue&name=rename&value={id}&value2={name}"))
+            .await;
+        browser
+            .wait_for(
+                &format!(
+                    "document.querySelector('#job-{id} [data-f=name]').textContent === '{name}'"
+                ),
+                20,
+            )
+            .await;
+        assert_eq!(browser.eval(&format!("[document.querySelector('#queue-count').textContent,document.querySelector('{pick}').checked,document.querySelector('#bulk').hidden]")).await, json!([count, checked, !checked]));
+        assert_eq!(
+            browser.eval("[...touched]").await,
+            json!([format!("job-{id}")]),
+            "a single rename should update only that row"
+        );
+        browser.eval("touched.clear(); true").await;
+    }
+    browser.click(&pick).await;
+    stack
+        .call(&format!("mode=queue&name=delete&value={id}"))
+        .await;
+    browser
+        .wait_for(
+            "document.getElementById('queue-count').textContent==='59 jobs'",
+            20,
+        )
+        .await;
+    assert_eq!(browser.eval("document.getElementById('bulk').hidden && !document.getElementById('pick-all').indeterminate").await,true);
+    let other = stack.add_nzb("Summer.Other", &nzb("other", None), "").await;
+    browser
+        .wait_for(
+            &format!("document.getElementById('job-{other}')?.hidden"),
+            20,
+        )
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.getElementById('queue-count').textContent")
+            .await,
+        "59 of 60 jobs"
+    );
+    browser.click("#pick-all").await;
+    browser
+        .wait_for(
+            "document.getElementById('bulk-count').textContent==='59 selected'",
+            10,
+        )
+        .await;
+    assert_eq!(
+        browser
+            .eval(&format!(
+                "document.querySelector('#job-{other} .pick').checked"
+            ))
+            .await,
+        false
+    );
+    browser.assert_clean("filtered queue changes").await;
+}
