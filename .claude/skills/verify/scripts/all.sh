@@ -139,7 +139,7 @@ run movies.sh PAYLOAD="Film.2020.1080p.WEB-DL.H264-FUSE.mkv:300000" -- --serve -
 run notifications.sh PAYLOAD="Show.S01E01.1080p.WEB.h264-FUSE.mkv:300000" -- --serve --serve-news --serve-indexer --serve-tvmaze --serve-pushover
 run numbering.sh PAYLOAD="desk.mkv:200000 kitchen.mkv:300000 tea.mkv:250000 wrong.mkv:100000" -- --serve --serve-news --serve-indexer --serve-tvmaze
 run series.sh PAYLOAD="Show.S01E01.1080p.WEB.h264-FUSE.mkv:300000" -- --serve --serve-news --serve-indexer --serve-tvmaze
-run manual-import.sh PAYLOAD="Show.S01E07.mkv:300000 Show.S01E08.mp4:250000" -- --serve --serve-news --serve-indexer --serve-tvmaze
+run manual-import.sh PAYLOAD="Show.S01E07.mkv:300000 Show.S01E08.mp4:250000 Show.S01E07.es.srt:1024 Show.S01E08.en.forced.srt:2048" -- --serve --serve-news --serve-indexer --serve-tvmaze
 run upgrades.sh PAYLOAD="a.720p.mkv:200000 b.1080p.mkv:300000 c.1080p.mkv:310000" -- --serve --serve-news --serve-indexer --serve-tvmaze
 
 wait

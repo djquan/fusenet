@@ -41,8 +41,10 @@ The series journey saves and reopens a weekly alternative limit of one. It follo
 offers episode 1, but the download contains videos numbered 7 and 8. The
 journey selects the second file, checks the first cannot be substituted after
 preview, confirms the import and compares both videos with their original
-bytes. It also checks that the alert clears and a repeated confirmation is
-refused. Evidence is in `$RUN/evidence/manual-import/`.
+bytes. The selected video's English forced subtitles take the library name,
+and the other video's Spanish subtitles stay in the download. The journey
+checks both files byte for byte, the alert clearing and a refused repeat
+confirmation. Evidence is in `$RUN/evidence/manual-import/`.
 
 The CLI integration tests cover the movie case, touch layouts, destination
 conflicts and recovery after an interrupted move.
