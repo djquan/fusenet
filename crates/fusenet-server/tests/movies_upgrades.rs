@@ -1533,3 +1533,36 @@ async fn a_score_upgrade_that_lost_its_advantage_during_fetch_leaves_the_file_in
     assert!(replaced(&w).is_empty());
     assert_eq!(library_bytes(&w, &path(&w, 1, "1080p")), w.video(P1080));
 }
+
+#[tokio::test]
+async fn subtitles_with_an_occupied_name_on_undo_stay_in_retention() {
+    let mut w = world().await;
+    list(&w, &[P720]);
+    let id = add(&w, up_to(Resolution::R1080)).await;
+    w.step().await;
+    let job = fetching(&w).await.unwrap();
+    let folder = w.folder_of(&w.completed(&job).await);
+    fs::write(folder.join("quiet.720p.fr.srt"), b"French").unwrap();
+    fs::write(folder.join("quiet.720p.de.srt"), b"German").unwrap();
+    w.step().await;
+    let old = w.library.join(path(&w, 1, "720p"));
+    assert_eq!(fs::read(old.with_extension("fr.srt")).unwrap(), b"French");
+    list(&w, &[P720, P1080]);
+    feed(&mut w).await;
+    import(&mut w).await;
+    let kept = w
+        .library
+        .join(INCOMING)
+        .join(REPLACED)
+        .join("1")
+        .join(old.file_name().unwrap());
+    assert_eq!(fs::read(kept.with_extension("de.srt")).unwrap(), b"German");
+    let outside = w.library.join("outside");
+    fs::write(&outside, b"mine").unwrap();
+    symlink(&outside, old.with_extension("de.srt")).unwrap();
+    assert!(w.app.movies().undo_upgrade(id, 1).await.unwrap());
+    assert_eq!(fs::read(old.with_extension("fr.srt")).unwrap(), b"French");
+    assert_eq!(fs::read(kept.with_extension("de.srt")).unwrap(), b"German");
+    assert!(old.with_extension("de.srt").is_symlink());
+    assert_eq!(fs::read(&outside).unwrap(), b"mine");
+}

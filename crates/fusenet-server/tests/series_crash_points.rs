@@ -120,6 +120,10 @@ fn name(number: u16, title: &str, quality: &str) -> String {
 }
 
 async fn scene(kind: Kind) -> Scene {
+    prepare(kind, false).await
+}
+
+async fn prepare(kind: Kind, subtitles: bool) -> Scene {
     let files = [
         ("The.Office.S01E01.old.mkv", 10_000),
         ("The.Office.S01E02.old.mkv", 11_000),
@@ -154,7 +158,14 @@ async fn scene(kind: Kind) -> Scene {
     w.add_up_to(OFFICE, Resolution::R1080).await;
     w.step().await;
     for grab in w.live_grabs().await {
-        w.completed(&grab.nzo_id).await;
+        let row = w.completed(&grab.nzo_id).await;
+        if subtitles {
+            fs::write(
+                w.folder_of(&row).join("The.Office.S01E01.old.en.srt"),
+                b"old captions",
+            )
+            .unwrap();
+        }
     }
     w.step().await;
 
@@ -173,7 +184,14 @@ async fn scene(kind: Kind) -> Scene {
     w.advance(15 * 60);
     w.step().await;
     let grab = w.live_grabs().await.remove(0);
-    w.completed(&grab.nzo_id).await;
+    let row = w.completed(&grab.nzo_id).await;
+    if subtitles {
+        fs::write(
+            w.folder_of(&row).join("The.Office.S01E01.new.en.srt"),
+            b"new captions",
+        )
+        .unwrap();
+    }
 
     let mut swaps = vec![Swap {
         old: (name(1, "Pilot", old), w.video(0)),
@@ -196,7 +214,11 @@ async fn scene(kind: Kind) -> Scene {
         swaps,
         _away: away,
     };
-    let olds: BTreeMap<_, _> = scene.swaps.iter().map(|swap| swap.old.clone()).collect();
+    let mut olds: BTreeMap<_, _> = scene.swaps.iter().map(|swap| swap.old.clone()).collect();
+    if subtitles {
+        let stem = scene.swaps[0].old.0.strip_suffix(".mkv").unwrap();
+        olds.insert(format!("{stem}.en.srt"), b"old captions".to_vec());
+    }
     assert_eq!(scene.season(), olds, "the world is set");
     scene
 }
@@ -500,4 +522,40 @@ async fn a_crash_while_a_grab_is_filed_beside_a_persons_file_leaves_it_there() {
         let has = [&pilot.0, &second.0].map(|name| format!("{SEASON}/{name}"));
         assert_eq!(files, has, "{point}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn subtitles_resume_across_filing_retirement_and_undo() {
+    let scene = prepare(Kind::Better, true).await;
+    let now = scene.world.now;
+    let run = |seconds, point| step(&scene.world, now + seconds, point);
+    let swap = &scene.swaps[0];
+    let season = scene.world.library.join(SEASON);
+    let old = season.join(&swap.old.0).with_extension("en.srt");
+    let new = season.join(&swap.new.0).with_extension("en.srt");
+    let retained = scene.world.library.join(INCOMING).join(REPLACED);
+    let kept = retained.join("1").join(old.file_name().unwrap());
+    let displaced = retained.join("2").join(new.file_name().unwrap());
+    died(
+        &run(0, Some("mid_library_place")),
+        "after moving just the video",
+    );
+    assert!(!new.exists());
+    died(
+        &run(60, Some("after_replaced_move")),
+        "before recording the old files",
+    );
+    assert_eq!(fs::read(&new).unwrap(), b"new captions");
+    assert_eq!(fs::read(&kept).unwrap(), b"old captions");
+    lived(&run(120, None), "finish the upgrade");
+    died(
+        &run(180, Some("after_undo_move")),
+        "before restoring the old subtitle",
+    );
+    lived(&run(240, None), "finish the undo");
+    lived(&run(300, None), "retire the displaced release");
+    assert_eq!(fs::read(&old).unwrap(), b"old captions");
+    assert_eq!(fs::read(&displaced).unwrap(), b"new captions");
+    assert!(!new.exists());
+    assert!(!kept.exists());
 }
