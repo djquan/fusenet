@@ -7,7 +7,6 @@ use axum::{
     body::Body,
     http::{Response, StatusCode},
 };
-use std::path::Path;
 
 use super::{Chrome, Visit, fmt, render, reply};
 use crate::add::name::display_release;
@@ -16,7 +15,7 @@ use crate::domain::NzoId;
 use crate::http::ctx::field;
 use crate::store::{
     StoreError,
-    manual::{PAGE, Request, Target},
+    manual::{Candidate, PAGE, Request, Target},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,6 +86,19 @@ enum View {
 struct Page<'a> {
     chrome: &'a Chrome,
     view: View,
+}
+
+fn video_label(file: &Candidate) -> String {
+    let mut text = format!(
+        "{} · {}",
+        display_release(&file.path.to_string_lossy()),
+        fmt::bytes(file.size)
+    );
+    let count = file.subtitle_count();
+    if count > 0 {
+        text.push_str(&format!(" · Subtitles · {count}"));
+    }
+    text
 }
 
 fn label(target: &Target) -> String {
@@ -161,13 +173,6 @@ async fn read(v: &Visit) -> Result<View, StoreError> {
     }
     let from = offer.source;
     let video = v.params.get("video").and_then(|value| value.parse().ok());
-    let show = |name: &Path, size| {
-        format!(
-            "{} · {}",
-            display_release(&name.to_string_lossy()),
-            fmt::bytes(size)
-        )
-    };
     if let Some(key) = v.params.get("target")
         && !v.params.has("find")
         && !v.params.has("page")
@@ -183,7 +188,7 @@ async fn read(v: &Visit) -> Result<View, StoreError> {
         }
         return Ok(View::Preview(Preview {
             job,
-            video: show(&plan.chosen().path, plan.chosen().size),
+            video: video_label(plan.chosen()),
             destination: label(&plan.to),
             root: plan.library.root().display().to_string(),
             path: plan.claim.path,
@@ -222,11 +227,7 @@ async fn read(v: &Visit) -> Result<View, StoreError> {
         pack,
         job,
         release: display_release(&from.release),
-        videos: from
-            .videos
-            .iter()
-            .map(|file| show(&file.path, file.size))
-            .collect(),
+        videos: from.videos.iter().map(video_label).collect(),
         selected: video.unwrap_or(0),
         targets: targets.iter().map(|to| (to.key(), label(to))).collect(),
         search,

@@ -193,6 +193,9 @@ destination can skip one move while the others succeed. Each move is confirmed
 separately on disk. After an interruption, a pending move can resume and you
 can review the remaining videos again.
 
+Both previews show how many [subtitles](subtitles.md) matched each video when
+the job completed. Edited tracks and conflicts stay in the download folder.
+
 For one video or a different title, use the individual controls.
 
 1. Choose the video by its name and size.

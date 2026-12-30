@@ -1,6 +1,7 @@
 //! Read-only inspection of a file already recorded in a library. The client names a movie
 //! or episode. Only a bounded prefix of the open video reaches ffprobe, through a pipe.
 
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
@@ -104,30 +105,41 @@ fn local(root: &Path, path: &Path, list_subtitles: bool) -> io::Result<Video> {
             sidecars,
         });
     }
-    for entry in Dir::read_from(&folder)?.take(4096) {
+    // A longer edition may share this video's prefix. Check the whole
+    // bounded listing before attributing its sidecars to the shorter name.
+    let mut editions = HashSet::new();
+    for (i, entry) in Dir::read_from(&folder)?.enumerate() {
+        if i >= 4096 {
+            sidecars.clear();
+            break;
+        }
         let entry = entry?;
         let name = OsStr::from_bytes(entry.file_name().to_bytes());
         let Some(name) = name.to_str() else { continue };
-        let Some(tail) = name.strip_prefix(stem).and_then(|s| s.strip_prefix('.')) else {
+        if !name
+            .strip_prefix(stem)
+            .is_some_and(|tail| tail.starts_with('.'))
+        {
             continue;
-        };
-        let extension = tail
-            .rsplit('.')
-            .next()
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        if matches!(
-            extension.as_str(),
-            "srt" | "ass" | "ssa" | "vtt" | "sub" | "idx" | "sup"
-        ) && let Ok(info) = statat(&folder, name, AtFlags::SYMLINK_NOFOLLOW)
+        }
+        let other = Path::new(name);
+        if video_extension(other).is_some() && Some(other.as_os_str()) != path.file_name() {
+            if let Some(other_stem) = other.file_stem().and_then(OsStr::to_str) {
+                editions.insert(other_stem.to_owned());
+            }
+        } else if sidecars.len() < 32
+            && super::subtitles::recognized(other)
+            && let Ok(info) = statat(&folder, name, AtFlags::SYMLINK_NOFOLLOW)
             && FileType::from_raw_mode(info.st_mode) == FileType::RegularFile
         {
             sidecars.push(name.to_owned());
-            if sidecars.len() == 32 {
-                break;
-            }
         }
     }
+    sidecars.retain(|name| {
+        !name
+            .match_indices('.')
+            .any(|(at, _)| editions.contains(&name[..at]))
+    });
     sidecars.sort();
     Ok(Video {
         file,

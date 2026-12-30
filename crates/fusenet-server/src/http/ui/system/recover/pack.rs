@@ -4,7 +4,8 @@
 use std::collections::HashSet;
 
 use super::{
-    NzoId, PAGE, Request, StoreError, Target, View, Visit, display_release, fmt, label, manual,
+    NzoId, PAGE, Request, StoreError, Target, View, Visit, display_release, label, manual,
+    video_label,
 };
 use crate::store::manual::Source;
 use fusenet_tv::release::{Numbering, parse};
@@ -12,7 +13,6 @@ use fusenet_tv::release::{Numbering, parse};
 pub(super) struct Matches {
     pub rows: Vec<(usize, String)>,
     pub matched: usize,
-
     pub next: Option<usize>,
     pub previous: Option<usize>,
 }
@@ -164,11 +164,7 @@ pub(super) async fn preview(
         let Some(file) = offer.source.videos.get(index) else {
             return Ok(changed());
         };
-        let video = format!(
-            "{} · {}",
-            display_release(&file.path.to_string_lossy()),
-            fmt::bytes(file.size)
-        );
+        let video = video_label(file);
         let Some(plan) = manual::plan(&v.app, offer.source.clone(), index, key.clone()).await?
         else {
             review.unavailable.push(video);
@@ -178,7 +174,11 @@ pub(super) async fn preview(
             review.unavailable.push(video);
             continue;
         }
-        review.root = plan.claim.root.display().to_string();
+        let root = plan.claim.root.display().to_string();
+        if !review.rows.is_empty() && review.root != root {
+            return Ok(changed());
+        }
+        review.root = root;
         review.rows.push(Row {
             video,
             title: label(&plan.to),
