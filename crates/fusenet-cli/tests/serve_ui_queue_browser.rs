@@ -1039,7 +1039,9 @@ async fn find_takes_words_in_any_order_and_a_phone_starts_with_its_jobs() {
         "[[category]]\nname = \"tv\"\ndir = \"tv\"\n",
     )
     .await;
+    let long = "Northern.Archive.A.Long.Journey.Across.The.Coast.S02E17.Extended.Edition.2160p.WEB-DL.HDR.DDP5.1.x265-COAST";
     for (n, name) in [
+        long,
         "Quiet.Quay.S01E01",
         "Midnight.at.the.Paper.Mill.S03E05.720p.WEB.h264-FERRY",
         "Quay.Lights.2021",
@@ -1054,7 +1056,7 @@ async fn find_takes_words_in_any_order_and_a_phone_starts_with_its_jobs() {
     open_queue(&browser, &stack, "").await;
     phone(&browser).await;
     browser
-        .wait_for("document.querySelectorAll('#queue > li').length === 3", 15)
+        .wait_for("document.querySelectorAll('#queue > li').length === 4", 15)
         .await;
 
     // Without a news server the page says so over the list; that line is no part of the layout.
@@ -1151,6 +1153,7 @@ async fn find_takes_words_in_any_order_and_a_phone_starts_with_its_jobs() {
         ("quiet.quay", json!(["Quiet.Quay.S01E01"])),
         ("quay", json!(["Quiet.Quay.S01E01", "Quay.Lights.2021"])),
         ("quay mill", json!([])),
+        ("coast x265", json!([long])),
     ] {
         browser
             .eval(&format!(
@@ -1164,6 +1167,13 @@ async fn find_takes_words_in_any_order_and_a_phone_starts_with_its_jobs() {
             )
             .await;
     }
+    browser.click("#queue > li:not([hidden]) [data-peek]").await;
+    assert_eq!(
+        browser
+            .eval("document.getElementById('reader-title').textContent")
+            .await,
+        long
+    );
     browser.assert_clean("the Queue on a phone").await;
 }
 
