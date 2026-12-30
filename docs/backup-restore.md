@@ -12,26 +12,37 @@ backup directory like the live credentials.
 ## Check a copy
 
 1. Select **Verify and preview** beside its UTC time and directory name.
-2. Compare the current and saved queue, history, series and movie counts.
+2. Check **Database**. For an older backup, **Upgrade verified** shows the
+   saved and target schema versions. Fusenet upgrades a temporary copy
+   and checks its structure, integrity and foreign keys. The original
+   backup and live database stay unchanged.
+3. Compare the current and saved queue, history, series and movie counts.
    Check whether the backup has a local secrets file. If it has none,
    restoring removes the current `secrets.toml`.
-3. Make sure you know the password from the backup and still have any
+4. Make sure you know the password from the backup and still have any
    external credentials. Verification checks the saved settings, database,
-   checksums and queued NZBs. It leaves both copies alone and does not
-   contact providers or read external secrets from the backup's settings.
+   checksums and queued NZBs. It also checks that the server can load the
+   saved queue and pause settings. It never contacts providers or reads
+   external secrets from the backup's settings.
 
 **Restore unavailable** gives the reason. The live queue must be empty,
 including paused and held jobs. Let pending imports, media moves, fetches
 and post-processing finish. If the backup itself holds unfinished file
 operations, choose another copy. A conflicting file in `nzb/` stays untouched.
 
-The browser requires checksums, the current database schema and matching
-web access settings, including the data folder, address, URL base, TLS and
-proxy rules. Even with proxy or local sign-in, you need a current UI password.
+The browser accepts directory backups with `SHA256SUMS` from schema 34
+through the running server's schema. A newer backup needs a newer server.
+If the temporary upgrade fails, check free space and write access in
+`nzb/tmp/` before trying again. Allow room for the database and its SQLite
+journal. Each check discards its temporary copy.
+
+The data folder and web access settings must match, including the
+address, URL base, TLS and proxy rules.
+Even with proxy or local sign-in, you need a current UI password.
 Use regular files for the settings and local secrets and real directories for
 `backups/` and `nzb/`. The service needs permission to replace the settings
 file. Keep `nzb/` on the data volume with hard links enabled. For a move to
-another machine, an older schema or a pre-upgrade snapshot, follow the
+another machine, a backup without checksums or a pre-upgrade snapshot, follow the
 [manual recovery instructions](library-and-automation.md#restore-a-backup).
 
 ## Replace the current state
@@ -49,11 +60,14 @@ your media and unfinished downloads.
    the queue. Resume Force-priority jobs individually when ready.
 
 Fusenet stops, rechecks the selection and makes a verified manual rollback
-copy before replacing the database, settings and local secrets. It installs
-missing queued NZBs. The restore ends all sessions, discards pending
-notifications to avoid duplicate sends and pauses downloads. Other automation
-runs under the restored settings. The restore leaves media, work folders,
-external secrets and history NZBs on disk as they were.
+copy before replacing the database, settings and local secrets. For an
+older backup, it repeats the upgrade on a fresh copy and checks that the
+counts still match the preview. It installs missing queued NZBs.
+
+The restore ends all sessions, discards pending notifications to avoid
+duplicate sends and pauses downloads. Other automation runs under the
+restored settings. The restore leaves media, work folders, external
+secrets and history NZBs on disk as they were.
 
 ## Roll back or recover from an interruption
 

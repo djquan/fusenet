@@ -9,9 +9,14 @@ use sha2::{Digest, Sha256};
 
 pub(super) const NAME: &str = "SHA256SUMS";
 
+pub(super) struct Manifest {
+    pub text: String,
+    pub database: [u8; 32],
+}
+
 /// Recompute the complete list from known paths. Never interpret a filename
 /// from the saved list, even when verifying a copy from another machine.
-pub(super) fn render(db: &Path, config: &str, secrets: Option<&str>) -> io::Result<String> {
+pub(super) fn render(db: &Path, config: &str, secrets: Option<&str>) -> io::Result<Manifest> {
     let mut sums = String::with_capacity(256);
     let mut append = |name: &str, digest: [u8; 32]| {
         for byte in digest {
@@ -20,11 +25,15 @@ pub(super) fn render(db: &Path, config: &str, secrets: Option<&str>) -> io::Resu
         let _ = writeln!(sums, "  {name}");
     };
     append("config.toml", Sha256::digest(config).into());
-    append("fusenet.db", digest(db)?);
+    let database = digest(db)?;
+    append("fusenet.db", database);
     if let Some(secrets) = secrets {
         append("secrets.toml", Sha256::digest(secrets).into());
     }
-    Ok(sums)
+    Ok(Manifest {
+        text: sums,
+        database,
+    })
 }
 
 pub(super) fn digest(path: &Path) -> io::Result<[u8; 32]> {

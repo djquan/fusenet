@@ -26,8 +26,10 @@ fusenet backup verify /mnt/backups/fusenet-0.1.0-2027.01.15_08.00.00
 
 The check reads the settings, optional local secrets, SQLite database and each distinct
 queued NZB. It checks the database for the tables, columns, views, indexes and
-triggers expected at the saved version, then checks SQLite integrity, foreign keys
-and the content ID of every queued file. It leaves the copy untouched.
+triggers expected at the saved version. Extra database objects or changed
+view and trigger definitions fail verification. The check also covers SQLite
+integrity, foreign keys and the content ID of every queued file. It leaves
+the copy untouched.
 
 New manual and scheduled backups include `SHA256SUMS`. It covers `config.toml`,
 `fusenet.db` and `secrets.toml` when present. Verify the copy before editing paths
@@ -49,8 +51,10 @@ follow the file list below.
 
 If the server is running, open **Settings → Downloads → Backups** to
 [verify and restore a compatible copy](backup-restore.md). The preview
-checks compatibility and shows what will change. Restoring ends sessions
-and creates a rollback backup. It leaves media files in place.
+checks compatibility and shows what will change. For older directory backups
+with checksums from schema 34 onward, the browser tests the upgrade on a
+temporary copy. Restoring ends sessions and creates a rollback backup.
+It leaves media files in place.
 
 ### Offline recovery and version rollback
 

@@ -58,7 +58,8 @@ pub(super) const MIGRATIONS: &[&str] = &[
 
 /// Check a snapshot against the objects its recorded version needs. Build
 /// the reference from our own migrations in memory, never in the snapshot.
-/// Compare names rather than SQL text, which SQLite can rewrite on ALTER.
+/// ALTER can rewrite table definitions. Compare columns for tables, and
+/// check views and triggers verbatim before letting a restore run their SQL.
 pub(crate) fn matches_schema(db: &Connection, version: usize) -> rusqlite::Result<bool> {
     let Some(migrations) = MIGRATIONS.get(..version).filter(|steps| !steps.is_empty()) else {
         return Ok(false);
@@ -67,18 +68,24 @@ pub(crate) fn matches_schema(db: &Connection, version: usize) -> rusqlite::Resul
     for sql in migrations {
         expected.execute_batch(sql)?;
     }
-    let mut objects = expected
-        .prepare("SELECT type, name, tbl_name FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'")?;
-    let mut found =
-        db.prepare("SELECT 1 FROM sqlite_schema WHERE type = ?1 AND name = ?2 AND tbl_name = ?3")?;
+    const OBJECTS: &str = "SELECT type, name, tbl_name,
+        CASE WHEN type IN ('view', 'trigger') THEN sql END
+        FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY type, name";
+    let mut objects = expected.prepare(OBJECTS)?;
+    let mut found = db.prepare(OBJECTS)?;
     let mut rows = objects.query([])?;
+    let mut actual = found.query([])?;
     while let Some(row) = rows.next()? {
+        let Some(object) = actual.next()? else {
+            return Ok(false);
+        };
+        for column in 0..4 {
+            if row.get_ref(column)? != object.get_ref(column)? {
+                return Ok(false);
+            }
+        }
         let kind: String = row.get(0)?;
         let name: String = row.get(1)?;
-        let owner: String = row.get(2)?;
-        if !found.exists([&kind, &name, &owner])? {
-            return Ok(false);
-        }
         if kind == "table" || kind == "view" {
             // Only identifiers from the embedded migrations enter this query.
             let sql = format!(r#"SELECT * FROM main."{name}" LIMIT 0"#);
@@ -91,7 +98,7 @@ pub(crate) fn matches_schema(db: &Connection, version: usize) -> rusqlite::Resul
             }
         }
     }
-    Ok(true)
+    Ok(actual.next()?.is_none())
 }
 
 /// Takes `conn`'s database to the version of the last of `migrations`, each step in its own
@@ -106,6 +113,24 @@ pub(super) fn migrate_keeping(
     backups: &Path,
     settings: &[(&str, PathBuf)],
 ) -> Result<(), StoreError> {
+    run(conn, migrations, |conn, found| {
+        let backup = back_up(conn, backups, found, settings, Timestamp::now())?;
+        tracing::info!(from = found, to = migrations.len(), backup = %backup.display(), "migrating the database");
+        Ok(())
+    })
+}
+
+/// The original is already a verified backup. Keep startup snapshots out
+/// of the real backups folder when rehearsing a restore.
+pub(super) fn upgrade_copy(conn: &mut Connection) -> Result<(), StoreError> {
+    run(conn, MIGRATIONS, |_, _| Ok(()))
+}
+
+fn run(
+    conn: &mut Connection,
+    migrations: &[&str],
+    before_upgrade: impl FnOnce(&Connection, u32) -> Result<(), StoreError>,
+) -> Result<(), StoreError> {
     let found: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
     let supported = u32::try_from(migrations.len()).unwrap_or(u32::MAX);
     if found > supported {
@@ -115,8 +140,7 @@ pub(super) fn migrate_keeping(
         return Ok(());
     }
     if found > 0 {
-        let backup = back_up(conn, backups, found, settings, Timestamp::now())?;
-        tracing::info!(from = found, to = supported, backup = %backup.display(), "migrating the database");
+        before_upgrade(conn, found)?;
     }
     let pending = usize::try_from(found).unwrap_or(usize::MAX);
     for (index, sql) in migrations.iter().enumerate().skip(pending) {
