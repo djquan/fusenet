@@ -420,11 +420,9 @@ impl ReviewedFailures {
                 JOIN series_grab g ON g.nzo_id=other.nzo_id
                 WHERE old.nzo_id=?1 AND other.nzo_id<>?1 AND g.settled IS NULL)");
         Ok(self.kind.shared_problem()
-            && db.prepare(&sql)?.exists(rusqlite::params![
-                old.as_str(),
-                at,
-                self.kind.as_str()
-            ])?)
+            && db
+                .prepare(&sql)?
+                .exists(rusqlite::params![old.as_str(), at, self.kind.as_str()])?)
     }
 }
 
