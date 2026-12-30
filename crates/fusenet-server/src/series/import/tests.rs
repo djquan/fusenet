@@ -165,6 +165,7 @@ fn video(path: &str, size: u64) -> Video {
         path: PathBuf::from(path),
         size,
         extension: "mkv",
+        subtitles: None,
     }
 }
 
@@ -525,6 +526,7 @@ fn an_import_that_stopped_after_the_copy_and_before_the_removal_is_finished_by_t
     plan.placing = vec![Placing {
         path: episode_path(1, "Title 1"),
         size: 3,
+        subtitles: None,
     }];
     write(&plan.storage.join("Show.S01E01.mkv"), b"one");
     write(&plan.library.join(episode_path(1, "Title 1")), b"one");
@@ -956,6 +958,7 @@ fn a_custom_claim_is_recovered_after_the_format_changes_and_copying_stopped_half
     plan.placing = vec![Placing {
         path: path.clone(),
         size: 3,
+        subtitles: None,
     }];
     write(&plan.library.join(&path), b"one");
     write(&plan.storage.join("Show.S01E01E02.mkv"), b"one");
@@ -1134,33 +1137,39 @@ fn subtitles_of_an_automatic_import_can_follow_a_video_across_disks() {
 
 #[test]
 fn subtitles_do_not_mix_two_versions_under_one_stem() {
-    let tmp = TempDir::new("subtitles-two-versions");
-    let mut plan = plan(&tmp, parts()[..1].to_vec());
-    let old = episode_path(1, "Title 1");
-    write(&plan.library.join(&old), b"old video");
-    write(
-        &plan.library.join(old.with_extension("en.srt")),
-        b"old captions",
-    );
-    plan.parts[0].has = Some(Has {
-        path: old.clone(),
-        size: 9,
-        beaten: true,
-        replace: false,
-        placed: true,
-    });
-    plan.taken.insert(old.clone());
-    write(&plan.storage.join("Show.S01E01.mp4"), b"new video");
-    write(&plan.storage.join("Show.S01E01.en.srt"), b"new captions");
-    let imported = import(&plan).unwrap();
-    let new = &imported.files[0].1.path;
-    assert_ne!(old.file_stem(), new.file_stem());
-    assert_eq!(
-        fs::read(plan.library.join(old.with_extension("en.srt"))).unwrap(),
-        b"old captions"
-    );
-    assert_eq!(
-        fs::read(plan.library.join(new.with_extension("en.srt"))).unwrap(),
-        b"new captions"
-    );
+    for captioned in [false, true] {
+        let tmp = TempDir::new("subtitles-two-versions");
+        let mut plan = plan(&tmp, parts()[..1].to_vec());
+        let old = episode_path(1, "Title 1");
+        write(&plan.library.join(&old), b"old video");
+        write(
+            &plan.library.join(old.with_extension("en.srt")),
+            b"old captions",
+        );
+        plan.parts[0].has = Some(Has {
+            path: old.clone(),
+            size: 9,
+            beaten: true,
+            replace: false,
+            placed: true,
+        });
+        plan.taken.insert(old.clone());
+        write(&plan.storage.join("Show.S01E01.mp4"), b"new video");
+        if captioned {
+            write(&plan.storage.join("Show.S01E01.en.srt"), b"new captions");
+        }
+        let imported = import(&plan).unwrap();
+        let new = &imported.files[0].1.path;
+        assert_ne!(old.file_stem(), new.file_stem());
+        assert_eq!(
+            fs::read(plan.library.join(old.with_extension("en.srt"))).unwrap(),
+            b"old captions"
+        );
+        let new_caption = plan.library.join(new.with_extension("en.srt"));
+        if captioned {
+            assert_eq!(fs::read(new_caption).unwrap(), b"new captions");
+        } else {
+            assert!(!new_caption.exists());
+        }
+    }
 }
