@@ -5512,9 +5512,10 @@ async fn pack_review_matches_short_names_and_moves_only_confirmed_episodes() {
         vec![
             ("01.mkv", 300_000),
             ("01.en.forced.srt", 1_024),
-            ("Episode 02.mp4", 250_000),
+            ("Episode 02 - Diversity Day.mp4", 250_000),
             ("sample.mkv", 2_000),
             ("Extras.mkv", 20_000),
+            ("Episode 02 - Outtakes.mkv", 20_000),
         ],
     )
     .await;
@@ -5570,7 +5571,7 @@ async fn pack_review_matches_short_names_and_moves_only_confirmed_episodes() {
     assert_eq!(choices.len(), 2);
     let bytes = [
         std::fs::read(folder.join("01.mkv")).unwrap(),
-        std::fs::read(folder.join("Episode 02.mp4")).unwrap(),
+        std::fs::read(folder.join("Episode 02 - Diversity Day.mp4")).unwrap(),
     ];
     let invalid = w
         .form(
@@ -5677,6 +5678,17 @@ async fn pack_review_keeps_the_selection_across_both_fold_layouts() {
         .goto(&format!("{url}/system/recover?job={job}"))
         .await;
     import_screens(&browser).await;
+    assert_eq!(browser.eval(r"(() => {
+        const [a,b] = document.querySelectorAll('#season-pack select');
+        const old = b.value;
+        const choose = value => { b.value = value; b.dispatchEvent(new Event('change', {bubbles:true})); };
+        choose(a.value);
+        const blocked = b.getAttribute('aria-invalid') === 'true' && document.querySelector('#season-pack button').disabled;
+        choose('');
+        const count = document.querySelector('#season-pack .count').textContent;
+        choose(old);
+        return blocked && count.includes('1 of 2') && !document.querySelector('#season-pack button').disabled;
+    })()").await, true, "duplicate assignments stay on the review page");
     browser.click("#season-pack button").await;
     browser
         .wait_for(
