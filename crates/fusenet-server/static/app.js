@@ -65,6 +65,9 @@
     Copy: 'Copiar', Clear: 'Borrar', Test: 'Probar', Restart: 'Reiniciar', Filters: 'Filtros',
     'Use device time zone': 'Usar zona horaria del dispositivo',
     'Media info': 'Información multimedia', 'Log out': 'Cerrar sesión',
+    'Same cause': 'Misma causa', 'Show in Needs attention': 'Mostrar en avisos',
+    'All jobs': 'Todos', Active: 'Activos', Waiting: 'En espera', Paused: 'En pausa',
+    Held: 'Retenidos', 'Post-processing': 'Posprocesado',
     'Search similar': 'Buscar similares', 'Check availability': 'Comprobar disponibilidad',
     Activity: 'Actividad', 'Undo upgrade': 'Deshacer mejora', Restore: 'Restaurar',
     'Library health': 'Estado de la biblioteca', Storage: 'Almacenamiento',
@@ -1353,6 +1356,10 @@
   // The filters of History put only what is set in the address.
   body.addEventListener('htmx:configRequest', (event) => {
     if (event.detail.elt?.id !== 'history-filter') return;
+    if (!event.detail.parameters.failed) {
+      document.getElementById('history-cause').value = '';
+      delete event.detail.parameters.cause;
+    }
     for (const key of Object.keys(event.detail.parameters)) {
       if (event.detail.parameters[key] === '') delete event.detail.parameters[key];
     }
@@ -1412,12 +1419,11 @@
   };
   // Sort timed episodes by the viewer's day. A movie's release day has
   // no time zone, so treating its ISO date as a UTC instant would move it.
-  const week = document.getElementById('coming-week');
-  let viewerZone;
-  function groupWeek() {
+  const weekZones = new WeakMap();
+  function groupWeek(week) {
     const heading = new Intl.DateTimeFormat(undefined, { weekday: 'long', month: 'short', day: 'numeric' });
     const zone = heading.resolvedOptions().timeZone;
-    if (zone && zone === viewerZone) return;
+    if (zone && zone === weekZones.get(week)) return;
     const groups = new Map();
     for (const row of week.querySelectorAll('.home-row')) {
       const time = row.querySelector('time');
@@ -1453,10 +1459,11 @@
       days.push(section);
     }
     week.replaceChildren(...days);
-    viewerZone = zone;
+    weekZones.set(week, zone);
   }
   const localize = (root) => {
-    if (week && root === document) groupWeek();
+    const week = root.id === 'coming-week' ? root : root.querySelector?.('#coming-week');
+    if (week) groupWeek(week);
     const now = Date.now();
     for (const time of root.querySelectorAll?.('time[data-ts]') ?? []) {
       const at = new Date(Number(time.dataset.ts) * 1000);

@@ -45,6 +45,7 @@ pub enum Action {
     /// Run the failed job again, as a new job.
     Retry(NzoId),
     Dismiss(NzoId),
+    RestoreAttention(NzoId),
     DismissShown,
     RetryShown,
     Availability(NzoId),
@@ -80,6 +81,7 @@ pub fn parse(path: &str) -> Option<Action> {
         ["retry"] => Some(Action::Retry(id)),
         ["availability"] => Some(Action::Availability(id)),
         ["dismiss"] => Some(Action::Dismiss(id)),
+        ["restore-attention"] => Some(Action::RestoreAttention(id)),
         ["archive"] => Some(Action::Archive(id)),
         ["delete"] => Some(Action::Delete(id, Files::Leftovers)),
         ["delete", "files"] => Some(Action::Delete(id, Files::Delete)),
@@ -127,6 +129,7 @@ async fn read(
     let mut listing = Listing::sized(&read.jobs, read.total, filter.page, filter.size);
     let mut watched = watched::of_jobs(app.series(), app.movies(), &read.jobs).await;
     for entry in &mut listing.entries {
+        entry.dismissed = read.dismissed.contains(&entry.id);
         entry.set_watch(watched.remove(&entry.id));
         entry.check_script_folder().await;
     }
@@ -325,6 +328,16 @@ pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> 
             };
             return match app.store().dismiss_failures(shown).await {
                 Ok(_) => reply::redirect(&visit.at(back)),
+                Err(error) => failed(&error),
+            };
+        }
+        Action::RestoreAttention(id) => {
+            let Ok(finished) = field(fields, "finished").parse::<i64>() else {
+                return reply::text(StatusCode::BAD_REQUEST, "Invalid failure time");
+            };
+            return match app.store().restore_attention(id, finished).await {
+                Ok(true) => reply::redirect(&visit.at("/history?failed=1")),
+                Ok(false) => reply::text(StatusCode::CONFLICT, "This failure has changed."),
                 Err(error) => failed(&error),
             };
         }

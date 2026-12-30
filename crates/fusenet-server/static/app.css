@@ -3470,6 +3470,26 @@ progress::-moz-progress-bar {
   color: var(--ink-soft);
 }
 
+#history-filter:not(:has(#history-failed:checked)) .history-cause {
+  display: none;
+}
+
+.history-cause {
+  min-width: 0;
+  max-width: 100%;
+}
+
+#history-cause {
+  width: min(13rem, 100%);
+  text-overflow: ellipsis;
+}
+
+.failure-cause {
+  color: inherit;
+  text-decoration: underline dotted;
+  text-underline-offset: 0.2em;
+}
+
 #history-filter input[type="search"] {
   width: 8rem;
 }

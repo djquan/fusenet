@@ -1,7 +1,7 @@
 //! History: the finished rows, newest first, with the filters the SABnzbd API gives them, and
 //! the counter that says whether history changed.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Mutex, PoisonError};
@@ -16,6 +16,17 @@ use crate::domain::{CategoryName, FailKind, JobRow, NzoId, PhaseKind};
 /// The most rows one history read returns, whatever the caller asked for. `limit=0`, which
 /// means "all", gets this many.
 pub const HISTORY_LIMIT: u32 = 1_000;
+
+/// A failed job can be selected by its recorded cause or whether it still needs attention.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FailureFilter {
+    /// Jobs that failed for this reason.
+    Kind(FailKind),
+    /// The current failure is on the attention list.
+    Pending,
+    /// A person or a subsequent library import cleared this failure.
+    Dismissed,
+}
 
 /// Which finished jobs to read. The default is the first page of every one that is not archived.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -35,6 +46,8 @@ pub struct HistoryQuery {
     pub nzo_ids: Vec<NzoId>,
     /// Keeps the failed jobs only.
     pub failed_only: bool,
+    /// Narrows failures further. The SABnzbd API leaves this unset.
+    pub failure: Option<FailureFilter>,
     /// Keeps the completed jobs only.
     pub completed_only: bool,
     /// Reads the archive instead of the jobs that are not archived.
@@ -49,17 +62,42 @@ pub struct HistoryPage {
     pub total: u64,
     /// The page, newest first.
     pub jobs: Vec<JobRow>,
+    /// Dismissed failures among these jobs, from the same read.
+    pub(crate) dismissed: HashSet<NzoId>,
     /// Every active job, in dispatch order, whatever the filters. SABnzbd's history shows a job
     /// at its top while the server works on it, and reading these with the page means a job that
     /// finishes meanwhile is in one of the two.
     pub active: Vec<JobRow>,
 }
 
+impl HistoryQuery {
+    // Acknowledgements and replacement imports do not advance SABnzbd's
+    // history counter. Counts involving them must use this transaction.
+    fn cache<'a>(&self, kept: &'a Mutex<Kept>) -> Option<&'a Mutex<Kept>> {
+        (!matches!(
+            self.failure,
+            Some(FailureFilter::Pending | FailureFilter::Dismissed)
+        ))
+        .then_some(kept)
+    }
+}
+
 fn filter(query: &HistoryQuery) -> (String, Vec<Value>) {
     let mut sql = String::from("phase = 'finished' AND archived = ?");
     let mut args = vec![Value::from(i64::from(query.archived))];
-    if query.failed_only {
+    if query.failed_only || query.failure.is_some() {
         sql.push_str(" AND outcome = 'failed'");
+    }
+    match query.failure {
+        Some(FailureFilter::Kind(kind)) => {
+            sql.push_str(" AND fail_kind = ?");
+            args.push(Value::from(kind.as_str().to_owned()));
+        }
+        Some(FailureFilter::Pending) => {
+            sql.push_str(" AND archived = 0 AND dismissed_failure IS NOT finished")
+        }
+        Some(FailureFilter::Dismissed) => sql.push_str(" AND dismissed_failure IS finished"),
+        None => {}
     }
     if query.completed_only {
         sql.push_str(" AND outcome = 'completed'");
@@ -142,11 +180,12 @@ impl Kept {
     /// What `count` comes to, which reads `conn`, an open transaction. `what` names it with all that
     /// it depends on but history.
     fn of(
-        kept: &Mutex<Self>,
+        kept: Option<&Mutex<Self>>,
         conn: &Connection,
         what: String,
         count: impl FnOnce() -> Result<Counted, StoreError>,
     ) -> Result<Counted, StoreError> {
+        let Some(kept) = kept else { return count() };
         let lock = || kept.lock().unwrap_or_else(PoisonError::into_inner);
         let now = counter(conn)?;
         let known = Some(lock())
@@ -170,7 +209,7 @@ impl Kept {
 
     /// How many finished jobs match `conditions`.
     pub(super) fn total(
-        kept: &Mutex<Self>,
+        kept: Option<&Mutex<Self>>,
         conn: &Connection,
         conditions: &str,
         args: &[Value],
@@ -239,7 +278,7 @@ fn read_page(
     kept: &Mutex<Kept>,
 ) -> Result<HistoryPage, StoreError> {
     let (conditions, args) = filter(query);
-    let total = Kept::total(kept, conn, &conditions, &args)?;
+    let total = Kept::total(query.cache(kept), conn, &conditions, &args)?;
     let limit = match query.limit {
         0 => HISTORY_LIMIT,
         limit => limit.min(HISTORY_LIMIT),
@@ -247,15 +286,18 @@ fn read_page(
     let mut args = args;
     args.push(Value::from(i64::from(limit)));
     args.push(Value::from(i64::from(query.start)));
-    let jobs = job::rows_where(
+    let mut dismissed = HashSet::new();
+    let jobs = job::history_rows(
         conn,
         &format!("{conditions} ORDER BY finished DESC, id DESC LIMIT ? OFFSET ?"),
         args,
+        &mut dismissed,
     )?;
     let active = job::in_phases(conn, &[PhaseKind::Active])?;
     Ok(HistoryPage {
         total,
         jobs,
+        dismissed,
         active,
     })
 }
@@ -334,7 +376,7 @@ pub(super) fn count(
     let tx = conn.unchecked_transaction()?;
     let (conditions, args) = filter(query);
     let what = format!("{taking:?} {conditions} {args:?}");
-    Kept::of(kept, &tx, what, || {
+    Kept::of(query.cache(kept), &tx, what, || {
         let mut counted = Counted::default();
         let mut statement = tx.prepare(&format!(
             "SELECT id, finished FROM job INDEXED BY job_finished WHERE {conditions}{}",
@@ -582,8 +624,8 @@ mod tests {
     fn what_a_reader_counted_before_the_last_change_is_not_kept() {
         let (conn, _dir) = with_history(100);
         let kept = Mutex::default();
-        let total = || Kept::total(&kept, &conn, "phase = 'finished'", &[]).unwrap();
-        let counted = Kept::of(&kept, &conn, "phase = 'finished' []".into(), || {
+        let total = || Kept::total(Some(&kept), &conn, "phase = 'finished'", &[]).unwrap();
+        let counted = Kept::of(Some(&kept), &conn, "phase = 'finished' []".into(), || {
             // Another reader sees the next state first.
             touch(&conn)?;
             assert_eq!(total(), 100);

@@ -375,6 +375,33 @@ pub(super) fn insert(conn: &Connection, row: &JobRow) -> Result<(), StoreError> 
     Ok(())
 }
 
+/// Include acknowledgement state only on a history read. It belongs
+/// to this occurrence and is never part of a job written by the engine.
+pub(super) fn history_rows(
+    conn: &Connection,
+    conditions: &str,
+    args: Vec<Value>,
+    dismissed: &mut std::collections::HashSet<NzoId>,
+) -> Result<Vec<JobRow>, StoreError> {
+    let sql = format!(
+        "SELECT {}, dismissed_failure IS finished FROM job WHERE {conditions}",
+        NAMES.join(", ")
+    );
+    conn.prepare(&sql)?
+        .query_map(params_from_iter(args), |row| {
+            Ok((read_columns(row)?, row.get::<_, bool>(NAMES.len())?))
+        })?
+        .map(|record| {
+            let (columns, acknowledged) = record?;
+            let job = parse(columns)?;
+            if acknowledged {
+                dismissed.insert(job.nzo_id.clone());
+            }
+            Ok(job)
+        })
+        .collect()
+}
+
 /// The jobs `conditions` select, with its own `WHERE`, order and limit already in it.
 pub(super) fn rows_where(
     conn: &Connection,

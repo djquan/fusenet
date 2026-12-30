@@ -456,6 +456,23 @@ impl Store {
         Ok(self.dismiss_failures(vec![(id.clone(), finished)]).await? == 1)
     }
 
+    /// Return only the original dismissed failure to Needs attention.
+    pub(crate) async fn restore_attention(
+        &self,
+        id: NzoId,
+        finished: i64,
+    ) -> Result<bool, StoreError> {
+        self.sql(move |conn| {
+            Ok(conn.execute(
+                "UPDATE job SET dismissed_failure = NULL WHERE nzo_id = ?1 AND finished = ?2
+                 AND phase = 'finished' AND outcome = 'failed' AND archived = 0
+                 AND dismissed_failure = finished",
+                (id.as_str(), finished),
+            )? == 1)
+        })
+        .await
+    }
+
     /// Acknowledge a page in one write, matching each job and its original finish time.
     pub(crate) async fn dismiss_failures(
         &self,

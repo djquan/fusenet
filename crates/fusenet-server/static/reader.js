@@ -96,7 +96,8 @@
         title = text('strong') || 'Needs attention';
         fact('', find('p br')?.nextSibling?.textContent.replace(/ · $/, '').trim() || text('p') || text('.notice-detail'));
         link('p a', 'History');
-        link('p br ~ a', 'Activity');
+        link('p .failure-cause', 'Same cause');
+        link('p br ~ a:not(.failure-cause)', 'Activity');
         link(':scope > a');
         link('.failure-actions a');
         action('retry', 'form[action$="/retry"] button');

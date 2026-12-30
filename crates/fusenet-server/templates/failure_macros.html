@@ -3,7 +3,7 @@
 {%- endmacro -%}
 
 {%- macro failure(row, chrome, origin, page) -%}
-<p><a href="{{ chrome.base }}{{ row.history }}"><strong>{{ row.name }}</strong></a><br>{{ row.reason }}{% if let Some(url) = row.activity %} · <a href="{{ chrome.base }}{{ url }}">Activity</a>{% endif %}</p>
+<p><a href="{{ chrome.base }}{{ row.history }}"><strong>{{ row.name }}</strong></a><br><a class="failure-cause" href="{{ chrome.base }}/history?failed=1&amp;cause={{ row.kind.as_str() }}">{{ row.reason }}</a>{% if let Some(url) = row.activity %} · <a href="{{ chrome.base }}{{ url }}">Activity</a>{% endif %}</p>
 <div class="failure-actions">
 <form method="post" action="{{ chrome.base }}/history/{{ row.id }}/retry">
 <input type="hidden" name="csrf" value="{{ chrome.csrf }}"><input type="hidden" name="from" value="{{ origin }}">{% if page > 1 %}<input type="hidden" name="failures" value="{{ page }}">{% endif %}

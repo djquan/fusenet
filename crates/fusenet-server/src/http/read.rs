@@ -101,6 +101,7 @@ pub async fn history(
             categories,
             nzo_ids: ids,
             failed_only: request.failed_only,
+            failure: None,
             completed_only: false,
             archived: request.archive,
         })
