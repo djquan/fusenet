@@ -462,3 +462,34 @@ fn a_link_in_place_of_the_finished_folder_is_not_a_job_to_import() {
         "do not list another job's files"
     );
 }
+
+#[test]
+fn subtitles_stay_behind_if_another_video_appears_under_the_new_stem() {
+    let tmp = TempDir::new("occupied-subtitle-stem");
+    let storage = tmp.path().join("job");
+    let library = tmp.path().join("library");
+    let video = storage.join("from.mkv");
+    let subtitle = storage.join("from.srt");
+    write(&video, b"video");
+    write(&subtitle, b"caption");
+    let listing = list_videos(&storage).unwrap();
+    let incoming = listing.videos[0].subtitles.as_ref().unwrap();
+    let target = Path::new("Season 01/To.mkv");
+    write(&library.join(target.with_extension("MP4")), b"mine");
+    place(&video, &library.join(target), 5).unwrap();
+    assert!(incoming.transfer(&storage, &library, target, None).is_none());
+    assert!(!library.join(target.with_extension("srt")).exists());
+    assert_eq!(fs::read(subtitle).unwrap(), b"caption");
+}
+
+#[test]
+fn claims_before_subtitles_round_trip_without_changing_a_preview_checksum() {
+    let saved = r#"{"path":"a.mkv","size":5,"identity":"1:2:5:3:4/5:6"}"#;
+    let before: crate::store::manual::Candidate = serde_json::from_str(saved).unwrap();
+    assert_eq!(before.subtitle_count(), 0);
+    assert_eq!(serde_json::to_string(&before).unwrap(), saved);
+    let saved = r#"{"path":"Show/a.mkv","size":5}"#;
+    let before: crate::store::Placing = serde_json::from_str(saved).unwrap();
+    assert!(before.subtitles.is_none());
+    assert_eq!(serde_json::to_string(&before).unwrap(), saved);
+}
