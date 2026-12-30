@@ -756,6 +756,45 @@ mod tests {
     }
 
     #[test]
+    fn quiet_hours_during_review_return_the_unspent_try_and_original_digest_deadline() {
+        let (conn, _dir) = with_library(1);
+        let event = Event::movie_ready(crate::domain::MovieId::new(1), "Arrival", None);
+        for tries in [0, 4] {
+            conn.execute(
+                "INSERT INTO notice_message(destination, data, at, due, tries)
+                 VALUES ('Phone', ?1, 20, 90, ?2)",
+                params![json(&event).unwrap(), tries],
+            )
+            .unwrap();
+        }
+        let at = Timestamp::from_secs;
+        let take = |time, cutoff| {
+            claim(
+                &conn,
+                &["Phone".into()],
+                at(time),
+                5,
+                |_| 60,
+                Some(at(cutoff)),
+            )
+            .unwrap()
+        };
+        let first = take(100, 99);
+        assert_eq!(first.iter().map(|m| m.tries).collect::<Vec<_>>(), [1, 5]);
+        release_unattempted(&conn, &first, at(100), |_| 60).unwrap();
+        // A different zone has an earlier cutoff. Only the retry is eligible.
+        let retry = take(110, 80);
+        assert_eq!(retry.len(), 1);
+        assert_eq!(retry[0].tries, 5);
+        // A stale release must not undo the later claim.
+        release_unattempted(&conn, &first, at(100), |_| 60).unwrap();
+        let digest = take(115, 90);
+        assert_eq!(digest.len(), 1);
+        assert_eq!(digest[0].tries, 1);
+        assert_eq!(digest[0].id, first[0].id);
+    }
+
+    #[test]
     fn whether_a_destination_is_reached_is_read_from_its_last_message() {
         let (mut conn, _dir) = with_library(1);
         conn.execute_batch(

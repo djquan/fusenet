@@ -522,6 +522,13 @@ mod tests {
             delivery(&to, at(morning), &zone).unwrap().cutoff,
             Some(at(first))
         );
+        let due = delivery(&to, at(morning), &zone).unwrap();
+        assert!(due.still_allowed(&to, at(morning + 1), &zone));
+        assert!(!due.still_allowed(&to, at(morning + 20 * 3600), &zone));
+        // A zone edit moved the digest cutoff back before the selected batch.
+        to.delivery.quiet = None;
+        let west = Zone::default().resolve("Pacific/Honolulu").await;
+        assert!(!due.still_allowed(&to, at(morning), &west));
         to.snooze_until = Some(morning + 1);
         assert!(delivery(&to, at(morning), &zone).is_none());
         assert!(delivery(&to, at(morning + 1), &zone).is_some());
