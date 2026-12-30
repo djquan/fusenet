@@ -400,6 +400,21 @@ mod tests {
     }
 
     #[test]
+    fn a_library_check_from_a_future_day_does_not_hide_a_due_check_after_a_clock_correction() {
+        let schedule = Schedule {
+            at: "08:00".into(),
+            last: Some(Sweep {
+                started: 86_400 + 8 * 3600,
+                roots: vec![],
+            }),
+            ..Schedule::default()
+        };
+        let zone = crate::automation::zone::Zone::default();
+        assert!(!schedule.due(Timestamp::from_secs(8 * 3600 - 1), &zone));
+        assert!(schedule.due(Timestamp::from_secs(8 * 3600), &zone));
+    }
+
+    #[test]
     fn an_overnight_check_is_due_once_per_utc_day_even_after_a_restart() {
         let at = Timestamp::from_secs;
         let zone = crate::automation::zone::Zone::default();

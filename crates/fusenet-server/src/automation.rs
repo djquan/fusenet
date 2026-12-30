@@ -434,6 +434,28 @@ mod tests {
         store.shutdown().await.unwrap();
     }
 
+    #[tokio::test]
+    async fn a_missing_zone_explains_the_pause_and_leaves_unscheduled_downloads_alone() {
+        let now = Timestamp::from_secs(0);
+        let missing = Zone::default().resolve("America/Missing").await;
+        let mut plan = Plan::default();
+        assert!(!plan.policy(now, &[], missing.clone()).unwrap().paused);
+        plan.windows.push(Window {
+            days: "daily".into(),
+            start: "08:00".into(),
+            end: "20:00".into(),
+            rate: "1MB/s".into(),
+        });
+        let held = plan.policy(now, &[], missing).unwrap();
+        assert!(held.paused);
+        assert!(
+            held.summary().contains("Time zone unavailable"),
+            "{}",
+            held.summary()
+        );
+        assert!(!plan.policy(now, &[], Zone::default()).unwrap().paused);
+    }
+
     #[test]
     fn a_failed_backup_is_not_repeated_on_quota_ticks_and_a_new_day_can_still_run() {
         let at = Timestamp::from_secs;
