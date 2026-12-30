@@ -5497,3 +5497,49 @@ async fn manual_import_keeps_a_pack_available_until_all_its_episodes_are_filed()
         }
     }
 }
+
+#[tokio::test]
+async fn manual_import_leaves_new_and_changed_subtitles_after_preview() {
+    use std::fs;
+    let (w, job, folder, episode) = unmatched_download("recover-caption-change").await;
+    let target = format!("episode-{episode}");
+    let html = w
+        .get(&format!(
+            "/system/recover?job={job}&video=0&target={target}"
+        ))
+        .await
+        .text();
+    let check = import_check(&html);
+    let source = folder.join("Disc.A.S01E07.mkv");
+    let changed = source.with_extension("en.forced.srt");
+    let new = source.with_extension("fr.srt");
+    let edit = vec![42; fs::read(&changed).unwrap().len()];
+    fs::write(&changed, &edit).unwrap();
+    fs::write(&new, b"new").unwrap();
+    let saved = w
+        .form(
+            "/system/recover",
+            &[
+                ("job", &job),
+                ("target", &target),
+                ("video", "0"),
+                ("check", check),
+            ],
+        )
+        .await;
+    assert_eq!(saved.status, 303, "{}", saved.text());
+    let path: String = w
+        .db()
+        .query_row(
+            "SELECT file FROM episode WHERE id=?1 AND subtitles IS NULL",
+            [episode],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let filed = w.library().join(path);
+    assert!(filed.is_file());
+    assert!(!filed.with_extension("fr.srt").exists());
+    assert!(!filed.with_extension("en.forced.srt").exists());
+    assert_eq!(fs::read(changed).unwrap(), edit);
+    assert_eq!(fs::read(new).unwrap(), b"new");
+}
