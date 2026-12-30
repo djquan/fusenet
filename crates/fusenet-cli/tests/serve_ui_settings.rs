@@ -4504,3 +4504,69 @@ async fn a_weekly_replacement_limit_is_bounded_and_saved_with_the_schedule() {
     }
     assert_eq!(value(post(&stack, &visit, edit, &[]).await), "1");
 }
+
+#[tokio::test]
+async fn the_schedule_zone_reaches_deliveries_and_library_checks_and_survives_restart() {
+    let (mut stack, visit) = signed_in("schedule-zone", false, "").await;
+    let view = "/settings/downloads/automation";
+    let save = "/settings/downloads/schedule";
+    let initial = post(&stack, &visit, view, &[]).await.text();
+    assert_eq!(input_value(&initial, "time_zone"), "UTC");
+    let zone = "America/Los_Angeles";
+    let fields = [("period", "week"), ("time_zone", zone), ("backup", "00:00")];
+    let saved = post(&stack, &visit, save, &fields).await;
+    assert_eq!(saved.status, 200, "{}", saved.text());
+    assert_eq!(input_value(&saved.text(), "time_zone"), zone);
+    assert!(saved.text().contains("Last backup"));
+    for bad in [
+        "",
+        "Somewhere/Unknown",
+        "localtime",
+        "../etc/passwd",
+        "/etc/passwd",
+        "America/../Europe/London",
+        "America//New_York",
+        "right/Europe/London",
+    ] {
+        let reply = post(
+            &stack,
+            &visit,
+            save,
+            &[("period", "day"), ("time_zone", bad)],
+        )
+        .await;
+        assert_eq!(reply.status, 400, "{bad}");
+    }
+    assert!(stack.serve.stop().await.success());
+    stack.serve.restart().await;
+    let visit = Visit::another(&stack, "/settings/servers").await;
+    let plan = post(&stack, &visit, view, &[]).await.text();
+    assert_eq!(input_value(&plan, "time_zone"), zone);
+    assert!(plan.contains("Last backup"));
+    assert!(
+        page(&stack, &visit, "/settings/notifications")
+            .await
+            .contains("Delivery times · America/Los_Angeles")
+    );
+    assert!(
+        page(&stack, &visit, "/system/library")
+            .await
+            .contains("Time · America/Los_Angeles")
+    );
+    assert_eq!(
+        post(
+            &stack,
+            &visit,
+            save,
+            &[("period", "week"), ("time_zone", "UTC")]
+        )
+        .await
+        .status,
+        200
+    );
+    assert!(
+        page(&stack, &visit, "/settings/notifications")
+            .await
+            .contains("Delivery times · UTC")
+    );
+}

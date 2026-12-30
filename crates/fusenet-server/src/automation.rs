@@ -359,6 +359,58 @@ async fn tick(app: &AppState) -> Result<bool, StoreError> {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn saved_windows_follow_local_weekdays_and_both_clock_changes() {
+        use crate::redact::Redactor;
+        use crate::store::{DataDirLock, testing::TempDir};
+        use fusenet_config::{ConfigFile, Env};
+        use fusenet_newznab::days_from_civil;
+
+        let dir = TempDir::new("local-schedule");
+        let env = Env::fixed(Some(dir.path().to_owned()), None, None);
+        let file = ConfigFile::create(dir.path().join("config.toml"), env, "").unwrap();
+        let store = Store::open(DataDirLock::acquire(dir.path()).unwrap()).unwrap();
+        let live = Live::start(&file, Redactor::new()).unwrap();
+        let mut plan = Plan::load(&store).await.unwrap();
+        plan.windows.push(Window {
+            days: "sat".into(),
+            start: "23:00".into(),
+            end: "03:30".into(),
+            rate: "pause".into(),
+        });
+        let mut saved = serde_json::to_value(&plan).unwrap();
+        saved["time_zone"] = "America/Los_Angeles".into();
+        store
+            .set_meta(MetaKey::Automation, serde_json::to_vec(&saved).unwrap())
+            .await
+            .unwrap();
+        let plan = Plan::load(&store).await.unwrap();
+        // UTC on Sundays, including the skipped hour in March and the repeated hour in November.
+        for (month, day, hour, minute, paused) in [
+            (3, 8, 6, 59, false),
+            (3, 8, 7, 0, true),
+            (3, 8, 9, 59, true),
+            (3, 8, 10, 0, true),
+            (3, 8, 10, 30, false),
+            (11, 1, 5, 59, false),
+            (11, 1, 6, 0, true),
+            (11, 1, 8, 30, true),
+            (11, 1, 9, 30, true),
+            (11, 1, 11, 30, false),
+        ] {
+            let now = Timestamp::from_secs(
+                days_from_civil(2026, month, day) * 86400 + hour * 3600 + minute * 60,
+            );
+            plan.apply(&store, &live, now, false).await.unwrap();
+            assert_eq!(
+                live.engine().policy().paused,
+                paused,
+                "{month}/{day} {hour}:{minute} UTC"
+            );
+        }
+        store.shutdown().await.unwrap();
+    }
+
     #[test]
     fn a_failed_backup_is_not_repeated_on_quota_ticks_and_a_new_day_can_still_run() {
         let at = Timestamp::from_secs;
