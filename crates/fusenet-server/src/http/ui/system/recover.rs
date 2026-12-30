@@ -1,11 +1,12 @@
-//! Turn a completed but unfiled download into one explicitly confirmed import.
+//! Turn a completed but unfiled download into explicitly confirmed imports.
+
+mod pack;
 
 use askama::Template;
 use axum::{
     body::Body,
     http::{Response, StatusCode},
 };
-use std::path::Path;
 
 use super::{Chrome, Visit, fmt, render, reply};
 use crate::add::name::display_release;
@@ -14,18 +15,22 @@ use crate::domain::NzoId;
 use crate::http::ctx::field;
 use crate::store::{
     StoreError,
-    manual::{PAGE, Request, Target},
+    manual::{Candidate, PAGE, Request, Target},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Import,
+    PreviewPack,
+    ImportPack,
     Dismiss,
 }
 
 pub fn parse(path: &str) -> Option<Action> {
     match path {
         "/system/recover" => Some(Action::Import),
+        "/system/recover/preview-pack" => Some(Action::PreviewPack),
+        "/system/recover/import-pack" => Some(Action::ImportPack),
         "/system/recover/dismiss" => Some(Action::Dismiss),
         _ => None,
     }
@@ -36,6 +41,7 @@ struct Pick {
     release: String,
     videos: Vec<String>,
     selected: usize,
+    pack: Option<pack::Matches>,
     targets: Vec<(String, String)>,
     search: Option<String>,
     page: usize,
@@ -66,6 +72,9 @@ struct Jobs {
 
 enum View {
     Pick(Pick),
+    Review(pack::Review),
+    Result(pack::ResultPage),
+    Empty(NzoId),
     Preview(Preview),
     Jobs(Jobs),
     Pending(Pending),
@@ -77,6 +86,19 @@ enum View {
 struct Page<'a> {
     chrome: &'a Chrome,
     view: View,
+}
+
+fn video_label(file: &Candidate) -> String {
+    let mut text = format!(
+        "{} · {}",
+        display_release(&file.path.to_string_lossy()),
+        fmt::bytes(file.size)
+    );
+    let count = file.subtitle_count();
+    if count > 0 {
+        text.push_str(&format!(" · Subtitles · {count}"));
+    }
+    text
 }
 
 fn label(target: &Target) -> String {
@@ -151,13 +173,6 @@ async fn read(v: &Visit) -> Result<View, StoreError> {
     }
     let from = offer.source;
     let video = v.params.get("video").and_then(|value| value.parse().ok());
-    let show = |name: &Path, size| {
-        format!(
-            "{} · {}",
-            display_release(&name.to_string_lossy()),
-            fmt::bytes(size)
-        )
-    };
     if let Some(key) = v.params.get("target")
         && !v.params.has("find")
         && !v.params.has("page")
@@ -173,7 +188,7 @@ async fn read(v: &Visit) -> Result<View, StoreError> {
         }
         return Ok(View::Preview(Preview {
             job,
-            video: show(&plan.chosen().path, plan.chosen().size),
+            video: video_label(plan.chosen()),
             destination: label(&plan.to),
             root: plan.library.root().display().to_string(),
             path: plan.claim.path,
@@ -198,14 +213,21 @@ async fn read(v: &Visit) -> Result<View, StoreError> {
         .await?;
     let more = targets.len() > PAGE;
     targets.truncate(PAGE);
+    let pack = if search.is_none() && page == 1 && video.is_none() {
+        let start = v
+            .params
+            .get("start")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        pack::matches(&from, &targets, start)
+    } else {
+        None
+    };
     Ok(View::Pick(Pick {
+        pack,
         job,
         release: display_release(&from.release),
-        videos: from
-            .videos
-            .iter()
-            .map(|file| show(&file.path, file.size))
-            .collect(),
+        videos: from.videos.iter().map(video_label).collect(),
         selected: video.unwrap_or(0),
         targets: targets.iter().map(|to| (to.key(), label(to))).collect(),
         search,
@@ -224,6 +246,8 @@ pub async fn run(
         return answer(chrome, Ok(View::Changed(None)));
     };
     let result = match action {
+        Action::PreviewPack => return answer(chrome, pack::preview(v, job, fields).await),
+        Action::ImportPack => return answer(chrome, pack::apply(v, job, fields).await),
         Action::Dismiss => v
             .app
             .store()

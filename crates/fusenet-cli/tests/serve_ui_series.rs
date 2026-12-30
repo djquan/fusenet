@@ -335,7 +335,7 @@ impl World {
             .unwrap();
     }
 
-    fn count(&self, table: &str) -> i64 {
+    pub(crate) fn count(&self, table: &str) -> i64 {
         self.db()
             .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
                 row.get(0)
@@ -4740,21 +4740,28 @@ async fn unmatched_download(name: &str) -> (World, String, PathBuf, i64) {
 }
 
 async fn unmatched_release(name: &str, pack: bool) -> (World, String, PathBuf, i64) {
-    let indexer = IndexerServer::start(IndexerConfig::new(INDEXER_KEY, vec![]))
-        .await
-        .unwrap();
-    let world = World::build_with_files(
+    unmatched_files(
         name,
-        true,
-        false,
-        Some(indexer),
+        pack,
         vec![
             ("Disc.A.S01E07.mkv", 300_000),
+            ("Disc.A.S01E07.en.forced.srt", 2000),
             ("Disc.B.S01E08.mp4", 250_000),
             ("sample.mkv", 2_000),
         ],
     )
-    .await;
+    .await
+}
+
+async fn unmatched_files(
+    name: &str,
+    pack: bool,
+    files: Vec<(&'static str, usize)>,
+) -> (World, String, PathBuf, i64) {
+    let indexer = IndexerServer::start(IndexerConfig::new(INDEXER_KEY, vec![]))
+        .await
+        .unwrap();
+    let world = World::build_with_files(name, true, false, Some(indexer), files).await;
     let nzb = world.stack.nzb.clone().into_bytes();
     let release = if pack {
         let title = "The.Office.S01.1080p.WEB.h264-FUSE";
@@ -5075,6 +5082,8 @@ async fn a_crash_during_manual_import_resumes_only_the_confirmed_video() {
             .map_or_else(|| world.library(), |root| root.root.clone());
         let first = folder.join("Disc.A.S01E07.mkv");
         let original = fs::read(&first).unwrap();
+        let subtitle = first.with_extension("en.forced.srt");
+        let captions = fs::read(&subtitle).unwrap();
         let second = folder.join("Disc.B.S01E08.mp4");
         let other = fs::read(&second).unwrap();
         crash_import(&mut world, &job, episode, point).await;
@@ -5183,7 +5192,12 @@ async fn a_crash_during_manual_import_resumes_only_the_confirmed_video() {
             );
             assert!(!file.contains("Revised title"));
         }
-        assert_eq!(fs::read(library.join(file)).unwrap(), original);
+        assert_eq!(fs::read(library.join(&file)).unwrap(), original);
+        assert_eq!(
+            fs::read(library.join(file).with_extension("en.forced.srt")).unwrap(),
+            captions
+        );
+        assert!(!subtitle.exists());
         assert_eq!(fs::read(second).unwrap(), other);
         if published {
             assert_eq!(fs::read(first).unwrap(), b"another download");
@@ -5321,6 +5335,8 @@ async fn manual_import_hands_the_chosen_video_to_a_title_on_another_disk() {
     };
     let source = folder.join("Disc.A.S01E07.mkv");
     let original = std::fs::read(&source).unwrap();
+    let subtitle = source.with_extension("en.forced.srt");
+    let captions = std::fs::read(&subtitle).unwrap();
     let target = format!("episode-{episode}");
     let html = w
         .get(&format!(
@@ -5349,6 +5365,11 @@ async fn manual_import_hands_the_chosen_video_to_a_title_on_another_disk() {
         })
         .unwrap();
     assert_eq!(std::fs::read(extra.root.join(&path)).unwrap(), original);
+    assert_eq!(
+        std::fs::read(extra.root.join(&path).with_extension("en.forced.srt")).unwrap(),
+        captions
+    );
+    assert!(!subtitle.exists());
     assert!(!w.library().join(path).exists());
 }
 
@@ -5481,4 +5502,253 @@ async fn manual_import_keeps_a_pack_available_until_all_its_episodes_are_filed()
             assert_eq!(outcome, "imported");
         }
     }
+}
+
+#[tokio::test]
+async fn pack_review_matches_short_names_and_moves_only_confirmed_episodes() {
+    let (w, job, folder, first) = unmatched_files(
+        "pack-short",
+        true,
+        vec![
+            ("01.mkv", 300_000),
+            ("01.en.forced.srt", 1_024),
+            ("Episode 02 - Diversity Day.mp4", 250_000),
+            ("sample.mkv", 2_000),
+            ("Extras.mkv", 20_000),
+            ("Episode 02 - Outtakes.mkv", 20_000),
+        ],
+    )
+    .await;
+    let second: i64 = w
+        .db()
+        .query_row(
+            "SELECT id FROM episode WHERE season=1 AND number=2",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let a = format!("episode-{first}");
+    let b = format!("episode-{second}");
+    let open = format!("/system/recover?job={job}");
+    let html = w.get(&open).await.text();
+    assert!(html.contains("Review season pack"), "{html}");
+    for (n, key) in [(0, &a), (1, &b)] {
+        let row = html
+            .split_once(&format!("name=\"assign-{n}\""))
+            .unwrap()
+            .1
+            .split_once("</select>")
+            .unwrap()
+            .0;
+        assert!(row.contains(&format!("value=\"{key}\" selected")), "{row}");
+    }
+    assert!(!html.contains("sample.mkv"));
+    let single = w.get(&format!("{open}&video=0&target={a}")).await.text();
+    assert!(
+        single.contains("Subtitles · 1"),
+        "missing subtitle count on the single preview"
+    );
+    let review = "/system/recover/preview-pack";
+    let apply = "/system/recover/import-pack";
+    let repeated = w
+        .form(review, &[("job", &job), ("assign-0", &a), ("assign-1", &a)])
+        .await;
+    assert_eq!(repeated.status, 409);
+    let preview = w
+        .form(review, &[("job", &job), ("assign-0", &a), ("assign-1", &b)])
+        .await;
+    assert_eq!(preview.status, 200, "{}", preview.text());
+    let html = preview.text();
+    assert!(html.contains("Pilot") && html.contains("Diversity Day"));
+    assert!(!html.contains("Extras.mkv"));
+    assert_eq!(html.matches("Subtitles · 1").count(), 1);
+    let subtitle = std::fs::read(folder.join("01.en.forced.srt")).unwrap();
+    let choices: Vec<_> = html
+        .split("name=\"pick\" value=\"")
+        .skip(1)
+        .map(|s| s.split('"').next().unwrap())
+        .collect();
+    assert_eq!(choices.len(), 2);
+    let bytes = [
+        std::fs::read(folder.join("01.mkv")).unwrap(),
+        std::fs::read(folder.join("Episode 02 - Diversity Day.mp4")).unwrap(),
+    ];
+    let invalid = w
+        .form(
+            apply,
+            &[("job", &job), ("pick", choices[0]), ("pick", choices[0])],
+        )
+        .await;
+    assert_eq!(invalid.status, 409);
+    assert!(folder.join("01.mkv").exists());
+    let fields = [
+        ("job", job.as_str()),
+        ("pick", choices[0]),
+        ("pick", choices[1]),
+    ];
+    let done = w.form(apply, &fields).await;
+    assert_eq!(done.status, 200, "{}", done.text());
+    assert!(done.text().contains("Imported · 2"));
+    for (n, id) in [first, second].iter().enumerate() {
+        let file: String = w
+            .db()
+            .query_row("SELECT file FROM episode WHERE id=?1", [id], |r| r.get(0))
+            .unwrap();
+        let path = w.library().join(file);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes[n]);
+        let sub = path.with_extension("en.forced.srt");
+        if n == 0 {
+            assert_eq!(std::fs::read(sub).unwrap(), subtitle);
+        } else {
+            assert!(!sub.exists());
+        }
+    }
+    assert!(folder.join("Extras.mkv").exists());
+    assert_eq!(w.count("series_block"), 0);
+    assert_eq!(w.form(apply, &fields).await.status, 409);
+}
+
+#[tokio::test]
+async fn pack_review_leaves_duplicates_unselected_and_skips_a_changed_source() {
+    let (w, job, folder, first) = unmatched_files(
+        "pack-conflict",
+        true,
+        vec![
+            ("01.mkv", 300_000),
+            ("02.mp4", 250_000),
+            ("E01.mkv", 20_000),
+        ],
+    )
+    .await;
+    let second: i64 = w
+        .db()
+        .query_row(
+            "SELECT id FROM episode WHERE season=1 AND number=2",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let a = format!("episode-{first}");
+    let b = format!("episode-{second}");
+    let open = format!("/system/recover?job={job}");
+    let html = w.get(&open).await.text();
+    assert!(!html.contains(&format!("value=\"{a}\" selected")));
+    assert!(html.contains(&format!("value=\"{b}\" selected")));
+    let preview = w
+        .form(
+            "/system/recover/preview-pack",
+            &[("job", &job), ("assign-0", &a), ("assign-1", &b)],
+        )
+        .await
+        .text();
+    let mut fields = vec![("job", job.as_str())];
+    fields.extend(
+        preview
+            .split("name=\"pick\" value=\"")
+            .skip(1)
+            .map(|s| ("pick", s.split('"').next().unwrap())),
+    );
+    assert_eq!(fields.len(), 3);
+    std::fs::write(folder.join("02.mp4"), b"changed").unwrap();
+    let done = w.form("/system/recover/import-pack", &fields).await;
+    assert_eq!(done.status, 200);
+    assert!(done.text().contains("Imported · 1") && done.text().contains("Skipped · 1"));
+    assert_eq!(std::fs::read(folder.join("02.mp4")).unwrap(), b"changed");
+    assert!(folder.join("E01.mkv").exists());
+    assert!(!folder.join("01.mkv").exists());
+    assert_eq!(w.count("series_block"), 1);
+    assert!(w.get(&open).await.text().contains("Diversity Day"));
+}
+
+#[tokio::test]
+async fn pack_review_keeps_the_selection_across_both_fold_layouts() {
+    use crate::support::browser::Browser;
+    let Some(browser) = Browser::start(344, 780, "dark").await else {
+        return;
+    };
+    let (w, job, folder, _) = unmatched_files(
+        "pack-fold",
+        true,
+        vec![("01.mkv", 300_000), ("Episode 02.mp4", 250_000)],
+    )
+    .await;
+    let url = w.origin();
+    browser.sign_in(&url, &w.visit.session).await;
+    browser
+        .goto(&format!("{url}/system/recover?job={job}"))
+        .await;
+    import_screens(&browser).await;
+    assert_eq!(browser.eval(r"(() => {
+        const [a,b] = document.querySelectorAll('#season-pack select');
+        const old = b.value;
+        const choose = value => { b.value = value; b.dispatchEvent(new Event('change', {bubbles:true})); };
+        choose(a.value);
+        const blocked = b.getAttribute('aria-invalid') === 'true' && document.querySelector('#season-pack button').disabled;
+        choose('');
+        const count = document.querySelector('#season-pack .count').textContent;
+        choose(old);
+        return blocked && count.includes('1 of 2') && !document.querySelector('#season-pack button').disabled;
+    })()").await, true, "duplicate assignments stay on the review page");
+    browser.click("#season-pack button").await;
+    browser
+        .wait_for(
+            "document.querySelectorAll('#confirm-pack input[name=pick]').length === 2",
+            20,
+        )
+        .await;
+    browser.click("#confirm-pack input[name=pick]").await;
+    import_screens(&browser).await;
+    browser.click("#confirm-pack button").await;
+    browser
+        .wait_for("document.body.innerText.includes('Imported · 1')", 20)
+        .await;
+    assert!(folder.join("01.mkv").exists());
+    assert!(!folder.join("Episode 02.mp4").exists());
+    browser.assert_clean("pack review").await;
+}
+
+#[tokio::test]
+async fn manual_import_leaves_new_and_changed_subtitles_after_preview() {
+    use std::fs;
+    let (w, job, folder, episode) = unmatched_download("recover-caption-change").await;
+    let target = format!("episode-{episode}");
+    let html = w
+        .get(&format!(
+            "/system/recover?job={job}&video=0&target={target}"
+        ))
+        .await
+        .text();
+    let check = import_check(&html);
+    let source = folder.join("Disc.A.S01E07.mkv");
+    let changed = source.with_extension("en.forced.srt");
+    let new = source.with_extension("fr.srt");
+    let edit = vec![42; fs::read(&changed).unwrap().len()];
+    fs::write(&changed, &edit).unwrap();
+    fs::write(&new, b"new").unwrap();
+    let saved = w
+        .form(
+            "/system/recover",
+            &[
+                ("job", &job),
+                ("target", &target),
+                ("video", "0"),
+                ("check", check),
+            ],
+        )
+        .await;
+    assert_eq!(saved.status, 303, "{}", saved.text());
+    let path: String = w
+        .db()
+        .query_row(
+            "SELECT file FROM episode WHERE id=?1 AND subtitles IS NULL",
+            [episode],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let filed = w.library().join(path);
+    assert!(filed.is_file());
+    assert!(!filed.with_extension("fr.srt").exists());
+    assert!(!filed.with_extension("en.forced.srt").exists());
+    assert_eq!(fs::read(changed).unwrap(), edit);
+    assert_eq!(fs::read(new).unwrap(), b"new");
 }

@@ -20,11 +20,13 @@ pub(crate) mod inventory;
 mod library;
 pub(crate) mod maintenance;
 pub(crate) mod manual;
+pub(crate) mod media;
 pub mod offers;
 pub mod replaced;
 pub(crate) mod scan;
 pub mod stand;
 pub mod step;
+pub(crate) mod subtitles;
 
 pub(crate) use library::Locations;
 pub use library::{INCOMING, Library, REPLACED, note_published};

@@ -1477,3 +1477,63 @@ async fn a_score_upgrade_of_an_episode_needs_a_known_release_and_strictly_more_p
         w.video(REAL_PROPER)
     );
 }
+
+#[tokio::test]
+async fn subtitles_follow_upgrade_undo_and_expiry_only_while_unchanged() {
+    let mut w = world(1).await;
+    list(&w, &[P720]);
+    let id = w.add_up_to(OFFICE, Resolution::R1080).await;
+    w.step().await;
+    let fetched = w.live_grabs().await.remove(0);
+    let folder = w.folder_of(&w.completed(&fetched.nzo_id).await);
+    let old = Path::new(FILES[P720].0);
+    fs::write(folder.join(old.with_extension("en.srt")), b"original").unwrap();
+    fs::write(folder.join(old.with_extension("fr.srt")), b"initial").unwrap();
+    w.step().await;
+    let old = w.library.join(PILOT_720);
+    let new = w.library.join(PILOT_1080);
+    assert_eq!(fs::read(old.with_extension("en.srt")).unwrap(), b"original");
+    fs::write(old.with_extension("fr.srt"), b"changed").unwrap();
+    fs::write(old.with_extension("es.srt"), b"personal").unwrap();
+    list(&w, &[P720, P1080]);
+    feed(&mut w).await;
+    let fetched = w.live_grabs().await.remove(0);
+    let folder = w.folder_of(&w.completed(&fetched.nzo_id).await);
+    let release = Path::new(FILES[P1080].0);
+    fs::write(folder.join(release.with_extension("en.srt")), b"upgrade").unwrap();
+    fs::write(folder.join(release.with_extension("de.ass")), b"German").unwrap();
+    w.step().await;
+    let retained = w.library.join(INCOMING).join(REPLACED);
+    let kept = retained.join("1").join(name_of(PILOT_720));
+    assert_eq!(
+        fs::read(kept.with_extension("en.srt")).unwrap(),
+        b"original"
+    );
+    assert!(!old.with_extension("en.srt").exists());
+    assert_eq!(fs::read(old.with_extension("fr.srt")).unwrap(), b"changed");
+    assert_eq!(fs::read(old.with_extension("es.srt")).unwrap(), b"personal");
+    assert_eq!(fs::read(new.with_extension("en.srt")).unwrap(), b"upgrade");
+    assert!(
+        w.app
+            .series()
+            .undo_upgrade(id, pilot(&w, id).await, 1)
+            .await
+            .unwrap()
+    );
+    assert_eq!(fs::read(old.with_extension("en.srt")).unwrap(), b"original");
+    let displaced = retained.join("2").join(name_of(PILOT_1080));
+    assert_eq!(
+        fs::read(displaced.with_extension("en.srt")).unwrap(),
+        b"upgrade"
+    );
+    fs::write(displaced.with_extension("de.ass"), b"edited").unwrap();
+    w.advance(7 * DAY);
+    w.step().await;
+    assert!(!displaced.exists());
+    assert!(!displaced.with_extension("en.srt").exists());
+    assert_eq!(
+        fs::read(displaced.with_extension("de.ass")).unwrap(),
+        b"edited"
+    );
+    assert_eq!(fs::read(old.with_extension("en.srt")).unwrap(), b"original");
+}

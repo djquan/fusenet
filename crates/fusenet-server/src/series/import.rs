@@ -34,9 +34,9 @@ use super::titles;
 
 use crate::collect::files::{
     Listing, MAX_NAME_BYTES, Video, cut, is_folder, list_videos, make_sure_of, named_quality,
-    place, video_extension,
+    place_with_copy, video_extension,
 };
-use crate::collect::stand::{Has, Stand, copy_mark};
+use crate::collect::stand::{Has, Stand, copy_mark, reserved};
 use crate::domain::EpisodeId;
 use crate::store::{EpisodeFile, GaveWay, Placing, SeriesEpisodes, SeriesGrab, StoreError};
 
@@ -163,6 +163,7 @@ pub(super) struct Imported {
     /// The file each imported episode has, in the order of the episodes. A file that holds two
     /// episodes is on both.
     pub files: Vec<(EpisodeId, EpisodeFile)>,
+    pub subtitles: HashMap<PathBuf, crate::collect::subtitles::Set>,
     /// The episodes that have the file that was in the library where the job's would go. It is a
     /// person's, so no release takes its place by itself.
     pub found: Vec<(EpisodeId, EpisodeFile)>,
@@ -280,12 +281,23 @@ pub(super) fn import(
         }
         match target(plan, &folder, video, &parts, &going)? {
             Some(path) => {
-                let one = Placing {
-                    path: path.clone(),
-                    size: video.size,
-                };
-                if !placing.contains(&one) {
-                    placing.push(one);
+                if let Some(prior) = placing
+                    .iter_mut()
+                    .find(|p| p.path == path && p.size == video.size)
+                {
+                    if prior
+                        .subtitles
+                        .as_ref()
+                        .is_some_and(|s| !s.matches_source(&plan.storage, &video.path))
+                    {
+                        prior.subtitles = None;
+                    }
+                } else {
+                    placing.push(Placing {
+                        path: path.clone(),
+                        size: video.size,
+                        subtitles: video.subtitles.clone(),
+                    });
                 }
                 going.push((video, parts, path));
             }
@@ -298,14 +310,18 @@ pub(super) fn import(
     }
     let mut imported = Imported::default();
     let mut placed: HashSet<&Path> = HashSet::new();
+    let mut copies = HashMap::new();
     for (video, parts, path) in going {
         let to = plan.library.join(&path);
         if let Some(season_dir) = to.parent() {
             fs::create_dir_all(season_dir)
                 .map_err(io_error("cannot make the folder", season_dir))?;
         }
-        match place(&video.path, &to, video.size) {
-            Ok(()) => {}
+        match place_with_copy(&video.path, &to, video.size) {
+            Ok(Some(stamp)) => {
+                copies.insert(path.clone(), stamp);
+            }
+            Ok(None) => {}
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 kept_out.extend(parts.iter().map(|part| part.id));
                 continue;
@@ -340,6 +356,22 @@ pub(super) fn import(
         }
     }
     imported.files.sort_by_key(|(id, _)| *id);
+    for claim in placing {
+        if let Some(subtitles) = claim.subtitles
+            && imported
+                .files
+                .iter()
+                .any(|(_, file)| file.path == claim.path && file.size == claim.size)
+            && let Some(set) = subtitles.transfer(
+                &plan.storage,
+                &plan.library,
+                &claim.path,
+                copies.get(&claim.path).map(String::as_str),
+            )
+        {
+            imported.subtitles.insert(claim.path, set);
+        }
+    }
     for part in &plan.parts {
         match stands.get(&part.id) {
             Some(Stand::GivesWay(old))
@@ -427,13 +459,15 @@ fn target(
             )
         };
         let path = season.join(name);
-        if (is_beside && plan.taken.contains(&path)) || going.iter().any(|(_, _, to)| *to == path) {
+        if (is_beside && reserved(&path, &plan.taken)) || going.iter().any(|(_, _, to)| *to == path)
+        {
             continue;
         }
-        if plan.placing.contains(&Placing {
-            path: path.clone(),
-            size: video.size,
-        }) {
+        if plan
+            .placing
+            .iter()
+            .any(|p| p.path == path && p.size == video.size)
+        {
             return Ok(Some(path));
         }
         let target = plan.library.join(&path);
@@ -782,10 +816,10 @@ fn there(plan: &Plan, folder: &str, part: &Part, kept_out: bool) -> io::Result<O
     let is_own = |file: &EpisodeFile| {
         !kept_out
             && !(part.has.is_some() && plan.taken.contains(&file.path))
-            && plan.placing.contains(&Placing {
-                path: file.path.clone(),
-                size: file.size,
-            })
+            && plan
+                .placing
+                .iter()
+                .any(|p| p.path == file.path && p.size == file.size)
     };
     if let Some(own) = files.iter().position(is_own) {
         let mut placed = files.swap_remove(own);

@@ -99,6 +99,8 @@ pub struct ClaimedMessage {
     pub at: Timestamp,
     /// How many times it was tried, this time included.
     pub tries: u32,
+    /// Original deadline, in case review holds the batch before any request.
+    due: i64,
 }
 
 /// Writes down that `event` happened, in the commit of whatever made it happen.
@@ -254,6 +256,17 @@ impl Store {
         cutoff: Option<Timestamp>,
     ) -> Result<Vec<ClaimedMessage>, StoreError> {
         self.sql(move |conn| claim(conn, &[destination], now, most, wait, cutoff))
+            .await
+    }
+
+    /// Only for requests that never reached the transport.
+    pub(crate) async fn defer_delivery(
+        &self,
+        messages: Vec<ClaimedMessage>,
+        at: Timestamp,
+        wait: fn(u32) -> i64,
+    ) -> Result<(), StoreError> {
+        self.sql(move |conn| release_unattempted(conn, &messages, at, wait))
             .await
     }
 
@@ -614,7 +627,7 @@ fn claim(
     // Bound a digest so one busy service cannot monopolize the writer.
     let limit = if cutoff.is_some() { 100 } else { 1 };
     let mut select = conn.prepare(
-        "SELECT id, destination, data, at, tries, recipient FROM notice_message \
+        "SELECT id, destination, data, at, tries, recipient, due FROM notice_message \
          WHERE ended IS NULL AND (due <= ?1 OR due > ?3) \
            AND (tries > 0 OR due <= ?4 OR due > ?3) \
            AND destination IN (SELECT value FROM json_each(?2)) \
@@ -639,6 +652,7 @@ fn claim(
                 at: Timestamp::from_secs(row.get(3)?),
                 tries: row.get::<_, u32>(4)? + 1,
                 recipient: row.get(5)?,
+                due: row.get(6)?,
             });
         } else {
             invalid.push(id);
@@ -657,6 +671,27 @@ fn claim(
         ])?;
     }
     Ok(messages)
+}
+
+fn release_unattempted(
+    conn: &Connection,
+    messages: &[ClaimedMessage],
+    at: Timestamp,
+    wait: fn(u32) -> i64,
+) -> Result<(), StoreError> {
+    let mut release = conn.prepare(
+        "UPDATE notice_message SET tries=tries-1, due=?2
+         WHERE id=?1 AND ended IS NULL AND tries=?3 AND due=?4",
+    )?;
+    for message in messages {
+        release.execute(params![
+            message.id,
+            message.due,
+            message.tries,
+            at.secs().saturating_add(wait(message.tries))
+        ])?;
+    }
+    Ok(())
 }
 
 fn names(destinations: &[String]) -> String {
@@ -753,6 +788,45 @@ mod tests {
         record(&conn, &event, now).unwrap();
         assert!(route(&conn, &[2], Some(&event), &[target], now).unwrap());
         assert_eq!(messages(&conn), (2, 1));
+    }
+
+    #[test]
+    fn quiet_hours_during_review_return_the_unspent_try_and_original_digest_deadline() {
+        let (conn, _dir) = with_library(1);
+        let event = Event::movie_ready(crate::domain::MovieId::new(1), "Arrival", None);
+        for tries in [0, 4] {
+            conn.execute(
+                "INSERT INTO notice_message(destination, data, at, due, tries)
+                 VALUES ('Phone', ?1, 20, 90, ?2)",
+                params![json(&event).unwrap(), tries],
+            )
+            .unwrap();
+        }
+        let at = Timestamp::from_secs;
+        let take = |time, cutoff| {
+            claim(
+                &conn,
+                &["Phone".into()],
+                at(time),
+                5,
+                |_| 60,
+                Some(at(cutoff)),
+            )
+            .unwrap()
+        };
+        let first = take(100, 99);
+        assert_eq!(first.iter().map(|m| m.tries).collect::<Vec<_>>(), [1, 5]);
+        release_unattempted(&conn, &first, at(100), |_| 60).unwrap();
+        // A different zone has an earlier cutoff. Only the retry is eligible.
+        let retry = take(110, 80);
+        assert_eq!(retry.len(), 1);
+        assert_eq!(retry[0].tries, 5);
+        // A stale release must not undo the later claim.
+        release_unattempted(&conn, &first, at(100), |_| 60).unwrap();
+        let digest = take(115, 90);
+        assert_eq!(digest.len(), 1);
+        assert_eq!(digest[0].tries, 1);
+        assert_eq!(digest[0].id, first[0].id);
     }
 
     #[test]

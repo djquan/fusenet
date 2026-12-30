@@ -27,10 +27,12 @@ fn shared() -> PathBuf {
 #[test]
 fn a_filler_holds_what_it_says_and_a_claim_that_is_too_big_with_it_fits_without_it() {
     let dir = scratch("holds");
-    let before = fs4::available_space(&dir).unwrap();
     let filler = DiskFiller::fill(&shared(), &dir).unwrap();
 
-    assert_eq!(filler.filled(), MOST_FILLED.min(before / 4));
+    assert_eq!(
+        filler.filled(),
+        MOST_FILLED.min(filler.available_before() / 4)
+    );
     assert!(filler.filled() > 0);
     let file = dir.join("filler.bin");
     assert_eq!(std::fs::metadata(&file).unwrap().len(), filler.filled());

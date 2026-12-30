@@ -21,7 +21,9 @@ impl TempDir {
         ));
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).unwrap();
-        Self(path)
+        // The release builder mounts a tmpfs behind target/tmp. Tests that
+        // exercise no-follow traversal need a real root for their fixtures.
+        Self(path.canonicalize().unwrap())
     }
 
     pub fn path(&self) -> &Path {

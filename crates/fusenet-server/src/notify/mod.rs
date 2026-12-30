@@ -31,6 +31,7 @@ use fusenet_config::Destination;
 use tokio::task::JoinHandle;
 
 use crate::app::AppState;
+use crate::automation::zone::Zone;
 use crate::domain::Timestamp;
 use crate::domain::notice::{Event, Matter, cut, plain};
 use crate::redact::Redactor;
@@ -122,15 +123,13 @@ impl Notify {
                 .unwrap_or(now);
             let stale = waiting.values().any(|queued| queued.oldest < since.secs());
             let mut ready = VecDeque::new();
+            let zone = self.app.live().engine().zone();
             for to in wanting(&snap) {
-                if let Some(queued) = waiting.remove(&to.name) {
-                    let cutoff = to
-                        .delivery
-                        .digest_at
-                        .map_or(now, |at| digest_cutoff(at, now));
-                    if queued.ready(now, cutoff, retry_after(MOST_TRIES)) {
-                        ready.push_back((to, queued.count));
-                    }
+                if let Some(queued) = waiting.remove(&to.name)
+                    && let Some(timing) = delivery(to, now, &zone)
+                    && queued.ready(now, timing.cutoff.unwrap_or(now), retry_after(MOST_TRIES))
+                {
+                    ready.push_back((to, queued.count));
                 }
             }
             if stale || !waiting.is_empty() {
@@ -256,12 +255,11 @@ impl Notify {
             if !Arc::ptr_eq(snap, &self.app.snapshot()) {
                 return Ok(());
             }
-            if quiet(to, now) {
+            let Some(timing) = delivery(to, now, &self.app.live().engine().zone()) else {
                 continue;
-            }
-            let cutoff = to.delivery.digest_at.map(|at| digest_cutoff(at, now));
+            };
             let claimed = store
-                .claim_delivery(to.name.clone(), now, MOST_TRIES, retry_after, cutoff)
+                .claim_delivery(to.name.clone(), now, MOST_TRIES, retry_after, timing.cutoff)
                 .await?;
             if claimed.is_empty() {
                 continue;
@@ -279,8 +277,16 @@ impl Notify {
                 }
                 continue;
             };
-            if !Arc::ptr_eq(snap, &self.app.snapshot()) {
-                return Ok(());
+            // Reviewing a digest can cross the start of quiet hours. The
+            // scheduler can also change zones without swapping the settings.
+            let current = self.app.indexers().clock().now();
+            let changed = !Arc::ptr_eq(snap, &self.app.snapshot());
+            if changed || !timing.still_allowed(to, current, &self.app.live().engine().zone()) {
+                store.defer_delivery(messages, now, retry_after).await?;
+                if changed {
+                    return Ok(());
+                }
+                continue;
             }
             let sent = match Transport::of(clients, snap, to) {
                 Ok(transport) => {
@@ -331,26 +337,39 @@ fn oldest(to: &Destination, now: Timestamp) -> Timestamp {
     Timestamp::from_secs(now.secs().saturating_sub(age))
 }
 
-fn quiet(to: &Destination, now: Timestamp) -> bool {
-    if to.snooze_until.is_some_and(|until| until > now.secs()) {
-        return true;
-    }
-    let Some((start, end)) = to.delivery.quiet else {
-        return false;
-    };
-    let minute = now.secs().rem_euclid(86_400) / 60;
-    if start < end {
-        (start.minutes()..end.minutes()).contains(&minute)
-    } else {
-        minute >= start.minutes() || minute < end.minutes()
+struct Timing {
+    cutoff: Option<Timestamp>,
+}
+
+impl Timing {
+    fn still_allowed(&self, to: &Destination, now: Timestamp, zone: &Zone) -> bool {
+        delivery(to, now, zone).is_some_and(|current| current.cutoff >= self.cutoff)
     }
 }
 
-/// Midnight is a real cutoff. Work due after the last cutoff belongs to
-/// tomorrow, even when quiet hours delayed today's send.
-fn digest_cutoff(at: fusenet_config::UtcTime, now: Timestamp) -> Timestamp {
-    let elapsed = (now.secs().rem_euclid(86_400) - at.minutes() * 60).rem_euclid(86_400);
-    Timestamp::from_secs(now.secs().saturating_sub(elapsed))
+/// A missing time zone holds scheduled deliveries without muting immediate ones.
+/// Retry delays and snoozes are elapsed time even when the clocks change.
+fn delivery(to: &Destination, now: Timestamp, zone: &Zone) -> Option<Timing> {
+    if to.snooze_until.is_some_and(|until| until > now.secs()) {
+        return None;
+    }
+    if to.delivery == Default::default() {
+        return Some(Timing { cutoff: None });
+    }
+    let today = zone.today(now)?;
+    if let Some((start, end)) = to.delivery.quiet {
+        let held = if start < end {
+            (start.minutes()..end.minutes()).contains(&today.minute)
+        } else {
+            today.minute >= start.minutes() || today.minute < end.minutes()
+        };
+        if held {
+            return None;
+        }
+    }
+    Some(Timing {
+        cutoff: to.delivery.digest_at.map(|at| today.latest(at.minutes())),
+    })
 }
 
 /// The destinations that are turned on.
@@ -494,6 +513,43 @@ pub async fn trouble(app: &AppState, snap: &Snapshot) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn local_quiet_hours_hold_both_occurrences_and_keep_the_first_digest_cutoff() {
+        let zone = Zone::default().resolve("America/Los_Angeles").await;
+        let mut to = fusenet_config::Settings::parse(
+            "[[notify]]\nname = \"Phone\"\nkind = \"pushover\"\n\
+             user_key = \"test\"\napp_token_env = \"TOKEN\"\n\
+             quiet_start = \"22:00\"\nquiet_end = \"02:00\"\ndigest_at = \"01:30\"",
+        )
+        .unwrap()
+        .notify
+        .remove(0);
+        let first = 1_793_521_800;
+        let at = Timestamp::from_secs;
+        for second in [first, first + 3600, first + 5399] {
+            assert!(delivery(&to, at(second), &zone).is_none());
+        }
+        let morning = first + 5400;
+        assert_eq!(
+            delivery(&to, at(morning), &zone).unwrap().cutoff,
+            Some(at(first))
+        );
+        let due = delivery(&to, at(morning), &zone).unwrap();
+        assert!(due.still_allowed(&to, at(morning + 1), &zone));
+        assert!(!due.still_allowed(&to, at(morning + 20 * 3600), &zone));
+        // A zone edit moved the digest cutoff back before the selected batch.
+        to.delivery.quiet = None;
+        let west = Zone::default().resolve("Pacific/Honolulu").await;
+        assert!(!due.still_allowed(&to, at(morning), &west));
+        to.snooze_until = Some(morning + 1);
+        assert!(delivery(&to, at(morning), &zone).is_none());
+        assert!(delivery(&to, at(morning + 1), &zone).is_some());
+        let missing = Zone::default().resolve("America/Missing").await;
+        assert!(delivery(&to, at(morning + 1), &missing).is_none());
+        to.delivery = Default::default();
+        assert!(delivery(&to, at(morning + 1), &missing).is_some());
+    }
 
     #[test]
     fn a_message_is_tried_again_after_a_minute_then_five_then_half_an_hour_then_two_hours() {

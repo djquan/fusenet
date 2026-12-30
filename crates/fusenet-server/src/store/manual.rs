@@ -18,6 +18,14 @@ pub(crate) struct Candidate {
     pub path: PathBuf,
     pub size: u64,
     pub identity: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitles: Option<crate::collect::files::Incoming>,
+}
+
+impl Candidate {
+    pub(crate) fn subtitle_count(&self) -> usize {
+        self.subtitles.as_ref().map_or(0, |s| s.count())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -454,6 +462,7 @@ impl Store {
         to: Target,
         claim: Claim,
         now: Timestamp,
+        subtitles: Option<crate::collect::subtitles::Set>,
     ) -> Result<bool, StoreError> {
         self.sql(move |conn| {
             let job = from.job.as_str();
@@ -467,7 +476,7 @@ impl Store {
                 return Ok(false);
             }
             let video = from.videos.remove(claim.request.video);
-            record(conn, &from, &to, &claim.path, video.size, now)?;
+            record(conn, &from, &to, &claim.path, video.size, now, subtitles)?;
             if settle(conn, &from, now)? || from.videos.is_empty() {
                 conn.execute("DELETE FROM manual_import WHERE nzo_id=?1", [job])?;
             } else {
@@ -489,6 +498,7 @@ fn record(
     path: &str,
     size: u64,
     now: Timestamp,
+    subtitles: Option<crate::collect::subtitles::Set>,
 ) -> Result<(), StoreError> {
     let size = i64::try_from(size)
         .map_err(|_| StoreError::Unrepresentable("a video size past i64::MAX"))?;
@@ -518,10 +528,10 @@ fn record(
     conn.execute(
         &format!(
             "UPDATE {table} SET file=?2, file_size=?3, file_quality=?4, file_at=?5,
-             file_first=?5, file_revision=?6, file_release=?7, file_placed=1, replace_asked=NULL {extra}
+             file_first=?5, file_revision=?6, file_release=?7, subtitles=?8, file_placed=1, replace_asked=NULL {extra}
              WHERE id=?1 AND file IS NULL"
         ),
-        params![id, path, size, from.quality, now.secs(), from.revision, from.release],
+        params![id, path, size, from.quality, now.secs(), from.revision, from.release, super::subtitles::encode(subtitles.as_ref())?],
     )?;
     notices::record(conn, &ready, now)
 }
@@ -552,7 +562,7 @@ fn settle(conn: &Connection, from: &Source, now: Timestamp) -> Result<bool, Stor
         [job],
     )?;
     let size = if from.kind == LibraryKind::Movies {
-        ", placing_size=NULL"
+        ", placing_size=NULL, placing_subtitles=NULL"
     } else {
         ""
     };

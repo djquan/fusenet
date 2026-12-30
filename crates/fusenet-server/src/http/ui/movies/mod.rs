@@ -589,16 +589,7 @@ pub async fn run(
         }
         Action::Wish(id) => wish(visit, id, fields).await,
         Action::Media(id) => {
-            let path = visit
-                .app
-                .store()
-                .movie(id)
-                .await
-                .ok()
-                .flatten()
-                .and_then(|row| row.file)
-                .map(|file| file.path);
-            return super::tracks::details(visit, movies.library(), id.get(), path).await;
+            return super::tracks::details(visit, movies.library(), id.get(), None).await;
         }
         Action::Replace(id, on) => replace(visit, id, on).await,
         Action::Undo(id, replaced) => match movies.undo_upgrade(id, replaced).await {

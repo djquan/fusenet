@@ -578,6 +578,16 @@ fn read_one(read: &mut Statement<'_>, id: &NzoId) -> Result<Option<JobRow>, Stor
 
 const DISPATCH_ORDER: &str = "ORDER BY priority DESC, position, id";
 
+/// A backup can pass SQLite's integrity check but still contain a job
+/// the dispatcher cannot load. Decode one row at a time before restoring.
+pub(super) fn check_queue(conn: &Connection) -> Result<(), StoreError> {
+    let mut query = conn.prepare(&format!("{} WHERE phase != 'finished'", *SELECT))?;
+    for columns in query.query_map([], read_columns)? {
+        parse(columns?)?;
+    }
+    Ok(())
+}
+
 /// The jobs that are not finished, in the order the dispatcher runs them: highest priority
 /// first, then by position, then by when they were added.
 pub(super) fn queue(conn: &Connection, start: u32, limit: u32) -> Result<Vec<JobRow>, StoreError> {

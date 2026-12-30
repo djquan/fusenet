@@ -10,6 +10,8 @@ Fusenet puts the video back at its original path. It restores the quality, relea
 
 The **Activity** page records the restore while the displaced upgrade is in retention. The displaced upgrade gets its own seven days in `.fusenet/replaced/` under the same library root. If that destination is occupied, Fusenet leaves the upgrade beside the restored video.
 
+[Subtitles](subtitles.md) filed with each release follow that video through upgrades and undo. A changed subtitle stays in place.
+
 ## When Undo is unavailable
 
 Undo applies to the most recent replacement of an individual movie or episode. Another grab, a pending replacement, a shared file, or a different library root can prevent a restore. The server checks the deadline and the identities of both files again when you confirm. It refuses to follow symbolic links below the library root or overwrite an occupied path.

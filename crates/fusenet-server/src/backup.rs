@@ -192,7 +192,7 @@ fn complete(
         .map_err(|_| BackupError::InvalidSettings)?;
     let sums = checksums::render(&dir.join("fusenet.db"), &saved, saved_secrets.as_deref())
         .map_err(io_error("checksum", dir))?;
-    write_private(&dir.join(checksums::NAME), sums.as_bytes())?;
+    write_private(&dir.join(checksums::NAME), sums.text.as_bytes())?;
     if let Some(now) = daily {
         retention::mark(dir, now)?;
     }

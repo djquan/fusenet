@@ -21,6 +21,24 @@
 {% when View::Pick with (pick) %}
 <section class="panel">
 <header class="panel-head"><h2 class="root-path" translate="no">{{ pick.release }}</h2></header>
+{% if let Some(pack) = pick.pack %}
+<form method="post" action="{{ chrome.base }}/system/recover/preview-pack" id="season-pack">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}"><input type="hidden" name="job" value="{{ pick.job }}">
+<header class="panel-head"><h3>Review season pack</h3><span class="count" role="status">{{ pack.matched }} of {{ pack.rows.len() }} matched</span></header>
+{% for (index, suggested) in pack.rows %}
+<label class="pack-match"><span translate="no">{{ pick.videos[*index] }}<small class="field-error" hidden> · Duplicate episode</small></span>
+<select name="assign-{{ index }}" autocomplete="off">
+<option value="">Skip</option>
+{% for (value, name) in pack.episodes %}<option value="{{ value }}"{% if value == suggested %} selected{% endif %} translate="no">{{ name }}</option>{% endfor %}
+</select></label>
+{% endfor %}
+<div class="actions"><button class="btn btn--primary" type="submit">Preview selected</button>
+{% if let Some(start) = pack.previous %}<a class="btn" href="?job={{ pick.job }}&amp;start={{ start }}">Previous videos</a>{% endif %}
+{% if let Some(start) = pack.next %}<a class="btn" href="?job={{ pick.job }}&amp;start={{ start }}">Next videos</a>{% endif %}
+</div>
+</form>
+<h3>One video</h3>
+{% endif %}
 <form method="get" action="{{ chrome.base }}/system/recover">
 <input type="hidden" name="job" value="{{ pick.job }}">
 <div class="fields window">
@@ -54,6 +72,34 @@
 <input type="hidden" name="csrf" value="{{ chrome.csrf }}"><input type="hidden" name="job" value="{{ pick.job }}">
 <button class="btn btn--quiet" type="submit">Dismiss alert</button><span class="hint">Files stay in place</span>
 </form>
+{% when View::Review with (review) %}
+<section class="panel">
+<header class="panel-head"><h2>Confirm episode imports</h2><span class="count">{{ review.rows.len() }}</span></header>
+<form method="post" action="{{ chrome.base }}/system/recover/import-pack" id="confirm-pack">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}"><input type="hidden" name="job" value="{{ review.job }}">
+{% if !review.rows.is_empty() %}
+<dl class="facts"><div><dt>Library</dt><dd class="root-path" translate="no">{{ review.root }}</dd></div></dl>
+{% for row in review.rows %}
+<label class="bulk-pick"><input type="checkbox" name="pick" value="{{ row.value }}" checked>
+<span translate="no" class="root-path"><strong>{{ row.title }}</strong><br>{{ row.video }}<br>→ {{ row.path }}</span></label>
+{% endfor %}
+{% endif %}
+{% if !review.unavailable.is_empty() %}<h3>Unavailable · {{ review.unavailable.len() }}</h3>
+{% for video in review.unavailable %}<div class="root-path" translate="no">{{ video }}</div>{% endfor %}{% endif %}
+<div class="actions">{% if !review.rows.is_empty() %}<button class="btn btn--primary" type="submit">Import selected</button>{% endif %}
+<a class="btn" href="?job={{ review.job }}">Change selection</a></div>
+</form></section>
+{% when View::Result with (result) %}
+<section class="panel">
+<h2 role="status">Imported · {{ result.imported.len() }}</h2>
+{% for title in result.imported %}<div class="root-path" translate="no">{{ title }}</div>{% endfor %}
+{% if !result.skipped.is_empty() %}<h3>Skipped · {{ result.skipped.len() }}</h3>
+{% for name in result.skipped %}<div class="root-path" translate="no">{{ name }}</div>{% endfor %}{% endif %}
+<div class="actions">{% if result.remaining %}<a class="btn btn--primary" href="?job={{ result.job }}">Review remaining videos</a>{% endif %}
+<a class="btn" href="{{ chrome.base }}/history?job={{ result.job }}#job-{{ result.job }}">Job details</a></div>
+</section>
+{% when View::Empty with (job) %}
+<section class="panel"><h2 role="alert">No episodes selected</h2><a class="btn" href="?job={{ job }}">Review download</a></section>
 {% when View::Preview with (preview) %}
 <section class="panel">
 <header class="panel-head"><h2 class="root-path" translate="no">{{ preview.destination }}</h2></header>

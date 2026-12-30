@@ -2,7 +2,7 @@
 
 ## Upgrade an existing server
 
-This version uses database schema 41. After the upgrade, older unarchived failures can appear in **Needs attention** even if you already viewed History. On the first start with an older, populated database, the server saves a copy of the database and its settings under `backups/` in the data directory before it migrates. The startup log gives the backup path. Protect these copies because they can contain credentials. Use a real directory for `backups/`. If that path is a symlink, backups and upgrades stop before writing through it.
+This version uses database schema 42. After the upgrade, older unarchived failures can appear in **Needs attention** even if you already viewed History. On the first start with an older, populated database, the server saves a copy of the database and its settings under `backups/` in the data directory before it migrates. The startup log gives the backup path. Protect these copies because they can contain credentials. Use a real directory for `backups/`. If that path is a symlink, backups and upgrades stop before writing through it.
 
 **Upgrades from a schema before 41 skip pending notifications.** This includes
 events still waiting to be grouped. Earlier versions did not record who was
@@ -26,8 +26,10 @@ fusenet backup verify /mnt/backups/fusenet-0.1.0-2027.01.15_08.00.00
 
 The check reads the settings, optional local secrets, SQLite database and each distinct
 queued NZB. It checks the database for the tables, columns, views, indexes and
-triggers expected at the saved version, then checks SQLite integrity, foreign keys
-and the content ID of every queued file. It leaves the copy untouched.
+triggers expected at the saved version. Extra database objects or changed
+view and trigger definitions fail verification. The check also covers SQLite
+integrity, foreign keys and the content ID of every queued file. It leaves
+the copy untouched.
 
 New manual and scheduled backups include `SHA256SUMS`. It covers `config.toml`,
 `fusenet.db` and `secrets.toml` when present. Verify the copy before editing paths
@@ -49,8 +51,10 @@ follow the file list below.
 
 If the server is running, open **Settings → Downloads → Backups** to
 [verify and restore a compatible copy](backup-restore.md). The preview
-checks compatibility and shows what will change. Restoring ends sessions
-and creates a rollback backup. It leaves media files in place.
+checks compatibility and shows what will change. For older directory backups
+with checksums from schema 34 onward, the browser tests the upgrade on a
+temporary copy. Restoring ends sessions and creates a rollback backup.
+It leaves media files in place.
 
 ### Offline recovery and version rollback
 
@@ -138,6 +142,18 @@ A sample can miss gaps. A server may still fail to deliver an article it lists.
 For failures recorded after this update, History also keeps the bytes received and
 time spent downloading and processing. Older entries retain their original values.
 
+On System, repeat failures on the same page share a **Retry** button and a
+link to the relevant settings. File errors and full disks group by destination
+folder. Fetch failures group by indexer or host. News delivery failures share
+one group because a download can use several providers. Check the service
+or storage first, then confirm the group retry. The button only retries
+those failures still unresolved with the same cause and finish time.
+An active fetch of the same link or a download for the same NZB, movie
+or episode takes precedence. **Retrying** and **Skipped** show how many
+jobs started again and how many were left alone.
+Jobs that need a password, script rerun or cleanup after power loss keep
+their individual controls.
+
 On System, **Dismiss … download alerts** asks for confirmation and clears only the
 failed downloads shown on that page. New failures and other pages stay visible.
 
@@ -149,8 +165,9 @@ Select a release name in **Search**, a job name in **Queue**, an episode
 title in **Wanted**, or **Details** on a movie or cutoff file. You can also
 open a failure from **Needs attention** on Home or in System. The details
 appear alongside the list on the inner screen and in a tray on the cover.
-**Previous** and **Next** move through the visible entries. Folding keeps the same selection. If a download leaves
-the queue, its details close.
+**Previous** and **Next** move through the visible entries. Folding keeps
+the same selection. A live rename keeps your place in the details. If a
+download leaves the queue, its details close.
 
 Open **History → Details**. On an inner screen with room for both panes, the
 selected job stays beside the list. Folding back puts its details under the
@@ -159,13 +176,34 @@ returns focus to the job. Several entries opened on a desktop stay inline.
 
 ## File a completed download by hand
 
+[Matching subtitles](subtitles.md) follow the video when you confirm the import.
+
 If a watched download finishes but Fusenet cannot file it, open
 **System → Needs attention → Import manually**. With several downloads, open
 **Review imports** and choose one. An alert needs both a missing file in the
 original title and at least one video recorded when the import failed. A
 download with no usable video still needs a different release.
 
-1. Choose the video by its name and size. For a pack, file one video at a time.
+For a season pack with several missing episodes, open **Review season pack**.
+Unique numbers such as `01.mkv`, `E02.mkv` and `Episode 03.mp4` suggest episodes
+from that season. A name such as `02 - Diversity Day.mkv` must also match
+the episode title. If two videos have the same assignment, change one before
+you preview the pack. Check each suggestion. Choose an episode for an ambiguous
+file or leave it on **Skip**. Each page offers up to 50 videos and the first
+50 available episodes. **Preview selected** shows the library and each
+destination. Uncheck any you want to leave behind, then choose **Import selected**.
+
+The results list imported and skipped items. A changed source or occupied
+destination can skip one move while the others succeed. Each move is confirmed
+separately on disk. After an interruption, a pending move can resume and you
+can review the remaining videos again.
+
+Both previews show how many [subtitles](subtitles.md) matched each video when
+the job completed. Edited tracks and conflicts stay in the download folder.
+
+For one video or a different title, use the individual controls.
+
+1. Choose the video by its name and size.
 2. Choose a movie or numbered episode. Use **Find another title** to search
    your library by name or episode number, such as `S02E04`. A title that
    already has a file or another active download is unavailable.
@@ -282,10 +320,14 @@ The picker uses information in release names. An audio language or edition can o
 
 ## Schedule downloads and backups
 
-Open **Settings → Downloads → Schedules, quotas and backups**. Times and reset dates are UTC.
+Open **Settings → Downloads → Schedules, quotas and backups**. Under **Time zone**, choose a region and city such as `America/Los_Angeles` or select **Use device time zone**. Select **Save** to apply it. Visiting from another device leaves the choice unchanged. Fusenet keeps UTC until you change it. The choice applies to every bandwidth window, daily backup, [daily library check](library-health.md#schedule-a-daily-check) and [notification schedule](#delivery-times). Changing the zone keeps the hours you entered. A backup set for `08:00` now runs at 8 a.m. in the new zone.
 
-- Save up to eight bandwidth windows. For example, set weekdays from `17:00` to `22:00` to `5MB/s`, or enter `pause`. A window crossing midnight belongs to the day it starts. Equal times cover 24 hours. The lowest active speed limit wins, including the manual limit.
-- Set one reset period for all quotas. Daily resets happen at midnight, weekly resets on Monday and monthly resets on the first. Blank limits are disabled. For example, `800GB` under **All servers** limits total traffic and `50GB` next to one provider limits that provider. A provider at its limit drops out of rotation. Quotas use periodically recorded wire bytes, so a transfer can exceed its allowance between checks.
+Bandwidth windows and quiet hours follow the local clock, including both occurrences of a repeated hour. A daily backup, library check or digest uses the first occurrence of its time. If the clock skips that time, the first valid minute takes its place. For example, a digest set for `02:30` is due at `03:00` when the clock jumps from 2 to 3.
+
+Fusenet reads the server's time zone files in `/usr/share/zoneinfo`. The container image includes them. Restart Fusenet after updating time zone data. If a saved zone is unavailable after a move, scheduled backups, library checks and timed notifications wait. A configured bandwidth window pauses downloads until the zone is available or you select a valid one. You can always choose UTC.
+
+- Save up to eight bandwidth windows. For example, set weekdays from `17:00` to `22:00` to `5MB/s`, or enter `pause`. A window crossing midnight belongs to the day it starts. Equal times cover a full local day. The lowest active speed limit wins, including the manual limit.
+- Set one reset period for all quotas. Quotas use the same UTC days as provider statistics. Daily resets happen at midnight UTC, weekly resets on Monday and monthly resets on the first. Blank limits are disabled. For example, `800GB` under **All servers** limits total traffic and `50GB` next to one provider limits that provider. A provider at its limit drops out of rotation. Quotas use periodically recorded wire bytes, so a transfer can exceed its allowance between checks.
 - Set a daily backup time. A server started after that time catches up once for the day. Copies under `backups/` in the data directory include the database, queued NZBs, configuration and local secrets file if present. Protect them like the live configuration. Media and external secret files need separate backups. Choose how many daily copies to keep (1–365, default 7). After a new backup passes verification, Fusenet removes older daily copies above that limit. Manual backups, snapshots taken before upgrades and older unmarked copies stay in place. Clear the time to stop automatic backups and rotation.
 - If a scheduled copy fails, **Schedules** shows **Backup failed**. The running server waits 15 minutes before retrying automatically. Once the destination is ready, save the schedule to retry a due backup immediately. **Backup saved · Cleanup failed** means the new copy succeeded and older copies may need attention.
 - Rotation checks the new copy again before removing older ones. It skips directories with changed file names, sizes, modification times or file identities. Copies moved to another filesystem may therefore need manual cleanup. Keep any copy you want to preserve outside the rotation directory.
@@ -301,7 +343,7 @@ In **Settings → Notifications**, choose events for each Pushover, Discord, Tel
 ### Delivery times
 
 Open **Edit → Delivery times** on a destination. Leave the times blank for normal delivery.
-Times use UTC. **Send a test** always sends immediately.
+Times follow the [schedule time zone](#schedule-downloads-and-backups), initially UTC. **Send a test** always sends immediately.
 
 - **Quiet from** and **Quiet until** hold deliveries overnight or during a meeting.
   For example, `22:30` to `06:00` allows delivery again at 06:00.

@@ -2195,12 +2195,16 @@ async fn media_information_lists_only_matching_subtitles_on_the_movie_in_the_lib
     let fixture = include_bytes!("../../../fixtures/web/media-info/sample.mkv");
     std::fs::write(&file, fixture).unwrap();
     std::fs::write(file.with_extension("ita.forced.srt"), b"subtitle").unwrap();
+    // The longer edition shares a prefix, but its subtitle belongs to it.
+    std::fs::write(file.with_extension("Extended.mkv"), b"longer").unwrap();
+    std::fs::write(file.with_extension("Extended.fr.srt"), b"longer subtitle").unwrap();
     std::fs::write(file.with_extension("txt"), b"notes").unwrap();
     std::os::unix::fs::symlink(&file, file.with_extension("spa.ass")).unwrap();
     let response = world.htmx(&path, &[("path", "/etc/passwd")]).await;
     assert_eq!(response.status, 200);
     let info = response.text();
     assert!(info.contains("ita.forced.srt"), "{info}");
+    assert!(!info.contains("Extended.fr.srt"), "{info}");
     assert!(!info.contains("spa.ass") && !info.contains("txt") && !info.contains("passwd"));
     if std::path::Path::new("/usr/bin/ffprobe").is_file()
         && std::path::Path::new("/usr/bin/prlimit").is_file()

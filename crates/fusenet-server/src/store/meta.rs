@@ -53,7 +53,7 @@ pub enum MetaKey {
     Subscriptions,
     /// Whether local download outcomes may break ties between watched releases.
     ReleaseHistory,
-    /// The last successful automatic backup, as a UTC date.
+    /// The last successful automatic backup, as a date in the schedule time zone.
     LastBackup,
     /// Which backup was restored and which holds the previous state.
     LastRestore,

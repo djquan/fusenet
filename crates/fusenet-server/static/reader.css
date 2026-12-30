@@ -42,7 +42,14 @@
 }
 
 @media (max-width: 47.5rem) {
-  .job [data-peek] { padding-inline: 0; }
+  /* The complete name is also the heading in the job details. */
+  .job [data-peek] {
+    padding-inline: 0;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+  }
 }
 
 [data-peek]:hover, [data-peek]:focus-visible {
@@ -133,7 +140,10 @@
 
 .reader-actions {
   border-top: 1px solid var(--rule);
-  max-height: 16dvh;
+  /* On a short cover screen, reserve a full row for the actions.
+     Let long descriptions scroll independently above them. */
+  flex-shrink: 0;
+  max-height: max(16dvh, calc(max(44px, 2.75rem) + 2 * var(--space-2) + 1px));
   padding-block: var(--space-2);
 }
 .reader-actions:empty { display: none; }
@@ -160,7 +170,7 @@
 .browse-list[data-reader="side"] {
   & #queue .job {
     grid-template-areas: "pick id id" ". wire actions";
-    grid-template-columns: 1.5rem minmax(0, 1fr) auto;
+    grid-template-columns: auto minmax(0, 1fr) auto;
     gap: var(--space-1);
     align-items: center;
     padding-inline: var(--space-2);
@@ -175,7 +185,6 @@
   & .job .job-wire b { grid-area: auto; margin: 0; }
   & .job > .row-actions { margin: 0; }
   & .job .row-actions button { padding-inline: var(--space-2); }
-  & .job > .pick { margin-inline-end: var(--space-1); }
   & :is(.series-table, .cutoff-table, .releases),
   & :is(.series-table, .cutoff-table, .releases) > tbody {
     display: block;

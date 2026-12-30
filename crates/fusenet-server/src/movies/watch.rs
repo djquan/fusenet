@@ -217,7 +217,7 @@ impl Watch {
             match row.map(|row| row.phase) {
                 None => {
                     let end = MovieEnd::Blocked(BlockReason::Removed);
-                    self.end(&grab, end).await?;
+                    self.end(&grab, end, None).await?;
                 }
                 Some(Phase::Finished(Outcome::Completed { .. }))
                     if !import_is_due(grab.next_try, now) => {}
@@ -226,7 +226,7 @@ impl Watch {
                 }
                 Some(Phase::Finished(Outcome::Failed { kind, .. })) => {
                     let end = MovieEnd::Blocked(BlockReason::Failed(Some(kind)));
-                    self.end(&grab, end).await?;
+                    self.end(&grab, end, None).await?;
                 }
                 Some(_) => {}
             }
@@ -238,14 +238,21 @@ impl Watch {
     }
 
     /// Settles the grab as `end` says. Says whether it was live, and its job ended.
-    async fn end(&self, grab: &MovieGrab, end: MovieEnd) -> Result<bool, Stopped> {
+    async fn end(
+        &self,
+        grab: &MovieGrab,
+        end: MovieEnd,
+        subtitles: Option<crate::collect::subtitles::Set>,
+    ) -> Result<bool, Stopped> {
         let store = self.app.store();
         let now = self.now();
         let reason = match &end {
             MovieEnd::Blocked(reason) => Some(reason.to_string()),
             _ => None,
         };
-        let settled = store.settle_movie_grab(&grab.nzo_id, now, end).await;
+        let settled = store
+            .settle_movie_with_subtitles(&grab.nzo_id, now, end, subtitles)
+            .await;
         if settled.reached("settle a grab")? != Some(true) {
             return Ok(false);
         }
@@ -359,7 +366,7 @@ impl Watch {
         let none = || MovieEnd::Blocked(BlockReason::NoVideo(movie.title));
         let end = imported.end.unwrap_or_else(none);
         crash_point!("after_library_place");
-        if !self.end(grab, end).await? {
+        if !self.end(grab, end, imported.subtitles).await? {
             return Ok(());
         }
         crash_point!("after_library_settle");

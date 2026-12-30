@@ -23,6 +23,7 @@ const LOCK_NAME: &str = "fusenet-disk-filler.lock";
 #[derive(Debug)]
 pub struct DiskFiller {
     file: PathBuf,
+    before: u64,
     filled: u64,
     claim: u64,
     _lock: File,
@@ -40,7 +41,8 @@ impl DiskFiller {
             .write(true)
             .open(shared.join(LOCK_NAME))?;
         lock.lock()?;
-        let filled = MOST_FILLED.min(fs4::available_space(dir)? / 4);
+        let before = fs4::available_space(dir)?;
+        let filled = MOST_FILLED.min(before / 4);
         let file = dir.join("filler.bin");
         let mut out = File::create(&file)?;
         let block = vec![1u8; 1 << 20];
@@ -54,6 +56,7 @@ impl DiskFiller {
         let claim = fs4::available_space(dir)? + filled / 2;
         Ok(Self {
             file,
+            before,
             filled,
             claim,
             _lock: lock,
@@ -65,6 +68,11 @@ impl DiskFiller {
     /// may use or free up to half the filler's size meanwhile, in either direction.
     pub fn claim(&self) -> u64 {
         self.claim
+    }
+
+    /// Free bytes sampled under the lock when sizing this filler.
+    pub fn available_before(&self) -> u64 {
+        self.before
     }
 
     /// The bytes the filler holds.

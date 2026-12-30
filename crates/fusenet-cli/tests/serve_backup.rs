@@ -432,15 +432,16 @@ async fn neither_the_answer_nor_the_log_holds_a_key_and_the_backup_is_where_they
     }
 }
 
-/// The database of the version before movies: the first thirteen migrations, as it ran them.
-fn database_of_version_13(path: &Path) {
+/// Rebuild a historical database using the migrations shipped with that version.
+pub(super) fn database_of_version(path: &Path, version: usize) {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../fusenet-server/src/store/migrations");
     let conn = rusqlite::Connection::open(path).unwrap();
-    for name in &names(&dir)[..13] {
+    for name in &names(&dir)[..version] {
         let sql = std::fs::read_to_string(dir.join(name)).unwrap();
         conn.execute_batch(&sql).unwrap();
     }
-    conn.pragma_update(None, "user_version", 13).unwrap();
+    conn.pragma_update(None, "user_version", version as i64)
+        .unwrap();
 }
 
 /// A first start of this version writes keys that an older one refuses, in the settings and in the
@@ -473,7 +474,7 @@ async fn check_upgrade(filename: &str) {
         std::fs::write(path, text).unwrap();
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
     }
-    database_of_version_13(&data.join("fusenet.db"));
+    database_of_version(&data.join("fusenet.db"), 13);
 
     let mut serve = Serve::spawn(scratch, port.addr, config.clone(), Opts::default());
     serve.wait_ready().await;
@@ -660,7 +661,7 @@ async fn offline_verification_checks_the_structure_for_the_saved_version_without
 
     std::fs::remove_file(&db).unwrap();
     std::fs::remove_file(dir.join("SHA256SUMS")).unwrap();
-    database_of_version_13(&db);
+    database_of_version(&db, 13);
     let before = support::sha256_file(&db);
     let report = verify_backup(&dir);
     assert_eq!(report["valid"], true, "{report}");

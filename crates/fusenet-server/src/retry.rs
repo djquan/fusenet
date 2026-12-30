@@ -26,7 +26,7 @@ use crate::add::Grabber;
 use crate::dispatch::Dispatcher;
 use crate::domain::{NzoId, Outcome, Phase, PhaseKind, Timestamp};
 use crate::settings::EngineSlot;
-use crate::store::{HISTORY_LIMIT, HistoryQuery, Store, StoreError};
+use crate::store::{HISTORY_LIMIT, HistoryQuery, ReviewedFailures, Store, StoreError};
 
 /// Why a job was not retried. In each of these but the last the store is as it was.
 #[derive(Debug, thiserror::Error)]
@@ -125,7 +125,7 @@ impl<'a> Retrier<'a> {
     /// failed job's. A discard that does not happen leaves the old row, so that the retry can
     /// be asked for again.
     pub async fn retry(&self, old: &NzoId, password: Option<&str>) -> Result<Retried, RetryError> {
-        let way = self.prepare(old, &mut Batch::default()).await?;
+        let way = self.prepare(old, &mut Batch::default(), None).await?;
         if way == Way::Script {
             self.run_script_again(old).await?;
             return Ok(Retried::Script(old.clone()));
@@ -153,9 +153,37 @@ impl<'a> Retrier<'a> {
     }
 
     /// Everything a retry of `old` needs before its row changes, and how it runs again.
-    async fn prepare(&self, old: &NzoId, batch: &mut Batch) -> Result<Way, RetryError> {
+    async fn prepare(
+        &self,
+        old: &NzoId,
+        batch: &mut Batch,
+        review: Option<&ReviewedFailures>,
+    ) -> Result<Way, RetryError> {
         let nothing = || RetryError::NothingToRetry(old.clone());
         let row = self.store.job(old).await?.ok_or_else(nothing)?;
+        // Before doing anything with a work folder or running a script,
+        // restrict a group retry to ordinary, trusted download failures.
+        if let Some(review) = review {
+            let Phase::Finished(Outcome::Failed {
+                kind,
+                finished,
+                journal_untrusted: false,
+                ..
+            }) = &row.phase
+            else {
+                return Err(nothing());
+            };
+            if row.archived
+                || *kind != review.kind
+                || !kind.shared_problem()
+                || !review
+                    .shown
+                    .iter()
+                    .any(|(id, at)| id == old && *at == finished.secs())
+            {
+                return Err(nothing());
+            }
+        }
         if self.store.import_reserved(old.clone()).await? {
             return Err(nothing());
         }
@@ -250,12 +278,28 @@ impl<'a> Retrier<'a> {
     /// comes back at once or, when the store fails, not at all. The jobs whose script runs again
     /// are one write each before it.
     pub async fn retry_each(&self, ids: &[NzoId]) -> Result<Vec<NzoId>, StoreError> {
+        self.batch(ids, None).await
+    }
+
+    pub(crate) async fn retry_shown(
+        &self,
+        review: ReviewedFailures,
+    ) -> Result<Vec<NzoId>, StoreError> {
+        let ids: Vec<_> = review.shown.iter().map(|(id, _)| id.clone()).collect();
+        self.batch(&ids, Some(review)).await
+    }
+
+    async fn batch(
+        &self,
+        ids: &[NzoId],
+        review: Option<ReviewedFailures>,
+    ) -> Result<Vec<NzoId>, StoreError> {
         let mut batch = Batch::default();
         let mut runs = Vec::with_capacity(ids.len());
         let mut fresh = Vec::new();
         let mut links = HashSet::new();
         for old in ids {
-            let way = match self.prepare(old, &mut batch).await {
+            let way = match self.prepare(old, &mut batch, review.as_ref()).await {
                 Ok(Way::Script) => self.run_script_again(old).await.map(|()| Way::Script),
                 way => way,
             };
@@ -280,7 +324,7 @@ impl<'a> Retrier<'a> {
         let asked: HashSet<NzoId> = fresh.iter().map(|(_, new)| new.clone()).collect();
         let made: HashSet<NzoId> = self
             .store
-            .retry_each(fresh, Timestamp::now())
+            .retry_batch(fresh, Timestamp::now(), review)
             .await?
             .into_iter()
             .collect();

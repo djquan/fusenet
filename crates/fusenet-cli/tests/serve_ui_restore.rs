@@ -42,7 +42,7 @@ fn name(path: &Path) -> &str {
 
 // A complete backup can still be unsafe to restore. Recompute the manifest
 // so these tests get past the corruption check and exercise the preview.
-fn reseal(copy: &Path) {
+fn write_manifest(copy: &Path) {
     let mut manifest = String::new();
     for file in ["config.toml", "fusenet.db", "secrets.toml"] {
         if copy.join(file).exists() {
@@ -52,7 +52,36 @@ fn reseal(copy: &Path) {
         }
     }
     fs::write(copy.join("SHA256SUMS"), manifest).unwrap();
+}
+
+fn reseal(copy: &Path) {
+    write_manifest(copy);
     verify(copy).unwrap();
+}
+
+// Keep the queued input, live login and settings from a real backup.
+// Rebuild the tables instead of merely changing SQLite's version number.
+fn older_database(copy: &Path, version: usize) {
+    let path = copy.join("fusenet.db");
+    let older = copy.join("earlier.db");
+    crate::serve_backup::database_of_version(&older, version);
+    let db = rusqlite::Connection::open(&older).unwrap();
+    db.execute("ATTACH DATABASE ?1 AS source", [path.to_str().unwrap()])
+        .unwrap();
+    db.execute_batch(
+        "INSERT INTO main.session SELECT * FROM source.session;
+         INSERT INTO main.meta SELECT * FROM source.meta;
+         INSERT INTO main.job(nzo_id, content, name, output_dir, folder, category, priority,
+                              position, pp, source, source_name, bytes_total, files_total, added, phase)
+             SELECT nzo_id, content, name, output_dir, folder, category, priority,
+                    position, pp, source, source_name, bytes_total, files_total, added, phase
+             FROM source.job;
+         INSERT INTO main.movie(tmdb, title, status, folder, resolution, monitored, added)
+             VALUES (123, 'Saved film', 'Released', 'Saved film', 'any', 0, 1);",
+    ).unwrap();
+    drop(db);
+    fs::rename(older, path).unwrap();
+    reseal(copy);
 }
 
 async fn preview(stack: &Stack, user: &Visit, copy: &Path) -> String {
@@ -560,13 +589,201 @@ async fn restoring_a_copy_restarts_once_recovers_the_queue_and_settings_and_keep
 }
 
 #[tokio::test]
+async fn an_older_backup_upgrades_in_private_and_restores_the_previewed_queue_and_movies() {
+    let stack = stack("restore-older", true, "").await;
+    let user = Visit::of(&stack).await;
+    let id = stack
+        .add_nzb("Saved", stack.nzb.as_bytes(), "&priority=2")
+        .await;
+    let copy = backup(&stack).await;
+    let target = verify(&copy).unwrap().schema;
+    older_database(&copy, 38);
+    stack
+        .call(&format!("mode=queue&name=delete&value={id}"))
+        .await;
+    let data = stack.serve.data_dir();
+    let before = || {
+        ["fusenet.db", "config.toml", "SHA256SUMS"]
+            .map(|file| crate::support::sha256_file(&copy.join(file)))
+    };
+    let original = before();
+    let response = post(&stack, &user, CHECK, &[("copy", name(&copy))]).await;
+    assert_eq!(response.status, 200);
+    let page = response.text();
+    assert!(page.contains(&format!("Schema 38 → {target}")), "{page}");
+    assert!(page.contains("Upgrade verified"));
+    assert!(page.contains("Queue</dt><dd>0 → 1"));
+    assert!(page.contains("Movies</dt><dd>0 → 1"));
+    assert!(page.contains("1 verified"));
+    assert_eq!(before(), original);
+    assert_eq!(fs::read_dir(data.join("nzb/tmp")).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(data.join("backups")).unwrap().count(), 1);
+    assert!(stack.find(&id).await.is_none());
+    let stamp = preview(&stack, &user, &copy).await;
+    assert_eq!(
+        restore(&stack, &user, &copy, &stamp, PASSWORD, "yes")
+            .await
+            .status,
+        200
+    );
+    listening(&stack, 2).await;
+    assert_eq!(stack.serve.send(&user.get(LIST)).await.status, 303);
+    let (list, slot) = stack.find(&id).await.unwrap();
+    assert_eq!(list, "queue");
+    assert_eq!(slot.get("status").str(), "Paused");
+    let db = rusqlite::Connection::open_with_flags(
+        data.join("fusenet.db"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let version: u32 = db
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, target);
+    let title: String = db
+        .query_row("SELECT title FROM movie WHERE tmdb=123", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(title, "Saved film");
+    assert_eq!(before(), original);
+    assert_eq!(verify(&copy).unwrap().schema, 38);
+    let other: Vec<_> = fs::read_dir(data.join("backups"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p != &copy)
+        .collect();
+    assert_eq!(other.len(), 1, "the only new backup is the rollback copy");
+    let rollback = verify(&other[0]).unwrap();
+    assert_eq!(rollback.schema, target);
+    assert_eq!(rollback.queued_nzbs, 0);
+}
+
+#[tokio::test]
+async fn an_older_backup_still_blocks_unfinished_moves_and_changes_after_preview() {
+    let stack = stack("restore-upgrade-guards", true, "").await;
+    let user = Visit::of(&stack).await;
+    let copy = backup(&stack).await;
+    let current = verify(&copy).unwrap().schema;
+    for version in 35..current {
+        older_database(&copy, version as usize);
+        preview(&stack, &user, &copy).await;
+        assert_eq!(verify(&copy).unwrap().schema, version);
+    }
+    older_database(&copy, 34);
+    let stamp = preview(&stack, &user, &copy).await;
+    let path = copy.join("fusenet.db");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch("UPDATE movie SET title='Changed'")
+        .unwrap();
+    drop(db);
+    let fields = [("copy", name(&copy))];
+    assert_eq!(post(&stack, &user, CHECK, &fields).await.status, 422);
+    reseal(&copy);
+    assert_eq!(
+        restore(&stack, &user, &copy, &stamp, PASSWORD, "yes")
+            .await
+            .status,
+        409
+    );
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "INSERT INTO replaced_file(library, path, size, at) VALUES ('library', 'previous.mkv', 1234, 1)",
+    ).unwrap();
+    drop(db);
+    reseal(&copy);
+    let response = post(&stack, &user, CHECK, &fields).await;
+    assert_eq!(response.status, 200);
+    assert!(response.text().contains("Unfinished") && !response.text().contains(RESTORE));
+    fs::remove_file(copy.join("SHA256SUMS")).unwrap();
+    let response = post(&stack, &user, CHECK, &fields).await;
+    assert!(response.text().contains("No checksums") && !response.text().contains(RESTORE));
+    assert!(!response.text().contains("Upgrade verified"));
+    assert_eq!(verify(&copy).unwrap().schema, 34);
+}
+
+#[tokio::test]
+async fn restore_refuses_a_queue_pause_or_schedule_that_the_server_cannot_load() {
+    let stack = stack("restore-queue-check", true, "").await;
+    let user = Visit::of(&stack).await;
+    let job = stack.add("Queued").await;
+    let copy = backup(&stack).await;
+    stack
+        .call(&format!("mode=queue&name=delete&value={job}"))
+        .await;
+    let path = copy.join("fusenet.db");
+    for older in [false, true] {
+        if older {
+            older_database(&copy, 38);
+        }
+        let saved = fs::read(&path).unwrap();
+        for edit in [
+            "UPDATE job SET source_name=NULL WHERE source='upload'",
+            "INSERT OR REPLACE INTO meta(key, value) VALUES ('pause_reasons', x'ff')",
+            "INSERT OR REPLACE INTO meta(key, value) VALUES ('automation', x'ff')",
+            r#"INSERT OR REPLACE INTO meta(key, value) VALUES ('automation',
+                CAST('{"windows":[],"period":"month","quota":"","providers":{},"backup":"02:30","keep":366}' AS BLOB))"#,
+        ] {
+            let db = rusqlite::Connection::open(&path).unwrap();
+            assert_eq!(db.execute(edit, []).unwrap(), 1);
+            drop(db);
+            reseal(&copy);
+            let response = post(&stack, &user, CHECK, &[("copy", name(&copy))]).await;
+            assert!(!response.text().contains(RESTORE), "{edit}, older={older}");
+            assert!(response.status == 422 || response.text().contains("Restore unavailable"));
+            assert_eq!(stack.serve.send(&user.get(LIST)).await.status, 200);
+            fs::write(&path, &saved).unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_failed_upgrade_or_unknown_schema_never_replaces_the_live_database() {
+    let stack = stack("restore-upgrade-failed", true, "").await;
+    let user = Visit::of(&stack).await;
+    let copy = backup(&stack).await;
+    let target = verify(&copy).unwrap().schema;
+    let fields = [("copy", name(&copy))];
+    let path = copy.join("fusenet.db");
+    let data = stack.serve.data_dir();
+    let settings = fs::read(&stack.serve.config).unwrap();
+    older_database(&copy, 33);
+    let unsupported = post(&stack, &user, CHECK, &fields).await;
+    assert!(
+        unsupported.text().contains("Restore unavailable") && !unsupported.text().contains(RESTORE)
+    );
+    for edit in [
+        "CREATE TABLE manual_import (id INTEGER)",
+        "CREATE TRIGGER forget_saved_movies AFTER DELETE ON session BEGIN DELETE FROM movie; END",
+        "DROP TRIGGER reset_failure;
+         CREATE TRIGGER reset_failure AFTER UPDATE OF phase ON job BEGIN DELETE FROM movie; END",
+        &format!("PRAGMA user_version={}", target + 1),
+    ] {
+        older_database(&copy, 38);
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch(edit).unwrap();
+        drop(db);
+        write_manifest(&copy);
+        let before = crate::support::sha256_file(&path);
+        let response = post(&stack, &user, CHECK, &fields).await;
+        assert!(!response.text().contains(RESTORE), "{edit}");
+        assert!(response.status == 422 || response.text().contains("Restore unavailable"));
+        assert!(!response.text().contains("Upgrade verified"));
+        assert_eq!(crate::support::sha256_file(&path), before);
+        assert_eq!(fs::read_dir(data.join("nzb/tmp")).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(data.join("backups")).unwrap().count(), 1);
+        assert_eq!(stack.serve.send(&user.get(LIST)).await.status, 200);
+        assert_eq!(fs::read(&stack.serve.config).unwrap(), settings);
+    }
+}
+
+#[tokio::test]
 async fn the_backup_browser_and_preview_fit_a_phone_and_require_confirmation() {
     let Some(browser) = Browser::start(344, 780, "dark").await else {
         return;
     };
     let stack = stack("backup-phone", true, "").await;
     let user = Visit::of(&stack).await;
-    backup(&stack).await;
+    let copy = backup(&stack).await;
+    older_database(&copy, 38);
     let base = format!("http://{}", stack.serve.addr);
     browser.sign_in(&base, &user.session).await;
     browser.goto(&format!("{base}/settings/downloads")).await;
@@ -629,7 +846,11 @@ async fn a_crash_during_a_restore_puts_the_original_settings_and_database_back_a
     use crate::support::stack::Make;
     use crate::support::ui::set_password;
     use std::os::unix::process::ExitStatusExt;
-    for point in ["mid_restore", "before_restore_commit"] {
+    for (point, upgrade) in [
+        ("mid_restore", false),
+        ("before_restore_commit", false),
+        ("before_restore_commit", true),
+    ] {
         let mut stack = Stack::start(
             "restore-interrupted",
             Make {
@@ -643,6 +864,9 @@ async fn a_crash_during_a_restore_puts_the_original_settings_and_database_back_a
         set_password(&stack);
         let user = Visit::of(&stack).await;
         let copy = backup(&stack).await;
+        if upgrade {
+            older_database(&copy, 38);
+        }
         // The first rename installs a config that needs the new secrets file.
         // At mid_restore there is no usable password until rollback succeeds.
         let settings = copy.join("config.toml");
@@ -689,7 +913,26 @@ async fn a_crash_during_a_restore_puts_the_original_settings_and_database_back_a
                 .get("paused")
                 .bool()
         );
-        verify(&copy).unwrap();
+        let checked = verify(&copy).unwrap();
+        if upgrade {
+            assert_eq!(checked.schema, 38);
+            let db = rusqlite::Connection::open_with_flags(
+                stack.serve.data_dir().join("fusenet.db"),
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .unwrap();
+            assert_eq!(
+                db.query_row("SELECT count(*) FROM movie", [], |r| r.get::<_, i64>(0))
+                    .unwrap(),
+                0
+            );
+        }
+        assert_eq!(
+            fs::read_dir(stack.serve.data_dir().join("nzb/tmp"))
+                .unwrap()
+                .count(),
+            0
+        );
         assert!(!fs::read_dir(stack.serve.data_dir()).unwrap().any(|item| {
             item.unwrap()
                 .file_name()

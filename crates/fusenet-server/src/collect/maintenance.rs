@@ -97,6 +97,8 @@ pub(crate) async fn check(
 pub(crate) struct Schedule {
     pub at: String,
     pub requested: bool,
+    #[serde(default)]
+    pub media: bool,
     pub last: Option<Sweep>,
 }
 
@@ -106,8 +108,23 @@ pub(crate) struct Sweep {
     pub roots: Vec<Summary>,
 }
 
-/// Retain only counts and the identity of the checked root. Opening a result
-/// reads the current files, so no saved observation authorizes a repair.
+/// Saved findings link back to the catalogue. Neither release names nor
+/// filenames from the probe enter this report.
+#[derive(Deserialize, Serialize)]
+pub(crate) struct Mismatch {
+    pub owner: i64,
+    pub label: String,
+    pub details: Vec<String>,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+pub(crate) struct Verification {
+    pub inspected: usize,
+    pub unavailable: usize,
+    pub mismatches: Vec<Mismatch>,
+}
+
+/// A saved observation never authorizes a repair.
 #[derive(Default, Deserialize, Serialize)]
 pub(crate) struct Summary {
     source: String,
@@ -122,6 +139,8 @@ pub(crate) struct Summary {
     pub imports: usize,
     pub partial: bool,
     pub unavailable: bool,
+    #[serde(default)]
+    pub media: Option<Verification>,
 }
 
 impl Summary {
@@ -236,17 +255,22 @@ impl Schedule {
         store.update_library_check(before, bytes).await
     }
 
-    pub fn due(&self, now: Timestamp) -> bool {
+    pub fn due(&self, now: Timestamp, zone: &crate::automation::zone::Zone) -> bool {
         let Some(minute) = minute(&self.at) else {
             return false;
         };
-        let today = now.secs().div_euclid(86_400);
-        self.requested
-            || (now.secs().rem_euclid(86_400) >= minute * 60
-                && self.last.as_ref().is_none_or(|last| {
-                    last.started.div_euclid(86_400) != today
-                        || last.started.rem_euclid(86_400) < minute * 60
-                }))
+        if self.requested {
+            return true;
+        }
+        let Some(today) = zone.today(now) else {
+            return false;
+        };
+        let cutoff = today.at(minute);
+        now >= cutoff
+            && self.last.as_ref().is_none_or(|last| {
+                // A report dated tomorrow after a clock correction cannot cover today.
+                last.started < cutoff.secs() || last.started >= today.at(24 * 60).secs()
+            })
     }
 }
 
@@ -293,7 +317,7 @@ pub(crate) async fn attention(
 async fn tick(app: &AppState, now: Timestamp) -> Result<(), StoreError> {
     let store = app.store();
     let (mut schedule, before) = Schedule::load(store).await?;
-    if schedule.due(now) {
+    if schedule.due(now, &app.live().engine().zone()) {
         let locations = locations(store, &app.snapshot()).await?;
         let mut roots = Vec::new();
         for location in &locations {
@@ -301,7 +325,37 @@ async fn tick(app: &AppState, now: Timestamp) -> Result<(), StoreError> {
                 return Ok(());
             }
             let report = check(store, location, &locations).await?;
-            roots.push(Summary::of(location, report));
+            let mut summary = Summary::of(location, report);
+            if schedule.media && !summary.unavailable {
+                let mut media = Verification::default();
+                for file in store.recent_media(location.kind, location.id).await? {
+                    if store.meta(MetaKey::LibraryCheck).await? != before {
+                        return Ok(());
+                    }
+                    let Ok(permit) = super::media::READERS.acquire().await else {
+                        return Ok(());
+                    };
+                    let Some(info) =
+                        super::media::inspect(location.library.root(), &file, permit, false)
+                            .await
+                            .filter(|v| v.probed)
+                    else {
+                        media.unavailable += 1;
+                        continue;
+                    };
+                    media.inspected += 1;
+                    if !info.differences.is_empty() {
+                        media.mismatches.push(Mismatch {
+                            owner: file.owner,
+                            label: file.label.chars().take(160).collect(),
+                            details: info.differences,
+                        });
+                    }
+                }
+                summary.issues += media.mismatches.len();
+                summary.media = Some(media);
+            }
+            roots.push(summary);
         }
         schedule.last = Some(Sweep {
             started: now.secs(),
@@ -335,6 +389,28 @@ pub(crate) async fn run(app: AppState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_repeated_hour_does_not_start_another_library_check() {
+        let zone = crate::automation::zone::Zone::default()
+            .resolve("America/Los_Angeles")
+            .await;
+        let mut schedule = Schedule {
+            at: "01:30".into(),
+            ..Schedule::default()
+        };
+        let first = 1_793_521_800;
+        let at = Timestamp::from_secs;
+        assert!(!schedule.due(at(first - 1), &zone));
+        assert!(schedule.due(at(first), &zone));
+        schedule.last = Some(Sweep {
+            started: first,
+            roots: vec![],
+        });
+        assert!(!schedule.due(at(first + 3600), &zone));
+        assert!(!schedule.due(at(first + 86_400), &zone));
+        assert!(schedule.due(at(first + 90_000), &zone));
+    }
 
     #[tokio::test]
     async fn a_scan_finishing_after_turn_off_cannot_restore_the_schedule() {
@@ -373,23 +449,39 @@ mod tests {
     }
 
     #[test]
+    fn a_library_check_from_a_future_day_does_not_hide_a_due_check_after_a_clock_correction() {
+        let schedule = Schedule {
+            at: "08:00".into(),
+            last: Some(Sweep {
+                started: 86_400 + 8 * 3600,
+                roots: vec![],
+            }),
+            ..Schedule::default()
+        };
+        let zone = crate::automation::zone::Zone::default();
+        assert!(!schedule.due(Timestamp::from_secs(8 * 3600 - 1), &zone));
+        assert!(schedule.due(Timestamp::from_secs(8 * 3600), &zone));
+    }
+
+    #[test]
     fn an_overnight_check_is_due_once_per_utc_day_even_after_a_restart() {
         let at = Timestamp::from_secs;
+        let zone = crate::automation::zone::Zone::default();
         let mut schedule = Schedule::default();
-        assert!(!schedule.due(at(86_399)));
+        assert!(!schedule.due(at(86_399), &zone));
         schedule.at = "03:00".into();
-        assert!(!schedule.due(at(10_799)));
-        assert!(schedule.due(at(10_800)));
+        assert!(!schedule.due(at(10_799), &zone));
+        assert!(schedule.due(at(10_800), &zone));
         schedule.last = Some(Sweep {
             started: 10_800,
             roots: vec![],
         });
         let saved = serde_json::to_vec(&schedule).unwrap();
         let mut reloaded: Schedule = serde_json::from_slice(&saved).unwrap();
-        assert!(!reloaded.due(at(86_399)));
-        assert!(!reloaded.due(at(86_400)));
-        assert!(reloaded.due(at(86_400 + 10_800)));
+        assert!(!reloaded.due(at(86_399), &zone));
+        assert!(!reloaded.due(at(86_400), &zone));
+        assert!(reloaded.due(at(86_400 + 10_800), &zone));
         reloaded.requested = true;
-        assert!(reloaded.due(at(11_000)));
+        assert!(reloaded.due(at(11_000), &zone));
     }
 }

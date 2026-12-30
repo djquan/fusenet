@@ -1,6 +1,7 @@
 //! The downloads made for a show, the releases that failed, and the searches that wait.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 
 use fusenet_tv::{Quality, Scene};
 use rusqlite::types::Type;
@@ -16,6 +17,7 @@ use super::{
     EpisodeFile, Store, StoreError, column_error, file_columns, nzo_id, parsed, series_by_id, time,
     time_opt,
 };
+use crate::collect::subtitles::Set;
 use crate::domain::notice::Event;
 use crate::domain::{
     Asker, BlockReason, EpisodeId, NzoId, SearchId, SearchNote, SeriesId, SeriesTarget, Timestamp,
@@ -173,8 +175,19 @@ impl Store {
         now: Timestamp,
         settlement: Settlement,
     ) -> Result<bool, StoreError> {
+        self.settle_series_with_subtitles(nzo_id, now, settlement, HashMap::new())
+            .await
+    }
+
+    pub(crate) async fn settle_series_with_subtitles(
+        &self,
+        nzo_id: &NzoId,
+        now: Timestamp,
+        settlement: Settlement,
+        subtitles: HashMap<PathBuf, Set>,
+    ) -> Result<bool, StoreError> {
         let nzo_id = nzo_id.clone();
-        self.sql(move |conn| settle(conn, &nzo_id, now, settlement))
+        self.sql(move |conn| settle(conn, &nzo_id, now, settlement, subtitles))
             .await
     }
 
@@ -786,6 +799,7 @@ fn settle(
     nzo: &NzoId,
     now: Timestamp,
     settlement: Settlement,
+    subtitles: HashMap<PathBuf, Set>,
 ) -> Result<bool, StoreError> {
     let Some((series, title, show)) = conn
         .prepare(
@@ -809,7 +823,7 @@ fn settle(
         .iter()
         .map(|old| Previous::read(conn, old, super::super::LibraryKind::Series, series.get()))
         .collect::<Result<Vec<_>, _>>()?;
-    let mut ready = place(conn, nzo, &title, now, &settlement.files)?;
+    let mut ready = place(conn, nzo, &title, now, &settlement.files, &subtitles)?;
     ready.extend(take_found(conn, now, &settlement.found)?);
     if !ready.is_empty() {
         notices::record(conn, &Event::episodes_ready(series, &show, ready), now)?;
@@ -878,7 +892,7 @@ fn changed_by_hand(
 ) -> Result<(), StoreError> {
     let mut take = conn.prepare(
         "UPDATE episode SET file_size = COALESCE(?2, file_size), file_release = NULL, \
-           file_revision = 1, file_first = NULL, file_placed = 0, replace_asked = NULL \
+           file_revision = 1, file_first = NULL, subtitles = NULL, file_placed = 0, replace_asked = NULL \
          WHERE id = ?1",
     )?;
     for (episode, size) in episodes {
@@ -923,7 +937,7 @@ fn take_found(
     let ready = news(conn, found.iter().map(|(episode, _)| *episode))?;
     let mut take = conn.prepare(
         "UPDATE episode SET file = ?2, file_size = ?3, file_quality = ?4, file_at = ?5, \
-           file_first = NULL, file_release = NULL, file_revision = 1, file_placed = 0 \
+           file_first = NULL, file_release = NULL, file_revision = 1, subtitles = NULL, file_placed = 0 \
          WHERE id = ?1",
     )?;
     for (episode, file) in found {
@@ -941,13 +955,14 @@ fn place(
     title: &str,
     now: Timestamp,
     files: &[(EpisodeId, EpisodeFile)],
+    subtitles: &HashMap<PathBuf, Set>,
 ) -> Result<Vec<Ready>, StoreError> {
     let ready = news(conn, files.iter().map(|(episode, _)| *episode))?;
     let mut place = conn.prepare(
         "UPDATE episode SET file_first = CASE WHEN file IS NULL THEN ?5 ELSE file_first END, \
            file = ?2, file_size = ?3, file_quality = ?4, file_at = ?5, file_release = ?6, \
            file_revision = (SELECT revision FROM series_grab WHERE nzo_id = ?7), \
-           file_placed = 1, replace_asked = NULL WHERE id = ?1",
+           file_placed = 1, replace_asked = NULL, subtitles = ?8 WHERE id = ?1",
     )?;
     for (episode, file) in files {
         let (path, size, quality) = file_columns(file)?;
@@ -959,6 +974,7 @@ fn place(
             now.secs(),
             title,
             nzo.as_str(),
+            super::super::subtitles::encode(subtitles.get(&file.path))?,
         ])?;
     }
     Ok(ready)

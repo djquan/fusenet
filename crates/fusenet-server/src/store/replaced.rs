@@ -8,6 +8,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use tokio::sync::MutexGuard;
 
 use super::{Store, StoreError};
+use crate::collect::subtitles::Set;
 use crate::domain::{Said, Timestamp};
 
 mod upgrade;
@@ -61,6 +62,7 @@ pub struct ReplacedFile {
     pub(crate) identity: Option<String>,
     pub(crate) after_undo: bool,
     pub(crate) restoring: bool,
+    pub(crate) subtitles: Option<Set>,
 }
 
 /// Whether an episode or a movie has the file at the SQL `path`.
@@ -87,7 +89,7 @@ impl Store {
                 let mut statement = conn.prepare(&format!(
                     "SELECT r.id, r.library, r.path, r.size, r.at, r.moved, \
                        r.moved IS NULL AND {named}, r.identity, r.after_undo, \
-                       coalesce(u.restoring, 0) FROM replaced_file r \
+                       coalesce(u.restoring, 0), r.subtitles FROM replaced_file r \
                        LEFT JOIN upgrade u ON u.replaced = r.id ORDER BY r.id",
                     named = named_sql("r.path"),
                 ))?;
@@ -106,6 +108,7 @@ impl Store {
                             identity: row.get(7)?,
                             after_undo: row.get(8)?,
                             restoring: row.get(9)?,
+                            subtitles: super::subtitles::read(row, 10)?,
                         })
                     })?
                     .collect::<Result<_, _>>()?;
@@ -139,11 +142,17 @@ impl Store {
         id: i64,
         now: Timestamp,
         identity: String,
+        subtitles: Option<Set>,
     ) -> Result<(), StoreError> {
         self.sql(move |conn| {
             conn.execute(
-                "UPDATE replaced_file SET moved = ?2, identity = ?3 WHERE id = ?1",
-                params![id, now.secs(), identity],
+                "UPDATE replaced_file SET moved = ?2, identity = ?3, subtitles = ?4 WHERE id = ?1",
+                params![
+                    id,
+                    now.secs(),
+                    identity,
+                    super::subtitles::encode(subtitles.as_ref())?
+                ],
             )?;
             Ok(())
         })
@@ -172,8 +181,8 @@ pub(super) fn gave_way(
     let size = stored_size(old.size)?;
     let id = conn
         .prepare(&format!(
-            "INSERT INTO replaced_file (library, path, size, at, identity) \
-         SELECT ?1, ?2, ?3, ?4, ?5 WHERE NOT {named} RETURNING id",
+            "INSERT INTO replaced_file (library, path, size, at, identity, subtitles) \
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE NOT {named} RETURNING id",
             named = named_sql("?2"),
         ))?
         .query_row(
@@ -182,7 +191,8 @@ pub(super) fn gave_way(
                 text(&old.path)?,
                 size,
                 now.secs(),
-                old.stamps.as_ref().map(|s| &s.old)
+                old.stamps.as_ref().map(|s| &s.old),
+                before.as_ref().and_then(|old| old.subtitles.as_deref()),
             ],
             |row| row.get(0),
         )

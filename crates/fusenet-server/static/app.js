@@ -16,6 +16,32 @@
   const body = document.body;
   const base = body.dataset.base || '';
 
+  // An episode can belong to only one file. Keep the assignments visible
+  // for correction instead of sending a duplicate to a conflict page.
+  const pack = document.getElementById('season-pack');
+  if (pack) {
+    const choices = [...pack.querySelectorAll('select')];
+    const update = () => {
+      const counts = new Map();
+      for (const { value } of choices) {
+        if (value) counts.set(value, (counts.get(value) || 0) + 1);
+      }
+      let matched = 0;
+      for (const choice of choices) {
+        const count = counts.get(choice.value) || 0;
+        if (count === 1) matched++;
+        if (count > 1) choice.setAttribute('aria-invalid', 'true');
+        else choice.removeAttribute('aria-invalid');
+        choice.closest('label').querySelector('small').hidden = count <= 1;
+      }
+      pack.querySelector('.count').textContent = `${matched} of ${choices.length} matched`;
+      pack.querySelector('button').disabled = !matched || matched !== counts.size;
+    };
+    pack.addEventListener('change', update);
+    window.addEventListener('pageshow', update);
+    update();
+  }
+
   // Only translate the navigation and the direct text of known controls. Names in
   // menu choices, content, form values and details for screen readers stay intact.
   const preference = `fusenet.language:${base}`;
@@ -37,6 +63,7 @@
     Pause: 'Pausar', Resume: 'Reanudar', Retry: 'Reintentar', Refresh: 'Actualizar',
     Details: 'Detalles', Keep: 'Conservar', Replace: 'Reemplazar', Grab: 'Descargar',
     Copy: 'Copiar', Clear: 'Borrar', Test: 'Probar', Restart: 'Reiniciar', Filters: 'Filtros',
+    'Use device time zone': 'Usar zona horaria del dispositivo',
     'Media info': 'Información multimedia', 'Log out': 'Cerrar sesión',
     'Search similar': 'Buscar similares', 'Check availability': 'Comprobar disponibilidad',
     Activity: 'Actividad', 'Undo upgrade': 'Deshacer mejora', Restore: 'Restaurar',
@@ -1128,10 +1155,18 @@
     };
     // With no selection or filter, server rows already have the right state. A move
     // or replacement then costs one count check regardless of the length of the queue.
-    new MutationObserver(() => {
+    new MutationObserver(changes => {
       if (scheduled) return;
-      if (picked.size || search.value.trim() || filter.value) later();
-      else report(queueList.childElementCount);
+      if (!picked.size && !search.value.trim() && !filter.value) return report(queueList.childElementCount);
+      // Moving an existing row preserves its filter and checkbox. A replacement
+      // has different node identity, even if the same job id comes back.
+      for (const change of changes) {
+        for (const row of change.removedNodes) if (row.parentNode !== queueList) return later();
+      }
+      const removed = new Set(changes.flatMap(change => [...change.removedNodes]));
+      for (const change of changes) {
+        for (const row of change.addedNodes) if (!removed.has(row)) return later();
+      }
     }).observe(queueList, { childList: true });
     search.addEventListener('input', () => { remember(); later(); });
     filter.addEventListener('change', () => { remember(); later(); });
@@ -1294,6 +1329,23 @@
       if (event.detail.parameters[key] === '') delete event.detail.parameters[key];
     }
   });
+
+  // Visiting from another time zone must leave the shared schedule alone.
+  const useZone = document.getElementById('device-zone');
+  if (useZone) {
+    const zone = document.getElementById('time_zone');
+    const device = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (device) {
+      useZone.hidden = false;
+      const update = () => { useZone.disabled = zone.value === device; };
+      zone.addEventListener('input', update);
+      useZone.addEventListener('click', () => {
+        zone.value = device;
+        zone.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      update();
+    }
+  }
 
   // A time is written in UTC by the server, and in the visitor's own time here, for each <time>
   // the page has and each one that is swapped in. A time under a day old is said as how long ago
@@ -1678,6 +1730,13 @@
     const known = new Set(order);
     order = [...order.filter((id) => document.getElementById(`job-${id}`)), ...here.filter((id) => !known.has(id))];
   };
+  // Keep focus on the control during a live reorder, including for a
+  // keyboard user whose button is still pressed.
+  const moveRow = (list, row, before) => {
+    if (row === before || row.nextElementSibling === before) return;
+    if (list.moveBefore) list.moveBefore(row, before);
+    else list.insertBefore(row, before);
+  };
   // Puts the rows in `order`, but for the held ones, which stay where they are in the list. A row
   // that is in the way of the next goes to the end first, so that when the first goes last, no other
   // moves: a press on a button that is moved is lost.
@@ -1689,8 +1748,8 @@
       const row = document.getElementById(`job-${id}`);
       const there = list.children[at];
       if (there === row) return;
-      if (there?.nextElementSibling === row) list.append(there);
-      else list.insertBefore(row, there ?? null);
+      if (there?.nextElementSibling === row) moveRow(list, there, null);
+      else moveRow(list, row, there ?? null);
     });
     if (pinned.size === 0) order = null;
   };
@@ -1738,7 +1797,7 @@
   const place = (steps) => {
     const list = document.getElementById('queue');
     if (!list) return;
-    // A row that is moved loses the focus, which goes back to it.
+    // Older browsers without moveBefore need focus restored after a move.
     const focused = document.activeElement;
     const settle = hold(new Set(steps.map(([id]) => `job-${id}`).filter((id) => !pinned.has(id.slice(4)))));
     if (order) {
@@ -1770,7 +1829,7 @@
           row.classList.add('job--promoted');
           promoted = row;
         }
-        list.insertBefore(row, anchor ? anchor.nextSibling : list.firstChild);
+        moveRow(list, row, anchor ? anchor.nextElementSibling : list.firstElementChild);
       }
     }
     settle();

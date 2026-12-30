@@ -89,8 +89,8 @@ Every key is optional unless it says required. `x`, `x_env` and `x_file` are one
 | `enabled` | `true` | |
 | `events` | `["episode", "movie", "failed", "stopped"]` | Of `episode`, `movie`, `failed`, `stopped`, `attention` and `finished`. An empty list wants nothing |
 | `unresolved_only` | `false` | Wait five extra minutes for failures and recheck them on each attempt |
-| `quiet_start`, `quiet_end` | none | Two different `"HH:MM"` times in UTC. Automatic delivery waits from the first up to the second, across midnight if needed |
-| `digest_at` | none | Daily delivery time as `"HH:MM"` UTC. [Delivery times](../../docs/library-and-automation.md#delivery-times) describes which updates are included |
+| `quiet_start`, `quiet_end` | none | Two different `"HH:MM"` times in the [schedule time zone](../../docs/library-and-automation.md#schedule-downloads-and-backups), initially UTC. Automatic delivery waits from the first up to the second, across midnight if needed |
+| `digest_at` | none | Daily delivery time as `"HH:MM"` in the schedule time zone. [Delivery times](../../docs/library-and-automation.md#delivery-times) describes which updates are included |
 | `snooze_until` | none | Unix time in seconds through year 9999. Resume automatic delivery at or after this time, subject to quiet hours and the digest schedule |
 | `endpoint` (or `_env`, `_file`) | required for webhook and Discord | The full URL including its credentials |
 | `allow_private` | false | Permit private addresses for webhook and Discord |

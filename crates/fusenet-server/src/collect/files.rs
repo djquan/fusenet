@@ -2,6 +2,7 @@
 //! replacing another. Everything here is blocking file work, and none of it reads the database.
 
 pub(crate) mod entry;
+pub use super::subtitles::Incoming;
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
@@ -55,6 +56,8 @@ pub struct Video {
     pub size: u64,
     /// The extension a library file of it gets, from [`VIDEO_EXTENSIONS`].
     pub extension: &'static str,
+    /// Matching subtitles from a complete, unambiguous listing.
+    pub subtitles: Option<Incoming>,
 }
 
 /// The videos below `root`: regular files with a video extension, up to [`MAX_DEPTH`] folders
@@ -78,7 +81,20 @@ pub(super) fn list_open(root: &Path, folder: &OwnedFd) -> io::Result<Listing> {
         complete: true,
     };
     let mut looked = 0;
-    visit(folder, root, root, 0, &mut looked, &mut listing)?;
+    let mut subtitles = Vec::new();
+    visit(
+        folder,
+        root,
+        root,
+        0,
+        &mut looked,
+        &mut listing,
+        &mut subtitles,
+    )?;
+    if listing.complete {
+        subtitles.sort();
+        super::subtitles::attach(folder, root, &mut listing.videos, subtitles);
+    }
     listing.videos.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(listing)
 }
@@ -91,6 +107,7 @@ fn visit(
     depth: usize,
     looked: &mut usize,
     listing: &mut Listing,
+    subtitles: &mut Vec<PathBuf>,
 ) -> io::Result<()> {
     for entry in Dir::read_from(folder)? {
         let entry = entry?;
@@ -105,7 +122,8 @@ fn visit(
             break;
         }
         let extension = video_extension(Path::new(name));
-        if extension.is_none() && entry.file_type() == FileType::RegularFile {
+        let subtitle = super::subtitles::recognized(Path::new(name));
+        if extension.is_none() && !subtitle && entry.file_type() == FileType::RegularFile {
             continue;
         }
         let info = rustix::fs::statat(folder, name, AtFlags::SYMLINK_NOFOLLOW)?;
@@ -113,12 +131,13 @@ fn visit(
         match FileType::from_raw_mode(info.st_mode) {
             FileType::Directory if depth < MAX_DEPTH => {
                 let below = openat(folder, name, FOLDER, Mode::empty())?;
-                visit(&below, root, &path, depth + 1, looked, listing)?;
+                visit(&below, root, &path, depth + 1, looked, listing, subtitles)?;
                 if *looked > MAX_ENTRIES {
                     break;
                 }
             }
             FileType::Directory => listing.complete = false,
+            FileType::RegularFile if subtitle && info.st_nlink == 1 => subtitles.push(path),
             FileType::RegularFile => {
                 let Some(extension) = extension else { continue };
                 let size = u64::try_from(info.st_size).map_err(io::Error::other)?;
@@ -127,6 +146,7 @@ fn visit(
                         path,
                         size,
                         extension,
+                        subtitles: None,
                     });
                 }
             }
@@ -179,6 +199,12 @@ const PART_NAME: &str = ".fusenet-import.part";
 /// something else is at `to`, or took the name meanwhile, and when `to` is `from` itself by another
 /// name. Whether the same bytes at `to` are an earlier run's is for the caller to know.
 pub fn place(from: &Path, to: &Path, size: u64) -> io::Result<()> {
+    place_with_copy(from, to, size).map(drop)
+}
+
+/// A rename preserves the original identity. A copy supplies the identity
+/// of the file we published so its subtitles can follow it across disks.
+pub(crate) fn place_with_copy(from: &Path, to: &Path, size: u64) -> io::Result<Option<String>> {
     match fs::symlink_metadata(to) {
         Ok(have)
             if have.is_file()
@@ -187,8 +213,9 @@ pub fn place(from: &Path, to: &Path, size: u64) -> io::Result<()> {
                 && same_or_gone(from, to)? =>
         {
             return match fs::remove_file(from) {
-                Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-                _ => Ok(()),
+                Ok(()) => Ok(Some(entry::identity(&have))),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(error) => Err(error),
             };
         }
         Ok(_) => {
@@ -201,8 +228,10 @@ pub fn place(from: &Path, to: &Path, size: u64) -> io::Result<()> {
         Err(error) => return Err(error),
     }
     match rename_new(from, to) {
-        Err(error) if error.kind() == io::ErrorKind::CrossesDevices => copy_over(from, to),
-        other => other,
+        Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
+            copy_over(from, to).map(Some)
+        }
+        other => other.map(|()| None),
     }
 }
 
@@ -352,7 +381,7 @@ pub(super) fn has_no(error: &io::Error) -> bool {
 
 /// The copy of [`place`] across filesystems. It is not begun when the target's filesystem has
 /// less room than the file needs: `ErrorKind::StorageFull`, and nothing is written.
-fn copy_over(from: &Path, to: &Path) -> io::Result<()> {
+fn copy_over(from: &Path, to: &Path) -> io::Result<String> {
     let part = to.with_file_name(PART_NAME);
     match fs::remove_file(&part) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
@@ -366,21 +395,24 @@ fn copy_over(from: &Path, to: &Path) -> io::Result<()> {
             format!("{size} bytes do not fit in the {room} bytes free there"),
         ));
     }
-    let placed = fs::copy(from, &part)
-        .and_then(|_| File::open(&part)?.sync_all())
-        .and_then(|()| {
-            crash_point!("mid_library_copy");
-            rename_new(&part, to)
-        });
+    let placed = fs::copy(from, &part).and_then(|_| {
+        let staged = File::open(&part)?;
+        staged.sync_all()?;
+        let stamp = entry::identity(&staged.metadata()?);
+        crash_point!("mid_library_copy");
+        rename_new(&part, to)?;
+        Ok(stamp)
+    });
     if placed.is_err() {
         let _ = fs::remove_file(&part);
     }
-    placed?;
+    let stamp = placed?;
     if let Some(parent) = to.parent() {
         sync_folder(parent)?;
     }
     crash_point!("after_library_copy");
-    fs::remove_file(from)
+    fs::remove_file(from)?;
+    Ok(stamp)
 }
 
 /// Renames `from` to `to` in one step unless something is at `to`, and fails with
@@ -429,7 +461,29 @@ pub fn remove_finished(storage: &Path) -> io::Result<()> {
     {
         return Ok(());
     }
-    remove_folder(storage)
+    // A collision or an ambiguous match can leave a subtitle even after
+    // every video has gone. Keep the original folder in that case.
+    let mut left = MAX_ENTRIES;
+    let mut subtitle = false;
+    match super::inventory::walk(storage, &mut left, |name, _| {
+        subtitle |= super::subtitles::recognized(name);
+        !subtitle
+    }) {
+        Ok(true) if !subtitle => {
+            // The listing is a snapshot. Recheck each name while emptying
+            // so a late-arriving subtitle cannot go with the job's metadata.
+            let parent =
+                super::inventory::directory(storage.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+            let name = storage.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+            let job = openat(&parent, name, FOLDER, Mode::empty())?;
+            empty_except(&job, super::subtitles::recognized, MAX_DEPTH + 1);
+            unlinkat(&parent, name, AtFlags::REMOVEDIR)?;
+            Ok(())
+        }
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
 }
 
 /// Removes `folder` with all that is in it, or as much of that as goes, and then says what the first
@@ -450,16 +504,25 @@ pub(crate) fn remove_folder(folder: &Path) -> io::Result<()> {
 /// Removes what goes of all that is in the open folder. Each name is reached from the folder that is
 /// open, so one on the way that is swapped for a link meanwhile leads nowhere else.
 fn empty(folder: &OwnedFd) {
+    empty_except(folder, |_| false, usize::MAX);
+}
+
+fn empty_except(folder: &OwnedFd, keep: fn(&Path) -> bool, depth: usize) {
     let Ok(entries) = Dir::read_from(folder) else {
         return;
     };
     for entry in entries.flatten() {
         let name = entry.file_name();
-        if [c".", c".."].contains(&name) || unlinkat(folder, name, AtFlags::empty()).is_ok() {
+        if [c".", c".."].contains(&name)
+            || keep(Path::new(OsStr::from_bytes(name.to_bytes())))
+            || unlinkat(folder, name, AtFlags::empty()).is_ok()
+        {
             continue;
         }
-        if let Ok(below) = openat(folder, name, FOLDER, Mode::empty()) {
-            empty(&below);
+        if depth > 0
+            && let Ok(below) = openat(folder, name, FOLDER, Mode::empty())
+        {
+            empty_except(&below, keep, depth - 1);
             let _ = unlinkat(folder, name, AtFlags::REMOVEDIR);
         }
     }

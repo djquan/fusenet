@@ -196,6 +196,10 @@ expect "docker exec runs the health command by hand: exit 0" \
 docker cp "$a:/etc/ssl/certs/ca-certificates.crt" "$work/image-ca.crt" 2> /dev/null
 expect "the image holds a CA bundle of public roots" \
   test "$(grep -c 'BEGIN CERTIFICATE' "$work/image-ca.crt" 2> /dev/null)" -gt 100
+docker cp "$a:/usr/share/zoneinfo/zone.tab" "$work/zone.tab" 2> /dev/null
+docker cp "$a:/usr/share/zoneinfo/America/Los_Angeles" "$work/zone" 2> /dev/null
+expect "local schedules list named zones" grep -q America/Los_Angeles "$work/zone.tab"
+expect "the image has TZif rules for clock changes" test "$(head -c 4 "$work/zone")" = TZif
 docker cp "$a:/usr/share/doc/fusenet/." "$work/image-doc" 2> /dev/null
 expect "the image holds LICENSE and THIRD-PARTY-NOTICES as the repository has them" \
   sh -c "cmp '$work/image-doc/LICENSE' '$root/LICENSE' && cmp '$work/image-doc/THIRD-PARTY-NOTICES' '$root/THIRD-PARTY-NOTICES'"

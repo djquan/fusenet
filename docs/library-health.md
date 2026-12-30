@@ -25,7 +25,7 @@ It does not decode video, compare file contents or assume that two editions can 
 
 ## Schedule a daily check
 
-In **System → Library health**, expand **Daily check**. Choose a time in UTC and save.
+In **System → Library health**, expand **Daily check**. Choose a time in the [schedule time zone](library-and-automation.md#schedule-downloads-and-backups) shown beside the field and save.
 The check is off until you choose a time. If today's time has passed, Fusenet runs the check
 when you save or when the server next starts that day. A restart keeps a completed check.
 
@@ -40,6 +40,28 @@ Choose **Review files** to read the current findings for a folder. After a repai
 **Check all again** to refresh the summary. A manual folder view leaves the last daily report
 alone. **Turn off** cancels future checks and removes the summary. An inspection already
 reading a folder may finish, but its result cannot turn checks back on.
+
+## Verify what a release contains
+
+Open **Details** on an episode or **Media info** on a movie to compare its recorded
+release with the streams in the file. **Release mismatch** lists differences
+in resolution, video codec, SDR or HDR, audio codec and audio language.
+Unknown tags stay unclassified. A cropped film can match its advertised
+resolution. A cover image is not counted as a video track.
+
+For an automatic check, select **Verify recent imports** when you save the daily
+check. Each run inspects up to 20 of the most recently filed videos per library
+root, counting a shared episode file once. **Last check** lists mismatches by
+title. An unavailable probe or an unreadable video counts separately.
+**Needs attention** includes confirmed differences in the library issue count.
+Open the title for a fresh reading. No check changes a file, starts a download
+or changes the release ranking.
+
+The container includes ffprobe and prlimit. Other installations need both
+under `/usr/bin`. Fusenet pipes at most 32 MiB of each file to ffprobe and
+stops the process after ten seconds. The sample cannot verify playback,
+Dolby Atmos or the exact HDR format. A file with headers at the end may
+return no stream information.
 
 ## Review a repair
 

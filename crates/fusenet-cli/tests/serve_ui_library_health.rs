@@ -559,3 +559,71 @@ async fn deleting_a_root_retires_its_scheduled_findings_from_needs_attention() {
     );
     assert_eq!(fs::read(other.join("loose.mp4")).unwrap(), b"unmatched");
 }
+
+#[tokio::test]
+async fn media_verification_compares_the_release_and_never_replaces_the_video() {
+    let w = World::start("verify-media").await;
+    let series = w.add(526, "any", "none").await;
+    let episode = w.episode(series, 1, 1);
+    let folder = w.library().join("Season 01");
+    fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("a.mkv");
+    let original = include_bytes!("../../../fixtures/web/media-info/sample.mkv");
+    fs::write(&file, original).unwrap();
+    w.give_file(episode, "1080p WEB-DL");
+    w.db().execute(
+        "UPDATE episode SET file_size=?1, file_placed=1, file_at=1000,
+        file_release='The.Office.S01E01.1080p.WEB-DL.HEVC.SDR.DTS.English-GROUP{{hidden-secret}}' WHERE id=?2",
+        rusqlite::params![original.len() as i64, episode],
+    ).unwrap();
+    let page = w.get("/system/library").await.text();
+    assert!(page.contains("Verify recent imports"));
+    assert!(!page.contains("name=\"media\" value=\"yes\" checked"));
+    let response = w
+        .form(
+            "/system/library/schedule",
+            &[("at", "00:00"), ("media", "yes")],
+        )
+        .await;
+    assert_eq!(response.status, 303);
+    let page = scheduled_report(&w, "Last check").await;
+    assert!(page.contains("name=\"media\" value=\"yes\" checked"));
+    let path = format!("/series/{series}/episode/{episode}/media");
+    let details = w.htmx(&path, &[]).await.text();
+    for html in [&page, &details] {
+        assert!(!html.contains("hidden-secret"));
+    }
+    if std::path::Path::new("/usr/bin/ffprobe").is_file()
+        && std::path::Path::new("/usr/bin/prlimit").is_file()
+    {
+        for label in [
+            "1080p",
+            "320 × 180",
+            "HEVC",
+            "h264",
+            "SDR",
+            "HDR",
+            "DTS",
+            "aac",
+            "English",
+            "fra",
+        ] {
+            assert!(details.contains(label), "{label} missing in {details}");
+        }
+        assert!(details.contains("Release mismatch"));
+        assert!(page.contains("Media mismatches · 1"), "{page}");
+        assert!(page.contains(&format!("/series/{series}\"")));
+        assert!(
+            w.get("/system/status")
+                .await
+                .text()
+                .contains("Library check · 1 issue")
+        );
+    } else {
+        assert!(page.contains("Media unavailable · 1"), "{page}");
+        assert!(!details.contains("Release mismatch"));
+    }
+    assert_eq!(fs::read(&file).unwrap(), original);
+    assert_eq!(w.count("job"), 0);
+    assert_eq!(w.count("series_block"), 0);
+}
