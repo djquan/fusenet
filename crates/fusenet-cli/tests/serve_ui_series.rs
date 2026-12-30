@@ -5511,6 +5511,7 @@ async fn pack_review_matches_short_names_and_moves_only_confirmed_episodes() {
         true,
         vec![
             ("01.mkv", 300_000),
+            ("01.en.forced.srt", 1_024),
             ("Episode 02.mp4", 250_000),
             ("sample.mkv", 2_000),
             ("Extras.mkv", 20_000),
@@ -5541,6 +5542,11 @@ async fn pack_review_matches_short_names_and_moves_only_confirmed_episodes() {
         assert!(row.contains(&format!("value=\"{key}\" selected")), "{row}");
     }
     assert!(!html.contains("sample.mkv"));
+    let single = w.get(&format!("{open}&video=0&target={a}")).await.text();
+    assert!(
+        single.contains("Subtitles · 1"),
+        "missing subtitle count on the single preview"
+    );
     let review = "/system/recover/preview-pack";
     let apply = "/system/recover/import-pack";
     let repeated = w
@@ -5554,6 +5560,8 @@ async fn pack_review_matches_short_names_and_moves_only_confirmed_episodes() {
     let html = preview.text();
     assert!(html.contains("Pilot") && html.contains("Diversity Day"));
     assert!(!html.contains("Extras.mkv"));
+    assert_eq!(html.matches("Subtitles · 1").count(), 1);
+    let subtitle = std::fs::read(folder.join("01.en.forced.srt")).unwrap();
     let choices: Vec<_> = html
         .split("name=\"pick\" value=\"")
         .skip(1)
@@ -5585,7 +5593,14 @@ async fn pack_review_matches_short_names_and_moves_only_confirmed_episodes() {
             .db()
             .query_row("SELECT file FROM episode WHERE id=?1", [id], |r| r.get(0))
             .unwrap();
-        assert_eq!(std::fs::read(w.library().join(file)).unwrap(), bytes[n]);
+        let path = w.library().join(file);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes[n]);
+        let sub = path.with_extension("en.forced.srt");
+        if n == 0 {
+            assert_eq!(std::fs::read(sub).unwrap(), subtitle);
+        } else {
+            assert!(!sub.exists());
+        }
     }
     assert!(folder.join("Extras.mkv").exists());
     assert_eq!(w.count("series_block"), 0);
