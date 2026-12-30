@@ -370,9 +370,9 @@ async fn a_failed_job_has_a_red_edge_a_finished_one_none_and_the_bulk_acts_are_l
              const status = getComputedStyle(document.querySelector('#job-{done} [data-f=status]')).color; \
              const facts = getComputedStyle(document.querySelector('#job-{done} [data-f=size]')).color; \
              const bulk = Array.from(document.querySelectorAll('[data-bulk]')); \
-             const boxes = Array.from(document.querySelectorAll('#history-filter input:not([type=hidden]), #history-filter select')); \
+             const boxes = Array.from(document.querySelectorAll('#history-filter input:not([type=hidden]), #history-filter select')).filter(e => e.getClientRects().length); \
              const place = (e) => e.getBoundingClientRect(); \
-             return {{ done: edge('{done}'), failed: edge('{failed}') === red, quiet: status === facts, \
+             return {{ fields: boxes.length, done: edge('{done}'), failed: edge('{failed}') === red, quiet: status === facts, \
                bulk: bulk.map((e) => e.textContent.trim()), \
                calm: bulk.every((e) => getComputedStyle(e).color !== red), \
                last: bulk.every((b) => boxes.every((e) => place(b).left > place(e).right)), \
@@ -385,7 +385,7 @@ async fn a_failed_job_has_a_red_edge_a_finished_one_none_and_the_bulk_acts_are_l
     assert_eq!(
         look,
         json!({
-            "done": "none", "failed": true, "quiet": true,
+            "fields": 3, "done": "none", "failed": true, "quiet": true,
             "bulk": ["Retry all failed (1)…", "Delete all failed (1)…", "Remove completed (1)…"],
             "calm": true, "last": true, "line": true, "count": true,
         })

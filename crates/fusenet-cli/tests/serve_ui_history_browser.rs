@@ -980,6 +980,7 @@ async fn a_phone_can_check_a_failed_download_without_retrying() {
                 .await,
             json!([
                 ["Comprobar disponibilidad", "es", true, true],
+                ["Misma causa", "es", true, true],
                 ["Buscar similares", "es", true, true]
             ]),
             "{face}"
