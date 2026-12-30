@@ -1,0 +1,14 @@
+{% extends "app.html" %}
+{% import "home_macros.html" as h %}
+{% block title %}Upcoming - fusenet{% endblock %}
+{% block content %}
+<h1>Upcoming</h1>
+<div class="list-head" data-list>
+<span class="count">Next 7 days · {{ count }}</span>
+<div class="list-acts"><a class="btn btn--quiet" href="{{ chrome.base }}/series/upcoming">Series</a>
+<a class="btn btn--quiet" href="{{ chrome.base }}/movies/upcoming">Movies</a></div>
+</div>
+<div id="coming-week">{% if !rows.is_empty() %}
+<ol class="home-list">{% for row in rows %}{% call h::row(row, chrome.base) %}{% endcall %}{% endfor %}</ol>
+{% endif %}</div>
+{% endblock %}

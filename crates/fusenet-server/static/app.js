@@ -1410,20 +1410,67 @@
     if (ahead > 1 && ahead < 7) return dated('weekday', at);
     return dated(at.getFullYear() === new Date().getFullYear() ? 'day' : 'dayAndYear', at);
   };
+  // Sort timed episodes by the viewer's day. A movie's release day has
+  // no time zone, so treating its ISO date as a UTC instant would move it.
+  const week = document.getElementById('coming-week');
+  let viewerZone;
+  function groupWeek() {
+    const heading = new Intl.DateTimeFormat(undefined, { weekday: 'long', month: 'short', day: 'numeric' });
+    const zone = heading.resolvedOptions().timeZone;
+    if (zone && zone === viewerZone) return;
+    const groups = new Map();
+    for (const row of week.querySelectorAll('.home-row')) {
+      const time = row.querySelector('time');
+      const timed = time.hasAttribute('data-ts');
+      const at = timed ? new Date(Number(time.dataset.ts) * 1000) : new Date(time.dateTime + 'T12:00');
+      if (Number.isNaN(at.getTime())) return;
+      const key = timed ? [at.getFullYear(), String(at.getMonth() + 1).padStart(2, '0'),
+        String(at.getDate()).padStart(2, '0')].join('-') : time.dateTime;
+      if (!groups.has(key)) groups.set(key, { at, allDay: [], scheduled: [] });
+      const group = groups.get(key);
+      if (timed) {
+        time.dataset.clock = '';
+        group.scheduled.push(row);
+      } else {
+        time.hidden = true;
+        group.allDay.push(row);
+      }
+    }
+    const days = [];
+    for (const key of [...groups.keys()].sort()) {
+      const group = groups.get(key);
+      const section = document.createElement('section');
+      const label = document.createElement('h2');
+      const date = document.createElement('time');
+      date.dateTime = key;
+      date.textContent = heading.format(group.at);
+      label.append(date);
+      const list = document.createElement('ol');
+      list.className = 'home-list';
+      for (const row of group.allDay) list.append(row);
+      for (const row of group.scheduled) list.append(row);
+      section.append(label, list);
+      days.push(section);
+    }
+    week.replaceChildren(...days);
+    viewerZone = zone;
+  }
   const localize = (root) => {
+    if (week && root === document) groupWeek();
     const now = Date.now();
     for (const time of root.querySelectorAll?.('time[data-ts]') ?? []) {
       const at = new Date(Number(time.dataset.ts) * 1000);
       if (Number.isNaN(at.getTime())) continue;
       const age = (now - at.getTime()) / 1000;
-      const text = 'day' in time.dataset ? day(at, true)
+      const text = 'clock' in time.dataset ? dated('clock', at)
+        : 'day' in time.dataset ? day(at, true)
         : age >= 0 && age < 86400 ? ago(age)
           : 'week' in time.dataset ? day(at, true)
             : dated('moment', at);
       if (time.textContent !== text) time.textContent = text;
       time.title = dated('second', at);
     }
-    for (const time of root.querySelectorAll?.('time:is([data-week], [data-day]):not([data-ts])') ?? []) {
+    for (const time of root.querySelectorAll?.('time:is([data-week], [data-day]):not([data-ts], [hidden])') ?? []) {
       const at = new Date(`${time.getAttribute('datetime')}T12:00`);
       if (Number.isNaN(at.getTime())) continue;
       const text = day(at, false);

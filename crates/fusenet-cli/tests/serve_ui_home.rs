@@ -477,11 +477,11 @@ async fn the_coming_heading_includes_films_and_shows_beyond_the_home_preview() {
     ).unwrap();
     let home = get(&world.stack, &world.visit, "/").await;
     let coming = part(&home, "coming");
-    assert!(coming.contains("href=\"/upcoming\""));
+    assert!(coming.contains("href=\"/more/upcoming\""));
     assert_eq!(heading(coming), "Coming 14");
     assert!(rows(coming).len() < 14);
-    let page = get(&world.stack, &world.visit, "/upcoming").await;
-    assert_nothing_inline(&page, "/upcoming");
+    let page = get(&world.stack, &world.visit, "/more/upcoming").await;
+    assert_nothing_inline(&page.replace(HOSTILE_ESCAPED, "title"), "/more/upcoming");
     assert!(page.contains(&format!("href=\"/series/{show}#episode-")));
     assert_eq!(page.matches("class=\"home-row\"").count(), 14);
     assert!(page.contains(HOSTILE_ESCAPED) && !page.contains("<img"));

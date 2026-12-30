@@ -254,6 +254,14 @@ fn week(
         })
     })?;
     arrived_movies.sort_by_key(|movie| Reverse(movie.at));
+    Ok(Week {
+        arrived,
+        arrived_movies,
+        ..upcoming_week(conn, now, until)?
+    })
+}
+
+fn upcoming_week(conn: &Connection, now: Timestamp, until: Timestamp) -> Result<Week, StoreError> {
     let coming = all(conn, COMING, [now.secs(), until.secs()], |row| {
         Ok(ComingRow {
             episode: episode(row)?,
@@ -277,15 +285,29 @@ fn week(
         }
     }
     Ok(Week {
-        arrived,
-        arrived_movies,
         coming,
         coming_movies,
         wanted_movies,
+        ..Week::default()
     })
 }
 
 impl Store {
+    /// The forward part of Home's week, without reading library arrivals.
+    pub(crate) async fn upcoming_week(
+        &self,
+        now: Timestamp,
+        until: Timestamp,
+    ) -> Result<Week, StoreError> {
+        self.inner
+            .readers
+            .read(move |conn| {
+                let tx = conn.unchecked_transaction()?;
+                upcoming_week(&tx, now, until)
+            })
+            .await
+    }
+
     /// What Home lists: what arrived from `since` on, what comes after `now` and by `until`, and
     /// the movies wanted at `now`. One read, of one state of the store.
     pub async fn week(

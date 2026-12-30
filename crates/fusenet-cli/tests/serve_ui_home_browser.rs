@@ -643,7 +643,7 @@ async fn upcoming_groups_by_the_viewers_day_and_keeps_film_dates_whole() {
     browser.click("#home-coming h2 a").await;
     browser
         .wait_for(
-            "location.pathname === '/upcoming' && !!document.querySelector('#coming-week h2')",
+            "location.pathname === '/more/upcoming' && !!document.querySelector('#coming-week h2')",
             10,
         )
         .await;

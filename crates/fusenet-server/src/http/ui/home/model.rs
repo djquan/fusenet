@@ -291,7 +291,7 @@ fn days(movie: &MovieDays, now: Timestamp, until: Timestamp) -> impl Iterator<It
     })
 }
 
-fn coming(week: &Week, now: Timestamp, until: Timestamp) -> (usize, Vec<Row>) {
+pub(super) fn coming(week: &Week, now: Timestamp, until: Timestamp) -> (usize, Vec<Row>) {
     let episodes = week.coming.iter().map(|row| (&row.episode, row.airs));
     let mut rows = episode_rows("coming", episodes, |first, at| first == at);
     let movies: Vec<Row> = week
@@ -433,7 +433,7 @@ pub fn parts(inputs: Inputs) -> [Part; PARTS] {
         Part {
             id: "home-coming",
             heading: "Coming",
-            path: "/series/upcoming",
+            path: "/more/upcoming",
             count: ahead,
             body: Body::Rows(next),
         },

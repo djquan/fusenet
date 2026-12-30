@@ -1124,6 +1124,30 @@ textarea:focus-visible {
   color: var(--red);
 }
 
+#coming-week section {
+  border-bottom: 1px solid var(--rule);
+  padding-block: var(--space-3);
+}
+
+#coming-week h2 {
+  margin: 0;
+  padding-top: 0.625rem;
+  color: var(--ink-soft);
+  font-size: var(--text-small);
+}
+
+#coming-week .row-name {
+  white-space: normal;
+}
+
+@media (width >= 52rem) {
+  #coming-week section {
+    display: grid;
+    grid-template-columns: 12rem minmax(0, 1fr);
+    gap: var(--space-4);
+  }
+}
+
 .home-list,
 .home-links {
   margin: 0;

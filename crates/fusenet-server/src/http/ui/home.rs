@@ -39,6 +39,39 @@ struct Page<'a> {
     poll: String,
 }
 
+#[derive(Template)]
+#[template(path = "upcoming.html")]
+struct UpcomingPage<'a> {
+    chrome: &'a Chrome,
+    count: usize,
+    rows: Vec<model::Row>,
+}
+
+/// The whole list behind the Coming heading, with the same grouping and window as Home.
+pub async fn upcoming(visit: &Visit, chrome: &Chrome) -> Response<Body> {
+    let now = visit.app.series().clock().now();
+    let until = Timestamp::from_secs(now.secs() + WEEK_SECS);
+    let week = match visit.app.store().upcoming_week(now, until).await {
+        Ok(week) => week,
+        Err(error) => {
+            tracing::warn!(%error, "upcoming releases could not be read");
+            return reply::text(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Upcoming releases could not be read.",
+            );
+        }
+    };
+    let (count, rows) = model::coming(&week, now, until);
+    reply::html(
+        StatusCode::OK,
+        render(&UpcomingPage {
+            chrome,
+            count,
+            rows,
+        }),
+    )
+}
+
 /// The answer to the poller: what differs, and the poller again.
 #[derive(Template)]
 #[template(path = "home_live.html")]
