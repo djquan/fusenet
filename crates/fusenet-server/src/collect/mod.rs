@@ -20,6 +20,7 @@ pub(crate) mod inventory;
 mod library;
 pub(crate) mod maintenance;
 pub(crate) mod manual;
+pub(crate) mod media;
 pub mod offers;
 pub mod replaced;
 pub(crate) mod scan;

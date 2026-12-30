@@ -801,17 +801,13 @@ pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> 
             retitled(visit, id, done, false).await
         }
         Action::Media(id, episode) => {
-            let path = visit
-                .app
-                .store()
-                .series_episodes(id)
-                .await
-                .ok()
-                .flatten()
-                .and_then(|rows| rows.episodes.into_iter().find(|row| row.id == episode))
-                .and_then(|row| row.file)
-                .map(|file| file.path);
-            super::tracks::details(visit, visit.app.series().library(), id.get(), path).await
+            super::tracks::details(
+                visit,
+                visit.app.series().library(),
+                id.get(),
+                Some(episode.get()),
+            )
+            .await
         }
         Action::Replace(id, episode, on) => replace(visit, id, episode, on, fields).await,
         Action::Undo(id, episode, replaced) => {

@@ -244,3 +244,13 @@ fn tags(name: &str) -> String {
         .unwrap_or_default();
     phrase(&labels.to_ascii_lowercase().replace("hdr10+", "hdr10plus"))
 }
+
+/// Technical labels advertised by a release, excluding the title and group.
+/// A specific HDR tag also implies the general HDR choice.
+pub fn advertised(name: &str) -> impl Iterator<Item = &'static Choice> {
+    let labels = tags(name);
+    FIELDS
+        .iter()
+        .flat_map(|field| field.choices)
+        .filter(move |choice| choice.tags.iter().any(|tag| labels.contains(tag)))
+}

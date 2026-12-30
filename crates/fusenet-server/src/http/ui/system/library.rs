@@ -190,6 +190,11 @@ pub async fn schedule(v: &Visit, fields: Option<&[(String, String)]>) -> Respons
             schedule = Schedule::default();
         } else if crate::automation::minute(at).is_some() {
             schedule.at = at.clone();
+            let media = crate::http::ctx::field(fields, "media") == "yes";
+            if media != schedule.media {
+                schedule.media = media;
+                schedule.last = None;
+            }
         } else {
             return reply::text(StatusCode::BAD_REQUEST, "Invalid check time");
         }

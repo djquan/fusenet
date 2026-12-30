@@ -97,6 +97,8 @@ pub(crate) async fn check(
 pub(crate) struct Schedule {
     pub at: String,
     pub requested: bool,
+    #[serde(default)]
+    pub media: bool,
     pub last: Option<Sweep>,
 }
 
@@ -106,8 +108,23 @@ pub(crate) struct Sweep {
     pub roots: Vec<Summary>,
 }
 
-/// Retain only counts and the identity of the checked root. Opening a result
-/// reads the current files, so no saved observation authorizes a repair.
+/// Saved findings link back to the catalogue. Neither release names nor
+/// filenames from the probe enter this report.
+#[derive(Deserialize, Serialize)]
+pub(crate) struct Mismatch {
+    pub owner: i64,
+    pub label: String,
+    pub details: Vec<String>,
+}
+
+#[derive(Default, Deserialize, Serialize)]
+pub(crate) struct Verification {
+    pub inspected: usize,
+    pub unavailable: usize,
+    pub mismatches: Vec<Mismatch>,
+}
+
+/// A saved observation never authorizes a repair.
 #[derive(Default, Deserialize, Serialize)]
 pub(crate) struct Summary {
     source: String,
@@ -122,6 +139,8 @@ pub(crate) struct Summary {
     pub imports: usize,
     pub partial: bool,
     pub unavailable: bool,
+    #[serde(default)]
+    pub media: Option<Verification>,
 }
 
 impl Summary {
@@ -301,7 +320,37 @@ async fn tick(app: &AppState, now: Timestamp) -> Result<(), StoreError> {
                 return Ok(());
             }
             let report = check(store, location, &locations).await?;
-            roots.push(Summary::of(location, report));
+            let mut summary = Summary::of(location, report);
+            if schedule.media && !summary.unavailable {
+                let mut media = Verification::default();
+                for file in store.recent_media(location.kind, location.id).await? {
+                    if store.meta(MetaKey::LibraryCheck).await? != before {
+                        return Ok(());
+                    }
+                    let Ok(permit) = super::media::READERS.acquire().await else {
+                        return Ok(());
+                    };
+                    let Some(info) =
+                        super::media::inspect(location.library.root(), &file, permit, false)
+                            .await
+                            .filter(|v| v.probed)
+                    else {
+                        media.unavailable += 1;
+                        continue;
+                    };
+                    media.inspected += 1;
+                    if !info.differences.is_empty() {
+                        media.mismatches.push(Mismatch {
+                            owner: file.owner,
+                            label: file.label.chars().take(160).collect(),
+                            details: info.differences,
+                        });
+                    }
+                }
+                summary.issues += media.mismatches.len();
+                summary.media = Some(media);
+            }
+            roots.push(summary);
         }
         schedule.last = Some(Sweep {
             started: now.secs(),

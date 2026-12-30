@@ -46,6 +46,7 @@ mod pause;
 mod profiles;
 mod readers;
 mod replaced;
+pub(crate) mod recorded;
 pub(crate) mod rescan;
 pub(crate) mod restore;
 mod roots;

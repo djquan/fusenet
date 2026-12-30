@@ -21,6 +21,7 @@
 <form class="actions" method="post" action="{{ chrome.base }}/system/library/schedule">
 <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
 <label class="field">Time · UTC<input type="time" name="at" value="{{ schedule.at }}"></label>
+<label class="check"><input type="checkbox" name="media" value="yes"{% if schedule.media %} checked{% endif %}> Verify recent imports · 20 per folder</label>
 <button class="btn btn--primary" type="submit">Save</button>
 {% if !schedule.at.is_empty() %}<button class="btn" type="submit" name="disable" value="yes" formnovalidate>Turn off</button>{% endif %}
 </form>
@@ -41,6 +42,14 @@
 <strong>{{ location.label() }}</strong> · {{ location.library.root().display() }}
 {% if result.unavailable %}<div>Library unavailable</div>{% else %}
 <div>Videos checked · {{ result.checked }} · Issues · {{ result.issues }}</div>
+{% if let Some(media) = result.media %}
+<div>Media verified · {{ media.inspected }} · Media mismatches · {{ media.mismatches.len() }}</div>
+{% if media.unavailable > 0 %}<div>Media unavailable · {{ media.unavailable }}</div>{% endif %}
+{% for item in media.mismatches %}
+<div><a translate="no" href="{{ chrome.base }}/{{ location.kind.source() }}/{{ item.owner }}">{{ item.label }}</a>
+{% for detail in item.details %} · {{ detail }}{% endfor %}</div>
+{% endfor %}
+{% endif %}
 {% if result.partial %}<div>Incomplete scan</div>{% endif %}
 {% if result.missing > 0 %}<div>Missing · {{ result.missing }}</div>{% endif %}
 {% if result.duplicates > 0 %}<div>Possible duplicates · {{ result.duplicates }}</div>{% endif %}

@@ -41,6 +41,28 @@ Choose **Review files** to read the current findings for a folder. After a repai
 alone. **Turn off** cancels future checks and removes the summary. An inspection already
 reading a folder may finish, but its result cannot turn checks back on.
 
+## Verify what a release contains
+
+Open **Details** on an episode or **Media info** on a movie to compare its recorded
+release with the streams in the file. **Release mismatch** lists differences
+in resolution, video codec, SDR or HDR, audio codec and audio language.
+Unknown tags stay unclassified. A cropped film can match its advertised
+resolution. A cover image is not counted as a video track.
+
+For an automatic check, select **Verify recent imports** when you save the daily
+check. Each run inspects up to 20 of the most recently filed videos per library
+root, counting a shared episode file once. **Last check** lists mismatches by
+title. An unavailable probe or an unreadable video counts separately.
+**Needs attention** includes confirmed differences in the library issue count.
+Open the title for a fresh reading. No check changes a file, starts a download
+or changes the release ranking.
+
+The container includes ffprobe and prlimit. Other installations need both
+under `/usr/bin`. Fusenet pipes at most 32 MiB of each file to ffprobe and
+stops the process after ten seconds. The sample cannot verify playback,
+Dolby Atmos or the exact HDR format. A file with headers at the end may
+return no stream information.
+
 ## Review a repair
 
 1. Choose **Preview folder** beside the finding. Only that folder opens. Check the title and the paths in the fresh [Import preview](library-and-automation.md#bring-in-existing-files).
