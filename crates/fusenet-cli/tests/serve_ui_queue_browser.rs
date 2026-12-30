@@ -1804,3 +1804,60 @@ async fn a_queue_link_opens_the_right_details_and_keeps_the_current_job_in_the_a
         .await;
     browser.assert_clean("queue fragment").await;
 }
+
+#[tokio::test]
+async fn pause_until_previews_the_device_day_and_sets_the_matching_deadline() {
+    let Some(browser) = Browser::start(344, 740, "dark").await else {
+        return;
+    };
+    let stack = stack("pause-device", true, "").await;
+    open_queue(&browser, &stack, "").await;
+    browser.click(".pause details > summary").await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#pause-at')?.type || ''")
+            .await,
+        "time"
+    );
+    let expected = browser.eval(r"(() => {
+        const next = new Date();
+        next.setHours(next.getHours() + 4, 15, 0, 0);
+        const box = document.querySelector('#pause-at');
+        box.value = [next.getHours(),next.getMinutes()].map(n => String(n).padStart(2,'0')).join(':');
+        box.dispatchEvent(new Event('input', {bubbles:true}));
+        return Math.floor(next.getTime()/1000);
+    })()").await;
+    assert_eq!(
+        browser
+            .eval("!!document.querySelector('#pause-when')?.textContent.trim()")
+            .await,
+        true
+    );
+    for face in FACES {
+        browser.face(face).await;
+        for w in [320, 344, 768, 854] {
+            browser
+                .call(json!({"cmd":"viewport","width":w,"height":740,"mobile":true}))
+                .await;
+            let fits = browser.eval("(() => { const box = document.querySelector('.pause .menu-items').getBoundingClientRect(); return box.left >= 0 && box.right <= innerWidth && box.bottom <= innerHeight; })()").await;
+            assert_eq!(fits, true, "{face} at {w}");
+        }
+    }
+    browser.click(".pause-custom button").await;
+    browser
+        .wait_for(
+            "document.querySelector('.state--paused')?.textContent.includes('left')",
+            15,
+        )
+        .await;
+    let db = rusqlite::Connection::open(stack.serve.data_dir().join("fusenet.db")).unwrap();
+    let deadline: i64 = db
+        .query_row(
+            "SELECT CAST(value AS INTEGER) FROM meta WHERE key='pause_until'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(expected, deadline);
+    browser.assert_clean("pause until").await;
+}
