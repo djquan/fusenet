@@ -96,7 +96,7 @@ impl Store {
             let table = if was.movies { "movie" } else { "episode" };
             let mut update = conn.prepare(&format!(
                 "UPDATE {table} SET file=?2, file_size=?3, file_quality=?4, file_revision=1, \
-                 file_first=NULL, file_release=NULL, file_at=NULL, replace_asked=NULL, file_placed=0 \
+                 file_first=NULL, file_release=NULL, file_at=NULL, replace_asked=NULL, subtitles=NULL, file_placed=0 \
                  WHERE id=?1"
             ))?;
             let mut count = 0;

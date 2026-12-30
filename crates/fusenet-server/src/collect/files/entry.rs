@@ -114,3 +114,51 @@ impl<'a> Entry<'a> {
         })
     }
 }
+
+/// A filesystem without unnamed writable files cannot safely do this handoff.
+#[cfg(target_os = "linux")]
+pub(crate) fn stage(
+    from: &Entry<'_>,
+    to: &Entry<'_>,
+    expected: &str,
+    size: u64,
+) -> io::Result<File> {
+    use rustix::fs::{OFlags, fstatvfs};
+    use std::io::Read;
+
+    let mut source = from.file()?;
+    if identity(&source.metadata()?) != expected {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let space = fstatvfs(&to.folder)?;
+    if space.f_bavail.saturating_mul(space.f_frsize) < size {
+        return Err(io::ErrorKind::StorageFull.into());
+    }
+    let mut file = File::from(openat(
+        &to.folder,
+        ".",
+        OFlags::TMPFILE | OFlags::WRONLY | OFlags::CLOEXEC,
+        Mode::from_raw_mode(0o666),
+    )?);
+    let count = io::copy(&mut source.by_ref().take(size.saturating_add(1)), &mut file)?;
+    if count != size || identity(&source.metadata()?) != expected {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    file.sync_all()?;
+    Ok(file)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn publish_copy(file: &File, to: &Entry<'_>) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    // Only follow our own held descriptor. linkat refuses an existing name.
+    let name = format!("/proc/self/fd/{}", file.as_raw_fd());
+    linkat(
+        rustix::fs::CWD,
+        name,
+        &to.folder,
+        to.name,
+        AtFlags::SYMLINK_FOLLOW,
+    )?;
+    Ok(())
+}

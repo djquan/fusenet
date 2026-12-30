@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 
 use fusenet_tv::upgrade::{Held, Picture, Wish};
 
-use super::files::{Seen, Video, look, place};
+use super::files::{Seen, VIDEO_EXTENSIONS, Video, look, place_with_copy};
 use super::step::{Reach, Stopped};
 use crate::domain::Timestamp;
 use crate::store::{GaveWay, Placing, Store};
@@ -125,20 +125,40 @@ fn away(folder: &Path) -> io::Error {
 /// the import: nothing is placed that no row names.
 pub type Claim<'a> = dyn Fn(&Placing) -> io::Result<()> + 'a;
 
-/// Whether the file that `placing` names is in `library`, put there by an earlier run of the import of a
-/// job that has the `videos` left. A move that a crash cut short is finished.
-pub fn finish(library: &Path, placing: &Placing, videos: &[Video]) -> io::Result<bool> {
+/// A published video and the identity of a copy if it crossed disks.
+pub(crate) struct Placed {
+    pub claim: Placing,
+    pub copied: Option<String>,
+}
+
+/// Finish a previously claimed move. Where the source still exists, verify
+/// both the original identity and the bytes before letting subtitles follow.
+pub(crate) fn finish(
+    library: &Path,
+    storage: &Path,
+    placing: &Placing,
+    videos: &[Video],
+) -> io::Result<Option<Placed>> {
     let to = library.join(&placing.path);
-    let there = look(&to)? == Seen::File(placing.size);
-    let left = videos.iter().find(|video| video.size == placing.size);
-    match left.filter(|_| there) {
-        Some(video) => match place(&video.path, &to, video.size) {
-            Ok(()) => Ok(true),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
-            Err(error) => Err(error),
-        },
-        None => Ok(there && left.is_none()),
+    if look(&to)? != Seen::File(placing.size) {
+        return Ok(None);
     }
+    let mut copied = None;
+    if let Some(video) = videos.iter().find(|video| video.size == placing.size) {
+        let known = placing
+            .subtitles
+            .as_ref()
+            .is_some_and(|s| s.matches_source(storage, &video.path));
+        match place_with_copy(&video.path, &to, video.size) {
+            Ok(stamp) => copied = stamp.filter(|_| known),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(None),
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(Some(Placed {
+        claim: placing.clone(),
+        copied,
+    }))
 }
 
 /// The files below `library` that gave way and have not left yet: no new one is put at their names,
@@ -175,30 +195,44 @@ pub fn without_mark(name: &str) -> &str {
         .map_or(name, |(name, _)| name)
 }
 
+/// Two versions with different video extensions would share a subtitle path.
+pub(crate) fn reserved(path: &Path, taken: &BTreeSet<PathBuf>) -> bool {
+    VIDEO_EXTENSIONS
+        .iter()
+        .any(|ext| taken.contains(&path.with_extension(ext)))
+}
+
 /// Puts `video` in `library` at the first name `name` gives, by its number from 1, that is not one
 /// of `taken` and that nothing has, whatever its bytes, and says which. The name is claimed first.
-/// `None` when each of [`NAMES_TRIED`] is taken.
-pub fn place_beside(
+/// Returns that name and the identity of a cross-disk copy, or `None`
+/// when each of [`NAMES_TRIED`] is taken.
+pub(crate) fn place_beside(
     video: &Video,
     library: &Path,
     taken: &BTreeSet<PathBuf>,
     name: impl Fn(u32) -> PathBuf,
     claim: &Claim<'_>,
-) -> io::Result<Option<PathBuf>> {
+) -> io::Result<Option<Placed>> {
     for copy in 1..=NAMES_TRIED {
         let path = name(copy);
         let to = library.join(&path);
-        if taken.contains(&path) || look(&to)? != Seen::Nothing {
+        if reserved(&path, taken) || look(&to)? != Seen::Nothing {
             continue;
         }
         let placing = Placing {
             path,
             size: video.size,
+            subtitles: video.subtitles.clone(),
         };
         claim(&placing)?;
         crash_point!("after_library_claim");
-        match place(&video.path, &to, video.size) {
-            Ok(()) => return Ok(Some(placing.path)),
+        match place_with_copy(&video.path, &to, video.size) {
+            Ok(copied) => {
+                return Ok(Some(Placed {
+                    claim: placing,
+                    copied,
+                }));
+            }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error),
         }

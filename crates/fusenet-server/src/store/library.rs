@@ -133,6 +133,9 @@ pub struct Placing {
     pub path: PathBuf,
     /// The size of the video in bytes.
     pub size: u64,
+    /// Only the subtitle names and identities observed before this move.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitles: Option<crate::collect::files::Incoming>,
 }
 
 /// What a library is of.

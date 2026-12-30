@@ -55,6 +55,7 @@ fn candidates(folder: &Path) -> io::Result<Vec<Candidate>> {
                 path: path.to_owned(),
                 size: video.size,
                 identity: identity(&meta),
+                subtitles: video.subtitles,
             });
             if candidates.len() == MAX_CANDIDATES {
                 break;
@@ -399,8 +400,37 @@ async fn commit(app: &AppState, plan: Plan, resume: bool) -> Result<Option<Targe
         Ok(true) => {
             plan.library.note(store).await?;
             let now = app.indexers().clock().now();
+            let subtitles = if let Some(incoming) = plan.chosen().subtitles.clone() {
+                let storage = plan.from.storage.clone();
+                let claim = plan.claim.clone();
+                tokio::task::spawn_blocking(move || {
+                    incoming.transfer(
+                        &storage,
+                        &claim.root,
+                        Path::new(&claim.path),
+                        claim.copied.as_deref(),
+                    )
+                })
+                .await
+                .map_err(io::Error::other)?
+            } else {
+                None
+            };
+            let left = plan
+                .chosen()
+                .subtitle_count()
+                .saturating_sub(subtitles.as_ref().map_or(0, |s| s.count()));
+            if left > 0 {
+                tracing::warn!(%job, left, "some subtitles could not be filed with the selected video");
+            }
             if store
-                .finish_import(plan.from.clone(), plan.to.clone(), plan.claim.clone(), now)
+                .finish_import(
+                    plan.from.clone(),
+                    plan.to.clone(),
+                    plan.claim.clone(),
+                    now,
+                    subtitles,
+                )
                 .await?
             {
                 let target = plan.to.clone();

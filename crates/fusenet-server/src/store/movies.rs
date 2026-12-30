@@ -492,7 +492,7 @@ impl Store {
             .read(|conn| {
                 let mut statement = conn.prepare(
                     "SELECT nzo_id, movie, title, quality, tries, next_try, revision, grabbed, \
-                       placing, placing_size FROM movie_grab \
+                       placing, placing_size, placing_subtitles FROM movie_grab \
                      WHERE settled IS NULL ORDER BY grabbed, nzo_id",
                 )?;
                 let grabs = statement
@@ -512,6 +512,7 @@ impl Store {
                                 Some(path) => Some(Placing {
                                     path: PathBuf::from(path),
                                     size: size_at(row, 9)?,
+                                    subtitles: super::subtitles::read(row, 10)?,
                                 }),
                                 None => None,
                             },
@@ -532,8 +533,20 @@ impl Store {
         now: Timestamp,
         end: MovieEnd,
     ) -> Result<bool, StoreError> {
+        self.settle_movie_with_subtitles(nzo_id, now, end, None)
+            .await
+    }
+
+    pub(crate) async fn settle_movie_with_subtitles(
+        &self,
+        nzo_id: &NzoId,
+        now: Timestamp,
+        end: MovieEnd,
+        subtitles: Option<crate::collect::subtitles::Set>,
+    ) -> Result<bool, StoreError> {
         let nzo_id = nzo_id.clone();
-        self.sql(move |conn| settle(conn, &nzo_id, now, end)).await
+        self.sql(move |conn| settle(conn, &nzo_id, now, end, subtitles))
+            .await
     }
 
     /// Writes down that the import of the live grab of `nzo_id` is about to put its video at `placing`,
@@ -547,13 +560,14 @@ impl Store {
         self.sql(move |conn| {
             Ok(conn
                 .prepare(
-                    "UPDATE movie_grab SET placing = ?2, placing_size = ?3 \
+                    "UPDATE movie_grab SET placing = ?2, placing_size = ?3, placing_subtitles = ?4 \
                      WHERE nzo_id = ?1 AND settled IS NULL",
                 )?
                 .execute(params![
                     nzo_id.as_str(),
                     path_text(&placing.path)?,
-                    stored_size(placing.size)?
+                    stored_size(placing.size)?,
+                    super::subtitles::encode(placing.subtitles.as_ref())?
                 ])?
                 > 0)
         })
@@ -1203,6 +1217,7 @@ fn settle(
     nzo: &NzoId,
     now: Timestamp,
     end: MovieEnd,
+    subtitles: Option<crate::collect::subtitles::Set>,
 ) -> Result<bool, StoreError> {
     let live = conn
         .prepare(
@@ -1229,7 +1244,7 @@ fn settle(
         _ => None,
     };
     conn.prepare(
-        "UPDATE movie_grab SET settled = ?2, outcome = ?3, filing = ?4, placing = NULL, placing_size = NULL \
+        "UPDATE movie_grab SET settled = ?2, outcome = ?3, filing = ?4, placing = NULL, placing_size = NULL, placing_subtitles = NULL \
          WHERE nzo_id = ?1",
     )?
     .execute(params![
@@ -1264,7 +1279,7 @@ fn settle(
                 "UPDATE movie SET file_first = CASE WHEN file IS NULL THEN ?5 ELSE file_first END, \
                    file = ?2, file_size = ?3, file_quality = ?4, file_at = ?5, file_release = ?6, \
                    file_revision = (SELECT revision FROM movie_grab WHERE nzo_id = ?7), \
-                   file_placed = 1, \
+                   file_placed = 1, subtitles = ?8, \
                    replace_asked = NULL, gave_up = NULL WHERE id = ?1",
             )?
             .execute(params![
@@ -1275,6 +1290,7 @@ fn settle(
                 now.secs(),
                 of.release,
                 nzo.as_str(),
+                super::subtitles::encode(subtitles.as_ref())?,
             ])?;
             if let Some(old) = replaced {
                 gave_way(conn, &old, now, before)?;
@@ -1285,7 +1301,7 @@ fn settle(
             let (path, size, quality) = file_columns(&file)?;
             conn.prepare(
                 "UPDATE movie SET file = ?2, file_size = ?3, file_quality = ?4, file_at = ?5, \
-                   file_first = NULL, file_release = NULL, file_revision = 1, file_placed = 0, \
+                   file_first = NULL, file_release = NULL, file_revision = 1, subtitles = NULL, file_placed = 0, \
                    gave_up = NULL \
                  WHERE id = ?1",
             )?
@@ -1297,7 +1313,7 @@ fn settle(
             let size = size.map(stored_size).transpose()?;
             conn.prepare(
                 "UPDATE movie SET file_size = COALESCE(?2, file_size), file_release = NULL, \
-                   file_revision = 1, file_first = NULL, file_placed = 0, replace_asked = NULL \
+                   file_revision = 1, file_first = NULL, subtitles = NULL, file_placed = 0, replace_asked = NULL \
                  WHERE id = ?1",
             )?
             .execute(params![of.movie.get(), size])?;
@@ -1390,7 +1406,7 @@ fn ask_replace(
     if size.is_some() && size != had {
         conn.prepare(
             "UPDATE movie SET file_size = ?2, file_release = NULL, file_revision = 1, \
-               file_first = NULL, file_placed = 0 WHERE id = ?1",
+               file_first = NULL, subtitles = NULL, file_placed = 0 WHERE id = ?1",
         )?
         .execute(params![movie.get(), size])?;
     } else if let Some(release) = release.filter(|_| !asked) {
@@ -1549,7 +1565,7 @@ pub(super) fn follow_retry(conn: &Connection, old: &NzoId, new: &NzoId) -> Resul
     let new = [new.as_str()];
     conn.prepare(
         "UPDATE movie_grab SET settled = NULL, outcome = NULL, filing = NULL, tries = 0, next_try = NULL, \
-           placing = NULL, placing_size = NULL \
+           placing = NULL, placing_size = NULL, placing_subtitles = NULL \
          WHERE nzo_id = ?1",
     )?
     .execute(new)?;

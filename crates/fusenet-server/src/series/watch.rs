@@ -387,7 +387,7 @@ impl Watch {
         let settled = self
             .app
             .store()
-            .settle_series_grab(
+            .settle_series_with_subtitles(
                 &grab.nzo_id,
                 now,
                 Settlement {
@@ -397,6 +397,7 @@ impl Watch {
                     changed: imported.changed,
                     block: block.clone(),
                 },
+                imported.subtitles,
             )
             .await
             .reached("settle a grab")?;
