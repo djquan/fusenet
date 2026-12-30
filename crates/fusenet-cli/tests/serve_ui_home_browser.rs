@@ -664,7 +664,12 @@ async fn upcoming_groups_by_the_viewers_day_and_keeps_film_dates_whole() {
                days.length === new Set(seen).size && seen.join() === seen.toSorted().join();
     })()").await,true);
     browser.eval("window.previousWeek = document.getElementById('coming-week'); document.dispatchEvent(new Event('visibilitychange')); true").await;
-    browser.wait_for("!window.previousWeek.isConnected && !!document.querySelector('#coming-week h2 time')", 10).await;
+    browser
+        .wait_for(
+            "!window.previousWeek.isConnected && !!document.querySelector('#coming-week h2 time')",
+            10,
+        )
+        .await;
     for face in support::browser::FACES {
         browser.face(face).await;
         for width in [320, 344, 768, 855] {
