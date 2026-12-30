@@ -5628,3 +5628,39 @@ async fn pack_review_leaves_duplicates_unselected_and_skips_a_changed_source() {
     assert_eq!(w.count("series_block"), 1);
     assert!(w.get(&open).await.text().contains("Diversity Day"));
 }
+
+#[tokio::test]
+async fn pack_review_keeps_the_selection_across_both_fold_layouts() {
+    use crate::support::browser::Browser;
+    let Some(browser) = Browser::start(344, 780, "dark").await else {
+        return;
+    };
+    let (w, job, folder, _) = unmatched_files(
+        "pack-fold",
+        true,
+        vec![("01.mkv", 300_000), ("Episode 02.mp4", 250_000)],
+    )
+    .await;
+    let url = w.origin();
+    browser.sign_in(&url, &w.visit.session).await;
+    browser
+        .goto(&format!("{url}/system/recover?job={job}"))
+        .await;
+    import_screens(&browser).await;
+    browser.click("#season-pack button").await;
+    browser
+        .wait_for(
+            "document.querySelectorAll('#confirm-pack input[name=pick]').length === 2",
+            20,
+        )
+        .await;
+    browser.click("#confirm-pack input[name=pick]").await;
+    import_screens(&browser).await;
+    browser.click("#confirm-pack button").await;
+    browser
+        .wait_for("document.body.innerText.includes('Imported · 1')", 20)
+        .await;
+    assert!(folder.join("01.mkv").exists());
+    assert!(!folder.join("Episode 02.mp4").exists());
+    browser.assert_clean("pack review").await;
+}

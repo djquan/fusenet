@@ -6520,3 +6520,23 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
     grid-template-columns: 12rem minmax(0, 1fr);
   }
 }
+
+.pack-match {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+  align-items: center;
+  gap: var(--space-2);
+  padding-block: var(--space-2);
+  border-bottom: 1px solid var(--rule);
+  overflow-wrap: anywhere;
+}
+
+.pack-match select {
+  min-width: 0;
+  width: 100%;
+  text-overflow: ellipsis;
+}
+
+#season-pack {
+  margin-bottom: var(--space-4);
+}

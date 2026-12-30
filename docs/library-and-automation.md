@@ -165,7 +165,21 @@ If a watched download finishes but Fusenet cannot file it, open
 original title and at least one video recorded when the import failed. A
 download with no usable video still needs a different release.
 
-1. Choose the video by its name and size. For a pack, file one video at a time.
+For a season pack with several missing episodes, open **Review season pack**.
+Unique numbers such as `01.mkv`, `E02.mkv` and `Episode 03.mp4` suggest episodes
+from that season. Check each suggestion. Choose an episode for an ambiguous
+file or leave it on **Skip**. Each page offers up to 50 videos and the first
+50 available episodes. **Preview selected** shows the library and each
+destination. Uncheck any you want to leave behind, then choose **Import selected**.
+
+The results list imported and skipped items. A changed source or occupied
+destination can skip one move while the others succeed. Each move is confirmed
+separately on disk. After an interruption, a pending move can resume and you
+can review the remaining videos again.
+
+For one video or a different title, use the individual controls.
+
+1. Choose the video by its name and size.
 2. Choose a movie or numbered episode. Use **Find another title** to search
    your library by name or episode number, such as `S02E04`. A title that
    already has a file or another active download is unavailable.

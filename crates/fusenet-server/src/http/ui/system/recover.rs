@@ -1,4 +1,6 @@
-//! Turn a completed but unfiled download into one explicitly confirmed import.
+//! Turn a completed but unfiled download into explicitly confirmed imports.
+
+mod pack;
 
 use askama::Template;
 use axum::{
@@ -20,12 +22,16 @@ use crate::store::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Import,
+    PreviewPack,
+    ImportPack,
     Dismiss,
 }
 
 pub fn parse(path: &str) -> Option<Action> {
     match path {
         "/system/recover" => Some(Action::Import),
+        "/system/recover/preview-pack" => Some(Action::PreviewPack),
+        "/system/recover/import-pack" => Some(Action::ImportPack),
         "/system/recover/dismiss" => Some(Action::Dismiss),
         _ => None,
     }
@@ -36,6 +42,7 @@ struct Pick {
     release: String,
     videos: Vec<String>,
     selected: usize,
+    pack: Option<pack::Matches>,
     targets: Vec<(String, String)>,
     search: Option<String>,
     page: usize,
@@ -66,6 +73,9 @@ struct Jobs {
 
 enum View {
     Pick(Pick),
+    Review(pack::Review),
+    Result(pack::ResultPage),
+    Empty(NzoId),
     Preview(Preview),
     Jobs(Jobs),
     Pending(Pending),
@@ -198,7 +208,18 @@ async fn read(v: &Visit) -> Result<View, StoreError> {
         .await?;
     let more = targets.len() > PAGE;
     targets.truncate(PAGE);
+    let pack = if search.is_none() && page == 1 && video.is_none() {
+        let start = v
+            .params
+            .get("start")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        pack::matches(&from, &targets, start)
+    } else {
+        None
+    };
     Ok(View::Pick(Pick {
+        pack,
         job,
         release: display_release(&from.release),
         videos: from
@@ -224,6 +245,8 @@ pub async fn run(
         return answer(chrome, Ok(View::Changed(None)));
     };
     let result = match action {
+        Action::PreviewPack => return answer(chrome, pack::preview(v, job, fields).await),
+        Action::ImportPack => return answer(chrome, pack::apply(v, job, fields).await),
         Action::Dismiss => v
             .app
             .store()
