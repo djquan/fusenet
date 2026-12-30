@@ -456,3 +456,38 @@ async fn an_episode_number_limits_local_matches_to_series_too() {
     assert!(!html.contains("href=\"/movies/1\""));
     assert!(!html.contains("id=\"title-movies\""));
 }
+
+#[tokio::test]
+async fn the_coming_heading_includes_films_and_shows_beyond_the_home_preview() {
+    let world = World::start("combined-upcoming").await;
+    let show = world.add(4000, "any", "all").await;
+    let today = now() / DAY * DAY;
+    let db = world.db();
+    for n in 1..=12 {
+        db.execute(
+            "INSERT INTO movie (tmdb, title, year, status, folder, resolution, monitored, added, digital) \
+             VALUES (?1, ?2, 2024, 'Released', ?2, 'any', 1, 1, ?3)",
+            (n, format!("Release {n:02}"), today + DAY * 2),
+        ).unwrap();
+    }
+    db.execute(
+        "INSERT INTO movie (tmdb, title, year, status, folder, resolution, monitored, added, digital) \
+         VALUES (13, ?1, 2024, 'Released', 'last', 'any', 1, 1, ?2)",
+        (HOSTILE, today + DAY * 5),
+    ).unwrap();
+    let home = get(&world.stack, &world.visit, "/").await;
+    let coming = part(&home, "coming");
+    assert!(coming.contains("href=\"/upcoming\""));
+    assert_eq!(heading(coming), "Coming 14");
+    assert!(rows(coming).len() < 14);
+    let page = get(&world.stack, &world.visit, "/upcoming").await;
+    assert_nothing_inline(&page, "/upcoming");
+    assert!(page.contains(&format!("href=\"/series/{show}#episode-")));
+    assert_eq!(page.matches("class=\"home-row\"").count(), 14);
+    assert!(page.contains(HOSTILE_ESCAPED) && !page.contains("<img"));
+    assert!(page.find("Release 12").unwrap() < page.find("Severance").unwrap());
+    assert!(page.find("Severance").unwrap() < page.find(HOSTILE_ESCAPED).unwrap());
+    for path in ["/series/upcoming", "/movies/upcoming"] {
+        assert!(page.contains(&format!("href=\"{path}\"")));
+    }
+}
