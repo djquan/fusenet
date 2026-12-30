@@ -872,7 +872,6 @@
     detail.shouldSwap = false;
     lookAgain();
   });
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) lookAgain(); });
 
   // Add NZB: the files of the picker, and the files dropped anywhere on the page, go to the server
   // one request each, in order. The body of a request is the file, and the server answers one
@@ -1450,6 +1449,7 @@
   const FORMS = {
     clock: { timeStyle: 'short' },
     weekday: { weekday: 'long' },
+    heading: { weekday: 'long', month: 'short', day: 'numeric' },
     day: { month: 'short', day: 'numeric' },
     dayAndYear: { month: 'short', day: 'numeric', year: 'numeric' },
     date: { dateStyle: 'medium' },
@@ -1457,7 +1457,8 @@
     second: { dateStyle: 'medium', timeStyle: 'medium' },
   };
   let formatters = {};
-  const dated = (form, at) => (formatters[form] ??= new Intl.DateTimeFormat(undefined, FORMS[form])).format(at);
+  const formatter = form => formatters[form] ??= new Intl.DateTimeFormat(undefined, FORMS[form]);
+  const dated = (form, at) => formatter(form).format(at);
   const daysAhead = (at) => Math.round((new Date(at).setHours(12, 0, 0, 0) - new Date().setHours(12, 0, 0, 0)) / 864e5);
   const day = (at, timed) => {
     const ahead = daysAhead(at);
@@ -1473,7 +1474,7 @@
   // no time zone, so treating its ISO date as a UTC instant would move it.
   const weekZones = new WeakMap();
   function groupWeek(week) {
-    const heading = new Intl.DateTimeFormat(undefined, { weekday: 'long', month: 'short', day: 'numeric' });
+    const heading = formatter('heading');
     const zone = heading.resolvedOptions().timeZone;
     if (zone && zone === weekZones.get(week)) return;
     const groups = new Map();
@@ -1542,10 +1543,16 @@
   body.addEventListener('htmx:load', (event) => {
     if (event.target !== body) localize(event.target);
   });
-  setInterval(() => {
+  const refreshTimes = () => {
     formatters = {};
     localize(document);
-  }, 30000);
+  };
+  setInterval(refreshTimes, 30000);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    refreshTimes();
+    lookAgain();
+  });
 
   // A line of facts that a narrow page may cut has all of them in its title.
   const lines = '.release-facts, .release-lands, .result-job, .state-notes, .job .row-facts, .entry .row-facts';
