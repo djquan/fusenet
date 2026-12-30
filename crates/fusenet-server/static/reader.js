@@ -138,7 +138,18 @@
     let row, active, actions = [], frame = 0, settle = 0;
     let changed = false, moved = false;
     const visible = control => !control.closest('[hidden], details:not([open])');
-    const rows = () => [...list.querySelectorAll('[data-peek]')].filter(visible);
+    const neighbor = direction => {
+      if (list.id === 'queue') {
+        const step = direction === 1 ? 'nextElementSibling' : 'previousElementSibling';
+        for (let item = row[step]; item; item = item[step]) {
+          const candidate = item.querySelector('[data-peek]');
+          if (candidate && visible(candidate)) return candidate;
+        }
+        return null;
+      }
+      const all = [...list.querySelectorAll('[data-peek]')].filter(visible);
+      return all[all.indexOf(active) + direction];
+    };
     const reveal = () => {
       const box = active.getBoundingClientRect();
       const panel = pane.getBoundingClientRect();
@@ -181,8 +192,17 @@
     function update() {
       const data = describe(row, layout.dataset.view);
       if (heading.textContent !== data.title) heading.textContent = data.title;
-      facts.replaceChildren(...data.facts.flatMap(([label, value]) =>
-        [element('dt', label), element('dd', value)]));
+      // Keep the visible description stable on progress ticks.
+      let index = 0;
+      for (const pair of data.facts) {
+        for (const value of pair) {
+          const cell = facts.children[index];
+          if (!cell) facts.append(element(index % 2 ? 'dd' : 'dt', value));
+          else if (cell.textContent !== value) cell.textContent = value;
+          index++;
+        }
+      }
+      while (facts.childElementCount > index) facts.lastElementChild.remove();
       if (JSON.stringify(actions) === JSON.stringify(data.actions)) return;
       actions = data.actions;
       const focused = buttons.contains(document.activeElement) && document.activeElement.dataset.act;
@@ -204,19 +224,17 @@
       if (focused) buttons.querySelector('[data-act="' + focused + '"]')?.focus({ preventScroll: true });
     }
     const navigation = () => {
-      const all = rows();
-      const index = all.indexOf(active);
-      controls.previous.disabled = index <= 0;
-      controls.next.disabled = index < 0 || index + 1 === all.length;
+      controls.previous.disabled = !neighbor(-1);
+      controls.next.disabled = !neighbor(1);
     };
-    function select(candidate, focus) {
+    function select(candidate, focus, sameJob = false) {
       reset();
       active = candidate;
       row = active.closest('li, tr');
       row.setAttribute('data-reading', '');
       active.setAttribute('aria-expanded', 'true');
       active.setAttribute('aria-controls', 'reader');
-      content.scrollTop = 0;
+      if (!sameJob) content.scrollTop = 0;
       navigation();
       update();
       fit();
@@ -244,7 +262,7 @@
             return;
           }
           if (!next || !list.contains(next) || !visible(next)) return close(false);
-          select(next, false);
+          select(next, false, true);
         } else if (!visible(active)) close(false);
         else {
           if (changed) update();
@@ -257,8 +275,7 @@
       const step = event.target.dataset.step;
       if (step === 'close') return close();
       if (step) {
-        const options = rows();
-        const next = options[options.indexOf(active) + (step === 'next' ? 1 : -1)];
+        const next = neighbor(step === 'next' ? 1 : -1);
         if (next) select(next, false);
         return;
       }

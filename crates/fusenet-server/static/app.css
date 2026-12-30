@@ -2541,7 +2541,13 @@ a.chip {
   list-style: none;
 }
 
-.list-head > .pick {
+.job-pick {
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.list-head > .job-pick {
   margin-block: calc((var(--control) - 1.1rem) / 2);
 }
 
@@ -2619,7 +2625,7 @@ a.chip {
   --wire: var(--ink-soft);
   display: grid;
   --meter-columns: 8rem 8.5rem 5rem;
-  grid-template-columns: 1.5rem minmax(0, 1fr) var(--meter-columns) 9rem;
+  grid-template-columns: var(--pick-width, 1.5rem) minmax(0, 1fr) var(--meter-columns) 9rem;
   grid-template-areas: "pick id wire size rate actions";
   gap: var(--space-1) var(--space-4);
   align-items: baseline;
@@ -2632,7 +2638,7 @@ a.chip {
 @media (min-width: 90rem) {
   .job {
     --meter-columns: 14rem 10rem 7rem;
-    grid-template-columns: 1.5rem minmax(20rem, 1fr) var(--meter-columns) 9rem;
+    grid-template-columns: var(--pick-width, 1.5rem) minmax(20rem, 1fr) var(--meter-columns) 9rem;
   }
 }
 
@@ -2700,7 +2706,7 @@ a.chip {
   grid-area: actions;
 }
 
-.job > .pick {
+.job > .job-pick {
   grid-area: pick;
   align-self: start;
   margin-top: 0.15rem;
@@ -2878,7 +2884,7 @@ progress::-moz-progress-bar {
    put the numbers under the name, with the remaining width for the progress bar. */
 @media (47.5rem < width <= 72rem) {
   .job {
-    grid-template-columns: 1.5rem minmax(0, 1fr) auto auto auto;
+    grid-template-columns: 44px minmax(0, 1fr) auto auto auto;
     grid-template-areas:
       "pick id   id   id   actions"
       ".    wire size rate actions";
@@ -3055,10 +3061,6 @@ progress::-moz-progress-bar {
     contain-intrinsic-size: auto 5.47rem;
   }
 
-  .job > .pick {
-    margin: 0.05rem var(--space-3) 0 0;
-  }
-
   .job-id,
   .job-wire {
     display: contents;
@@ -3159,6 +3161,25 @@ progress::-moz-progress-bar {
   .job-wire b:not(:empty),
   .job-num--size {
     margin-right: var(--space-1);
+  }
+}
+
+/* The native check stays small. Its label takes the first column on a touch screen. */
+@media (width <= 72rem), (pointer: coarse) {
+  .job { --pick-width: 44px; }
+
+  .job-pick {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .job > .job-pick,
+  .list-head > .job-pick {
+    margin: 0;
+  }
+
+  .job > .job-pick {
+    align-self: center;
   }
 }
 
@@ -5868,7 +5889,7 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
     align-content: center;
   }
 
-  .list-head > :is(.count, .pick) {
+  .list-head > .count {
     min-height: 0;
     margin-block: 0;
   }

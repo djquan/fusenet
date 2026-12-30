@@ -160,7 +160,7 @@
 .browse-list[data-reader="side"] {
   & #queue .job {
     grid-template-areas: "pick id id" ". wire actions";
-    grid-template-columns: 1.5rem minmax(0, 1fr) auto;
+    grid-template-columns: auto minmax(0, 1fr) auto;
     gap: var(--space-1);
     align-items: center;
     padding-inline: var(--space-2);
@@ -175,7 +175,6 @@
   & .job .job-wire b { grid-area: auto; margin: 0; }
   & .job > .row-actions { margin: 0; }
   & .job .row-actions button { padding-inline: var(--space-2); }
-  & .job > .pick { margin-inline-end: var(--space-1); }
   & :is(.series-table, .cutoff-table, .releases),
   & :is(.series-table, .cutoff-table, .releases) > tbody {
     display: block;
