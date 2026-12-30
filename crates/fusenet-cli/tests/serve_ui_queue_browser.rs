@@ -1713,7 +1713,7 @@ async fn a_live_edit_holds_the_visible_job_when_a_row_above_stops_matching() {
             r"(() => {
         document.documentElement.style.overflowAnchor = 'none';
         window.middle = document.querySelector('#queue').children[24];
-        window.topOfJob = () => Math.round(middle.getBoundingClientRect().top);
+        window.topOfJob = () => middle.getBoundingClientRect().top;
         window.scrolled = false;
         addEventListener('scroll', () => { window.scrolled = true; }, {once:true});
         middle.scrollIntoView({ block:'center', behavior:'instant' });
@@ -1724,7 +1724,16 @@ async fn a_live_edit_holds_the_visible_job_when_a_row_above_stops_matching() {
     browser
         .wait_for("scrolled && topOfJob() > 0 && topOfJob() < innerHeight", 10)
         .await;
-    let before = browser.eval("topOfJob()").await;
+    // Chrome rounds the scroll offset to a CSS pixel. A fractional row
+    // height can put its top either side of that rounding boundary.
+    let before = browser.eval("topOfJob()").await.as_f64().unwrap();
+    let held = |now: serde_json::Value| {
+        let top = now.as_f64().unwrap();
+        assert!(
+            (top - before).abs() < 1.0,
+            "job moved from {before} to {top}"
+        );
+    };
     let id = &ids[18];
     stack
         .call(&format!("mode=queue&name=rename&value={id}&value2=Summer"))
@@ -1732,18 +1741,14 @@ async fn a_live_edit_holds_the_visible_job_when_a_row_above_stops_matching() {
     browser
         .wait_for(&format!("document.getElementById('job-{id}').hidden"), 15)
         .await;
-    assert_eq!(
-        browser.eval("topOfJob()").await,
-        before,
-        "filtered out above"
-    );
+    held(browser.eval("topOfJob()").await);
     stack
         .call(&format!("mode=queue&name=rename&value={id}&value2=Winter"))
         .await;
     browser
         .wait_for(&format!("!document.getElementById('job-{id}').hidden"), 15)
         .await;
-    assert_eq!(browser.eval("topOfJob()").await, before, "visible again");
+    held(browser.eval("topOfJob()").await);
 
     browser
         .eval(
@@ -1772,7 +1777,7 @@ async fn a_live_edit_holds_the_visible_job_when_a_row_above_stops_matching() {
             15,
         )
         .await;
-    assert_eq!(browser.eval("topOfJob()").await, before);
+    held(browser.eval("topOfJob()").await);
     assert_eq!(
         browser.eval("checkedRows.size < 24").await,
         true,

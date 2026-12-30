@@ -201,12 +201,15 @@
   // The browser scrolls by whole pixels, so a row comes back up to half a pixel off: the next change
   // makes up for it (`off`), or a list that grows by a job at a time creeps away.
   let off = 0;
+  const hiddenJobs = new Set();
+  let flushQueue = () => {};
   const hold = (moved = new Set()) => {
     if (seenAt <= 0) return () => {};
     const long = document.querySelector('#queue, #history');
-    const rows = long
-      ? [...long.children].filter((row) => !row.hidden)
-      : [...document.querySelectorAll('.home-list > li[id], [data-list] ~ * tr[id]')];
+    let rows;
+    if (!long) rows = document.querySelectorAll('.home-list > li[id], [data-list] ~ * tr[id]');
+    else if (long.id === 'queue' && !hiddenJobs.size) rows = long.children;
+    else rows = [...long.children].filter((row) => !row.hidden);
     // A list of hundreds is one column: the first row on the screen is found by halves.
     let at = 0;
     for (let end = long ? rows.length : 0; at < end;) {
@@ -215,15 +218,19 @@
       else at = half + 1;
     }
     const seen = [];
-    for (const row of rows.slice(at)) {
+    for (; at < rows.length; at++) {
+      const row = rows[at];
       const { top, bottom } = row.getBoundingClientRect();
       if (top >= window.innerHeight) break;
       if (bottom > 0 && !row.hidden && !moved.has(row.id)) seen.push([row.id, top - off]);
     }
     return () => {
+      // A replacement may leave the filter. Measure its neighbours only
+      // after applying the filter, even before the observer normally runs.
+      if (long?.id === 'queue') flushQueue();
       for (const [id, top] of seen) {
         const row = document.getElementById(id);
-        if (!row) continue;
+        if (!row || row.hidden) continue;
         const from = () => row.getBoundingClientRect().top - top;
         window.scrollBy({ top: from(), behavior: 'instant' });
         // More than that is the end of the page, which is no place to come back from.
@@ -1155,7 +1162,6 @@
         : `${shown} of ${total} jobs`;
       if (count.textContent !== text) count.textContent = text;
     };
-    const hidden = new Set();
     let mixed = false;
     let words = [];
     const reconcile = row => {
@@ -1164,9 +1170,9 @@
       const show = (!choice.dataset.look || row.classList.contains('job--' + choice.dataset.look)) &&
         (!filter.value || row.dataset.cat === filter.value) && words.every(word => name.includes(word));
       row.toggleAttribute('hidden', !show);
-      if (show) hidden.delete(id);
+      if (show) hiddenJobs.delete(id);
       else {
-        hidden.add(id);
+        hiddenJobs.add(id);
         picked.delete(id);
       }
       const box = row.querySelector('.pick');
@@ -1174,7 +1180,7 @@
       if (box && box.checked !== checked) box.checked = checked;
     };
     const summary = () => {
-      const shown = queueList.childElementCount - hidden.size;
+      const shown = queueList.childElementCount - hiddenJobs.size;
       report(shown);
       bar.toggleAttribute('hidden', picked.size === 0);
       body.classList.toggle('is-picking', picked.size > 0);
@@ -1189,7 +1195,7 @@
       const query = search.value.trim().toLowerCase();
       words = query ? query.split(/\s+/) : [];
       for (const button of choices) button.setAttribute('aria-pressed', button === choice);
-      hidden.clear();
+      hiddenJobs.clear();
       for (const row of queueList.children) reconcile(row);
       summary();
     };
@@ -1203,7 +1209,7 @@
     };
     // A move has the same node on both sides. A streamed replacement has
     // a new node but the same id, so transfer the selection before recounting.
-    new MutationObserver(changes => {
+    const updateRows = changes => {
       if (!picked.size && !words.length && !filter.value && !choice.dataset.state) return report(queueList.childElementCount);
       const removed = new Set();
       const added = new Set();
@@ -1214,14 +1220,20 @@
       for (const row of removed) {
         if (row.parentNode === queueList) continue;
         const id = idOf(row);
-        hidden.delete(id);
+        hiddenJobs.delete(id);
         if (!document.getElementById(row.id)) picked.delete(id);
       }
       for (const row of added) {
         if (row.parentNode === queueList) reconcile(row);
       }
       summary();
-    }).observe(queueList, { childList: true });
+    };
+    const observer = new MutationObserver(updateRows);
+    observer.observe(queueList, { childList: true });
+    flushQueue = () => {
+      const changes = observer.takeRecords();
+      if (changes.length) updateRows(changes);
+    };
     status.addEventListener('click', event => {
       const button = event.target.closest('[data-state]');
       if (!button) return;
@@ -1872,6 +1884,7 @@
   // the changed rows, not htmx setup or a snapshot of every input in the list.
   const editRows = (sent) => {
     const settle = hold();
+    const edited = [];
     let focus;
     for (const part of [...sent.children]) {
       if (part.matches('div[hx-swap-oob="beforeend:#queue"]')) {
@@ -1887,9 +1900,16 @@
         document.activeElement.blur();
       }
       part.removeAttribute('hx-swap-oob');
+      // Above the viewport, a placeholder can have a different height
+      // from the row. Measure the edited row at its real height once.
+      if (seenAt > 0) {
+        part.classList.add('job--promoted');
+        edited.push(part);
+      }
       old.replaceWith(part);
     }
     settle();
+    for (const row of edited) row.classList.remove('job--promoted');
     findKey(focus)?.focus({ preventScroll: true });
   };
   // Makes the list the one the server sent whole, whatever the page missed. A row that is the same
