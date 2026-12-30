@@ -1726,8 +1726,18 @@ async fn a_live_edit_holds_the_visible_job_when_a_row_above_stops_matching() {
         .await;
     // Chrome rounds the scroll offset to a CSS pixel. A fractional row
     // height can put its top either side of that rounding boundary.
-    let before = browser.eval("topOfJob()").await.as_f64().unwrap();
-    let held = |now: serde_json::Value| {
+    // The first scroll can position the list using intrinsic sizes. Start
+    // measuring once Chrome has rendered the job and the rows above it.
+    let position = r"new Promise(done => requestAnimationFrame(() =>
+        requestAnimationFrame(() => done(topOfJob()))))";
+    browser
+        .wait_for(
+            "middle.querySelector('[data-peek]').checkVisibility({contentVisibilityAuto:true})",
+            10,
+        )
+        .await;
+    let before = browser.eval(position).await.as_f64().unwrap();
+    let held = |now: Value| {
         let top = now.as_f64().unwrap();
         assert!(
             (top - before).abs() < 1.0,
@@ -1741,14 +1751,14 @@ async fn a_live_edit_holds_the_visible_job_when_a_row_above_stops_matching() {
     browser
         .wait_for(&format!("document.getElementById('job-{id}').hidden"), 15)
         .await;
-    held(browser.eval("topOfJob()").await);
+    held(browser.eval(position).await);
     stack
         .call(&format!("mode=queue&name=rename&value={id}&value2=Winter"))
         .await;
     browser
         .wait_for(&format!("!document.getElementById('job-{id}').hidden"), 15)
         .await;
-    held(browser.eval("topOfJob()").await);
+    held(browser.eval(position).await);
 
     browser
         .eval(
@@ -1777,7 +1787,7 @@ async fn a_live_edit_holds_the_visible_job_when_a_row_above_stops_matching() {
             15,
         )
         .await;
-    held(browser.eval("topOfJob()").await);
+    held(browser.eval(position).await);
     assert_eq!(
         browser.eval("checkedRows.size < 24").await,
         true,
