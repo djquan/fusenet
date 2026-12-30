@@ -8,10 +8,13 @@
 <form method="post" action="{{ chrome.base }}/settings/downloads/schedule">
 <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
 <fieldset class="group"><legend>Time zone</legend>
-<label class="field" for="time_zone">Downloads, backups, library checks and notifications</label>
-<input type="text" id="time_zone" name="time_zone" value="{{ zone.name }}" list="zones" autocomplete="off" spellcheck="false" maxlength="64" required>
+<div class="fields fields--wide window">
+<label>Downloads, backups, library checks and notifications
+<input type="text" id="time_zone" name="time_zone" value="{{ plan.zone_name() }}" list="zones" autocomplete="off" spellcheck="false" maxlength="64" required{% if zone_error.is_some() %} aria-invalid="true" aria-describedby="zone-error"{% endif %}></label>
+<button type="button" id="device-zone" class="btn btn--quiet" hidden>Use device time zone</button>
+</div>
 <datalist id="zones">{% for name in zones %}<option value="{{ name }}"></option>{% endfor %}</datalist>
-{% if !zone.available() %}<p class="alert" role="alert">Time zone unavailable · Schedules on hold</p>{% endif %}
+{% if let Some(error) = zone_error %}<p id="zone-error" class="field-error" role="alert">{{ error }}</p>{% endif %}
 </fieldset>
 <fieldset class="group"><legend>Bandwidth</legend>
 {% for w in plan.windows %}

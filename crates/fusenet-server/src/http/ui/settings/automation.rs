@@ -20,7 +20,7 @@ use axum::{
 struct Page<'a> {
     chrome: &'a Chrome,
     plan: Plan,
-    zone: zone::Zone,
+    zone_error: Option<&'static str>,
     zones: Vec<String>,
     days: &'static [&'static str],
     providers: Vec<(String, String)>,
@@ -131,22 +131,24 @@ pub(super) async fn run(
     let engine = app.live().engine();
     let mut daily = engine.automation.lock().await;
     let busy = || reply::text(StatusCode::SERVICE_UNAVAILABLE, "Schedule unavailable");
+    let mut invalid_zone = false;
     let mut plan = if save {
         let Some(plan) = read(v, fields) else {
             return reply::text(StatusCode::BAD_REQUEST, "Invalid schedule");
         };
         let now = Timestamp::now();
         match plan.apply(app.store(), app.live(), now, true).await {
-            Ok(true) => app.dispatcher().wake(),
-            Ok(false) => {}
-            Err(crate::store::StoreError::Unrepresentable("time zone")) => {
-                return reply::text(StatusCode::BAD_REQUEST, "Unknown time zone");
+            Ok(changed) => {
+                if changed {
+                    app.dispatcher().wake();
+                }
+                daily.check(&plan, app, now, true).await;
+                engine.schedule_changed.notify_one();
+                app.library_check().changed.notify_one();
             }
+            Err(crate::store::StoreError::Unrepresentable("time zone")) => invalid_zone = true,
             Err(_) => return busy(),
         }
-        daily.check(&plan, app, now, true).await;
-        engine.schedule_changed.notify_one();
-        app.library_check().changed.notify_one();
         plan
     } else {
         let Ok(plan) = Plan::load(app.store()).await else {
@@ -158,7 +160,16 @@ pub(super) async fn run(
         return busy();
     };
     let warning = daily.warning();
-    let zone = engine.zone();
+    let (status, zone_error) = if invalid_zone {
+        (StatusCode::BAD_REQUEST, Some("Unknown time zone"))
+    } else if !engine.zone().available() {
+        (
+            StatusCode::OK,
+            Some("Time zone unavailable · Schedules on hold"),
+        )
+    } else {
+        (StatusCode::OK, None)
+    };
     drop(daily);
     let providers = v
         .snap
@@ -179,15 +190,15 @@ pub(super) async fn run(
             ..Window::default()
         });
     reply::html(
-        StatusCode::OK,
+        status,
         render(&Page {
             chrome,
             plan,
             days: &DAYS,
             providers,
-            saved: save,
+            saved: save && !invalid_zone,
             warning,
-            zone,
+            zone_error,
             zones: zone::choices().await,
             status: engine.policy().summary(),
             last_backup: last_backup.and_then(|bytes| String::from_utf8(bytes).ok()),

@@ -128,6 +128,10 @@ impl Policy {
 }
 
 impl Plan {
+    pub fn zone_name(&self) -> &str {
+        self.time_zone.as_deref().unwrap_or("UTC")
+    }
+
     pub fn replacements(&self) -> u8 {
         self.replacements.unwrap_or(4)
     }
@@ -221,11 +225,7 @@ impl Plan {
         now: Timestamp,
         save: bool,
     ) -> Result<bool, StoreError> {
-        let zone = live
-            .engine()
-            .zone()
-            .resolve(self.time_zone.as_deref().unwrap_or("UTC"))
-            .await;
+        let zone = live.engine().zone().resolve(self.zone_name()).await;
         if save && !zone.available() {
             return Err(StoreError::Unrepresentable("time zone"));
         }

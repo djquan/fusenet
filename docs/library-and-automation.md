@@ -282,7 +282,7 @@ The picker uses information in release names. An audio language or edition can o
 
 ## Schedule downloads and backups
 
-Open **Settings → Downloads → Schedules, quotas and backups**. Under **Time zone**, choose a region and city such as `America/Los_Angeles` and save. Fusenet keeps UTC until you change it. The choice applies to every bandwidth window, daily backup, [daily library check](library-health.md#schedule-a-daily-check) and [notification schedule](#delivery-times). Changing the zone keeps the hours you entered. A backup set for `08:00` now runs at 8 a.m. in the new zone.
+Open **Settings → Downloads → Schedules, quotas and backups**. Under **Time zone**, choose a region and city such as `America/Los_Angeles` or select **Use device time zone**. Select **Save** to apply it. Visiting from another device leaves the choice unchanged. Fusenet keeps UTC until you change it. The choice applies to every bandwidth window, daily backup, [daily library check](library-health.md#schedule-a-daily-check) and [notification schedule](#delivery-times). Changing the zone keeps the hours you entered. A backup set for `08:00` now runs at 8 a.m. in the new zone.
 
 Bandwidth windows and quiet hours follow the local clock, including both occurrences of a repeated hour. A daily backup, library check or digest uses the first occurrence of its time. If the clock skips that time, the first valid minute takes its place. For example, a digest set for `02:30` is due at `03:00` when the clock jumps from 2 to 3.
 

@@ -4350,6 +4350,15 @@ async fn a_fold_keeps_automation_forms_readable_and_shows_one_new_window_at_a_ti
             );
             browser.click("main details > summary").await;
             browser.wait_for("!!document.querySelector('input[name=rate1]') && document.querySelector('input[name=rate1]').getBoundingClientRect().width>0",10).await;
+            browser
+                .click("main form[action$='/schedule'] button[type=submit]")
+                .await;
+            browser
+                .wait_for("!!document.querySelector('main .alert--ok')", 15)
+                .await;
+            assert_eq!(browser.eval(chosen).await, json!("America/Los_Angeles"));
+            let saved = page(&stack, &visit, "/settings/notifications").await;
+            assert!(saved.contains("Delivery times · America/Los_Angeles"));
         }
         browser.assert_clean("automation layout").await;
     }
