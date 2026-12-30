@@ -88,6 +88,7 @@ fn a_sample_and_an_empty_video_are_none_and_a_file_of_the_users_is_not_taken_for
         imported,
         Imported {
             end: None,
+            subtitles: None,
             folder_goes: true
         }
     );
@@ -147,6 +148,7 @@ fn only_a_file_of_the_size_and_bytes_that_were_claimed_is_the_imports_own() {
         plan.placing = Some(Placing {
             path: name.into(),
             size: 100,
+            subtitles: None,
         });
         if let Some(bytes) = &there {
             fs::write(plan.library.join(name), bytes).unwrap();
@@ -259,4 +261,40 @@ fn subtitles_take_the_movies_custom_name_and_leave_a_collision_untouched() {
         fs::read(plan.storage.join("disc.fra.SSA")).unwrap(),
         vec![7; 10]
     );
+}
+
+#[test]
+fn subtitles_follow_a_movie_copy_on_restart_only_when_both_videos_can_be_compared() {
+    for original_remains in [true, false] {
+        let dir = TempDir::new("movie-subtitle-copy");
+        let mut plan = plan(&dir, "Film (2019)");
+        let source = plan.storage.join("a.mkv");
+        let caption = source.with_extension("en.srt");
+        write(&source, 100);
+        fs::write(&caption, b"captions").unwrap();
+        let path = PathBuf::from("Film (2019)/Film (2019) [1080p BluRay].mkv");
+        let video = list_videos(&plan.storage).unwrap().videos.remove(0);
+        plan.placing = Some(Placing {
+            path: path.clone(),
+            size: video.size,
+            subtitles: video.subtitles,
+        });
+        let copied = plan.library.join(&path);
+        fs::create_dir_all(copied.parent().unwrap()).unwrap();
+        fs::copy(&source, &copied).unwrap();
+        if !original_remains {
+            fs::remove_file(&source).unwrap();
+        }
+        let imported = import(&plan).unwrap();
+        assert_eq!(brought(&imported).path, path);
+        assert_eq!(imported.subtitles.is_some(), original_remains);
+        let filed = copied.with_extension("en.srt");
+        if original_remains {
+            assert_eq!(fs::read(filed).unwrap(), b"captions");
+            assert!(!caption.exists());
+        } else {
+            assert_eq!(fs::read(caption).unwrap(), b"captions");
+            assert!(!filed.exists());
+        }
+    }
 }
