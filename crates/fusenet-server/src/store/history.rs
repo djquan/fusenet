@@ -71,6 +71,15 @@ pub struct HistoryPage {
 }
 
 impl HistoryQuery {
+    // The partial index omits both successful jobs and dismissed failures.
+    fn bulk_index(&self) -> &'static str {
+        if self.failure == Some(FailureFilter::Pending) {
+            "job_attention"
+        } else {
+            "job_finished"
+        }
+    }
+
     // Acknowledgements and replacement imports do not advance SABnzbd's
     // history counter. Counts involving them must use this transaction.
     fn cache<'a>(&self, kept: &'a Mutex<Kept>) -> Option<&'a Mutex<Kept>> {
@@ -379,7 +388,8 @@ pub(super) fn count(
     Kept::of(query.cache(kept), &tx, what, || {
         let mut counted = Counted::default();
         let mut statement = tx.prepare(&format!(
-            "SELECT id, finished FROM job INDEXED BY job_finished WHERE {conditions}{}",
+            "SELECT id, finished FROM job INDEXED BY {} WHERE {conditions}{}",
+            query.bulk_index(),
             taking.condition()
         ))?;
         let mut rows = statement.query(rusqlite::params_from_iter(args.iter()))?;
@@ -404,9 +414,10 @@ pub(super) fn counted(
     let mut now = Counted::default();
     let mut ids = Vec::new();
     let mut statement = conn.prepare(&format!(
-        "SELECT id, finished, nzo_id FROM job INDEXED BY job_finished \
+        "SELECT id, finished, nzo_id FROM job INDEXED BY {} \
          WHERE {conditions}{} AND finished <= ? \
          ORDER BY finished DESC, id DESC",
+        query.bulk_index(),
         taking.condition()
     ))?;
     let mut rows = statement.query(rusqlite::params_from_iter(args))?;
