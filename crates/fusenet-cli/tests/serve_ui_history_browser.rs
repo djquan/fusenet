@@ -1093,12 +1093,23 @@ async fn the_failure_menu_fits_the_cover_and_clears_with_its_checkbox() {
         .await;
     for face in FACES {
         browser.face(face).await;
-        for width in [320, 344, 768, 854] {
+        for width in [320, 344, 390, 768, 854] {
             browser
                 .call(json!({"cmd":"viewport","width":width,"height":740,"mobile":true}))
                 .await;
             browser.assert_on_screen(face).await;
             assert_eq!(browser.eval("(() => { const r = document.getElementById('history-cause').getBoundingClientRect(); return r.width >= 100 && r.left >= 0 && r.right <= innerWidth; })()").await,true,"{face} at {width}");
+            if width == 390 {
+                let rows = browser
+                    .eval(
+                        "new Set(['#history-cause', '#history-acts summary'].map(selector => {
+                            const r = document.querySelector(selector).getBoundingClientRect();
+                            return Math.round(r.top + r.height / 2);
+                        })).size",
+                    )
+                    .await;
+                assert_eq!(rows, 1, "Failure and More should share a row for {face}");
+            }
         }
     }
     browser.click("#history-failed").await;
