@@ -277,3 +277,17 @@ async fn the_folder_of_a_file_that_is_still_open_goes_once_it_is_closed() {
     assert!(!folder.exists());
     assert_eq!(rig.rows(), 0);
 }
+
+#[tokio::test]
+async fn malformed_subtitles_do_not_block_the_retirement_queue_or_claim_a_file() {
+    let rig = Rig::new("replaced-subtitle-data");
+    let subtitle = rig.old().with_extension("en.srt");
+    write(&subtitle, b"personal");
+    rig.sql()
+        .execute("UPDATE replaced_file SET subtitles='{' WHERE id=1", [])
+        .unwrap();
+    assert_eq!(rig.store.replaced_files().await.unwrap().len(), 1);
+    assert!(rig.retire(100).await.is_empty());
+    assert_eq!(fs::read(rig.kept()).unwrap(), OLD);
+    assert_eq!(fs::read(subtitle).unwrap(), b"personal");
+}

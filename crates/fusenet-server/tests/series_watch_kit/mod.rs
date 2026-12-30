@@ -581,6 +581,7 @@ impl World {
         let placing = Placing {
             path: PathBuf::from(path),
             size: size as u64,
+            subtitles: None,
         };
         assert!(
             self.store

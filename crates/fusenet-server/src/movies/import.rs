@@ -19,7 +19,9 @@ use crate::collect::files::{
     MAX_NAME_BYTES, Seen, Video, cut, is_folder, list_videos, look, make_sure_of, named_quality,
     video_extension,
 };
-use crate::collect::stand::{Claim, Has, Stand, copy_mark, finish, place_beside, without_mark};
+use crate::collect::stand::{
+    Claim, Has, Placed, Stand, copy_mark, finish, place_beside, without_mark,
+};
 use crate::store::{MovieEnd, MovieFile, Placing};
 
 /// What an import is asked to do.
@@ -50,6 +52,7 @@ pub(super) struct Plan {
 pub(super) struct Imported {
     /// How the grab ends. `None` when the job brought no video.
     pub end: Option<MovieEnd>,
+    pub subtitles: Option<crate::collect::subtitles::Set>,
     /// Whether the job's folder goes once the grab is settled: it was looked at whole, and holds
     /// no other video.
     pub folder_goes: bool,
@@ -100,7 +103,13 @@ pub(super) fn import(plan: &Plan, claim: &Claim<'_>) -> Result<Imported, ImportE
         }
         _ => return Err(ImportError::Library(plan.library.clone())),
     }
-    let ends = |end, folder_goes| Ok(Imported { end, folder_goes });
+    let ends = |end, folder_goes| {
+        Ok(Imported {
+            end,
+            folder_goes,
+            subtitles: None,
+        })
+    };
     let mut gives_way = match Stand::of(plan.has.as_ref(), &plan.library, plan.is_picked)
         .map_err(io_error("cannot use the library", &plan.library))?
     {
@@ -121,8 +130,8 @@ pub(super) fn import(plan: &Plan, claim: &Claim<'_>) -> Result<Imported, ImportE
         Some(_) => Ok(None),
         None => adopt(plan, &folder).map_err(io_error("cannot read the folder", &dir)),
     };
-    let file = match finished(plan, &listing.videos)? {
-        Some(file) => file,
+    let Placed { claim, copied } = match finished(plan, &listing.videos)? {
+        Some(placed) => placed,
         None => {
             let videos = listing.videos.iter().filter(|video| video.size > 0);
             let largest =
@@ -130,6 +139,17 @@ pub(super) fn import(plan: &Plan, claim: &Claim<'_>) -> Result<Imported, ImportE
             let Some(video) = largest else {
                 return ends(found()?.map(MovieEnd::Found), listing.complete);
             };
+            // A retry must not adopt a replacement subtitle that arrived
+            // after the original claim. Legacy claims have no such authority.
+            let mut selected = video.clone();
+            if let Some(previous) = &plan.placing {
+                selected.subtitles = previous
+                    .subtitles
+                    .as_ref()
+                    .filter(|s| s.matches_source(&plan.storage, &video.path))
+                    .cloned();
+            }
+            let video = &selected;
             let first = plan.library.join(target(plan, &folder, video, 1));
             let in_the_way = look(&first).map_err(io_error("cannot read the library", &first))?;
             if in_the_way != Seen::Nothing
@@ -143,8 +163,13 @@ pub(super) fn import(plan: &Plan, claim: &Claim<'_>) -> Result<Imported, ImportE
             let name = |copy| target(plan, &folder, video, copy);
             let placed = place_beside(video, &plan.library, &plan.taken, name, claim)
                 .map_err(io_error("cannot move into the library", &dir))?;
-            filed(plan, placed.ok_or(ImportError::Names(dir))?, video.size)
+            placed.ok_or(ImportError::Names(dir))?
         }
+    };
+    let file = MovieFile {
+        path: claim.path,
+        size: claim.size,
+        quality: plan.quality,
     };
     if let Some(old) = &mut gives_way {
         let path = plan.library.join(&file.path);
@@ -152,33 +177,28 @@ pub(super) fn import(plan: &Plan, claim: &Claim<'_>) -> Result<Imported, ImportE
         crate::collect::replaced::identify(old, &file.path, file.size);
     }
     let gone = |video: &Video| matches!(look(&video.path), Ok(Seen::Nothing));
-    ends(
-        Some(MovieEnd::Filed {
+    let subtitles = claim
+        .subtitles
+        .and_then(|s| s.transfer(&plan.storage, &plan.library, &file.path, copied.as_deref()));
+    Ok(Imported {
+        end: Some(MovieEnd::Filed {
             file,
             replaced: gives_way,
         }),
-        listing.complete && listing.videos.iter().all(gone),
-    )
+        folder_goes: listing.complete && listing.videos.iter().all(gone),
+        subtitles,
+    })
 }
 
 /// The file an earlier run of this import put in the library, by what the grab's row says of it.
-fn finished(plan: &Plan, videos: &[Video]) -> Result<Option<MovieFile>, ImportError> {
+fn finished(plan: &Plan, videos: &[Video]) -> Result<Option<Placed>, ImportError> {
     let Some(placing) = &plan.placing else {
         return Ok(None);
     };
-    let is_ours = finish(&plan.library, placing, videos).map_err(io_error(
+    finish(&plan.library, &plan.storage, placing, videos).map_err(io_error(
         "cannot read the library",
         &plan.library.join(&placing.path),
-    ))?;
-    Ok(is_ours.then(|| filed(plan, placing.path.clone(), placing.size)))
-}
-
-fn filed(plan: &Plan, path: PathBuf, size: u64) -> MovieFile {
-    MovieFile {
-        path,
-        size,
-        quality: plan.quality,
-    }
+    ))
 }
 
 /// The file that is in the movie's folder under a name this module gives, the largest that is not

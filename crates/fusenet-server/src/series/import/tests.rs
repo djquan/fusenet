@@ -165,6 +165,7 @@ fn video(path: &str, size: u64) -> Video {
         path: PathBuf::from(path),
         size,
         extension: "mkv",
+        subtitles: None,
     }
 }
 
@@ -525,6 +526,7 @@ fn an_import_that_stopped_after_the_copy_and_before_the_removal_is_finished_by_t
     plan.placing = vec![Placing {
         path: episode_path(1, "Title 1"),
         size: 3,
+        subtitles: None,
     }];
     write(&plan.storage.join("Show.S01E01.mkv"), b"one");
     write(&plan.library.join(episode_path(1, "Title 1")), b"one");
@@ -956,6 +958,7 @@ fn a_custom_claim_is_recovered_after_the_format_changes_and_copying_stopped_half
     plan.placing = vec![Placing {
         path: path.clone(),
         size: 3,
+        subtitles: None,
     }];
     write(&plan.library.join(&path), b"one");
     write(&plan.storage.join("Show.S01E01E02.mkv"), b"one");
@@ -1003,5 +1006,170 @@ fn custom_episode_names_cannot_follow_a_link_in_the_show_or_season_directory() {
         write(&plan.storage.join("Show.S01E01.mkv"), b"one");
         assert!(import(&plan).is_err());
         assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn subtitles_follow_their_own_episode_and_their_tags_survive_a_rename() {
+    let tmp = TempDir::new("episode-subtitles");
+    let mut plan = plan(&tmp, parts()[..2].to_vec());
+    plan.storage = plan.library.join(".fusenet/pack");
+    let files = [
+        ("Show.S01E01.mkv", "one"),
+        ("Show.S01E01.srt", "dialogue"),
+        ("Show.S01E01.en.forced.SRT", "signs"),
+        ("disc/Show.S01E02.mp4", "two"),
+        ("disc/Show.S01E02.pt-BR.sdh.ass", "captions"),
+        ("disc/Show.S01E02.fr.vtt", "français"),
+        ("Show.S01E01.trailer.srt", "trailer"),
+        ("Show.S01E02.srt", "other folder"),
+        ("Show.S01E01.nfo", "notes"),
+        ("Show.S01E01.ita.ass", "hard linked"),
+    ];
+    for (name, text) in files {
+        write(&plan.storage.join(name), text.as_bytes());
+    }
+    fs::hard_link(
+        plan.storage.join("Show.S01E01.ita.ass"),
+        tmp.path().join("link"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(
+        tmp.path().join("link"),
+        plan.storage.join("Show.S01E01.es.srt"),
+    )
+    .unwrap();
+    let one = plan.library.join(episode_path(1, "Title 1"));
+    let two = plan.library.join(episode_path(2, "Title 2"));
+    write(&two.with_extension("fr.vtt"), b"mine");
+    let result = import(&plan).unwrap();
+    assert_eq!(result.files.len(), 2);
+    for (to, index) in [
+        (one.with_extension("srt"), 1),
+        (one.with_extension("en.forced.SRT"), 2),
+        (two.with_extension("pt-BR.sdh.ass"), 4),
+    ] {
+        assert_eq!(fs::read_to_string(&to).unwrap(), files[index].1);
+        assert!(!plan.storage.join(files[index].0).exists());
+    }
+    assert!(!one.with_extension("es.srt").exists());
+    assert!(!one.with_extension("ita.ass").exists());
+    assert_eq!(fs::read(two.with_extension("fr.vtt")).unwrap(), b"mine");
+    crate::collect::files::remove_finished(&plan.storage).unwrap();
+    for (name, text) in &files[5..] {
+        assert_eq!(fs::read_to_string(plan.storage.join(name)).unwrap(), *text);
+    }
+    assert!(plan.storage.join("Show.S01E01.es.srt").is_symlink());
+}
+
+#[test]
+fn subtitles_with_two_possible_owners_stay_in_the_finished_folder() {
+    let tmp = TempDir::new("ambiguous-subtitles");
+    let mut plan = plan(&tmp, parts()[..1].to_vec());
+    plan.storage = plan.library.join(".fusenet/pack");
+    write(&plan.storage.join("Show.S01E01.mkv"), b"video one");
+    write(&plan.storage.join("Show.S01E01.mp4"), b"two");
+    write(&plan.storage.join("Show.S01E01.en.srt"), b"ambiguous");
+    let result = import(&plan).unwrap();
+    let owned = &result.files[0].1.path;
+    assert!(!plan.library.join(owned).with_extension("en.srt").exists());
+    assert_eq!(
+        fs::read(plan.storage.join("Show.S01E01.en.srt")).unwrap(),
+        b"ambiguous"
+    );
+}
+
+#[test]
+fn subtitles_resume_the_claimed_video_even_if_a_subtitle_changed_after_the_claim() {
+    let tmp = TempDir::new("subtitles-resume");
+    let mut plan = plan(&tmp, parts()[..1].to_vec());
+    let from = plan.storage.join("Show.S01E01.mkv");
+    write(&from, b"video");
+    write(&from.with_extension("en.srt"), b"captions");
+    write(&from.with_extension("el.srt"), b"first");
+    let mut claims = Vec::new();
+    let stopped = super::import(&plan, |rows| {
+        claims = rows.to_owned();
+        Err(ImportError::Settled)
+    });
+    assert!(matches!(stopped, Err(ImportError::Settled)));
+    let to = plan.library.join(&claims[0].path);
+    fs::create_dir_all(to.parent().unwrap()).unwrap();
+    fs::rename(&from, &to).unwrap();
+    fs::write(from.with_extension("el.srt"), b"later").unwrap();
+    plan.placing = claims;
+    let result = import(&plan).unwrap();
+    assert_eq!(result.files.len(), 1);
+    assert_eq!(fs::read(to.with_extension("en.srt")).unwrap(), b"captions");
+    assert!(!to.with_extension("el.srt").exists());
+    assert_eq!(fs::read(from.with_extension("el.srt")).unwrap(), b"later");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn subtitles_of_an_automatic_import_can_follow_a_video_across_disks() {
+    use std::os::unix::fs::MetadataExt;
+
+    let tmp = TempDir::new("subtitles-across-disks");
+    let mut plan = plan(&tmp, parts()[..1].to_vec());
+    let shm = Path::new("/dev/shm");
+    if !shm.is_dir() || fs::metadata(shm).unwrap().dev() == fs::metadata(tmp.path()).unwrap().dev()
+    {
+        eprintln!("SKIP: no second filesystem for subtitles");
+        return;
+    }
+    let source = shm.join(format!("fusenet-subtitles-{}", std::process::id()));
+    fs::create_dir(&source).unwrap();
+    plan.storage = source.clone();
+    write(&source.join("Show.S01E01.mkv"), b"video");
+    write(&source.join("Show.S01E01.en.srt"), b"captions");
+    let imported = import(&plan).unwrap();
+    let subtitle = plan
+        .library
+        .join(&imported.files[0].1.path)
+        .with_extension("en.srt");
+    let text = fs::read(&subtitle);
+    let left = fs::read_dir(&source).unwrap().count();
+    fs::remove_dir_all(&source).unwrap();
+    assert_eq!(text.unwrap(), b"captions");
+    assert_eq!(left, 0);
+}
+
+#[test]
+fn subtitles_do_not_mix_two_versions_under_one_stem() {
+    for captioned in [false, true] {
+        let tmp = TempDir::new("subtitles-two-versions");
+        let mut plan = plan(&tmp, parts()[..1].to_vec());
+        let old = episode_path(1, "Title 1");
+        write(&plan.library.join(&old), b"old video");
+        write(
+            &plan.library.join(old.with_extension("en.srt")),
+            b"old captions",
+        );
+        plan.parts[0].has = Some(Has {
+            path: old.clone(),
+            size: 9,
+            beaten: true,
+            replace: false,
+            placed: true,
+        });
+        plan.taken.insert(old.clone());
+        write(&plan.storage.join("Show.S01E01.mp4"), b"new video");
+        if captioned {
+            write(&plan.storage.join("Show.S01E01.en.srt"), b"new captions");
+        }
+        let imported = import(&plan).unwrap();
+        let new = &imported.files[0].1.path;
+        assert_ne!(old.file_stem(), new.file_stem());
+        assert_eq!(
+            fs::read(plan.library.join(old.with_extension("en.srt"))).unwrap(),
+            b"old captions"
+        );
+        let new_caption = plan.library.join(new.with_extension("en.srt"));
+        if captioned {
+            assert_eq!(fs::read(new_caption).unwrap(), b"new captions");
+        } else {
+            assert!(!new_caption.exists());
+        }
     }
 }

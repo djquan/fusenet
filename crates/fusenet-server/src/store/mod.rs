@@ -53,6 +53,7 @@ mod roots;
 mod series;
 mod session;
 mod stats;
+mod subtitles;
 mod target;
 #[cfg(test)]
 pub(crate) mod testing;

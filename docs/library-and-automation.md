@@ -2,7 +2,7 @@
 
 ## Upgrade an existing server
 
-This version uses database schema 41. After the upgrade, older unarchived failures can appear in **Needs attention** even if you already viewed History. On the first start with an older, populated database, the server saves a copy of the database and its settings under `backups/` in the data directory before it migrates. The startup log gives the backup path. Protect these copies because they can contain credentials. Use a real directory for `backups/`. If that path is a symlink, backups and upgrades stop before writing through it.
+This version uses database schema 42. After the upgrade, older unarchived failures can appear in **Needs attention** even if you already viewed History. On the first start with an older, populated database, the server saves a copy of the database and its settings under `backups/` in the data directory before it migrates. The startup log gives the backup path. Protect these copies because they can contain credentials. Use a real directory for `backups/`. If that path is a symlink, backups and upgrades stop before writing through it.
 
 **Upgrades from a schema before 41 skip pending notifications.** This includes
 events still waiting to be grouped. Earlier versions did not record who was
@@ -172,6 +172,8 @@ same job. **Newer** and **Older** move within the current page. **Close**
 returns focus to the job. Several entries opened on a desktop stay inline.
 
 ## File a completed download by hand
+
+[Matching subtitles](subtitles.md) follow the video when you confirm the import.
 
 If a watched download finishes but Fusenet cannot file it, open
 **System → Needs attention → Import manually**. With several downloads, open

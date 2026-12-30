@@ -1,50 +1,26 @@
 //! Across disks, a partial copy must never have a name. Keep the original
 //! until both the published copy and the catalogue entry are durable.
 
-use std::fs::File;
-use std::io::{self, Read};
-use std::os::fd::AsRawFd;
+use std::io;
 
-use rustix::fs::{AtFlags, CWD, Mode, OFlags, fstatvfs, linkat, openat, unlinkat};
+use crate::collect::files::entry::{publish_copy, stage};
+use rustix::fs::{AtFlags, unlinkat};
 
 use super::{Plan, Store, StoreError, identity};
-
-/// A filesystem without unnamed writable files cannot safely do this handoff.
-fn stage(plan: &Plan) -> io::Result<File> {
-    if !plan.check()? {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    let video = plan.chosen();
-    let mut source = plan.source()?.file()?;
-    if identity(&source.metadata()?) != video.identity {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    let to = plan.destination(false)?;
-    let space = fstatvfs(&to.folder)?;
-    if space.f_bavail.saturating_mul(space.f_frsize) < video.size {
-        return Err(io::ErrorKind::StorageFull.into());
-    }
-    let mut file = File::from(openat(
-        &to.folder,
-        ".",
-        OFlags::TMPFILE | OFlags::WRONLY | OFlags::CLOEXEC,
-        Mode::from_raw_mode(0o666),
-    )?);
-    let count = io::copy(
-        &mut source.by_ref().take(video.size.saturating_add(1)),
-        &mut file,
-    )?;
-    if count != video.size || identity(&source.metadata()?) != video.identity {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    file.sync_all()?;
-    Ok(file)
-}
 
 pub(super) async fn run(store: &Store, plan: &mut Plan) -> Result<bool, StoreError> {
     let before = plan.clone();
     let (file, stamp) = tokio::task::spawn_blocking(move || -> io::Result<_> {
-        let file = stage(&before)?;
+        if !before.check()? {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let video = before.chosen();
+        let file = stage(
+            &before.source()?,
+            &before.destination(false)?,
+            &video.identity,
+            video.size,
+        )?;
         let stamp = identity(&file.metadata()?);
         Ok((file, stamp))
     })
@@ -71,9 +47,7 @@ pub(super) async fn run(store: &Store, plan: &mut Plan) -> Result<bool, StoreErr
             return Ok(false);
         }
         let to = checked.destination(false)?;
-        // Only follow our own held descriptor. linkat refuses an existing name.
-        let name = format!("/proc/self/fd/{}", file.as_raw_fd());
-        linkat(CWD, name, &to.folder, to.name, AtFlags::SYMLINK_FOLLOW)?;
+        publish_copy(&file, &to)?;
         crash_point!("after_manual_move");
         to.sync_folder()?;
         checked.published(&stamp)

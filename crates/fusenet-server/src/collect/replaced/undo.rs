@@ -142,9 +142,25 @@ pub(super) async fn resume(store: &Store, id: i64, now: Timestamp) -> Result<(),
 
 async fn restore(store: &Store, pair: Upgrade, now: Timestamp) -> Result<Option<i64>, StoreError> {
     let copy = pair.clone();
-    match off_thread(move || put_back(&copy)).await {
-        Ok(true) => {}
-        Ok(false) => {
+    let subtitles = match off_thread(move || {
+        if !put_back(&copy)? {
+            return Ok(None);
+        }
+        let root = &copy.old.library;
+        let restored = copy.subtitles.as_ref().and_then(|set| {
+            if !set.belongs_to(&copy.identity) {
+                return None;
+            }
+            let (_, retained) = kept(Path::new(""), &copy.old.path, copy.id)?;
+            let stamp = identity(&Entry::below(root, &copy.old.path).ok()?.info().ok()?);
+            set.transfer(root, &retained, root, &copy.old.path, &stamp)
+        });
+        Ok(Some(restored))
+    })
+    .await
+    {
+        Ok(Some(subtitles)) => subtitles,
+        Ok(None) => {
             store.cancel_undo(pair.id).await?;
             return Ok(None);
         }
@@ -153,10 +169,10 @@ async fn restore(store: &Store, pair: Upgrade, now: Timestamp) -> Result<Option<
             return Ok(None);
         }
         Err(error) => return Err(error.into()),
-    }
+    };
     let root = pair.old.library.clone();
     let folder = kept(Path::new(""), &pair.old.path, pair.id);
-    let restored = store.finish_undo(pair, now).await?;
+    let restored = store.finish_undo(pair, now, subtitles).await?;
     if restored.is_some()
         && let Some((folder, _)) = folder
     {

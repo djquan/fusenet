@@ -20,6 +20,7 @@ use std::path::{Component, Path, PathBuf};
 
 use super::files::{Seen, look, one_file, place};
 use super::step::{Reach, Stopped};
+use super::subtitles::Set;
 use super::{INCOMING, REPLACED};
 use crate::domain::{Said, Timestamp};
 use crate::store::{GaveWay, ReplacedFile, Stamps, Store};
@@ -47,7 +48,7 @@ pub(crate) fn identify(old: &mut GaveWay, new: &Path, size: u64) {
 #[derive(Debug, PartialEq, Eq)]
 enum Left {
     /// It is in `replaced/`, moved now or before.
-    Moved(String),
+    Moved(String, Option<Set>),
     /// It is not there, or not as it was recorded.
     NotOurs,
     /// The folder it was in is not there, as when its disk is not mounted.
@@ -91,9 +92,11 @@ async fn retire_locked(
         let done = match row.moved {
             None if row.named => Ok(true),
             None => match leaves(store, row.clone()).await? {
-                Ok(Left::Moved(identity)) => {
+                Ok(Left::Moved(identity, subtitles)) => {
                     crash_point!("after_replaced_move");
-                    let moved = store.replaced_file_moved(id, now, identity).await;
+                    let moved = store
+                        .replaced_file_moved(id, now, identity, subtitles)
+                        .await;
                     moved.reached("note that a file gave way")?;
                     Ok(false)
                 }
@@ -102,7 +105,11 @@ async fn retire_locked(
                 Err(error) => Err(("moved", error)),
             },
             Some(moved) if over(moved) => {
-                match off_thread(move || remove(&file, id, row.identity.as_deref())).await {
+                match off_thread(move || {
+                    remove(&file, id, row.identity.as_deref(), row.subtitles.as_ref())
+                })
+                .await
+                {
                     Ok(done) => {
                         crash_point!("after_replaced_removal");
                         Ok(done)
@@ -169,6 +176,16 @@ fn leave(row: &ReplacedFile, had: &[PathBuf]) -> io::Result<Left> {
         return Ok(Left::NotOurs);
     };
     let from = file.library.join(&file.path);
+    let moved_with_subtitles = |identity: String| {
+        let subtitles = row.subtitles.as_ref().and_then(|set| {
+            if !set.belongs_to(row.identity.as_deref()?) {
+                return None;
+            }
+            let path = to.strip_prefix(&file.library).ok()?;
+            set.transfer(&file.library, &file.path, &file.library, path, &identity)
+        });
+        Left::Moved(identity, subtitles)
+    };
     let recorded = || {
         let identity = undo::stamp(&to, file.size)?;
         if let Some(expected) = &row.identity
@@ -176,7 +193,7 @@ fn leave(row: &ReplacedFile, had: &[PathBuf]) -> io::Result<Left> {
         {
             return Ok(Left::NotOurs);
         }
-        Ok(Left::Moved(identity))
+        Ok(moved_with_subtitles(identity))
     };
     let moved = look(&to)? == Seen::File(file.size);
     match look(&from)? {
@@ -209,7 +226,7 @@ fn leave(row: &ReplacedFile, had: &[PathBuf]) -> io::Result<Left> {
     match result {
         Ok(()) if row.after_undo => recorded(),
         // A regular import may have copied across filesystems.
-        Ok(()) => Ok(Left::Moved(undo::stamp(&to, file.size)?)),
+        Ok(()) => Ok(moved_with_subtitles(undo::stamp(&to, file.size)?)),
         Err(error)
             if error.kind() == io::ErrorKind::AlreadyExists
                 || (row.after_undo && undo::conflict(&error)) =>
@@ -224,7 +241,12 @@ fn leave(row: &ReplacedFile, had: &[PathBuf]) -> io::Result<Left> {
 /// Removes the file that left the library, if it is as it was moved, and its folder once nothing is
 /// in it. What a person put there or changed stays. `false` while the folder of all of them is not
 /// there, as when its disk is not mounted, and while a player still has the file open.
-fn remove(file: &GaveWay, id: i64, identity: Option<&str>) -> io::Result<bool> {
+fn remove(
+    file: &GaveWay,
+    id: i64,
+    identity: Option<&str>,
+    subtitles: Option<&Set>,
+) -> io::Result<bool> {
     let Some((folder, kept)) = kept(&file.library, &file.path, id) else {
         return Ok(true);
     };
@@ -234,6 +256,12 @@ fn remove(file: &GaveWay, id: i64, identity: Option<&str>) -> io::Result<bool> {
     if look(&kept)? == Seen::File(file.size)
         && (identity.is_none() || identity == Some(&undo::stamp(&kept, file.size)?))
     {
+        if let Some(subtitles) = subtitles
+            && identity.is_some_and(|stamp| subtitles.belongs_to(stamp))
+            && let Ok(relative) = kept.strip_prefix(&file.library)
+        {
+            subtitles.expire(&file.library, relative)?;
+        }
         fs::remove_file(&kept)?;
     }
     match fs::remove_dir(&folder) {

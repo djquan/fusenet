@@ -26,6 +26,7 @@ pub mod replaced;
 pub(crate) mod scan;
 pub mod stand;
 pub mod step;
+pub(crate) mod subtitles;
 
 pub(crate) use library::Locations;
 pub use library::{INCOMING, Library, REPLACED, note_published};
