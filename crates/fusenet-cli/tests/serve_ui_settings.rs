@@ -4280,6 +4280,9 @@ async fn a_fold_keeps_automation_forms_readable_and_shows_one_new_window_at_a_ti
     let Some(browser) = Browser::start(346, 780, "dark").await else {
         return;
     };
+    browser
+        .call(json!({"cmd":"timeZone","value":"America/Los_Angeles"}))
+        .await;
     let (stack, visit) = signed_in("automation-fold", false, "").await;
     let base = format!("http://{}", stack.serve.addr);
     browser.sign_in(&base, &visit.session).await;
@@ -4313,6 +4316,31 @@ async fn a_fold_keeps_automation_forms_readable_and_shows_one_new_window_at_a_ti
             }
         }
         if wait.contains("rate0") {
+            let chosen = "document.querySelector('#time_zone').value";
+            assert_eq!(
+                browser.eval(chosen).await,
+                json!("UTC"),
+                "visiting leaves the shared clock alone"
+            );
+            assert_eq!(
+                browser
+                    .eval("!!document.querySelector('#device-zone:not([hidden]):enabled')")
+                    .await,
+                json!(true)
+            );
+            browser.click("#device-zone").await;
+            assert_eq!(browser.eval(chosen).await, json!("America/Los_Angeles"));
+            assert_eq!(
+                browser
+                    .eval("document.querySelector('#device-zone').disabled")
+                    .await,
+                json!(true)
+            );
+            let other = page(&stack, &visit, "/settings/notifications").await;
+            assert!(
+                other.contains("Delivery times · UTC"),
+                "the choice waits for Save"
+            );
             assert_eq!(
                 browser
                     .eval("document.querySelectorAll('main details').length")
@@ -4322,6 +4350,15 @@ async fn a_fold_keeps_automation_forms_readable_and_shows_one_new_window_at_a_ti
             );
             browser.click("main details > summary").await;
             browser.wait_for("!!document.querySelector('input[name=rate1]') && document.querySelector('input[name=rate1]').getBoundingClientRect().width>0",10).await;
+            browser
+                .click("main form[action$='/schedule'] button[type=submit]")
+                .await;
+            browser
+                .wait_for("!!document.querySelector('main .alert--ok')", 15)
+                .await;
+            assert_eq!(browser.eval(chosen).await, json!("America/Los_Angeles"));
+            let saved = page(&stack, &visit, "/settings/notifications").await;
+            assert!(saved.contains("Delivery times · America/Los_Angeles"));
         }
         browser.assert_clean("automation layout").await;
     }
@@ -4503,4 +4540,128 @@ async fn a_weekly_replacement_limit_is_bounded_and_saved_with_the_schedule() {
         );
     }
     assert_eq!(value(post(&stack, &visit, edit, &[]).await), "1");
+}
+
+#[tokio::test]
+async fn the_schedule_zone_reaches_deliveries_and_library_checks_and_survives_restart() {
+    let (mut stack, visit) = signed_in("schedule-zone", false, "").await;
+    let view = "/settings/downloads/automation";
+    let save = "/settings/downloads/schedule";
+    let initial = post(&stack, &visit, view, &[]).await.text();
+    assert_eq!(input_value(&initial, "time_zone"), "UTC");
+    let zone = "America/Los_Angeles";
+    let fields = [("period", "week"), ("time_zone", zone), ("backup", "00:00")];
+    let saved = post(&stack, &visit, save, &fields).await;
+    assert_eq!(saved.status, 200, "{}", saved.text());
+    assert_eq!(input_value(&saved.text(), "time_zone"), zone);
+    assert!(saved.text().contains("Last backup"));
+    for bad in [
+        "",
+        "Somewhere/Unknown",
+        "localtime",
+        "../etc/passwd",
+        "/etc/passwd",
+        "America/../Europe/London",
+        "America//New_York",
+        "right/Europe/London",
+    ] {
+        let reply = post(
+            &stack,
+            &visit,
+            save,
+            &[("period", "day"), ("time_zone", bad), ("keep", "17")],
+        )
+        .await;
+        assert_eq!(reply.status, 400, "{bad}");
+        assert_eq!(input_value(&reply.text(), "time_zone"), bad);
+        assert_eq!(
+            input_value(&reply.text(), "keep"),
+            "17",
+            "keep the unsaved draft"
+        );
+        assert!(reply.text().contains("Unknown time zone"));
+    }
+    assert!(stack.serve.stop().await.success());
+    stack.serve.restart().await;
+    let visit = Visit::another(&stack, "/settings/servers").await;
+    let plan = post(&stack, &visit, view, &[]).await.text();
+    assert_eq!(input_value(&plan, "time_zone"), zone);
+    assert_eq!(input_value(&plan, "keep"), "7");
+    assert!(plan.contains("Last backup"));
+    assert!(
+        page(&stack, &visit, "/settings/notifications")
+            .await
+            .contains("Delivery times · America/Los_Angeles")
+    );
+    assert!(
+        page(&stack, &visit, "/system/library")
+            .await
+            .contains("Time · America/Los_Angeles")
+    );
+    assert_eq!(
+        post(
+            &stack,
+            &visit,
+            save,
+            &[("period", "week"), ("time_zone", "UTC")]
+        )
+        .await
+        .status,
+        200
+    );
+    assert!(
+        page(&stack, &visit, "/settings/notifications")
+            .await
+            .contains("Delivery times · UTC")
+    );
+}
+
+#[tokio::test]
+async fn long_schedule_zone_names_fit_on_the_cover_and_inner_displays() {
+    use serde_json::json;
+    use support::browser::{Browser, FACES};
+
+    let Some(browser) = Browser::start(346, 780, "dark").await else {
+        return;
+    };
+    let (stack, visit) = signed_in("schedule-zone-fold", false, "").await;
+    let zone = "America/Argentina/Buenos_Aires";
+    let saved = post(
+        &stack,
+        &visit,
+        "/settings/downloads/schedule",
+        &[("period", "week"), ("time_zone", zone)],
+    )
+    .await;
+    assert_eq!(saved.status, 200);
+    let base = format!("http://{}", stack.serve.addr);
+    browser.sign_in(&base, &visit.session).await;
+    for path in ["/settings/notifications", "/system/library"] {
+        browser.goto(&format!("{base}{path}")).await;
+        browser
+            .eval("document.querySelectorAll('main details').forEach(d => d.open = true); true")
+            .await;
+        for width in [346, 768, 882] {
+            browser
+                .call(json!({"cmd":"viewport","width":width,"height":780,"mobile":true}))
+                .await;
+            for face in FACES {
+                browser.face(face).await;
+                let shown = browser
+                    .eval(&format!(
+                        "document.querySelector('main').innerText.includes('{zone}')"
+                    ))
+                    .await;
+                assert_eq!(shown, json!(true), "{path} {width} {face}");
+                assert_eq!(
+                    browser
+                        .eval("document.documentElement.scrollWidth <= innerWidth")
+                        .await,
+                    json!(true),
+                    "{path} {width} {face}"
+                );
+            }
+        }
+        browser.assert_clean(path).await;
+    }
 }

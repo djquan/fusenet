@@ -402,6 +402,7 @@ struct Card {
     was: String,
     service: &'static str,
     daily: &'static str,
+    time_zone: std::sync::Arc<str>,
     kind: &'static str,
     enabled: bool,
     fields: Vec<Field>,
@@ -556,6 +557,7 @@ fn card(
             values.unresolved_only,
         ));
     }
+    let time_zone = visit.app.live().engine().zone().name;
     Card {
         place,
         anchor: format!("destination-{number}"),
@@ -582,14 +584,15 @@ fn card(
         changed: errors.changed,
         open: false,
         tested: None,
-        facts: Vec::new(),
+        facts: saved.map_or_else(Vec::new, |(_, destination)| facts(destination, &time_zone)),
+        time_zone,
         trouble: String::new(),
         at: visit.at(PAGE),
     }
 }
 
 /// What the row says without the form: what it is sent, and the devices when not every one.
-fn facts(destination: &Destination) -> Vec<Fact> {
+fn facts(destination: &Destination, zone: &str) -> Vec<Fact> {
     let kinds: Vec<&str> = destination
         .events
         .iter()
@@ -608,10 +611,10 @@ fn facts(destination: &Destination) -> Vec<Fact> {
     };
     let mut facts = vec![Fact::text("Sends", sent)];
     if let Some((start, end)) = destination.delivery.quiet {
-        facts.push(Fact::text("Quiet", format!("{start}–{end} UTC")));
+        facts.push(Fact::text("Quiet", format!("{start}–{end} {zone}")));
     }
     if let Some(digest) = destination.delivery.digest_at {
-        facts.push(Fact::text("Daily", format!("{digest} UTC")));
+        facts.push(Fact::text("Daily", format!("{digest} {zone}")));
     }
     match &destination.transport {
         Transport::Pushover(to) => facts.extend(
@@ -639,7 +642,6 @@ async fn cards(visit: &Visit, snap: &Snapshot, edited: Option<&Edited>) -> Vec<C
             Card {
                 open: on_this.is_some(),
                 tested: on_this.and_then(|e| e.tested.clone()),
-                facts: facts(destination),
                 trouble: why.map(|(_, why)| why.clone()).unwrap_or_default(),
                 ..card(visit, snap, Some((place, destination)), values, errors)
             }

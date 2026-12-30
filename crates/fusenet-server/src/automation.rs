@@ -1,7 +1,10 @@
-//! UTC download windows, wire-byte quotas and daily snapshots. A temporary policy never
+//! Recurring download windows, wire-byte quotas and daily snapshots. A temporary policy never
 //! edits the user's configured speed, server list or persisted pause.
+pub(crate) mod zone;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
+use zone::{Today, Zone};
 
 use fusenet::ByteRate;
 use fusenet_config::{parse_rate, parse_size};
@@ -30,6 +33,8 @@ pub(crate) struct Window {
 
 #[derive(Default, Debug, Deserialize, Serialize)]
 pub(crate) struct Plan {
+    #[serde(default)]
+    pub time_zone: Option<String>,
     pub windows: Vec<Window>,
     pub period: String,
     pub quota: String,
@@ -43,15 +48,15 @@ pub(crate) struct Plan {
 }
 
 pub(crate) fn minute(text: &str) -> Option<i64> {
-    fusenet_config::UtcTime::parse(text).map(fusenet_config::UtcTime::minutes)
+    fusenet_config::WallTime::parse(text).map(fusenet_config::WallTime::minutes)
 }
 
 impl Window {
-    fn active(&self, now: Timestamp) -> Option<bool> {
+    fn active(&self, now: Today<'_>) -> Option<bool> {
         let start = minute(&self.start)?;
         let end = minute(&self.end)?;
-        let clock = now.secs().rem_euclid(86400) / 60;
-        let day = now.secs().div_euclid(86400) - i64::from(clock < start);
+        let clock = now.minute;
+        let day = now.number - i64::from(clock < start);
         let weekday = fusenet_newznab::weekday(day) as usize;
         let matches = match self.days.as_str() {
             "daily" => true,
@@ -73,6 +78,7 @@ impl Window {
 
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
 pub(crate) struct Policy {
+    pub zone: Zone,
     pub paused: bool,
     pub rate: Option<ByteRate>,
     pub quota: bool,
@@ -100,7 +106,12 @@ impl Policy {
     pub fn summary(&self) -> String {
         let mut parts = Vec::new();
         if self.paused {
-            parts.push("Scheduled pause".into());
+            let reason = if self.zone.available() {
+                "Scheduled pause"
+            } else {
+                "Paused · Time zone unavailable"
+            };
+            parts.push(reason.into());
         }
         if self.quota {
             parts.push("Download quota reached".into());
@@ -122,6 +133,10 @@ impl Policy {
 }
 
 impl Plan {
+    pub fn zone_name(&self) -> &str {
+        self.time_zone.as_deref().unwrap_or("UTC")
+    }
+
     pub fn replacements(&self) -> u8 {
         self.replacements.unwrap_or(4)
     }
@@ -150,16 +165,22 @@ impl Plan {
         }
     }
 
-    pub fn policy(&self, now: Timestamp, days: &[DayCount]) -> Option<Policy> {
-        let mut state = Policy::default();
+    pub fn policy(&self, now: Timestamp, days: &[DayCount], zone: Zone) -> Option<Policy> {
+        let mut state = Policy {
+            paused: !self.windows.is_empty() && !zone.available(),
+            zone,
+            ..Policy::default()
+        };
         if self.windows.len() > WINDOWS
             || self.replacements() > 4
             || !(1..=365).contains(&self.copies())
         {
             return None;
         }
+        let today = state.zone.today(now);
         for w in &self.windows {
-            let active = w.active(now)?;
+            let Some(today) = today else { break };
+            let active = w.active(today)?;
             if w.rate == "pause" {
                 state.paused |= active;
             } else {
@@ -209,6 +230,10 @@ impl Plan {
         now: Timestamp,
         save: bool,
     ) -> Result<bool, StoreError> {
+        let zone = live.engine().zone().resolve(self.zone_name()).await;
+        if save && !zone.available() {
+            return Err(StoreError::Unrepresentable("time zone"));
+        }
         let limited = !self.quota.is_empty() || !self.providers.is_empty();
         let days = if limited {
             let calendar = Calendar::of(now);
@@ -220,7 +245,7 @@ impl Plan {
             vec![]
         };
         let policy = self
-            .policy(now, &days)
+            .policy(now, &days, zone)
             .ok_or(StoreError::Unrepresentable("download schedule"))?;
         if save {
             let data = serde_json::to_vec(self)
@@ -245,10 +270,10 @@ pub(crate) enum DailyBackup {
 }
 
 impl DailyBackup {
-    fn ready(&self, now: Timestamp) -> bool {
+    fn ready(&self, now: Timestamp, today: i64) -> bool {
         match self {
             Self::Waiting => true,
-            Self::Saved { day, .. } => now.secs().div_euclid(86_400) > *day,
+            Self::Saved { day, .. } => today > *day,
             Self::Failed(at) => !(0..900).contains(&now.secs().saturating_sub(at.secs())),
         }
     }
@@ -275,12 +300,14 @@ impl DailyBackup {
             *self = Self::Waiting;
             return;
         };
+        let zone = app.live().engine().zone();
+        let Some(today) = zone.today(now) else { return };
+        let day = today.number;
         let retry = saving && matches!(self, Self::Failed(_));
-        if now.secs().rem_euclid(86_400) / 60 < at || (!retry && !self.ready(now)) {
+        if now < today.at(at) || (!retry && !self.ready(now, day)) {
             return;
         }
-        let day = now.secs().div_euclid(86_400);
-        let copy = match Self::snapshot(app, now).await {
+        let copy = match Self::snapshot(app, now, day).await {
             Ok(Some(path)) => path,
             Ok(None) => {
                 *self = Self::Saved {
@@ -308,8 +335,9 @@ impl DailyBackup {
     async fn snapshot(
         app: &AppState,
         now: Timestamp,
+        day: i64,
     ) -> Result<Option<std::path::PathBuf>, crate::backup::BackupError> {
-        let day = Calendar::of(now).today;
+        let day = crate::domain::stats::day_text(day);
         let store = app.store();
         if store
             .meta(MetaKey::LastBackup)
@@ -359,23 +387,97 @@ async fn tick(app: &AppState) -> Result<bool, StoreError> {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn saved_windows_follow_local_weekdays_and_both_clock_changes() {
+        use crate::redact::Redactor;
+        use crate::store::{DataDirLock, testing::TempDir};
+        use fusenet_config::{ConfigFile, Env};
+        use fusenet_newznab::days_from_civil;
+
+        let dir = TempDir::new("local-schedule");
+        let env = Env::fixed(Some(dir.path().to_owned()), None, None);
+        let file = ConfigFile::create(dir.path().join("config.toml"), env, "").unwrap();
+        let store = Store::open(DataDirLock::acquire(dir.path()).unwrap()).unwrap();
+        let live = Live::start(&file, Redactor::new()).unwrap();
+        let mut plan = Plan::load(&store).await.unwrap();
+        plan.windows.push(Window {
+            days: "sat".into(),
+            start: "23:00".into(),
+            end: "03:30".into(),
+            rate: "pause".into(),
+        });
+        let mut saved = serde_json::to_value(&plan).unwrap();
+        saved["time_zone"] = "America/Los_Angeles".into();
+        store
+            .set_meta(MetaKey::Automation, serde_json::to_vec(&saved).unwrap())
+            .await
+            .unwrap();
+        let plan = Plan::load(&store).await.unwrap();
+        // UTC on Sundays, including the skipped hour in March and the repeated hour in November.
+        for (month, day, hour, minute, paused) in [
+            (3, 8, 6, 59, false),
+            (3, 8, 7, 0, true),
+            (3, 8, 9, 59, true),
+            (3, 8, 10, 0, true),
+            (3, 8, 10, 30, false),
+            (11, 1, 5, 59, false),
+            (11, 1, 6, 0, true),
+            (11, 1, 8, 30, true),
+            (11, 1, 9, 30, true),
+            (11, 1, 11, 30, false),
+        ] {
+            let now = Timestamp::from_secs(
+                days_from_civil(2026, month, day) * 86400 + hour * 3600 + minute * 60,
+            );
+            plan.apply(&store, &live, now, false).await.unwrap();
+            assert_eq!(
+                live.engine().policy().paused,
+                paused,
+                "{month}/{day} {hour}:{minute} UTC"
+            );
+        }
+        store.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_missing_zone_explains_the_pause_and_leaves_unscheduled_downloads_alone() {
+        let now = Timestamp::from_secs(0);
+        let missing = Zone::default().resolve("America/Missing").await;
+        let mut plan = Plan::default();
+        assert!(!plan.policy(now, &[], missing.clone()).unwrap().paused);
+        plan.windows.push(Window {
+            days: "daily".into(),
+            start: "08:00".into(),
+            end: "20:00".into(),
+            rate: "1MB/s".into(),
+        });
+        let held = plan.policy(now, &[], missing).unwrap();
+        assert!(held.paused);
+        assert!(
+            held.summary().contains("Time zone unavailable"),
+            "{}",
+            held.summary()
+        );
+        assert!(!plan.policy(now, &[], Zone::default()).unwrap().paused);
+    }
+
     #[test]
     fn a_failed_backup_is_not_repeated_on_quota_ticks_and_a_new_day_can_still_run() {
         let at = Timestamp::from_secs;
         let failed = DailyBackup::Failed(at(600));
-        assert!(!failed.ready(at(605)));
-        assert!(!failed.ready(at(1499)));
-        assert!(failed.ready(at(1500)));
+        assert!(!failed.ready(at(605), 0));
+        assert!(!failed.ready(at(1499), 0));
+        assert!(failed.ready(at(1500), 0));
         assert!(
-            failed.ready(at(500)),
+            failed.ready(at(500), 0),
             "a clock correction must not stall backups"
         );
         let done = DailyBackup::Saved {
             day: 0,
             cleanup_failed: true,
         };
-        assert!(!done.ready(at(86399)));
-        assert!(done.ready(at(86400)));
+        assert!(!done.ready(at(86399), 0));
+        assert!(done.ready(at(86400), 1));
     }
 
     #[test]
@@ -399,7 +501,11 @@ mod tests {
             (46, false),
         ] {
             let policy = plan
-                .policy(Timestamp::from_secs(86400 + hour * 3600), &[])
+                .policy(
+                    Timestamp::from_secs(86400 + hour * 3600),
+                    &[],
+                    Zone::default(),
+                )
                 .unwrap();
             assert_eq!(policy.rate.is_some(), on);
             assert_eq!(policy.limit(ByteRate::new(100)), ByteRate::new(100));
@@ -427,20 +533,23 @@ mod tests {
             contribution: Default::default(),
         }];
         let now = Timestamp::from_secs(86_400);
-        let policy = plan.policy(now, &days).unwrap();
+        let policy = plan.policy(now, &days, Zone::default()).unwrap();
         assert!(policy.blocked.contains("a"));
         assert!(!policy.quota);
         days.push(DayCount {
             server: "b".into(),
             ..days[0].clone()
         });
-        assert!(plan.policy(now, &days).unwrap().quota);
+        assert!(plan.policy(now, &days, Zone::default()).unwrap().quota);
         assert_eq!(
-            plan.policy(Timestamp::from_secs(31 * 86400), &days)
+            plan.policy(Timestamp::from_secs(31 * 86400), &days, Zone::default())
                 .unwrap(),
             Policy::default()
         );
         plan.period = "day".into();
-        assert_eq!(plan.policy(now, &days).unwrap(), Policy::default());
+        assert_eq!(
+            plan.policy(now, &days, Zone::default()).unwrap(),
+            Policy::default()
+        );
     }
 }

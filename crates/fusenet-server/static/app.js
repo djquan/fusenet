@@ -37,6 +37,7 @@
     Pause: 'Pausar', Resume: 'Reanudar', Retry: 'Reintentar', Refresh: 'Actualizar',
     Details: 'Detalles', Keep: 'Conservar', Replace: 'Reemplazar', Grab: 'Descargar',
     Copy: 'Copiar', Clear: 'Borrar', Test: 'Probar', Restart: 'Reiniciar', Filters: 'Filtros',
+    'Use device time zone': 'Usar zona horaria del dispositivo',
     'Media info': 'Información multimedia', 'Log out': 'Cerrar sesión',
     'Search similar': 'Buscar similares', 'Check availability': 'Comprobar disponibilidad',
     Activity: 'Actividad', 'Undo upgrade': 'Deshacer mejora', Restore: 'Restaurar',
@@ -1302,6 +1303,23 @@
       if (event.detail.parameters[key] === '') delete event.detail.parameters[key];
     }
   });
+
+  // Visiting from another time zone must leave the shared schedule alone.
+  const useZone = document.getElementById('device-zone');
+  if (useZone) {
+    const zone = document.getElementById('time_zone');
+    const device = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (device) {
+      useZone.hidden = false;
+      const update = () => { useZone.disabled = zone.value === device; };
+      zone.addEventListener('input', update);
+      useZone.addEventListener('click', () => {
+        zone.value = device;
+        zone.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      update();
+    }
+  }
 
   // A time is written in UTC by the server, and in the visitor's own time here, for each <time>
   // the page has and each one that is swapped in. A time under a day old is said as how long ago

@@ -255,17 +255,22 @@ impl Schedule {
         store.update_library_check(before, bytes).await
     }
 
-    pub fn due(&self, now: Timestamp) -> bool {
+    pub fn due(&self, now: Timestamp, zone: &crate::automation::zone::Zone) -> bool {
         let Some(minute) = minute(&self.at) else {
             return false;
         };
-        let today = now.secs().div_euclid(86_400);
-        self.requested
-            || (now.secs().rem_euclid(86_400) >= minute * 60
-                && self.last.as_ref().is_none_or(|last| {
-                    last.started.div_euclid(86_400) != today
-                        || last.started.rem_euclid(86_400) < minute * 60
-                }))
+        if self.requested {
+            return true;
+        }
+        let Some(today) = zone.today(now) else {
+            return false;
+        };
+        let cutoff = today.at(minute);
+        now >= cutoff
+            && self.last.as_ref().is_none_or(|last| {
+                // A report dated tomorrow after a clock correction cannot cover today.
+                last.started < cutoff.secs() || last.started >= today.at(24 * 60).secs()
+            })
     }
 }
 
@@ -312,7 +317,7 @@ pub(crate) async fn attention(
 async fn tick(app: &AppState, now: Timestamp) -> Result<(), StoreError> {
     let store = app.store();
     let (mut schedule, before) = Schedule::load(store).await?;
-    if schedule.due(now) {
+    if schedule.due(now, &app.live().engine().zone()) {
         let locations = locations(store, &app.snapshot()).await?;
         let mut roots = Vec::new();
         for location in &locations {
@@ -386,6 +391,28 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn a_repeated_hour_does_not_start_another_library_check() {
+        let zone = crate::automation::zone::Zone::default()
+            .resolve("America/Los_Angeles")
+            .await;
+        let mut schedule = Schedule {
+            at: "01:30".into(),
+            ..Schedule::default()
+        };
+        let first = 1_793_521_800;
+        let at = Timestamp::from_secs;
+        assert!(!schedule.due(at(first - 1), &zone));
+        assert!(schedule.due(at(first), &zone));
+        schedule.last = Some(Sweep {
+            started: first,
+            roots: vec![],
+        });
+        assert!(!schedule.due(at(first + 3600), &zone));
+        assert!(!schedule.due(at(first + 86_400), &zone));
+        assert!(schedule.due(at(first + 90_000), &zone));
+    }
+
+    #[tokio::test]
     async fn a_scan_finishing_after_turn_off_cannot_restore_the_schedule() {
         let dir = crate::store::testing::TempDir::new("library-schedule");
         let store = Store::open(crate::store::DataDirLock::acquire(dir.path()).unwrap()).unwrap();
@@ -422,23 +449,39 @@ mod tests {
     }
 
     #[test]
+    fn a_library_check_from_a_future_day_does_not_hide_a_due_check_after_a_clock_correction() {
+        let schedule = Schedule {
+            at: "08:00".into(),
+            last: Some(Sweep {
+                started: 86_400 + 8 * 3600,
+                roots: vec![],
+            }),
+            ..Schedule::default()
+        };
+        let zone = crate::automation::zone::Zone::default();
+        assert!(!schedule.due(Timestamp::from_secs(8 * 3600 - 1), &zone));
+        assert!(schedule.due(Timestamp::from_secs(8 * 3600), &zone));
+    }
+
+    #[test]
     fn an_overnight_check_is_due_once_per_utc_day_even_after_a_restart() {
         let at = Timestamp::from_secs;
+        let zone = crate::automation::zone::Zone::default();
         let mut schedule = Schedule::default();
-        assert!(!schedule.due(at(86_399)));
+        assert!(!schedule.due(at(86_399), &zone));
         schedule.at = "03:00".into();
-        assert!(!schedule.due(at(10_799)));
-        assert!(schedule.due(at(10_800)));
+        assert!(!schedule.due(at(10_799), &zone));
+        assert!(schedule.due(at(10_800), &zone));
         schedule.last = Some(Sweep {
             started: 10_800,
             roots: vec![],
         });
         let saved = serde_json::to_vec(&schedule).unwrap();
         let mut reloaded: Schedule = serde_json::from_slice(&saved).unwrap();
-        assert!(!reloaded.due(at(86_399)));
-        assert!(!reloaded.due(at(86_400)));
-        assert!(reloaded.due(at(86_400 + 10_800)));
+        assert!(!reloaded.due(at(86_399), &zone));
+        assert!(!reloaded.due(at(86_400), &zone));
+        assert!(reloaded.due(at(86_400 + 10_800), &zone));
         reloaded.requested = true;
-        assert!(reloaded.due(at(11_000)));
+        assert!(reloaded.due(at(11_000), &zone));
     }
 }

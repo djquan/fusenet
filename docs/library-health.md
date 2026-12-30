@@ -25,7 +25,7 @@ It does not decode video, compare file contents or assume that two editions can 
 
 ## Schedule a daily check
 
-In **System → Library health**, expand **Daily check**. Choose a time in UTC and save.
+In **System → Library health**, expand **Daily check**. Choose a time in the [schedule time zone](library-and-automation.md#schedule-downloads-and-backups) shown beside the field and save.
 The check is off until you choose a time. If today's time has passed, Fusenet runs the check
 when you save or when the server next starts that day. A restart keeps a completed check.
 

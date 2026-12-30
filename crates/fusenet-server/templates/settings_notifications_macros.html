@@ -15,7 +15,7 @@
 <fieldset class="field notify-kinds"><legend>Send</legend>{% for f in card.kinds %}<label for="{{ f.id }}"><input id="{{ f.id }}" type="checkbox" name="{{ f.name }}" value="on"{% if f.checked %} checked{% endif %}> {{ f.label }}</label>{% endfor %}</fieldset>
 </div>
 <details class="delivery schedule-more"{% if !card.errors.is_empty() || !card.quiet_start.is_empty() || !card.digest_at.is_empty() %} open{% endif %}>
-<summary>Delivery times · UTC</summary>
+<summary>Delivery times · {{ card.time_zone }}</summary>
 <div class="fields window">
 <label>Quiet from<input type="time" name="quiet_start" id="{{ card.prefix }}-quiet_start" value="{{ card.quiet_start }}"></label>
 <label>Quiet until<input type="time" name="quiet_end" id="{{ card.prefix }}-quiet_end" value="{{ card.quiet_end }}"></label>
