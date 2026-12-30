@@ -2404,7 +2404,7 @@ async fn a_failure_cause_limits_the_page_archive_links_and_every_bulk_action() {
     )
     .await;
     assert_eq!(ids(&narrowed), [disk.clone()]);
-    assert!(narrowed.contains("cause=disk_full&amp;archived=1"));
+    assert!(support::markup::unescape(&narrowed).contains("cause=disk_full&archived=1"));
     assert!(narrowed.contains("value=\"disk_full\" selected"));
     assert_eq!(acts(&narrowed).len(), 2);
     for kind in ["failed", "retry"] {

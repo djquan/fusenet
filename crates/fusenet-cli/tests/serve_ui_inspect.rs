@@ -338,6 +338,7 @@ async fn the_home_attention_tray_survives_a_live_failure_and_dismisses_only_its_
     browser.sign_in(&url, &visit.session).await;
     browser.goto(&format!("{url}/")).await;
     inspect(&browser, "#home-attention li.failure-notice").await;
+    assert_eq!(browser.eval(r"Array.from(document.querySelectorAll('#reader a[href*=cause]'), link => link.textContent)").await,json!(["Same cause"]));
     let second = stack
         .add_nzb("B.Lost.Movie.2026", &nzb("gone-two", None), "")
         .await;
