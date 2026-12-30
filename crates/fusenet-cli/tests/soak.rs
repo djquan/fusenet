@@ -769,6 +769,19 @@ async fn soak_case(case: &Case, mode: Mode, rng: &mut Seeded, tally: &mut Tally)
     }
 }
 
+#[test]
+fn a_soak_replay_takes_whole_numbered_cases_and_rejects_empty_ranges() {
+    assert_eq!(case_range(None, 11), Some(1..=11));
+    assert_eq!(case_range(Some("4"), 11), Some(4..=4));
+    assert_eq!(case_range(Some("3-11"), 11), Some(3..=11));
+    for bad in [
+        "", "0", "12", "1-12", "7-4", "0-1", "3-", "-2", "1-2-3", "one",
+    ] {
+        assert_eq!(case_range(Some(bad), 11), None, "{bad}");
+    }
+    assert_eq!(case_range(None, 0), None);
+}
+
 async fn soak(scale: Scale, seed: u64) {
     println!("soak seed {seed} (FUSENET_SOAK_SEED={seed} replays it)");
     let mut rng = Seeded(seed);
