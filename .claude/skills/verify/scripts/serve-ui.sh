@@ -89,6 +89,10 @@ parts() { b_eval "Array.from(document.querySelectorAll('.home-head')).map((h) =>
 expect "each part of an empty Home is its heading and 0" \
   test "$(parts)" = 'Downloads 0, Needs attention 0, Arrived 0, Coming 0, Wanted 0'
 expect "and has no row" test "$(b_eval "document.querySelectorAll('.home li').length")" = 0
+b_click '.home-head a[href="/more/upcoming"]' > /dev/null
+expect "Coming opens the week for both Series and Movies" \
+  b_wait "document.querySelector('#coming-week') && document.querySelector('.list-head .count').textContent === 'Next 7 days · 0' && document.querySelector('a[href=\"/series/upcoming\"]') && !!document.querySelector('a[href=\"/movies/upcoming\"]')" 15
+expect "Home opens again" b_goto "$WEB_URL/"
 
 # --- four jobs
 a=$(add 'Paper.Comets.S06E03.1080p.WEB-DL.DDP5.1.H.264-FUSE' a tv 0)
@@ -111,6 +115,14 @@ expect "the Queue page loads" b_goto "$WEB_URL/queue"
 wait_dom() { b_wait "document.querySelectorAll('#queue > li').length === 4" 15; }
 expect "four rows are on the page" wait_dom
 expect "their order is the API's" test "$(dom_ids)" = "$(queue_ids)"
+b_click '#queue-status summary' > /dev/null
+b_click '#queue-status [data-state=active]' > /dev/null
+expect "Active shows just the downloading job and keeps the filter in the address" \
+  b_wait "location.search === '?status=active' && document.querySelectorAll('#queue > li:not([hidden])').length === 1 && !$(row "$a").hidden" 15
+b_click '#queue-status summary' > /dev/null
+b_click '#queue-status [data-state=""]' > /dev/null
+expect "All jobs brings the four rows back" \
+  b_wait "location.search === '' && document.querySelectorAll('#queue > li:not([hidden])').length === 4" 15
 
 # --- a hostile name is text
 expect "the hostile name is the row's text, as it was typed" \
@@ -329,7 +341,11 @@ expect "the page was not reloaded for it" test "$(b_eval 'window.__marker')" = '
 b_eval "document.querySelector('#history-search').value = ''; document.querySelector('#history-failed').click(); true" > /dev/null
 expect "Failed only keeps what the API's failed_only keeps" \
   b_wait "Array.from(document.querySelectorAll('#history > li')).map((e) => e.id.slice(4)).join(',') === '$(hist_ids 'failed_only=1')'" 15
+b_eval "document.querySelector('#history-cause').value = 'pending'; document.querySelector('#history-filter').requestSubmit(); true" > /dev/null
+expect "Needs attention shows the outstanding failures" \
+  b_wait "location.search.includes('cause=pending') && document.querySelector('#job-$e') && !!document.querySelector('#job-$h2')" 15
 b_eval "document.querySelector('#history-failed').click(); true" > /dev/null
+expect "turning off Failed clears the cause too" b_wait "!location.search.includes('cause=') && !document.querySelector('#history-cause').value" 15
 expect "Failed only off lists everything again" b_wait "Array.from(document.querySelectorAll('#history > li')).map((e) => e.id.slice(4)).join(',') === '$(hist_ids '')'" 15
 
 # the words of Find, and a bulk act for what they show: the job that failed while the page was open
