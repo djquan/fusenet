@@ -2299,8 +2299,20 @@ async fn attention_retries_only_the_reviewed_unresolved_failures_of_one_kind() {
     changed.push(&password);
     let response = stack.serve.send(&send(&changed)).await;
     assert_eq!(response.status, 303, "{}", response.text());
-    assert_eq!(response.header("location"), Some("/system/status#health"));
-    assert_eq!(stack.serve.send(&send(&changed)).await.status, 303);
+    let location = "/system/status?retried=1&skipped=5#health";
+    assert_eq!(response.header("location"), Some(location));
+    let status = stack
+        .serve
+        .send(&visit.get(location.trim_end_matches("#health")))
+        .await
+        .text();
+    assert!(status.contains("Retrying · 1") && status.contains("Skipped · 5"));
+    let stale = stack.serve.send(&send(&changed)).await;
+    assert_eq!(stale.status, 303);
+    assert_eq!(
+        stale.header("location"),
+        Some("/system/status?retried=0&skipped=6#health")
+    );
     let queue = stack.call("mode=queue").await;
     let names: Vec<_> = queue
         .get("queue")
@@ -2315,5 +2327,54 @@ async fn attention_retries_only_the_reviewed_unresolved_failures_of_one_kind() {
             .get::<_, i64>(0))
             .unwrap(),
         5
+    );
+}
+
+#[tokio::test]
+async fn retrying_matching_fetch_failures_requests_the_same_link_only_once() {
+    let stack = history_stack("attention-fetch").await;
+    let visit = Visit::of(&stack).await;
+    let ids = [failed_fetch(&stack).await, failed_fetch(&stack).await];
+    let html = stack.serve.send(&visit.get("/system/status")).await.text();
+    let path = "/history/bulk/retry-shown";
+    let form = html
+        .split_once(&format!("action=\"{path}\""))
+        .unwrap()
+        .1
+        .split_once("</form>")
+        .unwrap()
+        .0;
+    assert!(
+        form.contains("Retry 2") && html.contains(">Indexers<"),
+        "{form}"
+    );
+    assert!(!html.contains("s3cret"));
+    let mut fields = vec![
+        ("csrf", visit.token.as_str()),
+        ("from", "system"),
+        ("cause", "fetch_failed"),
+    ];
+    for row in form.split("name=\"occurrence\" value=\"").skip(1) {
+        fields.push(("occurrence", row.split('"').next().unwrap()));
+    }
+    assert_eq!(fields.len(), 5);
+    let req = Req::post(path)
+        .cookie(&visit.session)
+        .header("Origin", &format!("http://{}", stack.serve.addr))
+        .form(&fields);
+    let answer = stack.serve.send(&req).await;
+    assert_eq!(answer.status, 303);
+    let db = rusqlite::Connection::open(stack.serve.data_dir().join("fusenet.db")).unwrap();
+    let kept: i64 = db
+        .query_row(
+            "SELECT count(*) FROM job WHERE nzo_id IN (?1, ?2)",
+            rusqlite::params![&ids[0], &ids[1]],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(kept, 1);
+    assert_eq!(
+        answer.header("location"),
+        Some("/system/status?retried=1&skipped=1#health")
     );
 }
