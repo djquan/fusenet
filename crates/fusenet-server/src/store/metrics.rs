@@ -41,7 +41,7 @@ pub(super) fn scrape(conn: &Connection, kept: &Mutex<Kept>) -> Result<Scrape, St
     )?;
     let ended = |outcome: &str| {
         let finished = format!("phase = 'finished' AND outcome = '{outcome}'");
-        Kept::total(kept, &tx, &finished, &[])
+        Kept::total(Some(kept), &tx, &finished, &[])
     };
     let (completed, failed) = (ended("completed")?, ended("failed")?);
     let mut served = tx.prepare(

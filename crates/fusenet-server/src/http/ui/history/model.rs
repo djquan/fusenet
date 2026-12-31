@@ -36,6 +36,8 @@ pub struct Filter {
     /// One category's name, or nothing for every category.
     pub category: String,
     pub failed: bool,
+    /// A failure code, pending or dismissed, or empty for every cause.
+    pub cause: String,
     /// The archive instead of the jobs that are not archived.
     pub archived: bool,
     /// The page asked for, counted from 1.
@@ -50,6 +52,7 @@ impl Default for Filter {
             search: String::new(),
             category: String::new(),
             failed: false,
+            cause: String::new(),
             archived: false,
             page: 1,
             size: PAGE as u32,
@@ -66,6 +69,7 @@ impl Filter {
     /// What the query of a request asks for. A value that makes no sense is the page's default:
     /// the first page, no filter.
     pub fn parse(params: &Params) -> Self {
+        let cause = params.get("cause").unwrap_or_default();
         Self {
             search: params
                 .get("search")
@@ -75,7 +79,8 @@ impl Filter {
                 .take(LONGEST_SEARCH)
                 .collect(),
             category: params.get("category").unwrap_or_default().trim().to_owned(),
-            failed: flag(params.get("failed")),
+            failed: !cause.is_empty() || flag(params.get("failed")),
+            cause: cause.to_owned(),
             archived: flag(params.get("archived")),
             page: params
                 .get("page")
@@ -121,6 +126,12 @@ impl Filter {
             categories,
             nzo_ids: Vec::new(),
             failed_only: self.failed,
+            failure: match self.cause.as_str() {
+                "" => None,
+                "pending" => Some(crate::store::FailureFilter::Pending),
+                "dismissed" => Some(crate::store::FailureFilter::Dismissed),
+                cause => Some(crate::store::FailureFilter::Kind(FailKind::parse(cause)?)),
+            },
             completed_only: false,
             archived: self.archived,
         })
@@ -157,6 +168,9 @@ impl Filter {
         }
         if self.failed {
             pairs.push(("failed", "1".to_owned()));
+        }
+        if !self.cause.is_empty() {
+            pairs.push(("cause", self.cause.clone()));
         }
         if self.archived {
             pairs.push(("archived", "1".to_owned()));
@@ -341,6 +355,7 @@ pub struct Entry {
     pub script: Option<ScriptOutput>,
     /// Why it failed, for a failed job.
     pub kind: Option<FailKind>,
+    pub dismissed: bool,
     /// What each stage did, in order.
     pub stages: Vec<StageEntry>,
     /// The priority the job ran with.
@@ -452,6 +467,7 @@ impl Entry {
                 .filter(|secs| *secs > 0),
             script: report.and_then(|report| report.script.clone()),
             kind,
+            dismissed: false,
             stages: report.map_or_else(Vec::new, |report| report.stage_log.clone()),
             priority: priority_name(row.priority),
             fetched: report.map_or(0, |report| report.bytes_fetched),
@@ -864,6 +880,7 @@ mod tests {
                 search: "Alpha".into(),
                 category: "tv".into(),
                 failed: true,
+                cause: String::new(),
                 archived: true,
                 page: 3,
                 size: 50

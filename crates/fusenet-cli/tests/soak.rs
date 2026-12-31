@@ -16,7 +16,8 @@
 //! ```
 //!
 //! It prints its seed; `FUSENET_SOAK_SEED` replays one and `FUSENET_SOAK_ROUNDS` sets how many
-//! rounds of fresh faults it runs (3 by default).
+//! rounds of fresh faults it runs (3 by default). With that seed and round count,
+//! `FUSENET_SOAK_CASES=12-15` replays the numbered cases 12 through 15, inclusive.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -714,8 +715,7 @@ struct Tally {
 }
 
 /// Runs one case in one mode under one set of faults, with `--json` and without.
-async fn soak_case(case: &Case, mode: Mode, rng: &mut Seeded, tally: &mut Tally) {
-    let (faults, said) = faults(&case.source, rng);
+async fn soak_case(case: &Case, mode: Mode, (faults, said): (Faults, String), tally: &mut Tally) {
     let rig = Rig::start(case.source.clone(), faults, false).await;
     let nzb = rig.scratch.root.join(&case.file_name);
     std::fs::write(&nzb, &case.nzb).unwrap();
@@ -769,28 +769,64 @@ async fn soak_case(case: &Case, mode: Mode, rng: &mut Seeded, tally: &mut Tally)
     }
 }
 
-async fn soak(scale: Scale, seed: u64) {
+fn case_range(spec: Option<&str>, total: usize) -> Option<std::ops::RangeInclusive<usize>> {
+    let (first, last) = match spec {
+        None => (1, total),
+        Some(text) => {
+            let (a, b) = text.split_once('-').unwrap_or((text, text));
+            (a.parse().ok()?, b.parse().ok()?)
+        }
+    };
+    (first > 0 && first <= last && last <= total).then_some(first..=last)
+}
+
+#[test]
+fn a_soak_replay_takes_whole_numbered_cases_and_rejects_empty_ranges() {
+    assert_eq!(case_range(None, 11), Some(1..=11));
+    assert_eq!(case_range(Some("4"), 11), Some(4..=4));
+    assert_eq!(case_range(Some("3-11"), 11), Some(3..=11));
+    for bad in [
+        "", "0", "12", "1-12", "7-4", "0-1", "3-", "-2", "1-2-3", "one",
+    ] {
+        assert_eq!(case_range(Some(bad), 11), None, "{bad}");
+    }
+    assert_eq!(case_range(None, 0), None);
+}
+
+async fn soak(scale: Scale, seed: u64, selection: Option<&str>) {
     println!("soak seed {seed} (FUSENET_SOAK_SEED={seed} replays it)");
     let mut rng = Seeded(seed);
     let mut tally = Tally::default();
     let mut cases = nzb_fixtures();
     cases.extend(hostile(scale, &mut rng));
     cases.extend(e2e(&mut rng));
+    let total = cases.len() * scale.rounds as usize;
+    let selected = case_range(selection, total)
+        .unwrap_or_else(|| panic!("FUSENET_SOAK_CASES must select cases within 1-{total}"));
+    println!("cases {selected:?} of {total}, {} per round", cases.len());
     let started = Instant::now();
-    for round in 0..scale.rounds {
-        for case in &cases {
+    'rounds: for round in 0..scale.rounds {
+        for (index, case) in cases.iter().enumerate() {
+            let number = round as usize * cases.len() + index + 1;
+            if number > *selected.end() {
+                break 'rounds;
+            }
             let mode = if round == 0 && case.name.starts_with("e2e/") {
                 Mode::Unpack
             } else {
                 [Mode::Unpack, Mode::NoUnpack, Mode::DownloadOnly][rng.between(0, 3) as usize]
             };
-            soak_case(case, mode, &mut rng, &mut tally).await;
+            // Earlier cases consume random draws too. Skipping those draws would
+            // give the replay a different mode and different server faults.
+            let plan = faults(&case.source, &mut rng);
+            if selected.contains(&number) {
+                println!("case {number}/{total} {} {mode:?} ({})", case.name, plan.1);
+                soak_case(case, mode, plan, &mut tally).await;
+            }
         }
     }
     println!(
-        "soak seed {seed}: {} cases, {} rounds, {} runs in {:.0} s; exits {:?}; {} successes compared with the source",
-        cases.len(),
-        scale.rounds,
+        "soak seed {seed}: cases {selected:?} of {total}, {} runs in {:.0} s; exits {:?}; {} successes compared with the source",
         tally.runs,
         started.elapsed().as_secs_f64(),
         tally.by_code,
@@ -813,7 +849,7 @@ fn seed_from_env(default: impl FnOnce() -> u64) -> u64 {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn soak_subset() {
-    soak(SUBSET, seed_from_env(|| 0x5eed_0001)).await;
+    soak(SUBSET, seed_from_env(|| 0x5eed_0001), None).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -829,5 +865,6 @@ async fn soak_full() {
             .unwrap()
             .as_nanos() as u64
     });
-    soak(Scale { rounds, ..FULL }, seed).await;
+    let selection = std::env::var("FUSENET_SOAK_CASES").ok();
+    soak(Scale { rounds, ..FULL }, seed, selection.as_deref()).await;
 }

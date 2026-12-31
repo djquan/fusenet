@@ -980,6 +980,7 @@ async fn a_phone_can_check_a_failed_download_without_retrying() {
                 .await,
             json!([
                 ["Comprobar disponibilidad", "es", true, true],
+                ["Misma causa", "es", true, true],
                 ["Buscar similares", "es", true, true]
             ]),
             "{face}"
@@ -1054,4 +1055,70 @@ async fn folding_history_keeps_the_selected_download_and_its_neighbors_in_reach(
         );
     }
     browser.assert_clean("folding through history").await;
+}
+
+#[tokio::test]
+async fn the_failure_menu_fits_the_cover_and_clears_with_its_checkbox() {
+    let Some(browser) = Browser::start(344, 740, "dark").await else {
+        return;
+    };
+    let stack = stack("history-cause-menu", false, "").await;
+    let a = stack
+        .add_nzb("Morning", &nzb("missing-morning", None), "")
+        .await;
+    stack.failed(&a).await;
+    let b = stack
+        .add_nzb("Evening", &nzb("missing-evening", None), "")
+        .await;
+    stack.failed(&b).await;
+    let db = rusqlite::Connection::open(stack.serve.data_dir().join("fusenet.db")).unwrap();
+    db.execute(
+        "UPDATE job SET fail_kind='server_failure' WHERE nzo_id=?1",
+        [&a],
+    )
+    .unwrap();
+    open_history(&browser, &stack, "").await;
+    browser.click("#history-failed").await;
+    browser.wait_for("location.search.includes('failed=1') && document.querySelector('#history-cause')?.offsetWidth > 0", 15).await;
+    browser.eval("(() => { const input = document.querySelector('#history-cause'); input.value='server_failure'; input.dispatchEvent(new Event('change',{bubbles:true})); return true; })()").await;
+    browser
+        .wait_for(
+            &format!(
+                "location.search.includes('cause=server_failure') && !!{} && !{}",
+                row_of(&a),
+                row_of(&b)
+            ),
+            15,
+        )
+        .await;
+    for face in FACES {
+        browser.face(face).await;
+        for width in [320, 344, 390, 768, 854] {
+            browser
+                .call(json!({"cmd":"viewport","width":width,"height":740,"mobile":true}))
+                .await;
+            browser.assert_on_screen(face).await;
+            assert_eq!(browser.eval("(() => { const r = document.getElementById('history-cause').getBoundingClientRect(); return r.width >= 100 && r.left >= 0 && r.right <= innerWidth; })()").await,true,"{face} at {width}");
+            if width == 390 {
+                let rows = browser
+                    .eval(
+                        "new Set(['#history-cause', '#history-acts summary'].map(selector => {
+                            const r = document.querySelector(selector).getBoundingClientRect();
+                            return Math.round(r.top + r.height / 2);
+                        })).size",
+                    )
+                    .await;
+                assert_eq!(rows, 1, "Failure and More should share a row for {face}");
+            }
+        }
+    }
+    browser.click("#history-failed").await;
+    listed(&browser, &[a, b]).await;
+    assert_eq!(
+        browser
+            .eval("[location.search, document.getElementById('history-cause').offsetWidth]")
+            .await,
+        json!(["", 0])
+    );
+    browser.assert_clean("filtering history by cause").await;
 }

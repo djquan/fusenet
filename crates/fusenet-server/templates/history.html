@@ -17,6 +17,13 @@
 <div class="field field--find"><label for="history-search">Find</label><input id="history-search" type="search" name="search" value="{{ filter.search }}" autocomplete="off"></div>
 <div class="field"><label for="history-category">Category</label><select id="history-category" name="category"><option value="">All categories</option>{% for option in categories %}<option value="{{ option.name }}"{% if option.selected %} selected{% endif %}>{{ option.label }}</option>{% endfor %}</select></div>
 <label class="check"><input id="history-failed" type="checkbox" name="failed" value="1"{% if filter.failed %} checked{% endif %}> <span>Failed<span class="wide"> only</span></span></label>
+<div class="field history-cause"><label for="history-cause">Failure</label>
+<select id="history-cause" name="cause">
+<option value="">All failures</option>
+<option value="pending"{% if filter.cause == "pending" %} selected{% endif %}>Needs attention</option>
+<option value="dismissed"{% if filter.cause == "dismissed" %} selected{% endif %}>Dismissed</option>
+{% for kind in crate::domain::FailKind::ALL %}<option value="{{ kind.as_str() }}"{% if filter.cause == kind.as_str() %} selected{% endif %}>{{ kind.headline() }}</option>{% endfor %}
+</select></div>
 {% if filter.archived %}<input type="hidden" name="archived" value="1">{% endif %}
 {% if filter.size != 50 %}<input type="hidden" name="size" value="{{ filter.size }}">{% endif %}
 </form>
@@ -54,6 +61,11 @@
 <button type="button" class="btn btn--quiet" data-check-availability>Check availability</button>
 <div role="status" data-sample></div>
 </div>{% endif %}
+{% if let Some(kind) = entry.kind %}<a class="btn btn--quiet" href="{{ chrome.base }}/history?failed=1&amp;cause={{ kind.as_str() }}">Same cause</a>{% endif %}
+{% if entry.dismissed && !filter.archived %}<form method="post" action="{{ chrome.base }}/history/{{ entry.id }}/restore-attention">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}"><input type="hidden" name="finished" value="{{ entry.finished }}">
+<button type="submit" class="btn btn--quiet">Show in Needs attention</button>
+</form>{% endif %}
 {% if let Some(query) = entry.similar.as_ref() %}{% call f::similar(chrome.base, query) %}{% endcall %}{% endif %}
 {% if let Some(script) = entry.script.as_ref() %}{% if script.log.is_empty() %}<p class="entry-script" data-f="script">Script: {{ script.line }}</p>{% else %}<details class="entry-script" data-f="script"><summary>Script: {{ script.line }}</summary><pre class="script-log" data-f="script-log">{{ script.log }}</pre></details>{% endif %}{% endif %}
 {% let stages = entry.shown_stages() %}{% if !stages.is_empty() %}<ol class="stages">{% for stage in stages %}<li><b>{{ stage.name }}</b>{% for action in stage.actions %}<span>{{ action }}</span>{% endfor %}</li>{% endfor %}</ol>{% endif %}

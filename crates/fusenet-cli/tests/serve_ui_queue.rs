@@ -2113,3 +2113,42 @@ async fn pause_selection(label: &str, api: bool) {
         );
     }
 }
+
+#[tokio::test]
+async fn an_absolute_pause_has_a_deadline_and_rejects_bad_times_without_changing_it() {
+    let stack = stack("queue-pause-until", true, "").await;
+    let visit = Visit::of(&stack).await;
+    let db = rusqlite::Connection::open(stack.serve.data_dir().join("fusenet.db")).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let until = (now + 10_800).to_string();
+    let post = |value: &str| {
+        visit
+            .htmx(&stack, "/queue/pause-until")
+            .form(&[("until", value)])
+    };
+    let paused = stack.serve.send(&post(&until)).await;
+    assert_eq!(paused.status, 200);
+    assert!(paused.text().contains("state--paused"));
+    for value in [
+        "",
+        "0",
+        "-1",
+        "12:30",
+        "9223372036854775807",
+        &(now + 8 * 86_400).to_string(),
+    ] {
+        let refused = stack.serve.send(&post(value)).await;
+        assert_eq!(refused.status, 400, "{value}");
+        let read: String = db
+            .query_row(
+                "SELECT CAST(value AS TEXT) FROM meta WHERE key='pause_until'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(read, until);
+    }
+}

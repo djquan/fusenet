@@ -13,6 +13,8 @@ use super::{movies, search};
 pub enum Page {
     /// The first page.
     Home,
+    /// The next seven days of monitored shows and films.
+    Upcoming,
     /// The rest of the navigation, for a phone.
     More,
     /// The queue.
@@ -76,6 +78,7 @@ pub fn of(path: &str) -> Page {
     }
     match path {
         "/" => Page::Home,
+        "/more/upcoming" => Page::Upcoming,
         "/more" => Page::More,
         "/queue" => Page::Queue,
         "/history" => Page::History,

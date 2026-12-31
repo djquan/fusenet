@@ -2378,3 +2378,105 @@ async fn retrying_matching_fetch_failures_requests_the_same_link_only_once() {
         Some("/system/status?retried=1&skipped=1#health")
     );
 }
+
+#[tokio::test]
+async fn a_failure_cause_limits_the_page_archive_links_and_every_bulk_action() {
+    let stack = history_stack("history-cause").await;
+    let visit = Visit::of(&stack).await;
+    let disk = failed_in(&stack, "Bay.One", "bay1", "tv").await;
+    let other = failed_in(&stack, "Bay.Two", "bay2", "tv").await;
+    completed_in(&stack, "Bay.Three", "tv").await;
+    let db = rusqlite::Connection::open(stack.serve.data_dir().join("fusenet.db")).unwrap();
+    db.execute(
+        "UPDATE job SET fail_kind='disk_full' WHERE nzo_id=?1",
+        [&disk],
+    )
+    .unwrap();
+    let link = "/history?failed=1&amp;cause=disk_full";
+    for path in ["/", "/system/status", "/history"] {
+        let html = stack.serve.send(&visit.get(path)).await.text();
+        assert!(html.contains(link), "{path}");
+    }
+    let narrowed = page(
+        &stack,
+        &visit,
+        "search=Bay&category=tv&failed=1&cause=disk_full",
+    )
+    .await;
+    assert_eq!(ids(&narrowed), std::slice::from_ref(&disk));
+    assert!(support::markup::unescape(&narrowed).contains("cause=disk_full&archived=1"));
+    assert!(narrowed.contains("value=\"disk_full\" selected"));
+    assert_eq!(acts(&narrowed).len(), 2);
+    for kind in ["failed", "retry"] {
+        assert!(act_of(&narrowed, kind).contains("cause=disk_full"));
+    }
+    let invalid = page(&stack, &visit, "cause=unknown").await;
+    assert!(ids(&invalid).is_empty() && acts(&invalid).is_empty());
+    let action = act_of(&narrowed, "failed");
+    let invalid = action.replace("disk_full", "unknown");
+    let response = stack.serve.send(&visit.htmx(&stack, &invalid)).await;
+    assert_ne!(response.status, 200);
+    assert!(where_is(&stack, &disk).await.is_some());
+    let response = stack.serve.send(&visit.htmx(&stack, &action)).await;
+    assert_eq!(response.status, 200);
+    assert_eq!(ids(&page(&stack, &visit, "failed=1").await), [other]);
+}
+
+#[tokio::test]
+async fn only_the_dismissed_occurrence_can_return_to_attention_from_history() {
+    let stack = history_stack("history-restore-alert").await;
+    let visit = Visit::of(&stack).await;
+    let id = failed_in(&stack, "Drift.One", "drift1", "tv").await;
+    let db = rusqlite::Connection::open(stack.serve.data_dir().join("fusenet.db")).unwrap();
+    let finished: i64 = db
+        .query_row("SELECT finished FROM job WHERE nzo_id=?1", [&id], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    let post = |action: &str, stamp: i64, csrf: &str| {
+        Req::post(&format!("/history/{id}/{action}"))
+            .cookie(&visit.session)
+            .header("Origin", &format!("http://{}", stack.serve.addr))
+            .form(&[
+                ("csrf", csrf),
+                ("finished", &stamp.to_string()),
+                ("from", "history"),
+            ])
+    };
+    let path = format!("/history/{id}/restore-attention");
+    assert!(!page(&stack, &visit, "").await.contains(&path));
+    let dismiss = stack
+        .serve
+        .send(&post("dismiss", finished, &visit.token))
+        .await;
+    assert_eq!(dismiss.status, 303);
+    assert_eq!(badge(&stack, &visit, "/").await, 0);
+    let hidden = page(&stack, &visit, "failed=1&cause=dismissed").await;
+    assert_eq!(ids(&hidden), std::slice::from_ref(&id));
+    assert!(hidden.contains(&path));
+    assert!(page(&stack, &visit, "").await.contains(&path));
+    let bad = stack
+        .serve
+        .send(&post("restore-attention", finished, "wrong"))
+        .await;
+    assert_eq!(bad.status, 403);
+    let counter = api_counter(&stack).await;
+    for at in [finished - 1, finished + 1] {
+        stack
+            .serve
+            .send(&post("restore-attention", at, &visit.token))
+            .await;
+        assert_eq!(badge(&stack, &visit, "/").await, 0);
+    }
+    let restored = stack
+        .serve
+        .send(&post("restore-attention", finished, &visit.token))
+        .await;
+    assert_eq!(restored.status, 303);
+    assert_eq!(restored.header("location"), Some("/history?failed=1"));
+    assert_eq!(badge(&stack, &visit, "/").await, 1);
+    assert_eq!(api_counter(&stack).await, counter);
+    assert!(!page(&stack, &visit, "").await.contains(&path));
+    assert!(ids(&page(&stack, &visit, "cause=dismissed").await).is_empty());
+    assert_eq!(ids(&page(&stack, &visit, "cause=pending").await), [id]);
+}

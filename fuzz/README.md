@@ -204,6 +204,22 @@ and corpus counts from a separate `-runs=0` replay of the resulting inputs.
 | `tmdb_movie` | 103,281,090 | 3497 | 12098 | 4560 | 0 |
 | `calendar_feed` | 1,341,785 | 754 | 5043 | 697 | 0 |
 
+### Calendar, release names and catalog responses (2026-12-30)
+
+At `2f1d8f75` each target ran for 9,000 seconds on Linux with one worker,
+two targets at a time. The runs used the starting inputs described below,
+`ASAN_OPTIONS=quarantine_size_mb=8:detect_leaks=0` and `-rss_limit_mb=512`.
+The counts come from the final libFuzzer report for each run.
+
+| Target | Seed | Max bytes | Execs | cov | ft | Corpus | Crashes |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `calendar_feed` | 301 | 4,096 | 1,612,248 | 754 | 5087 | 759 | 0 |
+| `tvmaze_show` | 302 | 200,000 | 40,864,572 | 6119 | 26555 | 7540 | 0 |
+| `release_title` | 303 | 1,100 | 36,830,260 | 4571 | 21679 | 6582 | 0 |
+| `movie_title` | 304 | 1,100 | 6,274,977 | 1655 | 8377 | 3557 | 0 |
+| `newznab_rss` | 305 | 65,536 | 14,324,340 | 3744 | 21007 | 5679 | 0 |
+| `tmdb_movie` | 306 | 65,536 | 167,020,586 | 3508 | 12219 | 4649 | 0 |
+
 ## rar_open
 
 Opens arbitrary bytes as a single RAR volume and extracts every entry, asserting that nothing

@@ -65,6 +65,10 @@
     Copy: 'Copiar', Clear: 'Borrar', Test: 'Probar', Restart: 'Reiniciar', Filters: 'Filtros',
     'Use device time zone': 'Usar zona horaria del dispositivo',
     'Media info': 'Información multimedia', 'Log out': 'Cerrar sesión',
+    'Same cause': 'Misma causa', 'Show in Needs attention': 'Mostrar en avisos',
+    'All statuses': 'Todos los estados', 'Clear filters': 'Quitar filtros',
+    Active: 'Activos', Waiting: 'En espera', Paused: 'En pausa',
+    Held: 'Retenidos', 'Post-processing': 'Posprocesado',
     'Search similar': 'Buscar similares', 'Check availability': 'Comprobar disponibilidad',
     Activity: 'Actividad', 'Undo upgrade': 'Deshacer mejora', Restore: 'Restaurar',
     'Library health': 'Estado de la biblioteca', Storage: 'Almacenamiento',
@@ -198,12 +202,15 @@
   // The browser scrolls by whole pixels, so a row comes back up to half a pixel off: the next change
   // makes up for it (`off`), or a list that grows by a job at a time creeps away.
   let off = 0;
+  const hiddenJobs = new Set();
+  let flushQueue = () => {};
   const hold = (moved = new Set()) => {
     if (seenAt <= 0) return () => {};
     const long = document.querySelector('#queue, #history');
-    const rows = long
-      ? [...long.children].filter((row) => !row.hidden)
-      : [...document.querySelectorAll('.home-list > li[id], [data-list] ~ * tr[id]')];
+    let rows;
+    if (!long) rows = document.querySelectorAll('.home-list > li[id], [data-list] ~ * tr[id]');
+    else if (long.id === 'queue' && !hiddenJobs.size) rows = long.children;
+    else rows = [...long.children].filter((row) => !row.hidden);
     // A list of hundreds is one column: the first row on the screen is found by halves.
     let at = 0;
     for (let end = long ? rows.length : 0; at < end;) {
@@ -212,15 +219,19 @@
       else at = half + 1;
     }
     const seen = [];
-    for (const row of rows.slice(at)) {
+    for (; at < rows.length; at++) {
+      const row = rows[at];
       const { top, bottom } = row.getBoundingClientRect();
       if (top >= window.innerHeight) break;
       if (bottom > 0 && !row.hidden && !moved.has(row.id)) seen.push([row.id, top - off]);
     }
     return () => {
+      // A replacement may leave the filter. Measure its neighbours only
+      // after applying the filter, even before the observer normally runs.
+      if (long?.id === 'queue') flushQueue();
       for (const [id, top] of seen) {
         const row = document.getElementById(id);
-        if (!row) continue;
+        if (!row || row.hidden) continue;
         const from = () => row.getBoundingClientRect().top - top;
         window.scrollBy({ top: from(), behavior: 'instant' });
         // More than that is the end of the page, which is no place to come back from.
@@ -246,6 +257,7 @@
   const keep = (root) => {
     if (!(root instanceof Element)) return;
     const open = [...root.querySelectorAll('details[open]')].map(keyOf);
+    const deadline = root.querySelector('#pause-at')?.form.elements.until.value;
     const typed = [...root.querySelectorAll('input, textarea, select')]
       .filter(altered)
       .map((field) => [keyOf(field), field.value, field.checked]);
@@ -263,6 +275,7 @@
         const field = findKey(key);
         if (!field) continue;
         field.value = value;
+        if (field.id === 'pause-at') previewPause(field, deadline);
         if (checked !== undefined) field.checked = checked;
       }
       const again = findKey(focused);
@@ -859,7 +872,6 @@
     detail.shouldSwap = false;
     lookAgain();
   });
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) lookAgain(); });
 
   // Add NZB: the files of the picker, and the files dropped anywhere on the page, go to the server
   // one request each, in order. The body of a request is the file, and the server answers one
@@ -1083,9 +1095,40 @@
     update();
   }
 
+  // Pin the instant the user previewed. If it has passed by the time
+  // the form is submitted, the server rejects it instead of adding a day.
+  function previewPause(input, deadline) {
+    const form = input.form;
+    const until = form.elements.until;
+    const preview = form.querySelector('output');
+    input.setCustomValidity('');
+    until.value = '';
+    preview.textContent = '';
+    if (!input.value) return;
+    const [hour, minute] = input.value.split(':').map(Number);
+    const now = new Date();
+    const at = deadline ? new Date(Number(deadline) * 1000) : new Date(now);
+    if (!deadline) {
+      if (hour * 60 + minute <= now.getHours() * 60 + now.getMinutes()) at.setDate(at.getDate() + 1);
+      at.setHours(hour, minute, 0, 0);
+    }
+    if (at.getHours() !== hour || at.getMinutes() !== minute || at <= now) {
+      input.setCustomValidity('Choose a valid future time.');
+      preview.textContent = input.validationMessage;
+      return;
+    }
+    until.value = String(at.getTime() / 1000);
+    preview.textContent = at.toLocaleString(undefined, {
+      weekday: 'short', hour: 'numeric', minute: '2-digit', timeZoneName: 'short',
+    });
+  }
+  body.addEventListener('input', event => {
+    if (event.target.id === 'pause-at') previewPause(event.target);
+  });
+
   // The Queue's toolbar and selection. The count, the search box and the category filter work on
   // the rows the page has, and the rows that arrive by the stream are filtered the same way. The
-  // filters live in the address, with History's names (search=, category=). The selection is a
+  // filters live in the address, with History's names (search=, category=, status=). The selection is a
   // set of job ids, not the boxes: a row that is swapped for a new one is ticked again, and the
   // bar over the list acts on the set. It is what is shown: a row the filters hide leaves it.
   const queueList = document.getElementById('queue');
@@ -1098,11 +1141,15 @@
     const all = document.getElementById('pick-all');
     const idOf = (row) => row.id.slice(4);
     const asked = new URLSearchParams(location.search);
+    const status = document.getElementById('queue-status');
+    const choices = [...status.querySelectorAll('[data-state]')];
+    const resetFilters = status.querySelector('[data-clear-filters]');
+    let choice = choices.find(button => button.dataset.state === asked.get('status')) ?? choices[0];
     search.value = asked.get('search') ?? '';
     if ([...filter.options].some((option) => option.value === asked.get('category'))) filter.value = asked.get('category');
     const remember = () => {
       const address = new URL(location.href);
-      for (const [key, value] of [['search', search.value.trim()], ['category', filter.value]]) {
+      for (const [key, value] of [['search', search.value.trim()], ['category', filter.value], ['status', choice.dataset.state]]) {
         if (value) address.searchParams.set(key, value);
         else address.searchParams.delete(key);
       }
@@ -1110,29 +1157,31 @@
     };
     const report = (shown) => {
       const total = queueList.childElementCount;
-      const text = shown === total
+      const label = choice.dataset.state === 'post' ? 'in post' : choice.dataset.state;
+      const text = label ? `${shown} ${label}` : shown === total
         ? `${total} ${total === 1 ? 'job' : 'jobs'}`
         : `${shown} of ${total} jobs`;
       if (count.textContent !== text) count.textContent = text;
     };
     let mixed = false;
-    const refresh = () => {
-      const query = search.value.trim().toLowerCase();
-      const words = query ? query.split(/\s+/) : [];
-      const category = filter.value;
-      const rows = queueList.children;
-      let shown = 0;
-      for (const row of rows) {
-        const name = query ? row.querySelector('[data-f="name"]')?.textContent.toLowerCase() ?? '' : '';
-        const show = (!category || row.dataset.cat === category) && words.every((word) => name.includes(word));
-        row.toggleAttribute('hidden', !show);
-        if (show) shown += 1;
-        else picked.delete(idOf(row));
-        const box = row.querySelector('.pick');
-        const checked = picked.has(idOf(row));
-        if (box && box.checked !== checked) box.checked = checked;
+    let words = [];
+    const reconcile = row => {
+      const id = idOf(row);
+      const name = words.length ? row.querySelector('[data-f="name"]')?.textContent.toLowerCase() ?? '' : '';
+      const show = (!choice.dataset.look || row.classList.contains('job--' + choice.dataset.look)) &&
+        (!filter.value || row.dataset.cat === filter.value) && words.every(word => name.includes(word));
+      row.toggleAttribute('hidden', !show);
+      if (show) hiddenJobs.delete(id);
+      else {
+        hiddenJobs.add(id);
+        picked.delete(id);
       }
-      for (const id of [...picked]) if (!document.getElementById(`job-${id}`)) picked.delete(id);
+      const box = row.querySelector('.pick');
+      const checked = picked.has(id);
+      if (box && box.checked !== checked) box.checked = checked;
+    };
+    const summary = () => {
+      const shown = queueList.childElementCount - hiddenJobs.size;
       report(shown);
       bar.toggleAttribute('hidden', picked.size === 0);
       body.classList.toggle('is-picking', picked.size > 0);
@@ -1143,48 +1192,81 @@
       mixed = picked.size > 0 && picked.size < shown;
       all.indeterminate = mixed;
     };
-    let scheduled = false;
-    const later = () => {
-      if (scheduled) return;
-      scheduled = true;
-      queueMicrotask(() => { scheduled = false; refresh(); });
+    const refresh = () => {
+      const query = search.value.trim().toLowerCase();
+      words = query ? query.split(/\s+/) : [];
+      resetFilters.hidden = !query && !filter.value;
+      for (const button of choices) button.setAttribute('aria-pressed', button === choice);
+      hiddenJobs.clear();
+      for (const row of queueList.children) reconcile(row);
+      summary();
     };
     const clear = () => {
+      for (const id of picked) {
+        const box = document.getElementById(`job-${id}`)?.querySelector('.pick');
+        if (box) box.checked = false;
+      }
       picked.clear();
-      later();
+      summary();
     };
-    // With no selection or filter, server rows already have the right state. A move
-    // or replacement then costs one count check regardless of the length of the queue.
-    new MutationObserver(changes => {
-      if (scheduled) return;
-      if (!picked.size && !search.value.trim() && !filter.value) return report(queueList.childElementCount);
-      // Moving an existing row preserves its filter and checkbox. A replacement
-      // has different node identity, even if the same job id comes back.
+    // A move has the same node on both sides. A streamed replacement has
+    // a new node but the same id, so transfer the selection before recounting.
+    const updateRows = changes => {
+      if (!picked.size && !words.length && !filter.value && !choice.dataset.state) return report(queueList.childElementCount);
+      const removed = new Set();
+      const added = new Set();
       for (const change of changes) {
-        for (const row of change.removedNodes) if (row.parentNode !== queueList) return later();
+        for (const row of change.removedNodes) if (row.nodeType === 1) removed.add(row);
+        for (const row of change.addedNodes) if (row.nodeType === 1 && !removed.has(row)) added.add(row);
       }
-      const removed = new Set(changes.flatMap(change => [...change.removedNodes]));
-      for (const change of changes) {
-        for (const row of change.addedNodes) if (!removed.has(row)) return later();
+      for (const row of removed) {
+        if (row.parentNode === queueList) continue;
+        const id = idOf(row);
+        hiddenJobs.delete(id);
+        if (!document.getElementById(row.id)) picked.delete(id);
       }
-    }).observe(queueList, { childList: true });
-    search.addEventListener('input', () => { remember(); later(); });
-    filter.addEventListener('change', () => { remember(); later(); });
-    queueList.addEventListener('change', (event) => {
+      for (const row of added) {
+        if (row.parentNode === queueList) reconcile(row);
+      }
+      summary();
+    };
+    const observer = new MutationObserver(updateRows);
+    observer.observe(queueList, { childList: true });
+    flushQueue = () => {
+      const changes = observer.takeRecords();
+      if (changes.length) updateRows(changes);
+    };
+    status.addEventListener('click', event => {
+      const button = event.target.closest('[data-state], [data-clear-filters]');
+      if (!button) return;
+      if (button === resetFilters) {
+        search.value = '';
+        filter.value = '';
+        choice = choices[0];
+      } else choice = button;
+      status.open = false;
+      remember();
+      refresh();
+      status.querySelector('summary').focus();
+    });
+    search.addEventListener('input', () => { remember(); refresh(); });
+    filter.addEventListener('change', () => { remember(); refresh(); });
+    queueList.addEventListener('change', event => {
       if (!event.target.matches('.pick')) return;
       const id = idOf(event.target.closest('li'));
       if (event.target.checked) picked.add(id);
       else picked.delete(id);
-      later();
+      summary();
     });
     // Select all picks what is shown; with some picked, a click clears them.
     all.addEventListener('change', () => {
-      if (mixed || !all.checked) {
-        clear();
-        return;
+      if (mixed || !all.checked) return clear();
+      for (const row of queueList.children) {
+        if (row.hidden) continue;
+        picked.add(idOf(row));
+        row.querySelector('.pick').checked = true;
       }
-      for (const row of queueList.children) if (!row.hidden) picked.add(idOf(row));
-      later();
+      summary();
     });
     document.addEventListener('keydown', (event) => {
       if (event.key !== 'Escape' || picked.size === 0) return;
@@ -1325,6 +1407,10 @@
   // The filters of History put only what is set in the address.
   body.addEventListener('htmx:configRequest', (event) => {
     if (event.detail.elt?.id !== 'history-filter') return;
+    if (!event.detail.parameters.failed) {
+      document.getElementById('history-cause').value = '';
+      delete event.detail.parameters.cause;
+    }
     for (const key of Object.keys(event.detail.parameters)) {
       if (event.detail.parameters[key] === '') delete event.detail.parameters[key];
     }
@@ -1363,6 +1449,7 @@
   const FORMS = {
     clock: { timeStyle: 'short' },
     weekday: { weekday: 'long' },
+    heading: { weekday: 'long', month: 'short', day: 'numeric' },
     day: { month: 'short', day: 'numeric' },
     dayAndYear: { month: 'short', day: 'numeric', year: 'numeric' },
     date: { dateStyle: 'medium' },
@@ -1370,7 +1457,8 @@
     second: { dateStyle: 'medium', timeStyle: 'medium' },
   };
   let formatters = {};
-  const dated = (form, at) => (formatters[form] ??= new Intl.DateTimeFormat(undefined, FORMS[form])).format(at);
+  const formatter = form => formatters[form] ??= new Intl.DateTimeFormat(undefined, FORMS[form]);
+  const dated = (form, at) => formatter(form).format(at);
   const daysAhead = (at) => Math.round((new Date(at).setHours(12, 0, 0, 0) - new Date().setHours(12, 0, 0, 0)) / 864e5);
   const day = (at, timed) => {
     const ahead = daysAhead(at);
@@ -1382,20 +1470,67 @@
     if (ahead > 1 && ahead < 7) return dated('weekday', at);
     return dated(at.getFullYear() === new Date().getFullYear() ? 'day' : 'dayAndYear', at);
   };
+  // Sort timed episodes by the viewer's day. A movie's release day has
+  // no time zone, so treating its ISO date as a UTC instant would move it.
+  const weekZones = new WeakMap();
+  function groupWeek(week) {
+    const heading = formatter('heading');
+    const zone = heading.resolvedOptions().timeZone;
+    if (zone && zone === weekZones.get(week)) return;
+    const groups = new Map();
+    for (const row of week.querySelectorAll('.home-row')) {
+      const time = row.querySelector('time');
+      const timed = time.hasAttribute('data-ts');
+      const at = timed ? new Date(Number(time.dataset.ts) * 1000) : new Date(time.dateTime + 'T12:00');
+      if (Number.isNaN(at.getTime())) return;
+      const key = timed ? [at.getFullYear(), String(at.getMonth() + 1).padStart(2, '0'),
+        String(at.getDate()).padStart(2, '0')].join('-') : time.dateTime;
+      if (!groups.has(key)) groups.set(key, { at, allDay: [], scheduled: [] });
+      const group = groups.get(key);
+      if (timed) {
+        time.dataset.clock = '';
+        group.scheduled.push(row);
+      } else {
+        time.hidden = true;
+        group.allDay.push(row);
+      }
+    }
+    const days = [];
+    for (const key of [...groups.keys()].sort()) {
+      const group = groups.get(key);
+      const section = document.createElement('section');
+      const label = document.createElement('h2');
+      const date = document.createElement('time');
+      date.dateTime = key;
+      date.textContent = heading.format(group.at);
+      label.append(date);
+      const list = document.createElement('ol');
+      list.className = 'home-list';
+      for (const row of group.allDay) list.append(row);
+      for (const row of group.scheduled) list.append(row);
+      section.append(label, list);
+      days.push(section);
+    }
+    week.replaceChildren(...days);
+    weekZones.set(week, zone);
+  }
   const localize = (root) => {
+    const week = root.id === 'coming-week' ? root : root.querySelector?.('#coming-week');
+    if (week) groupWeek(week);
     const now = Date.now();
     for (const time of root.querySelectorAll?.('time[data-ts]') ?? []) {
       const at = new Date(Number(time.dataset.ts) * 1000);
       if (Number.isNaN(at.getTime())) continue;
       const age = (now - at.getTime()) / 1000;
-      const text = 'day' in time.dataset ? day(at, true)
+      const text = 'clock' in time.dataset ? dated('clock', at)
+        : 'day' in time.dataset ? day(at, true)
         : age >= 0 && age < 86400 ? ago(age)
           : 'week' in time.dataset ? day(at, true)
             : dated('moment', at);
       if (time.textContent !== text) time.textContent = text;
       time.title = dated('second', at);
     }
-    for (const time of root.querySelectorAll?.('time:is([data-week], [data-day]):not([data-ts])') ?? []) {
+    for (const time of root.querySelectorAll?.('time:is([data-week], [data-day]):not([data-ts], [hidden])') ?? []) {
       const at = new Date(`${time.getAttribute('datetime')}T12:00`);
       if (Number.isNaN(at.getTime())) continue;
       const text = day(at, false);
@@ -1408,10 +1543,16 @@
   body.addEventListener('htmx:load', (event) => {
     if (event.target !== body) localize(event.target);
   });
-  setInterval(() => {
+  const refreshTimes = () => {
     formatters = {};
     localize(document);
-  }, 30000);
+  };
+  setInterval(refreshTimes, 30000);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    refreshTimes();
+    lookAgain();
+  });
 
   // A line of facts that a narrow page may cut has all of them in its title.
   const lines = '.release-facts, .release-lands, .result-job, .state-notes, .job .row-facts, .entry .row-facts';
@@ -1757,6 +1898,7 @@
   // the changed rows, not htmx setup or a snapshot of every input in the list.
   const editRows = (sent) => {
     const settle = hold();
+    const edited = [];
     let focus;
     for (const part of [...sent.children]) {
       if (part.matches('div[hx-swap-oob="beforeend:#queue"]')) {
@@ -1772,9 +1914,16 @@
         document.activeElement.blur();
       }
       part.removeAttribute('hx-swap-oob');
+      // Above the viewport, a placeholder can have a different height
+      // from the row. Measure the edited row at its real height once.
+      if (seenAt > 0) {
+        part.classList.add('job--promoted');
+        edited.push(part);
+      }
       old.replaceWith(part);
     }
     settle();
+    for (const row of edited) row.classList.remove('job--promoted');
     findKey(focus)?.focus({ preventScroll: true });
   };
   // Makes the list the one the server sent whole, whatever the page missed. A row that is the same

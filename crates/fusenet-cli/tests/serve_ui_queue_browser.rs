@@ -1570,3 +1570,449 @@ async fn fold_queue_targets_and_focused_moves_survive_a_live_reorder() {
     }
     browser.assert_clean("folded queue").await;
 }
+
+#[tokio::test]
+async fn a_filtered_queue_rechecks_only_the_job_that_changed_and_forgets_hidden_picks() {
+    let Some(browser) = Browser::start(344, 740, "dark").await else {
+        return;
+    };
+    let stack = stack("queue-filter-changes", true, "").await;
+    let mut ids = Vec::new();
+    for n in 0..60 {
+        ids.push(
+            stack
+                .add_nzb(
+                    &format!("Winter.{n:02}"),
+                    &nzb(&format!("winter{n}"), None),
+                    "",
+                )
+                .await,
+        );
+    }
+    open_queue(&browser, &stack, "?search=winter").await;
+    browser
+        .wait_for(
+            "document.querySelectorAll('#queue > li:not([hidden])').length===60",
+            20,
+        )
+        .await;
+    browser.eval(r#"(() => {
+        window.touched = new Set();
+        const read = Element.prototype.querySelector;
+        Element.prototype.querySelector = function (selector) {
+            if (this.parentNode?.id === 'queue' && (selector === '.pick' || selector === '[data-f="name"]')) {
+                touched.add(this.id);
+            }
+            return read.call(this, selector);
+        };
+        return true;
+    })()"#).await;
+    let id = &ids[6];
+    let pick = format!("#job-{id} .pick");
+    browser.click(&pick).await;
+    browser
+        .wait_for(
+            "document.getElementById('bulk-count').textContent === '1 selected'",
+            10,
+        )
+        .await;
+    assert_eq!(
+        browser.eval("touched.size <= 1").await,
+        true,
+        "selecting a single job scanned its neighbours"
+    );
+    browser.eval("touched.clear(); true").await;
+    for (name, count, checked) in [
+        ("Winter.Revised", "60 jobs", true),
+        ("Summer", "59 of 60 jobs", false),
+        ("Winter.Again", "60 jobs", false),
+    ] {
+        stack
+            .call(&format!("mode=queue&name=rename&value={id}&value2={name}"))
+            .await;
+        browser
+            .wait_for(
+                &format!(
+                    "document.querySelector('#job-{id} [data-f=name]').textContent === '{name}'"
+                ),
+                20,
+            )
+            .await;
+        assert_eq!(browser.eval(&format!("[document.querySelector('#queue-count').textContent,document.querySelector('{pick}').checked,document.querySelector('#bulk').hidden]")).await, json!([count, checked, !checked]));
+        assert_eq!(
+            browser.eval("[...touched]").await,
+            json!([format!("job-{id}")]),
+            "a single rename should update only that row"
+        );
+        browser.eval("touched.clear(); true").await;
+    }
+    browser.click(&pick).await;
+    stack
+        .call(&format!("mode=queue&name=delete&value={id}"))
+        .await;
+    browser
+        .wait_for(
+            "document.getElementById('queue-count').textContent==='59 jobs'",
+            20,
+        )
+        .await;
+    assert_eq!(browser.eval("document.getElementById('bulk').hidden && !document.getElementById('pick-all').indeterminate").await,true);
+    let other = stack.add_nzb("Summer.Other", &nzb("other", None), "").await;
+    browser
+        .wait_for(
+            &format!("document.getElementById('job-{other}')?.hidden"),
+            20,
+        )
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.getElementById('queue-count').textContent")
+            .await,
+        "59 of 60 jobs"
+    );
+    browser.click("#pick-all").await;
+    browser
+        .wait_for(
+            "document.getElementById('bulk-count').textContent==='59 selected'",
+            10,
+        )
+        .await;
+    assert_eq!(
+        browser
+            .eval(&format!(
+                "document.querySelector('#job-{other} .pick').checked"
+            ))
+            .await,
+        false
+    );
+    browser.assert_clean("filtered queue changes").await;
+}
+
+#[tokio::test]
+async fn a_live_edit_holds_the_visible_job_when_a_row_above_stops_matching() {
+    let Some(browser) = Browser::start(768, 776, "dark").await else {
+        return;
+    };
+    let stack = stack("queue-filter-anchor", true, "").await;
+    let mut ids = Vec::new();
+    for n in 0..48 {
+        ids.push(
+            stack
+                .add_nzb(
+                    &format!("Winter.{n:02}"),
+                    &nzb(&format!("winter{n}"), None),
+                    "",
+                )
+                .await,
+        );
+    }
+    open_queue(&browser, &stack, "?search=winter").await;
+    // Exercise the page's own anchor even in a browser with automatic anchoring.
+    browser
+        .eval(
+            r"(() => {
+        document.documentElement.style.overflowAnchor = 'none';
+        window.middle = document.querySelector('#queue').children[24];
+        window.topOfJob = () => middle.getBoundingClientRect().top;
+        window.scrolled = false;
+        addEventListener('scroll', () => { window.scrolled = true; }, {once:true});
+        middle.scrollIntoView({ block:'center', behavior:'instant' });
+        return true;
+    })()",
+        )
+        .await;
+    browser
+        .wait_for("scrolled && topOfJob() > 0 && topOfJob() < innerHeight", 10)
+        .await;
+    // Chrome rounds the scroll offset to a CSS pixel. A fractional row
+    // height can put its top either side of that rounding boundary.
+    // The first scroll can position the list using intrinsic sizes. Start
+    // measuring once Chrome has rendered the job and the rows above it.
+    let position = r"new Promise(done => requestAnimationFrame(() =>
+        requestAnimationFrame(() => done(topOfJob()))))";
+    browser
+        .wait_for(
+            "middle.querySelector('[data-peek]').checkVisibility({contentVisibilityAuto:true})",
+            10,
+        )
+        .await;
+    let before = browser.eval(position).await.as_f64().unwrap();
+    let held = |now: Value| {
+        let top = now.as_f64().unwrap();
+        assert!(
+            (top - before).abs() < 1.0,
+            "job moved from {before} to {top}"
+        );
+    };
+    let id = &ids[18];
+    stack
+        .call(&format!("mode=queue&name=rename&value={id}&value2=Summer"))
+        .await;
+    browser
+        .wait_for(&format!("document.getElementById('job-{id}').hidden"), 15)
+        .await;
+    held(browser.eval(position).await);
+    stack
+        .call(&format!("mode=queue&name=rename&value={id}&value2=Winter"))
+        .await;
+    browser
+        .wait_for(&format!("!document.getElementById('job-{id}').hidden"), 15)
+        .await;
+    held(browser.eval(position).await);
+
+    browser
+        .eval(
+            r"(() => {
+        const box = document.querySelector('#queue-search');
+        box.value = '';
+        box.dispatchEvent(new Event('input', {bubbles:true}));
+        window.checkedRows = new Set();
+        const hidden = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'hidden');
+        for (const row of document.querySelector('#queue').children) {
+            Object.defineProperty(row, 'hidden', {
+                get() { checkedRows.add(this.id); return hidden.get.call(this); },
+                set(value) { hidden.set.call(this, value); },
+            });
+        }
+        return true;
+    })()",
+        )
+        .await;
+    stack
+        .call(&format!("mode=queue&name=rename&value={id}&value2=Again"))
+        .await;
+    browser
+        .wait_for(
+            &format!("document.querySelector('#job-{id} [data-f=name]').textContent === 'Again'"),
+            15,
+        )
+        .await;
+    held(browser.eval(position).await);
+    assert_eq!(
+        browser.eval("checkedRows.size < 24").await,
+        true,
+        "anchoring read the whole unfiltered list"
+    );
+    browser.assert_clean("queue filter anchor").await;
+}
+
+#[tokio::test]
+async fn queue_status_follows_live_changes_and_filters_picks_on_the_cover_screen() {
+    let Some(browser) = Browser::start(344, 740, "dark").await else {
+        return;
+    };
+    let stack = stack(
+        "queue-state",
+        true,
+        "[[category]]\nname = \"tv\"\ndir = \"tv\"\n",
+    )
+    .await;
+    let first = stack.add_nzb("Quay.01", &nzb("state1", None), "").await;
+    let second = stack
+        .add_nzb("Quay.02", &nzb("state2", None), "&priority=-2")
+        .await;
+    stack
+        .add_nzb("Other", &nzb("state3", None), "&priority=-2")
+        .await;
+    open_queue(&browser, &stack, "?search=quay&status=paused").await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#queue-count').textContent")
+            .await,
+        "1 paused"
+    );
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#queue > :not([hidden])').id")
+            .await,
+        format!("job-{second}")
+    );
+    browser.click("#pick-all").await;
+    stack
+        .call(&format!("mode=queue&name=resume&value={second}"))
+        .await;
+    browser.wait_for("document.querySelector('#queue-count').textContent==='0 paused' && document.getElementById('bulk').hidden",20).await;
+    stack
+        .call(&format!("mode=queue&name=pause&value={first}"))
+        .await;
+    browser
+        .wait_for(
+            &format!("!document.getElementById('job-{first}').hidden"),
+            20,
+        )
+        .await;
+    for face in FACES {
+        browser.face(face).await;
+        for (w, h) in [(320, 540), (344, 780), (768, 720), (855, 710)] {
+            browser
+                .call(json!({"cmd":"viewport","width":w,"height":h,"mobile":true}))
+                .await;
+            browser.click("#queue-status > summary").await;
+            assert_eq!(browser.eval(r"(() => {
+                const box = document.querySelector('#queue-status .menu-items').getBoundingClientRect();
+                const foot = document.querySelector('.places')?.getBoundingClientRect();
+                return box.x >= 0 && box.right <= innerWidth && box.top >= 0 && box.bottom <= innerHeight &&
+                    (!foot?.width || foot.height > innerHeight / 2 || box.bottom <= foot.top);
+            })()").await,true,"{w} {face}");
+            browser.click("#queue-status [data-state=paused]").await;
+        }
+    }
+    browser.click("#queue-status > summary").await;
+    browser.click("#queue-status [data-state='']").await;
+    assert_eq!(browser.eval("location.search").await, "?search=quay");
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#queue-count').textContent")
+            .await,
+        "2 of 3 jobs"
+    );
+    open_queue(&browser, &stack, "?category=tv&search=quay&status=paused").await;
+    assert_eq!(browser.eval("[document.querySelector('#queue-cat').value, document.querySelector('#queue-count').textContent]").await, json!(["tv", "1 paused"]));
+    browser.click("#pick-all").await;
+    browser.click("#queue-status > summary").await;
+    assert_eq!(
+        browser
+            .eval("!!document.querySelector('#queue-status [data-clear-filters]:not([hidden])')")
+            .await,
+        true
+    );
+    browser.click("#queue-status [data-clear-filters]").await;
+    assert_eq!(
+        browser.eval(r"(() => {
+            const menu = document.querySelector('#queue-status');
+            return [location.search, document.querySelector('#queue-search').value,
+                    document.querySelector('#queue-cat').value, document.querySelector('#queue-count').textContent,
+                    menu.open, document.activeElement === menu.querySelector('summary'),
+                    menu.querySelector('[data-clear-filters]').hidden,
+                    document.querySelectorAll('#queue > li:not([hidden])').length,
+                    [...document.querySelectorAll('#queue .pick:checked')].map(box => box.closest('li').id)];
+        })()").await,
+        json!(["", "", "", "3 jobs", false, true, true, 3, [format!("job-{first}")]])
+    );
+    browser.assert_clean("queue state").await;
+}
+
+#[tokio::test]
+async fn a_queue_link_opens_the_right_details_and_keeps_the_current_job_in_the_address() {
+    let Some(browser) = Browser::start(344, 740, "dark").await else {
+        return;
+    };
+    let stack = stack("queue-fragment", true, "").await;
+    let first = stack.add_nzb("Quay.01", &nzb("fragment1", None), "").await;
+    let second = stack.add_nzb("Quay.02", &nzb("fragment2", None), "").await;
+    open_queue(&browser, &stack, &format!("?search=quay#job-{second}")).await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#reader-title')?.textContent ?? ''")
+            .await,
+        "Quay.02"
+    );
+    browser.click("#reader [data-step=previous]").await;
+    assert_eq!(browser.eval("location.hash").await, format!("#job-{first}"));
+    browser
+        .call(json!({"cmd":"viewport","width":854,"height":760,"mobile":true}))
+        .await;
+    browser
+        .wait_for(
+            "document.querySelector('[data-reader=side] #reader-title')?.textContent==='Quay.01'",
+            10,
+        )
+        .await;
+    browser.click("#reader [data-step=close]").await;
+    assert_eq!(
+        browser.eval("[location.search,location.hash]").await,
+        json!(["?search=quay", ""])
+    );
+    browser
+        .eval(&format!("location.hash='job-{second}'; true"))
+        .await;
+    browser
+        .wait_for(
+            "document.querySelector('#reader-title')?.textContent==='Quay.02'",
+            10,
+        )
+        .await;
+    stack
+        .call(&format!("mode=queue&name=delete&value={second}"))
+        .await;
+    browser
+        .wait_for("!document.getElementById('reader') && !location.hash", 20)
+        .await;
+    browser.assert_clean("queue fragment").await;
+}
+
+#[tokio::test]
+async fn pause_until_previews_the_device_day_and_sets_the_matching_deadline() {
+    let Some(browser) = Browser::start(344, 740, "dark").await else {
+        return;
+    };
+    let stack = stack("pause-device", true, "").await;
+    open_queue(&browser, &stack, "").await;
+    browser.click(".pause details > summary").await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#pause-at')?.type || ''")
+            .await,
+        "time"
+    );
+    let expected = browser.eval(r"(() => {
+        const next = new Date();
+        next.setHours(next.getHours() + 4, 15, 0, 0);
+        const box = document.querySelector('#pause-at');
+        box.value = [next.getHours(),next.getMinutes()].map(n => String(n).padStart(2,'0')).join(':');
+        box.dispatchEvent(new Event('input', {bubbles:true}));
+        return Math.floor(next.getTime()/1000);
+    })()").await;
+    assert_eq!(
+        browser
+            .eval("!!document.querySelector('#pause-when')?.textContent.trim()")
+            .await,
+        true
+    );
+    browser
+        .eval(
+            "window.originalTime = document.getElementById('pause-at'); originalTime.focus(); true",
+        )
+        .await;
+    assert!(stack.call("mode=pause").await.get("status").bool());
+    browser.wait_for("!originalTime.isConnected", 15).await;
+    assert_eq!(
+        browser
+            .eval(
+                r"(() => {
+        const box = document.getElementById('pause-at');
+        return [box.closest('details').open, box === document.activeElement,
+                box.value === originalTime.value, Number(box.form.elements.until.value)];
+    })()"
+            )
+            .await,
+        json!([true, true, true, expected])
+    );
+    for face in FACES {
+        browser.face(face).await;
+        for w in [320, 344, 768, 854] {
+            browser
+                .call(json!({"cmd":"viewport","width":w,"height":740,"mobile":true}))
+                .await;
+            let fits = browser.eval("(() => { const box = document.querySelector('.pause .menu-items').getBoundingClientRect(); return box.left >= 0 && box.right <= innerWidth && box.bottom <= innerHeight; })()").await;
+            assert_eq!(fits, true, "{face} at {w}");
+        }
+    }
+    browser.click(".pause-custom button").await;
+    browser
+        .wait_for(
+            "document.querySelector('.state--paused')?.textContent.includes('left')",
+            15,
+        )
+        .await;
+    let db = rusqlite::Connection::open(stack.serve.data_dir().join("fusenet.db")).unwrap();
+    let deadline: i64 = db
+        .query_row(
+            "SELECT CAST(value AS INTEGER) FROM meta WHERE key='pause_until'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(expected, deadline);
+    browser.assert_clean("pause until").await;
+}

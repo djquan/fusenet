@@ -626,3 +626,76 @@ async fn a_library_row_opens_its_title_and_leaves_its_buttons_alone() {
     }
     browser.assert_clean("library row links").await;
 }
+
+#[tokio::test]
+async fn upcoming_groups_by_the_viewers_day_and_keeps_film_dates_whole() {
+    let Some(browser) = Browser::start(344, 740, "dark").await else {
+        return;
+    };
+    let world = full("coming-week").await;
+    let url = base(&world);
+    browser
+        .call(json!({"cmd":"timeZone","value":"Pacific/Honolulu"}))
+        .await;
+    browser.sign_in(&url, &world.visit.session).await;
+    // Put a timed episode near midnight UTC, on the same UTC day as the movie.
+    let midnight = now() / DAY * DAY + 2 * DAY;
+    let db = world.db();
+    db.execute("UPDATE episode SET aired = ?1, timed = 1 WHERE number = 1 AND season = 1 AND series IN (SELECT id FROM series WHERE tvmaze = 4000)", [midnight + 600]).unwrap();
+    browser.goto(&format!("{url}/")).await;
+    browser.click("#home-coming h2 a").await;
+    browser
+        .wait_for(
+            "location.pathname === '/more/upcoming' && !!document.querySelector('#coming-week h2')",
+            10,
+        )
+        .await;
+    assert_eq!(browser.eval(r"(() => {
+        const days = [...document.querySelectorAll('#coming-week h2')];
+        const day = date => [date.getFullYear(),date.getMonth()+1,date.getDate()].join('-');
+        const events = [...document.querySelectorAll('#coming-week .home-row')];
+        const seen = [];
+        for (const row of events) {
+            const t = row.querySelector('time');
+            const at = t.hasAttribute('data-ts') ? new Date(Number(t.dataset.ts)*1000) : new Date(t.dateTime+'T12:00');
+            const heading = row.closest('section').querySelector('h2 time');
+            if (!heading || day(new Date(heading.dateTime+'T12:00')) !== day(at)) return false;
+            seen.push(heading.dateTime);
+        }
+        return events.some(e => e.querySelector('a[href*=movies]')) &&
+               events.some(e => e.querySelector('time[data-ts]')) &&
+               days.length === new Set(seen).size && seen.join() === seen.toSorted().join();
+    })()").await,true);
+    browser
+        .call(json!({"cmd":"timeZone","value":"Asia/Kolkata"}))
+        .await;
+    browser.eval("window.previousWeek = document.getElementById('coming-week'); document.dispatchEvent(new Event('visibilitychange')); true").await;
+    browser
+        .wait_for(
+            "!window.previousWeek.isConnected && !!document.querySelector('#coming-week h2 time')",
+            10,
+        )
+        .await;
+    let clocks = browser
+        .eval(
+            r"(() => {
+        const clock = new Intl.DateTimeFormat(undefined, {timeStyle:'short'});
+        const times = [...document.querySelectorAll('#coming-week time[data-ts]')];
+        return times.map(t => [t.textContent, clock.format(new Date(Number(t.dataset.ts)*1000))]);
+    })()",
+        )
+        .await;
+    let pairs = clocks.as_array().unwrap();
+    assert!(!pairs.is_empty());
+    for pair in pairs {
+        assert_eq!(pair[0], pair[1], "the device time zone changed while away");
+    }
+    for face in support::browser::FACES {
+        browser.face(face).await;
+        for width in [320, 344, 768, 855] {
+            size(&browser, (width, 740, true)).await;
+            browser.assert_on_screen(face).await;
+        }
+    }
+    browser.assert_clean("combined upcoming").await;
+}

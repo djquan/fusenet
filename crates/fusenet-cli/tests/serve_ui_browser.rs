@@ -629,6 +629,9 @@ const HISTORY_DOM: &str = "JSON.stringify({
   foreign: Array.from(document.querySelectorAll('#history *'))
     .filter((e) => !(e.matches('.entry--failed .entry-detail > a.btn') && e.textContent === 'Search similar'
       && e.origin === location.origin && e.pathname === '/search'))
+    .filter((e) => !(e.matches('.entry--failed .entry-detail > a.btn') && e.textContent === 'Same cause'
+      && e.origin === location.origin && e.pathname === '/history'
+      && /^[?]failed=1&cause=[a-z0-9_]+$/.test(e.search) && !e.hash))
     .map((e) => e.tagName).filter((t) => !['LI', 'DIV', 'SPAN', 'CODE', 'TIME', 'BUTTON', 'P', 'B', 'DETAILS', 'SUMMARY', 'PRE', 'DL', 'DT', 'DD', 'OL', 'WBR'].includes(t)),
   xss: window.__xss ?? null,
   marker: window.__marker ?? null,

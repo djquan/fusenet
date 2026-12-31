@@ -1124,6 +1124,30 @@ textarea:focus-visible {
   color: var(--red);
 }
 
+#coming-week section {
+  border-bottom: 1px solid var(--rule);
+  padding-block: var(--space-3);
+}
+
+#coming-week h2 {
+  margin: 0;
+  padding-top: 0.625rem;
+  color: var(--ink-soft);
+  font-size: var(--text-small);
+}
+
+#coming-week .row-name {
+  white-space: normal;
+}
+
+@media (width >= 52rem) {
+  #coming-week section {
+    display: grid;
+    grid-template-columns: 12rem minmax(0, 1fr);
+    gap: var(--space-4);
+  }
+}
+
 .home-list,
 .home-links {
   margin: 0;
@@ -2245,6 +2269,31 @@ a.chip {
   margin-right: 0;
 }
 
+#queue-status summary {
+  display: flex;
+  gap: 0.3rem;
+  align-items: center;
+  min-height: var(--control);
+  cursor: pointer;
+  list-style: none;
+}
+
+#queue-status summary::after {
+  content: "";
+  flex: none;
+  width: 0.35rem;
+  height: 0.35rem;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg) translateY(-0.1rem);
+}
+
+#queue-status [aria-pressed="true"]::after {
+  content: "✓";
+  margin-left: auto;
+  color: var(--signal);
+}
+
 .controls {
   display: contents;
 }
@@ -2324,12 +2373,29 @@ a.chip {
   margin-left: auto;
 }
 
-.speed-custom {
+.speed-custom,
+.pause-custom {
   display: grid;
   gap: var(--space-1);
   margin-top: var(--space-1);
   padding: var(--space-2) var(--space-1) 0;
   border-top: 1px solid var(--rule);
+}
+
+.pause-custom {
+  grid-template-columns: minmax(0, 1fr);
+  width: 11.5rem;
+}
+
+.pause-custom output {
+  font-size: var(--text-small);
+  color: var(--ink-soft);
+  overflow-wrap: anywhere;
+}
+
+.pause-custom input {
+  width: 100%;
+  min-width: 0;
 }
 
 .speed-custom input {
@@ -2373,7 +2439,7 @@ a.chip {
   margin-top: var(--space-3);
 }
 
-:is(.add-form, .edit-form, .speed-custom) label {
+:is(.add-form, .edit-form, .speed-custom, .pause-custom) label {
   font-size: var(--text-small);
   font-weight: 600;
 }
@@ -2827,7 +2893,8 @@ progress::-moz-progress-bar {
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.18);
 }
 
-.controls .menu-items {
+.controls .menu-items,
+#queue-status .menu-items {
   right: auto;
   left: 0;
   min-width: 9rem;
@@ -2972,6 +3039,10 @@ progress::-moz-progress-bar {
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+
+  /* Align the wider clock menu with the whole split button. */
+  .pause { position: relative; }
+  .pause > .menu { position: static; }
 
   .speed-menu > .menu-items {
     right: 0;
@@ -3187,6 +3258,7 @@ progress::-moz-progress-bar {
    trigger, the open menu scrolls in the space above the bottom navigation. */
 @media (height <= 43rem) {
   .controls .menu-items,
+  #queue-status .menu-items,
   .add-link .menu-items {
     position: fixed;
     inset: auto var(--gutter) calc(var(--tab-bar, 0px) + var(--space-2)) auto;
@@ -3197,13 +3269,15 @@ progress::-moz-progress-bar {
     z-index: 7;
   }
 
-  .controls .menu-items {
+  .controls .menu-items,
+  #queue-status .menu-items {
     right: auto;
     left: calc(var(--rail) + var(--gutter));
   }
 
   @media (width <= 47.5rem) {
-    .controls .menu-items {
+    .controls .menu-items,
+    #queue-status .menu-items {
       left: var(--gutter);
     }
 
@@ -3417,6 +3491,26 @@ progress::-moz-progress-bar {
   color: var(--ink-soft);
 }
 
+#history-filter:not(:has(#history-failed:checked)) .history-cause {
+  display: none;
+}
+
+.history-cause {
+  min-width: 0;
+  max-width: 100%;
+}
+
+#history-cause {
+  width: min(13rem, 100%);
+  text-overflow: ellipsis;
+}
+
+.failure-cause {
+  color: inherit;
+  text-decoration: underline dotted;
+  text-underline-offset: 0.2em;
+}
+
 #history-filter input[type="search"] {
   width: 8rem;
 }
@@ -3522,7 +3616,8 @@ progress::-moz-progress-bar {
     display: contents;
   }
 
-  #history-filter > .field--find {
+  #history-filter > .field--find,
+  #history-filter > .history-cause {
     flex: 1 1 7rem;
   }
 
